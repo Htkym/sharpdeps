@@ -1,4 +1,7 @@
 <Project>
+  <PropertyGroup Condition="'$(XunitTestProject)' == 'true'">
+    <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
+  </PropertyGroup>
   <PropertyGroup>
     <!-- Keep XML output settings unchanged; public API XML comments are optional. -->
     <NoWarn>$(NoWarn);CS1591</NoWarn>

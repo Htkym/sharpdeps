@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using SharpDeps.Index;
 using SharpDeps.Query;
+using Xunit.Runner.InProc.SystemConsole;
 
 internal sealed record OracleFileMutation(string RelativePath, string Text)
 {
@@ -48,6 +49,10 @@ internal static class OracleProcess
 
     public static async Task<int> Main(string[] args)
     {
+        if (args is not ["--full-oracle" or "--semantic-encoding-oracle", ..]
+            && (args.Length == 0 || !args[0].StartsWith("--oracle-", StringComparison.Ordinal)))
+            return await ConsoleRunner.Run(args.Length == 0 ? ["-notrait", "ControlledSdkOracle=true"] : args);
+
         try
         {
             return await RunMainAsync(args);

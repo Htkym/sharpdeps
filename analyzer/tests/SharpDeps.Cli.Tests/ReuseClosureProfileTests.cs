@@ -5,7 +5,6 @@ using System.Text;
 using System.Text.Json;
 using SharpDeps.Index;
 using Xunit;
-using Xunit.Abstractions;
 
 [Collection("markdown-index")]
 public sealed class ReuseClosureProfileTests(ITestOutputHelper output)

@@ -9,7 +9,6 @@ using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Analysis.Roslyn.Evidence;
 using SharpDeps.Index;
 using Xunit;
-using Xunit.Abstractions;
 
 public sealed class PhaseMetricsTests(ITestOutputHelper output)
 {

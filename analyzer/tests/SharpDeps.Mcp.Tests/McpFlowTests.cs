@@ -12,7 +12,6 @@ using SharpDeps.Cli;
 using SharpDeps.Index;
 using SharpDeps.Query;
 using Xunit;
-using Xunit.Abstractions;
 
 public sealed class McpFlowTests(ITestOutputHelper output)
 {
@@ -492,7 +491,7 @@ public sealed class McpFlowTests(ITestOutputHelper output)
         while (analyzer is not null && !File.Exists(Path.Combine(analyzer.FullName, "SharpDeps.Analyzer.slnx"))) analyzer = analyzer.Parent;
         Assert.NotNull(analyzer);
         var configuration = Directory.GetParent(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory))!.Name;
-        var dll = Path.Combine(analyzer.FullName, "src", "SharpDeps.Mcp", "bin", configuration, "net10.0", "SharpDeps.Mcp.dll");
+        var dll = Path.Combine(analyzer.FullName, "src", "SharpDeps.Mcp", "bin", configuration, "net11.0", "SharpDeps.Mcp.dll");
         Assert.True(File.Exists(dll));
         var executable = Environment.GetEnvironmentVariable("SHARPDEPS_MCP_TEST_EXECUTABLE");
         var start = new ProcessStartInfo(executable ?? Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")

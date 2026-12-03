@@ -10,7 +10,6 @@ using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using SharpDeps.Index;
 using Xunit;
-using Xunit.Abstractions;
 
 /// <summary>
 /// Instrumented in-process SDK transport acceptance, not an exact shipped-executable smoke.

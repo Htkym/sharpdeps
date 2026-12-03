@@ -1,7 +1,6 @@
 namespace SharpDeps.Cli.Tests;
 
 using Xunit;
-using Xunit.Abstractions;
 
 public sealed class OracleFixtureRootTests(ITestOutputHelper output)
 {

@@ -7,7 +7,6 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Index;
 using SharpDeps.Query;
 using Xunit;
-using Xunit.Abstractions;
 
 [Collection("markdown-index")]
 public sealed class ExplorationPublicationTests(ITestOutputHelper output)

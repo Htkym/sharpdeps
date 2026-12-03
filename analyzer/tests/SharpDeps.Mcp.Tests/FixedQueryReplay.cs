@@ -10,6 +10,7 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Index;
 using SharpDeps.Query;
+using Xunit.Runner.InProc.SystemConsole;
 
 internal sealed record ReplayCase(string Id, string Query, string Format = "audit", string? ScopePolicy = null,
     string? ProjectId = null, string? VariantId = null, string? PathPrefix = null,
@@ -72,7 +73,7 @@ internal static class FixedQueryReplay
         }
         if (args is not ["--fixed-query-replay", var inputPath, var outputPath])
         {
-            return 2;
+            return await ConsoleRunner.Run(args);
         }
         try
         {

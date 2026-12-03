@@ -9,7 +9,6 @@ using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Index;
 using SharpDeps.Query;
 using Xunit;
-using Xunit.Abstractions;
 
 [Collection("markdown-index")]
 public sealed class SemanticEncodingCliTests(ITestOutputHelper output)

@@ -9,7 +9,6 @@ using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using SharpDeps.Index;
 using Xunit;
-using Xunit.Abstractions;
 
 [Collection("markdown-index")]
 public sealed class SdkPackageSetOracleTests(ITestOutputHelper output)

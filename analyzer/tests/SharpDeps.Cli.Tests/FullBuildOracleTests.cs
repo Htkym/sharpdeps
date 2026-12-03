@@ -7,7 +7,6 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Index;
 using SharpDeps.Query;
 using Xunit;
-using Xunit.Abstractions;
 
 [Collection("markdown-index")]
 public sealed class FullBuildOracleTests(ITestOutputHelper output)
@@ -157,9 +156,9 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => OracleProcess.ExecuteAsync(Path.GetTempPath(),
-            [typeof(OracleProcess).Assembly.Location, "--unknown"], cancelled.Token));
+            [typeof(OracleProcess).Assembly.Location, "--oracle-unknown"], cancelled.Token));
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => OracleProcess.ExecuteAsync(Path.GetTempPath(),
-            [typeof(OracleProcess).Assembly.Location, "--unknown"], default));
+            [typeof(OracleProcess).Assembly.Location, "--oracle-unknown"], default));
         Assert.Contains("exited 2", failure.Message, StringComparison.Ordinal);
         var marker = Path.Combine(Path.GetTempPath(), "oracle-process-" + Guid.NewGuid().ToString("N"));
         using var stop = new CancellationTokenSource();

@@ -5,7 +5,6 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Security.Cryptography;
 using Xunit;
-using Xunit.Abstractions;
 
 public sealed class CliInstallationTests(ITestOutputHelper output)
 {
