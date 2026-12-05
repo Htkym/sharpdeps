@@ -423,6 +423,7 @@ public static class NamespaceAnalyzer
                 RecordDeclarationSyntax record => record.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword) ? "recordStruct" : "recordClass",
                 ClassDeclarationSyntax => "class",
                 StructDeclarationSyntax => "struct",
+                UnionDeclarationSyntax => "union",
                 InterfaceDeclarationSyntax => "interface",
                 EnumDeclarationSyntax => "enum",
                 _ => "delegate"

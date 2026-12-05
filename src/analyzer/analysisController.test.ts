@@ -36,7 +36,7 @@ process.stdin.on('end', () => {
 });
 
 function writeReport() {
-  fs.writeFileSync(path.join(workDirectory, 'report-v2.json'), '{"schemaVersion":2}', 'utf8');
+  fs.writeFileSync(path.join(workDirectory, 'report-v3.json'), '{"schemaVersion":3}', 'utf8');
   fs.writeFileSync(path.join(workDirectory, 'evidence.ndjson'), '', 'utf8');
 }
 
@@ -176,7 +176,7 @@ describe('AnalysisController', () => {
 
     expect(outcome.status).toBe('completed');
     expect(outcome.analysisId).toBe('an_0000000000000001');
-    expect(outcome.reportPath).toContain('report-v2.json');
+    expect(outcome.reportPath).toContain('report-v3.json');
     expect(stages).toEqual(['load', 'write']);
     expect(outcomes.map((entry) => entry.analysisId)).toEqual(['an_0000000000000001']);
     expect(controller.isRunning).toBe(false);
@@ -211,7 +211,7 @@ describe('AnalysisController', () => {
       .sort();
     expect(runs).toHaveLength(2);
     // The newest result's directory and report survive, so evidence paging keeps working.
-    expect(fs.existsSync(path.join(third.workDirectory, 'report-v2.json'))).toBe(true);
+    expect(fs.existsSync(path.join(third.workDirectory, 'report-v3.json'))).toBe(true);
     expect(runs).not.toContain(path.basename(first.workDirectory));
     void second;
   });

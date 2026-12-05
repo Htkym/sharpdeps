@@ -9,7 +9,7 @@ import Ajv2020 from 'ajv/dist/2020';
 import { describe, expect, it } from 'vitest';
 import type { CodeMapReport } from '../../src/analyzer/types';
 import { adaptLegacyReport } from '../../src/analyzer/legacyAdapter';
-import { validateEvidenceRecord, validateSnapshot } from '../../src/analyzer/reportV2Validation';
+import { validateEvidenceRecord, validateSnapshot as validateV3Snapshot } from '../../src/analyzer/reportV2Validation';
 import { validateHostMessage, validateWebviewMessage } from '../../src/view/protocolV2';
 import { IDS, makeEvidence, makeSnapshot } from '../helpers/reportV2Fixtures';
 
@@ -27,6 +27,8 @@ const protocolSchema = loadSchema('protocol-v2.schema.json');
 const viewStateSchema = loadSchema('view-state-v1.schema.json');
 
 const validateReport = ajv.compile(reportSchema);
+const validateSnapshot = (snapshot: ReturnType<typeof makeSnapshot>) =>
+  validateV3Snapshot({ ...snapshot, schemaVersion: 3 });
 const validateEvidence = ajv.compile(evidenceSchema);
 const validateProtocol = ajv.compile(protocolSchema);
 const validateViewState = ajv.compile(viewStateSchema);

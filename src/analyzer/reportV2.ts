@@ -121,7 +121,7 @@ export interface AnalysisType {
   name: string;
   fullName: string;
   documentationId?: string | null;
-  kind: 'class' | 'struct' | 'interface' | 'enum' | 'delegate' | 'record' | 'unknown';
+  kind: 'class' | 'struct' | 'interface' | 'enum' | 'delegate' | 'record' | 'union' | 'unknown';
   accessibility: 'public' | 'internal' | 'protected' | 'private' | 'file' | 'unknown';
   isPartial: boolean;
   declarationCount: number;
@@ -258,7 +258,7 @@ export interface MappedLocation {
 
 /** Canonical analysis model. Renderings (SVG, Mermaid, tables) are derived from it. */
 export interface AnalysisSnapshot {
-  schemaVersion: 2;
+  schemaVersion: 2 | 3;
   analyzerVersion: string;
   analysisId: string;
   createdAt: string;

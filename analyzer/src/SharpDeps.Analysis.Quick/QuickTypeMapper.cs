@@ -165,12 +165,15 @@ internal static class QuickTypeMapper
         return "quick-syntax-v1:" + Encoding.UTF8.GetString(stream.ToArray());
     }
 
+    public static IEnumerable<DeclarationRecord> DeclarationsInJsonlOrder(IEnumerable<DeclarationRecord> records)
+        => records.OrderBy(record => record.TypeId, StringComparer.Ordinal).ThenBy(record => record.DeclarationIndex);
+
     public static (string Ndjson, DeclarationIndex? Index) WriteDeclarations(IReadOnlyList<DeclarationRecord> records)
     {
         var builder = new StringBuilder();
         var entries = new List<DeclarationIndexEntry>();
         long offset = 0;
-        foreach (var group in records.GroupBy(record => record.TypeId).OrderBy(group => group.Key, StringComparer.Ordinal))
+        foreach (var group in DeclarationsInJsonlOrder(records).GroupBy(record => record.TypeId, StringComparer.Ordinal))
         {
             var start = offset;
             foreach (var record in group)

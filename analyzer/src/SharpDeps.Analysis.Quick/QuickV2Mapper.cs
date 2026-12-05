@@ -29,6 +29,25 @@ public static class QuickV2Mapper
         string analyzerVersion = AnalyzerVersion,
         string? analysisId = null)
     {
+        var draft = Build(report, index, createdAt, analyzerVersion, analysisId);
+        var (evidence, evidenceIndex) = WriteEvidence(draft.Evidence);
+        var (declarations, declarationIndex) = QuickTypeMapper.WriteDeclarations(draft.Declarations);
+        return new Result(draft.Snapshot with { EvidenceIndex = evidenceIndex, DeclarationIndex = declarationIndex },
+            evidence, declarations);
+    }
+
+    public static Task<AnalysisSnapshot> PublishAsync(CodeMapReport report, QuickSourceIndex index,
+        DateTimeOffset createdAt, string directory, string? analysisId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var draft = Build(report, index, createdAt, AnalyzerVersion, analysisId);
+        return ReportJsonl.PublishAsync(directory, draft.Snapshot, draft.Evidence,
+            QuickTypeMapper.DeclarationsInJsonlOrder(draft.Declarations), cancellationToken);
+    }
+
+    private static (AnalysisSnapshot Snapshot, EvidenceRecord[] Evidence, IReadOnlyList<DeclarationRecord> Declarations)
+        Build(CodeMapReport report, QuickSourceIndex index, DateTimeOffset createdAt, string analyzerVersion, string? analysisId)
+    {
         var solutionDirectory = Path.GetDirectoryName(report.SolutionPath) ?? report.SolutionPath;
         var rootId = Identity.WorkspaceRootId(solutionDirectory);
         var createdAtText = createdAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
@@ -113,7 +132,6 @@ public static class QuickV2Mapper
         {
             TypeCount = typeCounts.GetValueOrDefault(node.Id)
         }).ToList();
-        var (declarationsNdjson, declarationIndex) = QuickTypeMapper.WriteDeclarations(typeMap.Declarations);
 
         var namespaceCandidatesByName = namespaces
             .GroupBy(node => node.Name, StringComparer.Ordinal)
@@ -295,8 +313,6 @@ public static class QuickV2Mapper
             .SelectMany(entry => entry.Value.OrderBy(record => record.Id, StringComparer.Ordinal))
             .ToArray();
 
-        var (evidenceNdjson, evidenceIndex) = WriteEvidence(evidenceOrdered);
-
         var mappedRelations = relations.Values
             .OrderBy(relation => relation.Id, StringComparer.Ordinal)
             .Select(relation =>
@@ -343,7 +359,7 @@ public static class QuickV2Mapper
         var resolvedAnalysisId = analysisId ?? Identity.AnalysisId(rootId, Mode, profileHash, createdAtText);
 
         var snapshot = new AnalysisSnapshot(
-            SchemaVersion: 2,
+            SchemaVersion: AnalysisSnapshot.CurrentSchemaVersion,
             AnalyzerVersion: analyzerVersion,
             AnalysisId: resolvedAnalysisId,
             CreatedAt: createdAtText,
@@ -382,8 +398,8 @@ public static class QuickV2Mapper
                     Identity.DiagnosticId(issue.Code, issue.TypeId, ordinal.ToString(CultureInfo.InvariantCulture)),
                     "warning", issue.Code, issue.Message, issue.TypeId, null, resolvedAnalysisId)))
                 .ToArray(),
-            EvidenceIndex: evidenceIndex,
-            DeclarationIndex: declarationIndex,
+            EvidenceIndex: null,
+            DeclarationIndex: null,
             SourceManifest: index.Documents
                 .Select(document => new SourceDocument(
                     document.Id,
@@ -395,7 +411,7 @@ public static class QuickV2Mapper
                 .ToArray(),
             Limitations: limitations);
 
-        return new Result(snapshot, evidenceNdjson, declarationsNdjson);
+        return (snapshot, evidenceOrdered, typeMap.Declarations);
     }
 
     private sealed record PendingRelation(

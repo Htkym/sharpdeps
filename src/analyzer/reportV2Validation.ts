@@ -1,11 +1,3 @@
-// Dependency-free runtime validation for the v2 analysis model.
-//
-// The normative contract is schemas/report-v2.schema.json; the contract tests
-// (`tests/contract/reportV2Contract.test.ts`) check that this validator and the
-// schema agree on the golden fixtures. This validator is deliberately strict
-// about structure and referential integrity and tolerant about extra properties,
-// so a newer analyzer can add fields without breaking an older host.
-
 import type {
   AnalysisSnapshot,
   DeclarationRecord,
@@ -183,8 +175,13 @@ export function validateSnapshot(input: unknown): ValidationResult<AnalysisSnaps
     return { ok: false, errors: errors.messages };
   }
 
-  if (snapshot.schemaVersion !== 2) {
-    errors.add('$.schemaVersion', 'unsupported schema version; expected 2');
+  if (snapshot.schemaVersion !== 3) {
+    errors.add(
+      '$.schemaVersion',
+      snapshot.schemaVersion === 2
+        ? 'Report v2 is no longer supported. Re-analyze the original target to create a report v3.'
+        : 'unsupported schema version; expected 3'
+    );
     return { ok: false, errors: errors.messages };
   }
 
@@ -462,6 +459,7 @@ function validateTypes(value: unknown, errors: Errors): Set<string> {
       'enum',
       'delegate',
       'record',
+      'union',
       'unknown'
     ] as const);
     requireEnum(type.accessibility, `${path}.accessibility`, errors, [

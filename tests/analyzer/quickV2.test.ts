@@ -32,7 +32,7 @@ const dotnetPath = process.env.SHARPDEPTS_DOTNET || 'dotnet';
 const ajv = new Ajv2020({ allErrors: true, strict: false });
 const validateReportSchema = ajv.compile(
   JSON.parse(
-    fs.readFileSync(path.join(repoRoot, 'schemas', 'report-v2.schema.json'), 'utf8')
+    fs.readFileSync(path.join(repoRoot, 'schemas', 'report-v3.schema.json'), 'utf8')
   ) as object
 );
 const validateEvidenceSchema = ajv.compile(
@@ -86,9 +86,9 @@ function runAnalyzer(): AnalyzerOutput {
     ).toBe(0);
 
     const report = JSON.parse(
-      fs.readFileSync(path.join(workDir, 'report-v2.json'), 'utf8')
+      fs.readFileSync(path.join(workDir, 'report-v3.json'), 'utf8')
     ) as AnalysisSnapshot;
-    const evidenceNdjson = fs.readFileSync(path.join(workDir, 'evidence.ndjson'), 'utf8');
+    const evidenceNdjson = fs.readFileSync(path.join(workDir, report.evidenceIndex!.fileName), 'utf8');
     const evidence = evidenceNdjson
       .split('\n')
       .filter((line) => line.trim().length > 0)
@@ -107,7 +107,7 @@ describe.skipIf(!analyzerDll)(
       first = runAnalyzer();
     }, 120000);
 
-    it('satisfies the v2 contract and matches the structural snapshot', async () => {
+    it('satisfies the v3 contract and matches the structural snapshot', async () => {
       const { report, evidence } = first;
 
       const runtimeResult = validateSnapshot(report);

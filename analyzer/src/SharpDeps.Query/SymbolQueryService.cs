@@ -8,7 +8,7 @@ using SharpDeps.Index;
 public sealed partial class ExplorationService
 {
     private static readonly string[] SymbolEdgeKinds = ["calls", "constructs", "reads", "writes", "references_member",
-        "overrides", "implements_explicitly", "dispatch_candidates", "candidate_relation"];
+        "overrides", "implements_explicitly", "dispatch_candidates", "candidate_relation", "signature"];
 
     internal static SymbolQueryRequest NormalizeSymbols(SymbolQueryRequest request)
     {
@@ -22,7 +22,7 @@ public sealed partial class ExplorationService
                 || request.ProjectId is null || request.VariantId is null)
             throw new ArgumentException("Find requires a query; read/relations require exact occurrence selectors and explicit scope.");
         if (request.Operation != SymbolQueryOperation.Relations && (request.EdgeKinds is not null || request.Direction != "outgoing")
-            || request.EdgeKinds is { } kinds && (kinds.Count is < 1 or > 9 || kinds.Any(kind => !SymbolEdgeKinds.Contains(kind, StringComparer.Ordinal))))
+            || request.EdgeKinds is { } kinds && (kinds.Count == 0 || kinds.Count > SymbolEdgeKinds.Length || kinds.Any(kind => !SymbolEdgeKinds.Contains(kind, StringComparer.Ordinal))))
             throw new ArgumentException("Unsupported relation filter.");
         request = request with { Budget = request.Budget ?? new QueryBudget(MaxChars: 12000, MaxBytes: 48000),
             Selectors = request.Selectors?.Distinct(StringComparer.Ordinal).ToArray(), EdgeKinds = request.EdgeKinds?.Distinct(StringComparer.Ordinal).ToArray() };
@@ -150,8 +150,18 @@ public sealed partial class ExplorationService
         }
 
         private SymbolQueryItem SymbolItem(HarnessSymbolOccurrence occurrence, HarnessNode node)
-            => new(occurrence.Id, node.Id, owner.Project(node), occurrence.VariantId, node.Name,
+            => new(occurrence.Id, node.Id, owner.Project(node), occurrence.VariantId, SymbolName(node),
                 node.Kind.ToString(), "found", [], [], []);
+
+        private string SymbolName(HarnessNode node)
+        {
+            if (node.Kind == HarnessNodeKind.Type && node.ParentId is { } parentId
+                && owner.nodes.TryGetValue(parentId, out var parent)
+                && parent.Kind is HarnessNodeKind.Namespace or HarnessNodeKind.Type
+                && node.Name.StartsWith(parent.Name + ".", StringComparison.Ordinal))
+                return node.Name[(parent.Name.Length + 1)..];
+            return node.Name;
+        }
 
         private SymbolDeclaration? Declaration(HarnessLocation location)
         {
@@ -234,7 +244,8 @@ public sealed partial class ExplorationService
             HarnessSymbolOccurrence occurrence, HashSet<string> omitted)
         {
             var relations = new List<SymbolRelation>();
-            var kinds = operation.EdgeKinds ?? ["calls", "constructs"];
+            var kinds = operation.EdgeKinds ?? (owner.nodes[occurrence.LogicalSymbolId].Kind == HarnessNodeKind.Type
+                ? ["calls", "constructs", "signature"] : ["calls", "constructs"]);
             var incoming = operation.Direction == "incoming";
             var available = Math.Max(0, Math.Min(operation.MaxResults, operation.Budget!.MaxEdges) - items.Sum(i => i.Relations.Count));
             var candidates = new SortedSet<HarnessEdge>(Comparer<HarnessEdge>.Create((left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id)));
@@ -261,7 +272,7 @@ public sealed partial class ExplorationService
                 { omitted.Add("RELATION_LIMIT_NARROW_QUERY"); break; }
                 relations.Add(new(edge.Id, edge.Kind, edge.Certainty, edge.SourceNodeId, edge.TargetNodeId,
                     edge.SourceOccurrenceId, edge.TargetOccurrenceId, edge.VariantId, outside, edge.Evidence,
-                    owner.nodes[edge.SourceNodeId].Name, owner.nodes[edge.TargetNodeId].Name,
+                    SymbolName(owner.nodes[edge.SourceNodeId]), SymbolName(owner.nodes[edge.TargetNodeId]),
                     owner.Project(owner.nodes[edge.SourceNodeId]), owner.Project(owner.nodes[edge.TargetNodeId]),
                     edge.SourceOccurrenceId is null ? null : owner.occurrences[edge.SourceOccurrenceId].VariantId,
                     edge.TargetOccurrenceId is null ? null : owner.occurrences[edge.TargetOccurrenceId].VariantId));
@@ -300,7 +311,7 @@ public sealed partial class ExplorationService
                 foreach (var edge in item.Relations)
                 {
                     Check();
-                    if (edge.SourceName != owner.nodes[edge.SourceLogicalId].Name || edge.TargetName != owner.nodes[edge.TargetLogicalId].Name
+                    if (edge.SourceName != SymbolName(owner.nodes[edge.SourceLogicalId]) || edge.TargetName != SymbolName(owner.nodes[edge.TargetLogicalId])
                         || edge.SourceProjectId != owner.Project(owner.nodes[edge.SourceLogicalId])
                         || edge.TargetProjectId != owner.Project(owner.nodes[edge.TargetLogicalId])
                         || edge.SourceVariantId != (edge.SourceSelector is null ? null : owner.occurrences.GetValueOrDefault(edge.SourceSelector)?.VariantId)

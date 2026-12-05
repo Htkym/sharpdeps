@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { validateEvidenceRecord, validateSnapshot } from './reportV2Validation';
-import { IDS, makeEvidence, makeSnapshot } from '../../tests/helpers/reportV2Fixtures';
+import { IDS, makeEvidence, makeSnapshot as makeV2Snapshot } from '../../tests/helpers/reportV2Fixtures';
+
+const makeSnapshot: typeof makeV2Snapshot = (overrides) =>
+  makeV2Snapshot({ schemaVersion: 3, ...overrides });
 
 describe('validateSnapshot', () => {
   it('accepts a complete snapshot', () => {
@@ -10,7 +13,7 @@ describe('validateSnapshot', () => {
   });
 
   it('rejects an unknown schema version', () => {
-    const result = validateSnapshot(makeSnapshot({ schemaVersion: 3 as unknown as 2 }));
+    const result = validateSnapshot(makeSnapshot({ schemaVersion: 4 as unknown as 3 }));
 
     expect(result.ok).toBe(false);
     expect(result.ok ? [] : result.errors[0]).toContain('unsupported schema version');

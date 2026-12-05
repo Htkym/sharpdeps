@@ -1,7 +1,3 @@
-// v2 analysis model (report v2) for the analyzers. The normative definition is
-// schemas/report-v2.schema.json; these records mirror it and are serialized with
-// the camelCase naming policy so the TypeScript validator accepts them as-is.
-
 namespace SharpDeps.Analysis.Contracts;
 
 using System.Text.Json.Serialization;
@@ -167,7 +163,10 @@ public sealed record AnalysisSnapshot(
     EvidenceIndex? EvidenceIndex,
     DeclarationIndex? DeclarationIndex,
     IReadOnlyList<SourceDocument> SourceManifest,
-    IReadOnlyList<Limitation> Limitations);
+    IReadOnlyList<Limitation> Limitations)
+{
+    public const int CurrentSchemaVersion = 3;
+}
 
 public sealed record PhysicalSpan(
     int Start,
