@@ -3,7 +3,9 @@ namespace SharpDeps.Query;
 using SharpDeps.Analysis.Core.Diagnostics;
 using System.Collections.Frozen;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using SharpDeps.Analysis.Contracts.Harness;
@@ -167,9 +169,11 @@ internal sealed class ExplorationSnapshot
             var signature = node.Signature ?? "";
             var declaration = node.Kind == HarnessNodeKind.Member ? label : node.Name;
             var declarationStart = signature.IndexOf(declaration, StringComparison.Ordinal);
-            while (declarationStart >= 0 && declarationStart + declaration.Length < signature.Length
-                && (char.IsLetterOrDigit(signature[declarationStart + declaration.Length]) || signature[declarationStart + declaration.Length] == '_'))
+            while (declarationStart >= 0)
             {
+                var declarationEnd = declarationStart + declaration.Length;
+                if (declarationEnd == signature.Length
+                    || !IsIdentifierCharacter(signature[declarationEnd], CategoryAt(signature, declarationEnd, out _))) break;
                 token.ThrowIfCancellationRequested();
                 declarationStart = signature.IndexOf(declaration, declarationStart + 1, StringComparison.Ordinal);
             }
@@ -288,23 +292,80 @@ internal sealed class ExplorationSnapshot
     {
         var result = new List<string>();
         var start = 0;
-        for (var index = 0; index <= text.Length; index++)
+        var previous = UnicodeCategory.OtherNotAssigned;
+        for (var index = 0; index < text.Length;)
         {
             token.ThrowIfCancellationRequested();
-            if (index == text.Length || !char.IsLetterOrDigit(text[index]))
+            var category = CategoryAt(text, index, out var width);
+            if (!IsComponentCharacter(category))
             {
                 if (index > start) result.Add(text[start..index]);
-                start = index + 1;
+                start = index + width;
             }
-            else if (index > start && char.IsUpper(text[index])
-                && (char.IsLower(text[index - 1]) || char.IsDigit(text[index - 1])
-                    || char.IsUpper(text[index - 1]) && index + 1 < text.Length && char.IsLower(text[index + 1])))
+            else if (index > start && category == UnicodeCategory.UppercaseLetter
+                && (previous is UnicodeCategory.LowercaseLetter or UnicodeCategory.DecimalDigitNumber
+                    || previous == UnicodeCategory.UppercaseLetter && index + width < text.Length
+                    && CategoryAt(text, index + width, out _) == UnicodeCategory.LowercaseLetter))
             {
                 result.Add(text[start..index]);
                 start = index;
             }
+            previous = category;
+            index += width;
         }
+        token.ThrowIfCancellationRequested();
+        if (start < text.Length) result.Add(text[start..]);
         return result.ToArray();
+    }
+
+    internal static string[] Terms(string query)
+    {
+        var terms = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = 0; index < query.Length && terms.Count < 33;)
+        {
+            var category = CategoryAt(query, index, out var width);
+            if (!StartsTerm(query[index], category))
+            {
+                index += width;
+                continue;
+            }
+
+            var start = index;
+            index += width;
+            while (index < query.Length)
+            {
+                category = CategoryAt(query, index, out width);
+                if (!StartsTerm(query[index], category) && query[index] is not ('`' or '.' or '/' or '\\' or ':' or '+' or '<' or '>' or ',' or '[' or ']'))
+                    break;
+                index += width;
+            }
+
+            var term = query[start..index].Replace('\\', '/').TrimEnd('.', ',', ':');
+            if (seen.Add(term)) terms.Add(term);
+        }
+        return terms.ToArray();
+
+        static bool StartsTerm(char character, UnicodeCategory category)
+            => character == '@' || IsIdentifierCharacter(character, category)
+                || category is UnicodeCategory.LetterNumber or UnicodeCategory.OtherNumber;
+    }
+
+    private static bool IsComponentCharacter(UnicodeCategory category)
+        => category is <= UnicodeCategory.OtherLetter or UnicodeCategory.DecimalDigitNumber;
+
+    internal static bool IsIdentifierCharacter(char character, UnicodeCategory category)
+        => character == '_' || IsComponentCharacter(category);
+
+    internal static UnicodeCategory CategoryAt(string text, int index, out int width)
+    {
+        if (char.IsHighSurrogate(text[index]) && Rune.TryGetRuneAt(text, index, out var rune))
+        {
+            width = rune.Utf16SequenceLength;
+            return Rune.GetUnicodeCategory(rune);
+        }
+        width = 1;
+        return char.GetUnicodeCategory(text[index]);
     }
 
     private static IReadOnlyDictionary<string, T> Lookup<T>(IEnumerable<T> values, Func<T, string> key, CancellationToken token)
