@@ -434,7 +434,7 @@ public sealed class PackageSetV2Tests
         return f;
     }
 
-    private static object Nested(string name, params object?[] arguments) => Activator.CreateInstance(
+    internal static object Nested(string name, params object?[] arguments) => Activator.CreateInstance(
         typeof(CliReuseProof).GetNestedType(name, BindingFlags.NonPublic)!, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
         binder: null, args: arguments, culture: null)!;
     private static object? Instance(object value, string name, params object?[] arguments) => value.GetType()
