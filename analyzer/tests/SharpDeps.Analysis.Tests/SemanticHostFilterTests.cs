@@ -51,7 +51,7 @@ public sealed class SemanticHostFilterTests
 
             Assert.True(File.Exists(output));
             var snapshot = JsonSerializer.Deserialize(
-                File.ReadAllText(Path.Combine(root, "reports", "report-v2.json")),
+                File.ReadAllText(Path.Combine(root, "reports", "report-v3.json")),
                 CodeMapJsonContext.Default.AnalysisSnapshot)!;
             Assert.Equal("solution", snapshot.Target.Kind);
             Assert.Equal(rootId, snapshot.Target.RootId);

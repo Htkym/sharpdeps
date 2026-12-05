@@ -678,7 +678,7 @@ public sealed class OperationDependencyCollector
 
         if (!harnessOnly && !_typesById.ContainsKey(targetTypeId))
         {
-            _externalTypes?.Register(targetTypeId, target.ToDisplayString());
+            _externalTypes?.Register(targetTypeId, SymbolResolver.ReportDisplayName(target));
         }
 
         var tree = syntax.SyntaxTree;

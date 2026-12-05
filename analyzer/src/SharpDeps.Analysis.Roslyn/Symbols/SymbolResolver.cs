@@ -166,9 +166,19 @@ public sealed class SymbolResolver
         IDynamicTypeSymbol => null,
         IErrorTypeSymbol => null,
         INamedTypeSymbol { IsAnonymousType: true } => null,
-        INamedTypeSymbol named => named.OriginalDefinition,
+        INamedTypeSymbol named => OwningReportType(named).OriginalDefinition,
         _ => null
     };
+
+    internal static INamedTypeSymbol OwningReportType(INamedTypeSymbol type)
+    {
+        while (type is { IsExtension: true, ContainingType: { } owner })
+            type = owner;
+        return type;
+    }
+
+    internal static string ReportDisplayName(ITypeSymbol type)
+        => (type is INamedTypeSymbol named ? OwningReportType(named) : type).ToDisplayString();
 
     private static string AssemblyIdentityOf(INamedTypeSymbol type)
         => type.ContainingAssembly?.Identity.ToString() ?? "unknown, Version=0.0.0.0";

@@ -8,9 +8,6 @@
 //   --analysis-id <id>  fixed analysis id so the caller can correlate progress
 //   --watch-stdin       cancel cooperatively when the caller closes stdin
 //
-// Besides the v1 report (still consumed by the extension), the host writes the v2
-// model next to it:
-//   <output directory>/report-v2.json   AnalysisSnapshot (schemas/report-v2.schema.json)
 //   <output directory>/evidence.ndjson  one evidence record per line
 //   <output directory>/declarations.ndjson one type declaration per line
 //
@@ -73,11 +70,11 @@ await File.WriteAllTextAsync(
     outputPath,
     JsonSerializer.Serialize(report, CodeMapJsonContext.Default.CodeMapReport));
 
-var v2 = QuickV2Mapper.Map(report, index, DateTimeOffset.UtcNow, analysisId: analysisId);
+var snapshot = QuickV2Mapper.Map(report, index, DateTimeOffset.UtcNow, analysisId: analysisId);
 await File.WriteAllTextAsync(
-    Path.Combine(outputDirectory, "report-v2.json"),
-    JsonSerializer.Serialize(v2.Snapshot, CodeMapJsonContext.Default.AnalysisSnapshot));
-await File.WriteAllTextAsync(Path.Combine(outputDirectory, "evidence.ndjson"), v2.EvidenceNdjson);
-await File.WriteAllTextAsync(Path.Combine(outputDirectory, "declarations.ndjson"), v2.DeclarationsNdjson);
+    Path.Combine(outputDirectory, "report-v3.json"),
+    JsonSerializer.Serialize(snapshot.Snapshot, CodeMapJsonContext.Default.AnalysisSnapshot));
+await File.WriteAllTextAsync(Path.Combine(outputDirectory, "evidence.ndjson"), snapshot.EvidenceNdjson);
+await File.WriteAllTextAsync(Path.Combine(outputDirectory, "declarations.ndjson"), snapshot.DeclarationsNdjson);
 
 return 0;

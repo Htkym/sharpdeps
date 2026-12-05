@@ -21,12 +21,15 @@ function loadSchema(name: string): object {
 
 const ajv = new Ajv2020({ allErrors: true, strict: false });
 
-const reportSchema = loadSchema('report-v2.schema.json');
+const validateV2Schema = ajv.compile(loadSchema('report-v2.schema.json'));
+const reportSchema = loadSchema('report-v3.schema.json');
 const evidenceSchema = loadSchema('evidence-v2.schema.json');
 const protocolSchema = loadSchema('protocol-v2.schema.json');
 const viewStateSchema = loadSchema('view-state-v1.schema.json');
 
 const validateReport = ajv.compile(reportSchema);
+const makeV3Snapshot = (overrides: Parameters<typeof makeSnapshot>[0] = {}) =>
+  makeSnapshot({ schemaVersion: 3, ...overrides });
 const validateEvidence = ajv.compile(evidenceSchema);
 const validateProtocol = ajv.compile(protocolSchema);
 const validateViewState = ajv.compile(viewStateSchema);
@@ -53,6 +56,17 @@ function adaptQuickBaseline() {
 }
 
 describe('report v2 schema', () => {
+  it('accepts a v2 fixture that the current reader rejects with re-analysis guidance', () => {
+    const snapshot = makeSnapshot();
+    expect(validateV2Schema(snapshot)).toBe(true);
+    expect(validateSnapshot(snapshot)).toEqual({
+      ok: false,
+      errors: [expect.stringContaining('Re-analyze the original target')]
+    });
+  });
+});
+
+describe('current report schema', () => {
   it('accepts the adapted Quick baseline', () => {
     const { snapshot } = adaptQuickBaseline();
 
@@ -60,15 +74,15 @@ describe('report v2 schema', () => {
   });
 
   it('accepts a semantic snapshot with resolved evidence', () => {
-    expect(validateReport(makeSnapshot()), describeAjvErrors()).toBe(true);
+    expect(validateReport(makeV3Snapshot()), describeAjvErrors()).toBe(true);
   });
 
   it('accepts a snapshot without a side evidence file', () => {
-    expect(validateReport(makeSnapshot({ evidenceIndex: null }))).toBe(true);
+    expect(validateReport(makeV3Snapshot({ evidenceIndex: null }))).toBe(true);
   });
 
   it('rejects a malformed entity id in both validators', () => {
-    const snapshot = makeSnapshot();
+    const snapshot = makeV3Snapshot();
     snapshot.relations[0] = { ...snapshot.relations[0], targetEntityId: 'Core.Order' };
 
     expect(validateReport(snapshot)).toBe(false);
@@ -76,7 +90,7 @@ describe('report v2 schema', () => {
   });
 
   it('checks referential integrity that JSON Schema cannot express', () => {
-    const snapshot = makeSnapshot();
+    const snapshot = makeV3Snapshot();
     snapshot.relations[0] = { ...snapshot.relations[0], targetEntityId: 'ty_ffffffffffffffff' };
 
     // The schema only sees a well-formed id; the runtime validator resolves it.
@@ -85,7 +99,7 @@ describe('report v2 schema', () => {
   });
 
   it('rejects an unknown basis', () => {
-    const snapshot = makeSnapshot();
+    const snapshot = makeV3Snapshot();
     snapshot.relations[0] = {
       ...snapshot.relations[0],
       basis: 'guessed' as unknown as 'symbolResolved'
@@ -96,7 +110,7 @@ describe('report v2 schema', () => {
   });
 
   it('keeps Quick type references inferred in the schema and runtime contract', () => {
-    const snapshot = makeSnapshot();
+    const snapshot = makeV3Snapshot();
     snapshot.types = snapshot.types.map((type) => ({ ...type, memberCount: null }));
     const relation = {
       ...snapshot.relations[0],

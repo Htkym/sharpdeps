@@ -68,7 +68,7 @@ public sealed class QuickV2MapperTests : IDisposable
         var result = await MapFixtureAsync();
         var snapshot = result.Snapshot;
 
-        Assert.Equal(2, snapshot.SchemaVersion);
+        Assert.Equal(3, snapshot.SchemaVersion);
         Assert.Equal("quick", snapshot.Mode);
         Assert.Equal("partial", snapshot.Completeness);
         Assert.True(snapshot.Capabilities.TypeGraph);
