@@ -510,10 +510,7 @@ public sealed partial class ExplorationService
             return owner.Project(node) == choice.Project && NodeAllowed(node, choice.Variant);
         }
 
-        public static string[] Terms(string query) => Regex.Matches(query,
-                @"[\p{L}\p{N}_@][\p{L}\p{N}_@`./\\:+<>,\[\]]*", RegexOptions.CultureInvariant)
-            .Select(m => m.Value.Replace('\\', '/').TrimEnd('.', ',', ':')).Where(t => t.Length != 0)
-            .Distinct(StringComparer.Ordinal).Take(33).ToArray();
+        public static string[] Terms(string query) => ExplorationSnapshot.Terms(query);
 
         private List<Match> Search()
         {
