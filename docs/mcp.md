@@ -4,7 +4,7 @@
 
 This guide covers SharpDeps CLI and MCP 0.6.0. Check [NuGet](https://www.nuget.org/packages/SharpDeps.Cli) or [GitHub Releases](https://github.com/Htkym/sharpdeps/releases) for availability and install matching versions. For the older release, use the [tagged 0.5.1 guide](https://github.com/Htkym/sharpdeps/blob/v0.5.1/docs/mcp.md).
 
-To locate a declaration, use `find_symbols`. Pass its selector to `read_symbols` for the declaration or to `relations` for incoming or outgoing edges. Use `explore` for a broader structural query. See [typed symbol investigation](contracts/symbol-investigation.md) for arguments and examples.
+To locate a declaration, use `find_symbols`. Pass its selector to `read_symbols` for the declaration or to `relations` for incoming or outgoing edges. Use `explore` for a broader structural query. See [typed symbol investigation](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/symbol-investigation.md) for arguments and examples.
 
 ## Install and create an index
 
@@ -378,7 +378,7 @@ dotnet tool update --global SharpDeps.Cli --version 0.6.0
 dotnet tool update --global SharpDeps.Mcp --version 0.6.0
 ```
 
-Syntamark 3.0.0 changes the Markdown parser stamp. Old parser facts remain part of their saved generation, but are not reused as current facts across that change. Semantic reuse also falls back to a full rebuild when the saved extractor, SDK, framework or other required inputs cannot be verified. The [SDK reuse profiles](contracts/sdk-reuse-profiles.md) describe the exact SDK and package configurations eligible for reuse. Neither reading an old index nor reconnecting the client updates it.
+Syntamark 3.0.0 changes the Markdown parser stamp. Old parser facts remain part of their saved generation, but are not reused as current facts across that change. Semantic reuse also falls back to a full rebuild when the saved extractor, SDK, framework or other required inputs cannot be verified. The [SDK reuse profiles](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/sdk-reuse-profiles.md) describe the exact SDK and package configurations eligible for reuse. Neither reading an old index nor reconnecting the client updates it.
 
 ## Upgrade from 0.5.0
 
