@@ -10,6 +10,10 @@
 - Keep SQLite index schema compatibility. Existing 0.5.1 indexes remain readable; update or rebuild to collect the new facts. Incremental updates reuse analysis only when input and toolchain checks pass, and otherwise re-analyze. Failed updates retain the previous generation.
 - Update Markdown analysis to Syntamark 3.0.0 and the stdio server to MCP SDK 2.4.0. Improve saved-index validation, cursor verification and search tokenization for names containing supplementary Unicode letters. See the [upgrade guide](docs/mcp.md#upgrade-from-051) before updating the tools and extension.
 
+### Known issues
+
+- On Windows without the .NET 11 runtime, the .NET Install Tool can fail with `Cannot connect to C: resolve failed` if Git for Windows tar comes before System32 tar on `PATH`. [Install the runtime manually or change the `PATH` order](docs/guide.md#windows-automatic-net-11-runtime-installation-fails).
+
 ## 0.5.1
 
 - Index the C# projects you want to investigate in a large solution. Repeat `--project` in the CLI, or pass `target`, `projects` and `configuration` to the MCP `index` and `update` tools. Select both ends of a cross-project call to see its source locations. The existing MCP `arguments` array is also supported.

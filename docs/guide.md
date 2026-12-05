@@ -177,3 +177,21 @@ Search and view shortcuts apply when you are not typing into an input; zoom shor
 | A new saved index cannot be opened                       | Check the installed extension version, schema, runtime, and exact variant. The 0.2.1 VSIX cannot read schema 2/3; upgrading only the external CLI does not update its reader.                                                                                                                                                                                          |
 | Index/update reports `INDEX_SCHEMA_MIGRATION_REQUIRED`   | Retain the old index and rebuild into a new index with compatible tools. No automatic schema conversion occurs. The extension reads only the default index path; use a separate source checkout to try a new default index without replacing the old one.                                                                                                              |
 | CLI index/update reports `CLI_MARKDOWN_FACTS_INCOMPLETE` | Markdown facts contain invalid, truncated, or unsupported source structure. No new generation is published; a previous snapshot remains available and may be stale. Review the input and parser limits. Supported opaque/decoded-mapping Partial facts with complete raw structure can be indexed while retaining Partial coverage. Markdown is not silently excluded. |
+
+### Windows: automatic .NET 11 runtime installation fails
+
+On Windows without the .NET 11 runtime, the .NET Install Tool can fail with `Cannot connect to C: resolve failed` if Git for Windows provides the first `tar.exe` on `PATH`. The tool downloads .NET 11 as a tar archive on Windows, and Git's GNU tar treats `C:` as a remote host. See [dotnet/install-scripts#750](https://github.com/dotnet/install-scripts/issues/750).
+
+Use either workaround:
+
+- Install the [.NET 11 runtime](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) manually, then add `dotnetAcquisitionExtension.existingDotnetPath` to your VS Code user `settings.json`. Replace the example path if you installed .NET elsewhere. See the [.NET Install Tool troubleshooting guide](https://github.com/dotnet/vscode-dotnet-runtime/blob/main/Documentation/troubleshooting-runtime.md#manually-installing-net).
+
+  ```json
+  {
+    "dotnetAcquisitionExtension.existingDotnetPath": [
+      { "extensionId": "htkym.sharpdeps", "path": "C:\\Program Files\\dotnet\\dotnet.exe" }
+    ]
+  }
+  ```
+
+- Put `C:\Windows\System32` before Git's `usr\bin` directory on `PATH`, then restart VS Code.
