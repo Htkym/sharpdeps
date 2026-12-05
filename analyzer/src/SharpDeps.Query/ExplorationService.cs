@@ -227,6 +227,7 @@ public sealed partial class ExplorationService
         private readonly List<(string Project, string Variant)> alternativeScopes = [];
         private readonly List<Match> symbolChoices = [];
         private string[] searchTerms = [];
+        private bool? ordinaryNamePhrase;
         private string? scopeDecision;
         private int excludedScopes;
         private AgentSummary? agentSummary;
@@ -510,10 +511,7 @@ public sealed partial class ExplorationService
             return owner.Project(node) == choice.Project && NodeAllowed(node, choice.Variant);
         }
 
-        public static string[] Terms(string query) => Regex.Matches(query,
-                @"[\p{L}\p{N}_@][\p{L}\p{N}_@`./\\:+<>,\[\]]*", RegexOptions.CultureInvariant)
-            .Select(m => m.Value.Replace('\\', '/').TrimEnd('.', ',', ':')).Where(t => t.Length != 0)
-            .Distinct(StringComparer.Ordinal).Take(33).ToArray();
+        public static string[] Terms(string query) => ExplorationSnapshot.Terms(query);
 
         private List<Match> Search()
         {
@@ -675,9 +673,7 @@ public sealed partial class ExplorationService
             var prefix = query.EndsWith('*');
             var literal = prefix ? query[..^1] : query.StartsWith('*') ? query[1..] : "";
             var identifier = literal.StartsWith('@') ? literal[1..] : literal;
-            if (query.Count(character => character == '*') != 1 || identifier.Length < 2
-                || !(char.IsLetter(identifier[0]) || identifier[0] == '_')
-                || identifier.Any(character => !char.IsLetterOrDigit(character) && character != '_')
+            if (query.Count(character => character == '*') != 1 || !IsIdentifier(identifier, minimumCharacters: 2)
                 || IsSavedIdentity(identifier) || owner.nodes.ContainsKey(identifier) || owner.occurrences.ContainsKey(identifier))
                 throw new ArgumentException("Explore name wildcards require one leading or trailing star and at least two identifier characters.");
             searchTerms = [identifier];
@@ -696,13 +692,37 @@ public sealed partial class ExplorationService
         private bool CoversAllNameTerms(Match match)
         {
             // A complete ordinary-name phrase must not be hidden by an exact match to only one word.
-            if (request.Query.Any(character => !char.IsLetterOrDigit(character) && character != '_' && !char.IsWhiteSpace(character))
-                || searchTerms.Length < 2 || searchTerms.Any(term => term.Length == 0
-                || !(char.IsLetter(term[0]) || term[0] == '_')
-                || term.Any(character => !char.IsLetterOrDigit(character) && character != '_')
-                || IsSavedIdentity(term))) return false;
+            if (!(ordinaryNamePhrase ??= IsOrdinaryNamePhrase())) return false;
             var mask = searchTerms.Length == 32 ? uint.MaxValue : (1u << searchTerms.Length) - 1;
             return (match.NameTerms & mask) == mask;
+        }
+
+        private bool IsOrdinaryNamePhrase()
+        {
+            if (searchTerms.Length < 2 || searchTerms.Any(term => !IsIdentifier(term) || IsSavedIdentity(term)))
+                return false;
+            var query = request.Query;
+            for (var index = 0; index < query.Length;)
+            {
+                var category = ExplorationSnapshot.CategoryAt(query, index, out var width);
+                if (!ExplorationSnapshot.IsIdentifierCharacter(query[index], category) && !char.IsWhiteSpace(query[index]))
+                    return false;
+                index += width;
+            }
+            return true;
+        }
+
+        private static bool IsIdentifier(string text, int minimumCharacters = 1)
+        {
+            var count = 0;
+            for (var index = 0; index < text.Length; count++)
+            {
+                var category = ExplorationSnapshot.CategoryAt(text, index, out var width);
+                if (!ExplorationSnapshot.IsIdentifierCharacter(text[index], category)
+                    || index == 0 && category == UnicodeCategory.DecimalDigitNumber) return false;
+                index += width;
+            }
+            return count >= minimumCharacters;
         }
 
         private List<Match> OrderMatches(List<Match> matches)
