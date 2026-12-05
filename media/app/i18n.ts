@@ -75,6 +75,7 @@ const savedQueryJapanese: Record<string, string> = {
     '保存済み索引ではsymbol表示と範囲を限定した依存先・依存元を扱います。',
   'This operation is unavailable for saved index.': 'この操作は保存済み索引では未対応です。',
   'Cycle analysis is unavailable for saved index.': '保存済み索引のcycle解析は未対応です。',
+  union: 'ユニオン',
   'Saved evidence location': '保存済みevidenceの位置',
   'No saved evidence location returned.': '保存済みevidenceの位置は返却されていません。',
   'Raw UTF-16 span': '元UTF-16 span',

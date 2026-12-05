@@ -232,7 +232,7 @@ export class ReportStore {
     const validation = validateSnapshot(parsed);
     if (!validation.ok) {
       throw new ReportStoreError(
-        `The report does not satisfy the v2 contract: ${validation.errors.join('; ')}`,
+        `The report does not satisfy the v3 contract: ${validation.errors.join('; ')}`,
         'invalidReport'
       );
     }

@@ -139,7 +139,7 @@ public static class SemanticReportWriter
                 type.NamespaceId is not null && namespaceIds.TryGetValue(type.NamespaceId, out var namespaceId)
                     ? namespaceId
                     : null,
-                type.Name,
+                type.Name.Length == 0 ? type.FullName : type.Name,
                 type.FullName,
                 type.DocumentationId,
                 type.Kind,
@@ -340,7 +340,7 @@ public static class SemanticReportWriter
         var resolvedAnalysisId = analysisId ?? Identity.AnalysisId(rootId, Mode, profileHash, createdAtText);
 
         var snapshot = new AnalysisSnapshot(
-            SchemaVersion: 2,
+            SchemaVersion: AnalysisSnapshot.CurrentSchemaVersion,
             AnalyzerVersion: AnalyzerVersion,
             AnalysisId: resolvedAnalysisId,
             CreatedAt: createdAtText,

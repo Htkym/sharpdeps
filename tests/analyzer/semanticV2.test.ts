@@ -24,7 +24,7 @@ const dotnet = process.env.SHARPDEPTS_DOTNET || 'dotnet';
 const ajv = new Ajv2020({ allErrors: true, strict: false });
 const validateReportSchema = ajv.compile(
   JSON.parse(
-    fs.readFileSync(path.join(repoRoot, 'schemas', 'report-v2.schema.json'), 'utf8')
+    fs.readFileSync(path.join(repoRoot, 'schemas', 'report-v3.schema.json'), 'utf8')
   ) as object
 );
 const validateEvidenceSchema = ajv.compile(
@@ -57,7 +57,7 @@ function runSemanticHost(): SemanticOutput {
   expect(run.status, `semantic host exited with ${run.status}\n${run.stderr}`).toBe(0);
 
   const snapshot = JSON.parse(
-    fs.readFileSync(path.join(directory, 'report-v2.json'), 'utf8')
+    fs.readFileSync(path.join(directory, 'report-v3.json'), 'utf8')
   ) as AnalysisSnapshot;
   const lines = fs
     .readFileSync(path.join(directory, 'evidence.ndjson'), 'utf8')
@@ -99,7 +99,7 @@ describe.skipIf(!fs.existsSync(hostDll))('Semantic report v2', () => {
     expect(summary.confidence).toEqual({ resolved: summary.totals.relations });
   }, 120000);
 
-  it('satisfies the v2 contract with resolved evidence', () => {
+  it('satisfies the v3 contract with resolved evidence', () => {
     const { directory, snapshot, evidence } = runSemanticHost();
     try {
       const runtime = validateSnapshot(snapshot);
@@ -189,7 +189,7 @@ describe.skipIf(!fs.existsSync(hostDll))('Semantic report v2', () => {
     const { directory, snapshot, evidence } = runSemanticHost();
     try {
       const store = new ReportStore();
-      const registered = await store.register({ directory, reportFileName: 'report-v2.json' });
+      const registered = await store.register({ directory, reportFileName: 'report-v3.json' });
       expect(registered.analysisId).toBe(snapshot.analysisId);
 
       const search = store.search(snapshot.analysisId, 'OrderStore', { limit: 10 });

@@ -343,7 +343,7 @@ public static class QuickV2Mapper
         var resolvedAnalysisId = analysisId ?? Identity.AnalysisId(rootId, Mode, profileHash, createdAtText);
 
         var snapshot = new AnalysisSnapshot(
-            SchemaVersion: 2,
+            SchemaVersion: AnalysisSnapshot.CurrentSchemaVersion,
             AnalyzerVersion: analyzerVersion,
             AnalysisId: resolvedAnalysisId,
             CreatedAt: createdAtText,

@@ -250,6 +250,15 @@ public sealed class DeclarationDependencyCollector
 
         CollectConstraints(model, input, typeDeclaration.ConstraintClauses, sourceTypeId, null, publicSurface, results);
 
+        if (declaration is UnionDeclarationSyntax { ParameterList: { } cases })
+        {
+            foreach (var entry in cases.Parameters)
+            {
+                if (entry.Type is { } caseType)
+                    CollectTypeSyntax(model, input, caseType, sourceTypeId, null, publicSurface, "signature", results);
+            }
+        }
+
         if (declaration is RecordDeclarationSyntax record && record.ParameterList is not null)
         {
             // Positional record parameters become properties; their types are part of

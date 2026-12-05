@@ -417,6 +417,7 @@ public static class SymbolIndexBuilder
         { TypeKind: TypeKind.Interface } => "interface",
         { TypeKind: TypeKind.Enum } => "enum",
         { TypeKind: TypeKind.Delegate } => "delegate",
+        { IsUnion: true } => "union",
         { TypeKind: TypeKind.Struct } => type.IsRecord ? "record" : "struct",
         { TypeKind: TypeKind.Class } => type.IsRecord ? "record" : "class",
         _ => "unknown"
