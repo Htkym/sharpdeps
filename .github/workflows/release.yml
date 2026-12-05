@@ -17,6 +17,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       VSCE_PAT: ${{ secrets.VSCE_PAT }}
       OVSX_PAT: ${{ secrets.OVSX_PAT }}
@@ -63,24 +64,6 @@ jobs:
           npm run lint
           npm run format:check
           npm run compile
-
-      - name: Build the analyzer hosts
-        run: npm run build:analyzer
-
-      - name: Prepare semantic fixture
-        working-directory: tests/fixtures/semantic-baseline
-        run: |
-          dotnet restore SemanticBaseline.sln
-          dotnet build src/Generator/Generator.csproj --no-restore
-
-      - name: Prepare project kinds fixture
-        run: dotnet restore tests/fixtures/project-kinds/ProjectKinds.slnx
-
-      - name: C# tests
-        run: dotnet test analyzer/SharpDeps.Analyzer.slnx -c Release
-
-      - name: TypeScript and analyzer contract tests
-        run: npm test
 
       - name: Check and package VSIX
         if: steps.targets.outputs.include_vsix == 'true'
@@ -142,6 +125,7 @@ jobs:
   publish-nuget:
     needs: release
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
@@ -204,7 +188,7 @@ jobs:
       - name: NuGet login (OIDC)
         if: steps.publication.outputs.needed == 'true'
         id: login
-        uses: NuGet/login@v1.2.0
+        uses: nuget/login@v1.2.0
         with:
           user: ${{ vars.NUGET_USER }}
       - name: Publish the verified tools to NuGet

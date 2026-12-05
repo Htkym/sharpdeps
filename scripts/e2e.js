@@ -9,18 +9,20 @@ const scenario = process.env.SHARPDEPTS_E2E_SCENARIO;
 const storageSchema = process.env.SHARPDEPTS_E2E_STORAGE_SCHEMA;
 if (scenario === 'schema' && !['1', '3'].includes(storageSchema))
   throw new Error('The schema scenario requires SHARPDEPTS_E2E_STORAGE_SCHEMA=1 or 3.');
-const reportPath = path.join(
-  repoRoot,
-  '.local',
-  'verification',
-  scenario === 'schema'
-    ? `sd-040-schema-${storageSchema}.json`
-    : scenario
-      ? `sd-030-${scenario}.json`
-      : process.env.SHARPDEPTS_E2E_MODE === 'vsix'
-        ? 'sd-027-e2e-vsix.json'
-        : 'sd-027-e2e.json'
-);
+const reportPath =
+  process.env.SHARPDEPTS_E2E_REPORT_PATH ??
+  path.join(
+    repoRoot,
+    '.local',
+    'verification',
+    scenario === 'schema'
+      ? `sd-040-schema-${storageSchema}.json`
+      : scenario
+        ? `sd-030-${scenario}.json`
+        : process.env.SHARPDEPTS_E2E_MODE === 'vsix'
+          ? 'sd-027-e2e-vsix.json'
+          : 'sd-027-e2e.json'
+  );
 
 function findInstalledCode() {
   if (process.env.SHARPDEPTS_VSCODE) {
@@ -76,7 +78,8 @@ async function main() {
     findInstalledCode() ??
     (await testElectron.downloadAndUnzipVSCode({
       version: vscodeVersion,
-      cachePath: path.join(repoRoot, '.local', 'vscode-test')
+      cachePath:
+        process.env.SHARPDEPTS_E2E_VSCODE_CACHE ?? path.join(repoRoot, '.local', 'vscode-test')
     }));
   const vsixMode = process.env.SHARPDEPTS_E2E_MODE === 'vsix';
   const profile = path.resolve(
@@ -115,8 +118,13 @@ async function main() {
     if (result.status !== 0)
       throw new Error(`Extension install failed: ${extension}\n${result.stderr ?? result.error}`);
   };
-  install('ms-dotnettools.vscode-dotnet-runtime');
-  if (vsixMode) install(path.join(repoRoot, 'sharpdeps-check.vsix'));
+  install(
+    scenario === 'matrix'
+      ? 'ms-dotnettools.vscode-dotnet-runtime@3.2.0'
+      : 'ms-dotnettools.vscode-dotnet-runtime'
+  );
+  if (vsixMode)
+    install(process.env.SHARPDEPTS_E2E_VSIX ?? path.join(repoRoot, 'sharpdeps-check.vsix'));
   // VS Code starts extension tests only in a development host. Use a separate,
   // empty harness so SharpDeps itself is still loaded from the installed VSIX.
   const harness = path.join(profile, 'test-harness');
@@ -158,9 +166,11 @@ async function main() {
         ? 'schema.js'
         : scenario === 'saved-source'
           ? 'saved-source.js'
-          : scenario
-            ? 'acceptance.js'
-            : 'suite.js'
+          : scenario === 'matrix'
+            ? 'matrix.js'
+            : scenario
+              ? 'acceptance.js'
+              : 'suite.js'
     ),
     extensionTestsEnv: {
       SHARPDEPTS_E2E_REPORT: reportPath,

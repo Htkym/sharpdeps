@@ -1,0 +1,106 @@
+name: 0.6.0 packaged product matrix
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+  MSBUILDDISABLENODEREUSE: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  sd060-matrix-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.14.0
+          cache: npm
+      - run: npm install --global npm@12.2.3
+      - uses: actions/setup-dotnet@v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/matrix-dotnet
+        with:
+          dotnet-version: |
+            11.0.100
+            10.0.404
+          skip-lts-prepass: true
+      - name: Verify dedicated SDK root and install browser
+        run: |
+          dotnet_root="$RUNNER_TEMP/matrix-dotnet"
+          test "$(readlink -f "$(command -v dotnet)")" = "$dotnet_root/dotnet"
+          test -f "$dotnet_root/sdk/10.0.404/MSBuild.dll"
+          test -f "$dotnet_root/sdk/11.0.100/MSBuild.dll"
+          test -d "$dotnet_root/shared/Microsoft.NETCore.App/11.0.0"
+          echo "DOTNET_HOST_PATH=$dotnet_root/dotnet" >> "$GITHUB_ENV"
+          echo "SHARPDEPTS_E2E_VSCODE_CACHE=$RUNNER_TEMP/sd060-vscode-cache" >> "$GITHUB_ENV"
+          npx --yes --package=@playwright/test@1.65.2 playwright install --with-deps chromium
+      - name: Stage exact checker inputs
+        shell: pwsh
+        run: |
+          $source = 'eng/verification/matrix/checkers'
+          $manifestPath = "$source/manifest.json"
+          if ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne '25c6f44ee3326c514d87e061bd51d581cc086e936d9b0a29c41552e797170da5') {
+            throw 'Checker manifest differs from the pinned input.'
+          }
+          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
+          $refs = New-Item -ItemType Directory "$env:RUNNER_TEMP/sd060-checkers"
+          $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/sd060-matrix-linux"
+          $inputs = @{
+            'Check-Integrated060.ps1' = 'Check-Integrated060.ps1'
+            'Check-Release060.ps1' = 'check-release060.ps1'
+            'check-mcpv24.ps1' = 'check-mcpv24.ps1'
+            'Check-Syntamark.ps1' = 'Check-Syntamark.ps1'
+            'Feature-CheckCommon.ps1' = 'Feature-CheckCommon.ps1'
+            'Invoke-RtkDotNet.ps1' = 'Invoke-RtkDotNet.ps1'
+          }
+          foreach ($name in $inputs.Keys) {
+            $file = Get-Item -LiteralPath "$source/$name"
+            $entry = $manifest.staging[$name]
+            $sourceName = if ($entry) { $entry.source } else { $name }
+            if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $manifest.scripts[$sourceName]) {
+              throw "Checker bytes do not match the pinned manifest: $name"
+            }
+            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $refs.FullName $inputs[$name])
+          }
+          "HARNESS_REFERENCE_DIR=$($refs.FullName)" >> $env:GITHUB_ENV
+          "HARNESS_EVIDENCE_DIR=$($evidence.FullName)" >> $env:GITHUB_ENV
+          "HARNESS_CANDIDATE=$env:GITHUB_SHA" >> $env:GITHUB_ENV
+      - name: Run pinned native package verification
+        shell: pwsh
+        run: |
+          & (Join-Path $env:HARNESS_REFERENCE_DIR 'Check-Integrated060.ps1') -Mode Local
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: sd060-matrix-linux
+          path: |
+            ${{ runner.temp }}/sd060-matrix-linux/integrated-matrix
+            ${{ runner.temp }}/sd060-matrix-linux/release-identity
+            ${{ runner.temp }}/sd060-matrix-linux/mcp-stdio
+            ${{ runner.temp }}/sd060-matrix-linux/*.json
+            ${{ runner.temp }}/sd060-matrix-linux/dotnet-info.txt
+            ${{ runner.temp }}/sd060-matrix-linux/packages/
+            ${{ runner.temp }}/sd060-matrix-linux/normal-trx/
+            ${{ runner.temp }}/sd060-matrix-linux/matrix-work-*/*.trx
+          include-hidden-files: true
+          if-no-files-found: error
+
+  sd060-matrix-macos:
+    if: ${{ false }}
+    name: sd060-matrix-macos (not run; hosted CI is Linux-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: exit 1

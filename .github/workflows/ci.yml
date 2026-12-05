@@ -8,34 +8,30 @@ on:
 permissions:
   contents: read
 
+env:
+  DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+  MSBUILDDISABLENODEREUSE: '1'
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7.2.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 26.14.0
           cache: npm
-
-      - name: Set up npm
-        run: npm install --global npm@12.2.3
-
-      - name: Set up product and compatibility .NET SDKs
-        uses: actions/setup-dotnet@v6.1.0
+      - run: npm install --global npm@12.2.3
+      - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: |
             11.0.100
             10.0.404
           skip-lts-prepass: true
-
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: 3.15.2
-
       - name: Install dependencies
         run: npm ci
 
@@ -63,9 +59,6 @@ jobs:
       - name: Prepare project kinds fixture
         run: dotnet restore tests/fixtures/project-kinds/ProjectKinds.slnx
 
-      - name: C# tests
-        run: dotnet test analyzer/SharpDeps.Analyzer.slnx -c Release
-
       - name: Verify the formal Markdown runtime and source pair
         run: |
           node --test eng/markdown/Verify-ConsumerArtifacts.Tests.mjs
@@ -85,22 +78,85 @@ jobs:
       - name: TypeScript and analyzer contract tests
         run: npm test
 
-      - name: Build webview
-        run: npm run build
-
-      - name: Browser tests
+  dotnet-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: solution-except-cli
+            target: analyzer/SharpDeps.Analyzer.slnx
+            filter: 'FullyQualifiedName!~SharpDeps.Cli.Tests.'
+          - suite: cli-encoding
+            target: analyzer/tests/SharpDeps.Cli.Tests/SharpDeps.Cli.Tests.csproj
+            filter: 'FullyQualifiedName~.SemanticEncodingCliTests.'
+          - suite: cli-build-oracles
+            target: analyzer/tests/SharpDeps.Cli.Tests/SharpDeps.Cli.Tests.csproj
+            filter: 'FullyQualifiedName~.ReuseClosureProfileTests.|FullyQualifiedName~.FullBuildOracleTests.'
+          - suite: cli-incremental
+            target: analyzer/tests/SharpDeps.Cli.Tests/SharpDeps.Cli.Tests.csproj
+            filter: 'FullyQualifiedName~.Sdk11IncrementalAcceptanceTests|FullyQualifiedName~.CliTests.'
+          - suite: cli-other
+            target: analyzer/tests/SharpDeps.Cli.Tests/SharpDeps.Cli.Tests.csproj
+            filter: 'FullyQualifiedName!~.SemanticEncodingCliTests.&FullyQualifiedName!~.ReuseClosureProfileTests.&FullyQualifiedName!~.FullBuildOracleTests.&FullyQualifiedName!~.Sdk11IncrementalAcceptanceTests&FullyQualifiedName!~.CliTests.'
+    name: .NET tests (${{ matrix.suite }})
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: |
+            11.0.100
+            10.0.404
+          skip-lts-prepass: true
+      - name: Prepare semantic fixture
+        if: matrix.suite == 'solution-except-cli' || matrix.suite == 'cli-incremental'
+        working-directory: tests/fixtures/semantic-baseline
         run: |
-          npx playwright install --with-deps chromium
-          npm run test:browser
+          dotnet restore SemanticBaseline.sln
+          dotnet build src/Generator/Generator.csproj --no-restore
 
+      - name: Prepare project kinds fixture
+        if: matrix.suite == 'solution-except-cli'
+        run: dotnet restore tests/fixtures/project-kinds/ProjectKinds.slnx
+
+      - name: Run test shard
+        env:
+          TEST_TARGET: ${{ matrix.target }}
+          TEST_FILTER: ${{ matrix.filter }}
+        run: dotnet test "$TEST_TARGET" -c Release --filter "ControlledSdkOracle!=true&($TEST_FILTER)" --logger trx --results-directory "$RUNNER_TEMP/dotnet-trx"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: dotnet-tests-${{ matrix.suite }}
+          path: ${{ runner.temp }}/dotnet-trx
+          if-no-files-found: error
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.14.0
+          cache: npm
+      - run: npm install --global npm@12.2.3
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: |
+            11.0.100
+            10.0.404
+          skip-lts-prepass: true
+      - run: npm ci
       - name: Check the packaged VSIX content
         run: npm run check:vsix
 
       - name: Pack and check CLI candidate
         run: |
-          version="$(node -p "require('./package.json').version")-ci.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
-          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:Version="$version" --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/cli
-          node scripts/check-release.js --vsix sharpdeps-check.vsix --cli-package "artifacts/cli/SharpDeps.Cli.$version.nupkg" --cli-version "$version" > artifacts/cli/candidate-identity.json
+          version="$(node -p "require('./package.json').version")"
+          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/cli
+          node scripts/check-release.js --vsix sharpdeps-check.vsix --cli-package "artifacts/cli/SharpDeps.Cli.$version.nupkg" > artifacts/cli/candidate-identity.json
 
       - name: Upload CLI candidate
         uses: actions/upload-artifact@v7.0.2
@@ -111,9 +167,9 @@ jobs:
 
       - name: Pack and check optional MCP candidate
         run: |
-          version="$(node -p "require('./package.json').version")-ci.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
-          dotnet pack analyzer/src/SharpDeps.Mcp/SharpDeps.Mcp.csproj -c Release -p:Version="$version" --artifacts-path "$RUNNER_TEMP/sharpdeps-mcp" -o artifacts/mcp
-          node scripts/check-release.js --mcp-package "artifacts/mcp/SharpDeps.Mcp.$version.nupkg" --mcp-version "$version" > artifacts/mcp/candidate-identity.json
+          version="$(node -p "require('./package.json').version")"
+          dotnet pack analyzer/src/SharpDeps.Mcp/SharpDeps.Mcp.csproj -c Release --artifacts-path "$RUNNER_TEMP/sharpdeps-mcp" -o artifacts/mcp
+          node scripts/check-release.js --mcp-package "artifacts/mcp/SharpDeps.Mcp.$version.nupkg" > artifacts/mcp/candidate-identity.json
           node scripts/check-mcp-mutation.js "artifacts/mcp/SharpDeps.Mcp.$version.nupkg" "$version" > artifacts/mcp/mutation-helper.json
 
       - name: Upload optional MCP candidate
@@ -123,39 +179,96 @@ jobs:
           path: artifacts/mcp/
           if-no-files-found: error
 
-      # The end-to-end suite needs a VS Code binary. On CI that comes from
-      # @vscode/test-electron, which the runner falls back to when no installation is
-      # present; locally the installed VS Code is used instead.
-      - name: End-to-end (VS Code)
-        run: xvfb-run -a npm run test:e2e
-
-      - name: End-to-end (installed VSIX)
-        run: xvfb-run -a npm run test:e2e
-        env:
-          SHARPDEPTS_E2E_MODE: vsix
-
-      - name: End-to-end (packaged saved-source encodings)
-        run: xvfb-run -a npm run test:e2e
-        env:
-          SHARPDEPTS_E2E_MODE: vsix
-          SHARPDEPTS_E2E_SCENARIO: saved-source
-          SHARPDEPTS_E2E_PROFILE: .local/e2e-vsix-saved-source
-
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@v7.0.2
         with:
           name: sharpdeps-vsix
-          path: '*.vsix'
+          path: sharpdeps-check.vsix
           if-no-files-found: error
 
-      - name: Upload verification evidence
-        if: always()
-        uses: actions/upload-artifact@v7.0.2
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
         with:
-          name: linux-verification
+          node-version: 26.14.0
+          cache: npm
+      - run: npm install --global npm@12.2.3
+      - run: npm ci
+      - name: Build webview
+        run: npm run build
+
+      - name: Browser tests
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: linux-browser-verification
+          path: |
+            .local/verification/sd-028-browser.json
+            .local/browser-results/
+          include-hidden-files: true
+
+  vscode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [workspace, vsix, saved-source]
+    name: VS Code (${{ matrix.scenario }})
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.14.0
+          cache: npm
+      - run: npm install --global npm@12.2.3
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: |
+            11.0.100
+            10.0.404
+          skip-lts-prepass: true
+      - run: npm ci
+      - name: Prepare semantic fixture
+        working-directory: tests/fixtures/semantic-baseline
+        run: |
+          dotnet restore SemanticBaseline.sln
+          dotnet build src/Generator/Generator.csproj --no-restore
+
+      - name: Prepare project kinds fixture
+        run: dotnet restore tests/fixtures/project-kinds/ProjectKinds.slnx
+
+      - name: Prepare the workspace extension
+        if: matrix.scenario == 'workspace'
+        run: |
+          npm run build:analyzer
+          npm run build
+      - uses: actions/download-artifact@v8.0.2
+        if: matrix.scenario != 'workspace'
+        with:
+          name: sharpdeps-vsix
+      - name: Prepare the CLI for saved-source queries
+        if: matrix.scenario == 'saved-source'
+        run: dotnet build analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release
+      - name: Run VS Code verification
+        env:
+          SHARPDEPTS_E2E_MODE: ${{ matrix.scenario != 'workspace' && 'vsix' || '' }}
+          SHARPDEPTS_E2E_SCENARIO: ${{ matrix.scenario == 'saved-source' && 'saved-source' || '' }}
+        run: xvfb-run -a npm run test:e2e
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: linux-vscode-${{ matrix.scenario }}
           path: |
             .local/verification/sd-027-e2e*.json
-            .local/verification/sd-028-browser.json
-            .local/verification/sd-029-vsix.json
             .local/verification/sd-030-saved-source.json
-            .local/browser-results/
+            .local/verification/sd-029-vsix.json
+          include-hidden-files: true

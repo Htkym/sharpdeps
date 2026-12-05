@@ -1,0 +1,6 @@
+<RunSettings>
+  <RunConfiguration>
+    <TestCaseFilter>ControlledSdkOracle=true</TestCaseFilter>
+    <TreatNoTestsAsError>true</TreatNoTestsAsError>
+  </RunConfiguration>
+</RunSettings>

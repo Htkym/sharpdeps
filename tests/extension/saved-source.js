@@ -19,7 +19,11 @@ exports.run = async function () {
   try {
     assert.equal(process.env.SHARPDEPTS_E2E_MODE, 'vsix');
     assert(root);
-    const relative = path.relative(path.join(repo, '.local'), root);
+    const profile = process.env.SHARPDEPTS_E2E_PROFILE;
+    const relative = path.relative(
+      profile ? path.resolve(repo, profile) : path.join(repo, '.local'),
+      root
+    );
     assert(
       relative &&
         relative !== '..' &&

@@ -1,0 +1,26 @@
+{
+  "algorithm": "sha256",
+  "scripts": {
+    "Check-Closing060.py": "1c645f4fbcb0576501cc1a4d82dd8b302b74a3cb7d83fb2ef05e1ce803da18a2",
+    "Check-FormalSkill.py": "09976d4a47460475250fd22eb3149cede10a860f36cab695701453fb3ec96e4c",
+    "Check-Integrated060.ps1": "6989cc982655f39e968f297ba276329b0418c6e8ffca33b6e747036116a5a491",
+    "Check-Integration060.py": "aefbe0ba0f2808a098a11c6218f91826667221459495ca9ed8be36bd890d8ebd",
+    "Check-JapaneseVerifyEntry.py": "1599f227de631c6e906393b293149d7c6bcc81413b053df686f59e7075adb0cc",
+    "Check-McpV24.v6.ps1": "1916adbfb47859fca1f897a97436665440e951683a08e6ec2473e8b223bc7e35",
+    "Check-PracticalSkill.py": "409e810540f5cdcf34e37004c66c2399a19a580337c4990613254ec104703ea7",
+    "Check-Release060.ps1": "5596b646394100891d8221d2b88bf989e4326b5683068743de16903279e49a51",
+    "Check-ReportV3.ps1": "787d114fc9afe304b2cd25f6d25f329c4e773da9b9928104b093b4f002e92dfb",
+    "Check-Slnf.ps1": "30b484b2b6e9ba48e2b06119514a81d4c679e08159883f011ce1e75c543e2fbe",
+    "Check-Syntamark.ps1": "d845e7222cd2d4b84e1e217aac95951988cba2db32e1c16a88ad5faf0ce1f27c",
+    "Check-Unit.ps1": "10622bcf011f4ddd756d4d172956cafb2e32fe0f03252f77c7f085a055b0819f",
+    "Feature-CheckCommon.ps1": "ac05f4fc93977a58a2e1714171b521621f39bf047c66b84f952a0be365abdcb4",
+    "Invoke-RtkDotNet.ps1": "65cf73c1da688ab7c54fa3902578587f500ffe2d984b611410438dcfa1edd9f8"
+  },
+  "staging": {
+    "check-mcpv24.ps1": {
+      "source": "Check-McpV24.v6.ps1",
+      "run": "sd060-w2a-mcp-v2-r4",
+      "receipt": "d71b5971122c94bdc49229460cd09a4fcfaa712d34304f44ac5c0ae9a6cfe9fd"
+    }
+  }
+}
