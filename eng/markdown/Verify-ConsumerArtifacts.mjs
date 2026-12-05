@@ -73,11 +73,15 @@ for (const dependency of pin.dependencies) {
     );
   dependencyVersions[dependency.packageId] = dependency.version;
 }
-const runtimeTargets = Object.values(assets.targets).flatMap((target) =>
-  target[runtimeKey] ? [target[runtimeKey]] : []
+const tfm = 'net11.0';
+const assemblyEntry = `lib/${tfm}/Syntamark.dll`;
+const runtimeTargets = Object.entries(assets.targets).flatMap(([name, target]) =>
+  name.split('/')[0] === tfm && target[runtimeKey] ? [target[runtimeKey]] : []
 );
 if (runtimeTargets.length === 0) throw new Error('Restored runtime target missing');
 for (const target of runtimeTargets) {
+  if (!Object.hasOwn(target.runtime ?? {}, assemblyEntry))
+    throw new Error('Restored runtime assembly target mismatch');
   const dependencies = target.dependencies ?? {};
   if (!same(Object.keys(dependencies).sort(), Object.keys(dependencyVersions).sort()))
     throw new Error('Restored runtime dependency set differs from the pinned contract');
@@ -90,13 +94,14 @@ for (const folder of Object.keys(assets.packageFolders)) {
   const file = path.join(folder, relative, 'syntamark.' + pin.componentVersion + '.nupkg');
   if (!fs.existsSync(file)) continue;
   const bytes = fs.readFileSync(file);
-  const assembly = path.join(folder, relative, 'lib/net10.0/Syntamark.dll');
+  const assemblySha256 = hash(fs.readFileSync(path.join(folder, relative, assemblyEntry)));
   if (
+    bytes.length !== pin.artifacts.runtime.byteLength ||
     hash(bytes) !== pin.artifacts.runtime.sha256 ||
-    hash(fs.readFileSync(assembly)) !== pin.artifacts.runtime.assemblySha256
+    assemblySha256 !== pin.artifacts.runtime.assemblySha256[tfm]
   )
     throw new Error('Restored package/assembly hash mismatch');
-  restored = { path: file, sha256: hash(bytes), assemblySha256: hash(fs.readFileSync(assembly)) };
+  restored = { path: file, sha256: hash(bytes), assemblySha256 };
   break;
 }
 if (!restored) throw new Error('Restored runtime package bytes unavailable');

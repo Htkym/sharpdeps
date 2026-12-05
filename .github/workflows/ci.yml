@@ -56,7 +56,7 @@ jobs:
       - name: Verify the formal Markdown runtime and source pair
         run: |
           node --test eng/markdown/Verify-ConsumerArtifacts.Tests.mjs
-          node eng/markdown/Verify-ConsumerArtifacts.mjs eng/markdown/feed/pair-manifest-2.0.0.json eng/markdown/feed analyzer/src/SharpDeps.Analysis.Markdown/obj/project.assets.json
+          node eng/markdown/Verify-ConsumerArtifacts.mjs eng/markdown/feed/pair-manifest-3.0.0.json eng/markdown/feed analyzer/src/SharpDeps.Analysis.Markdown/obj/project.assets.json
 
       - name: Evaluation harness contract and F4 source checks (no model calls)
         run: |
