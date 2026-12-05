@@ -191,8 +191,13 @@ public sealed partial class ExplorationService
     private enum MatchTier { Identity, ExactName, ExactPath, NameComponents, SignatureComponents, IndexHit, Substring }
     private sealed record Match(HarnessNode Node, MatchTier Tier, bool Exact, bool Qualified, bool PathMatch = false,
         uint MatchedTerms = 0, uint NameTerms = 0);
-    private sealed record AgentDetail(Selected Root, Selected? Member = null, HarnessLocation? Location = null,
-        int? SelectedMembers = null, int? CallerSymbols = null, int? CallerOccurrences = null, int? SavedCallEdges = null);
+    private closed record AgentDetail(Selected Root)
+    {
+        public sealed record Aggregate(Selected Root, int? SelectedMembers, CallerCounts? Callers) : AgentDetail(Root);
+        public sealed record Member(Selected Root, Selected Selection, HarnessLocation? Location) : AgentDetail(Root);
+    }
+
+    private readonly record struct CallerCounts(int Symbols, int Occurrences, int Sites);
     private sealed record AgentSummary(AgentDetail[] Rows, int Roots, int Selected, int Relations,
         int RelationKinds, int Resolved, int Candidate, int Unresolved);
     private sealed record RetainedPath(string Status, string Reason, HarnessEdge[] Hops, bool Incomplete);
@@ -1002,25 +1007,34 @@ public sealed partial class ExplorationService
                 if (!callers.TryGetValue(root.Identity, out var group)) callers.Add(root.Identity, group = []);
                 group.Add(relation);
             }
-            var rows = new List<AgentDetail>();
+            var rowCount = roots.Count;
+            foreach (var root in roots)
+            {
+                Check();
+                rowCount += members.GetValueOrDefault(root.Node.Id)?.Count ?? 0;
+            }
+            var rows = new AgentDetail[rowCount];
+            var nextRow = 0;
             foreach (var root in roots.OrderBy(root => root.Priority).ThenBy(root => root.Identity, StringComparer.Ordinal))
             {
                 Check();
-                var children = members.GetValueOrDefault(root.Node.Id) ?? [];
-                var incoming = callers.GetValueOrDefault(root.Identity) ?? [];
-                var countCallers = root.Node.Kind == HarnessNodeKind.Member && root.Reason == "requested" && root.Occurrence is not null;
-                rows.Add(new(root, SelectedMembers: typeRoots.ContainsKey(root.Node.Id) ? children.Count : null,
-                    CallerSymbols: countCallers ? incoming.Select(relation => relation.From.Node.Id).Distinct(StringComparer.Ordinal).Count() : null,
-                    CallerOccurrences: countCallers ? incoming.Select(relation => relation.From.Occurrence!.Id).Distinct(StringComparer.Ordinal).Count() : null,
-                    SavedCallEdges: countCallers ? incoming.Count : null));
+                var children = members.GetValueOrDefault(root.Node.Id);
+                CallerCounts? counts = null;
+                if (root.Node.Kind == HarnessNodeKind.Member && root.Reason == "requested" && root.Occurrence is not null)
+                    counts = callers.TryGetValue(root.Identity, out var incoming)
+                        ? new(incoming.Select(relation => relation.From.Node.Id).Distinct(StringComparer.Ordinal).Count(),
+                            incoming.Select(relation => relation.From.Occurrence!.Id).Distinct(StringComparer.Ordinal).Count(), incoming.Count)
+                        : default(CallerCounts);
+                rows[nextRow++] = new AgentDetail.Aggregate(root, typeRoots.ContainsKey(root.Node.Id) ? children?.Count ?? 0 : null, counts);
+                if (children is null) continue;
                 foreach (var member in children.OrderBy(member => member.Node.Signature, StringComparer.Ordinal)
                     .ThenBy(member => member.Identity, StringComparer.Ordinal))
                 {
                     Check();
-                    rows.Add(new(root, member, AgentMemberLocation(member)));
+                    rows[nextRow++] = new AgentDetail.Member(root, member, AgentMemberLocation(member));
                 }
             }
-            agentSummary = new(rows.ToArray(), roots.Count, selected.Count, relations.Count, kinds.Count, resolved, candidate, unresolved);
+            agentSummary = new(rows, roots.Count, selected.Count, relations.Count, kinds.Count, resolved, candidate, unresolved);
         }
 
         private HarnessLocation? AgentMemberLocation(Selected member)
@@ -1267,7 +1281,7 @@ public sealed partial class ExplorationService
                     var candidate = new Pending(new(node, occurrence, 0, "owner context", HarnessCertainty.Resolved, false), location, "budget");
                     try
                     {
-                        var fragments = new List<ExploreUnit>(proper);
+                        List<ExploreUnit> fragments = [with(capacity: proper.Length + memberPending.Length), ..proper];
                         foreach (var item in memberPending.OrderBy(item => item.Selection.Identity, StringComparer.Ordinal))
                         {
                             Check();
@@ -1641,13 +1655,13 @@ public sealed partial class ExplorationService
             { identities.TryAdd(relation.From.Identity, relation.From); identities.TryAdd(relation.To.Identity, relation.To); }
             foreach (var omission in shownOmissions) identities.TryAdd(omission.Selection.Identity, omission.Selection);
             foreach (var row in summaryRows)
-                if (row.Member is { } member) identities.TryAdd(member.Identity, member);
+                if (row is AgentDetail.Member { Selection: var member }) identities.TryAdd(member.Identity, member);
             var aliases = identities.Values.OrderBy(selection => selection.Priority).ThenBy(selection => selection.Identity, StringComparer.Ordinal)
                 .Select((selection, index) => (selection.Identity, Alias: "@" + (index + 1).ToString(CultureInfo.InvariantCulture)))
                 .ToDictionary(pair => pair.Identity, pair => pair.Alias, StringComparer.Ordinal);
             var selectors = roots.Select(item => item.Identity).Concat(shownOmissions.Select(item => item.Selection.Identity)).ToHashSet(StringComparer.Ordinal);
             foreach (var row in summaryRows)
-                if (row.Member is { } member) selectors.Add(member.Identity);
+                if (row is AgentDetail.Member { Selection: var member }) selectors.Add(member.Identity);
             if (identities.Count > 0)
                 text.AppendLine(measureDiscovery is null
                 ? "Symbols (@n is reply-local; selection=requested certainty=Resolved unless shown):"
@@ -1673,7 +1687,7 @@ public sealed partial class ExplorationService
             if (roots.Count > 0) AppendOverviewPointers(header, detailCount, overviewSymbols);
             var sourceIds = units.Select(unit => unit.SourceId).Concat(shownOmissions.Select(item => item.Location.SourceId))
                 .Concat(shownRelations.Select(relation => relation.Edge.Evidence?.SourceId).OfType<string>())
-                .Concat(summaryRows.Select(row => row.Location?.SourceId).OfType<string>())
+                .Concat(summaryRows.Select(row => row is AgentDetail.Member member ? member.Location?.SourceId : null).OfType<string>())
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             var sourceAliases = sourceIds.Select((id, index) => (id, Alias: "F" + (index + 1).ToString(CultureInfo.InvariantCulture)))
                 .ToDictionary(pair => pair.id, pair => pair.Alias, StringComparer.Ordinal);
@@ -1848,15 +1862,15 @@ public sealed partial class ExplorationService
             Line($"Retained overview roots={summary.Roots} selected={summary.Selected} relations={summary.Relations} relationKinds={summary.RelationKinds} resolved={summary.Resolved} candidate={summary.Candidate} unresolved={summary.Unresolved} admittedRanges={units.Count} rowsShown={rows.Count}/{summary.Rows.Length} incomplete={incomplete.ToString().ToLowerInvariant()}; callers are resolved bound in-scope saved evidence, not runtime totals");
             foreach (var row in rows)
             {
-                if (row.Member is not { } member)
+                if (row is AgentDetail.Aggregate aggregate)
                 {
-                    var counts = row.CallerSymbols is { } symbols
-                        ? FormattableString.Invariant($" callerSymbols={symbols} callerOccurrences={row.CallerOccurrences} savedCallEdges={row.SavedCallEdges}")
-                        : row.SelectedMembers is { } count ? FormattableString.Invariant($" selectedMembers={count}") : "";
+                    var counts = aggregate.Callers is { } callers
+                        ? FormattableString.Invariant($" callerSymbols={callers.Symbols} callerOccurrences={callers.Occurrences} savedCallEdges={callers.Sites}")
+                        : aggregate.SelectedMembers is { } count ? FormattableString.Invariant($" selectedMembers={count}") : "";
                     Line($"Retained root {aliases[row.Root.Identity]} kind={row.Root.Node.Kind}{counts}");
                     continue;
                 }
-                var location = row.Location;
+                if (row is not AgentDetail.Member { Selection: var member, Location: var location }) continue;
                 var covering = location?.RawSpan is { } span ? units.FirstOrDefault(unit => unit.SourceId == location.SourceId
                     && unit.ContentHash == location.ContentHash && span.Start >= unit.Span.Start && span.End <= unit.Span.End) : null;
                 var covered = covering is not null;

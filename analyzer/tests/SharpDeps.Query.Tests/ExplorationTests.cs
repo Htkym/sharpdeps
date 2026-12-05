@@ -3807,7 +3807,7 @@ public sealed partial class ExplorationTests
         public const string Markdown = "# Flow\r\n\r\nThe pump accepts a value.\r\n";
         private static readonly string FixtureBase = Path.GetFullPath(Path.Combine(
             OperatingSystem.IsMacOS() ? "/private/tmp" : Path.GetTempPath(), "sharpdeps-exploration-tests"));
-        private readonly Guid workspace, document = Guid.NewGuid();
+        private readonly Guid workspace, document;
         private readonly bool caseDistinct, dense, implicitConstructor;
         private readonly ExploreFormat format;
         private readonly ExploreScopePolicy scopePolicy;
@@ -3846,9 +3846,11 @@ public sealed partial class ExplorationTests
         public Fixture(bool addScopes = false, bool partial = false, bool huge = false, bool caseDistinct = false,
             bool dense = false, string ownerGap = "", bool splitRun = false, bool implicitConstructor = false,
             string suspectPadding = "", Guid? workspaceUuid = null, ExploreFormat format = ExploreFormat.Audit,
-            ExploreScopePolicy scopePolicy = ExploreScopePolicy.RequireUnique, string? httpGetTemplate = null, string runPadding = "")
+            ExploreScopePolicy scopePolicy = ExploreScopePolicy.RequireUnique, string? httpGetTemplate = null, string runPadding = "",
+            Guid? documentUuid = null)
         {
             workspace = workspaceUuid ?? Guid.NewGuid();
+            document = documentUuid ?? Guid.NewGuid();
             this.caseDistinct = caseDistinct;
             this.dense = dense;
             this.implicitConstructor = implicitConstructor;
