@@ -1,0 +1,217 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param([Parameter(Mandatory)][ValidateSet('Stage', 'Plan', 'Package', 'Ordinary', 'OrdinaryCli', 'Verify')][string]$Phase)
+
+$ErrorActionPreference = 'Stop'
+$source = Join-Path $PSScriptRoot 'checkers'
+$manifestBytes = [IO.File]::ReadAllBytes((Join-Path $source 'manifest.json'))
+function Get-BytesDigest([byte[]]$Bytes) {
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
+}
+if ((Get-BytesDigest $manifestBytes) -cne '25c6f44ee3326c514d87e061bd51d581cc086e936d9b0a29c41552e797170da5') {
+    throw 'Checker manifest differs from the pinned input.'
+}
+$manifest = [Text.Encoding]::UTF8.GetString($manifestBytes) | ConvertFrom-Json -AsHashtable
+$inputs = [ordered]@{
+    'Check-Integrated060.ps1' = 'Check-Integrated060.ps1'
+    'Check-Release060.ps1' = 'check-release060.ps1'
+    'check-mcpv24.ps1' = 'check-mcpv24.ps1'
+    'Check-Syntamark.ps1' = 'Check-Syntamark.ps1'
+    'Feature-CheckCommon.ps1' = 'Feature-CheckCommon.ps1'
+    'Invoke-RtkDotNet.ps1' = 'Invoke-RtkDotNet.ps1'
+}
+$checkerBytes = @{}
+foreach ($name in $inputs.Keys) {
+    $entry = $manifest.staging[$name]
+    $sourceName = if ($entry) { $entry.source } else { $name }
+    $bytes = [IO.File]::ReadAllBytes((Join-Path $source $name))
+    if ((Get-BytesDigest $bytes) -cne $manifest.scripts[$sourceName]) {
+        throw "Checker bytes do not match the pinned manifest: $name"
+    }
+    $checkerBytes[$name] = $bytes
+}
+$checker = [Text.Encoding]::UTF8.GetString($checkerBytes['Check-Integrated060.ps1'])
+
+function Select-CheckerSection([string]$First, [string]$Until) {
+    $start = $checker.IndexOf($First, [StringComparison]::Ordinal)
+    if ($start -lt 0 -or $start -ne $checker.LastIndexOf($First, [StringComparison]::Ordinal)) {
+        throw "Ambiguous pinned checker section start: $First"
+    }
+    if (-not $Until) { return $checker.Substring($start) }
+    $end = $checker.IndexOf($Until, [StringComparison]::Ordinal)
+    if ($end -le $start -or $end -ne $checker.LastIndexOf($Until, [StringComparison]::Ordinal)) {
+        throw "Ambiguous pinned checker section end: $Until"
+    }
+    $checker.Substring($start, $end - $start)
+}
+
+$entryPoint = '$candidate = (Invoke-Checked git'
+$firstPackage = 'Invoke-Checked $npm @(''ci'')'
+$firstOrdinary = 'foreach ($fixture in @('
+$firstFull = '$feedConfig ='
+$sections = [ordered]@{
+    Common = (Select-CheckerSection '$ErrorActionPreference = ' $entryPoint) +
+        (Select-CheckerSection $entryPoint 'if ($Mode -eq ''Reconcile'')') +
+        (Select-CheckerSection '$platform = if ($IsWindows)' $firstPackage)
+    Package = Select-CheckerSection $firstPackage $firstOrdinary
+    FixturePreparation = Select-CheckerSection $firstOrdinary '$trxDirectory ='
+    OrdinaryNpm = Select-CheckerSection 'Invoke-Checked $npm @(''test'')' $firstFull
+    Verify = Select-CheckerSection $firstFull
+}
+$program = @{}
+foreach ($key in $sections.Keys) { $program[$key] = [scriptblock]::Create($sections[$key]) }
+
+[xml]$solution = Get-Content -LiteralPath 'analyzer/SharpDeps.Analyzer.slnx' -Raw
+$projects = [ordered]@{ Ordinary = @(); OrdinaryCli = @() }
+foreach ($project in $solution.SelectNodes('/Solution/Folder[@Name="/tests/"]/Project')) {
+    $path = $project.Path
+    if ($path -cin @('tests/SharpDeps.Index.Tests/WriterLockProbe/WriterLockProbe.csproj',
+            'tests/SharpDeps.Lifecycle.WriterProbe/SharpDeps.Lifecycle.WriterProbe.csproj')) { continue }
+    if ($path -cnotmatch '^tests/(SharpDeps\.[A-Za-z.]+\.Tests)/\1\.csproj$') { throw "Unassigned test project: $path" }
+    $key = if ($Matches[1] -ceq 'SharpDeps.Cli.Tests') { 'OrdinaryCli' } else { 'Ordinary' }
+    $projects[$key] += "analyzer/$path"
+}
+if ($projects.OrdinaryCli.Count -ne 1 -or $projects.Ordinary.Count -eq 0) { throw 'Missing ordinary test project.' }
+
+if ($Phase -eq 'Plan') {
+    . ([scriptblock]::Create((Select-CheckerSection 'function Get-ScenarioIds(' 'function Assert-Counts(')))
+    if (($sections.Package + $sections.FixturePreparation + $sections.OrdinaryNpm) -match 'verify-060-matrix\.ps1' -or
+        [regex]::Matches($sections.Verify, 'verify-060-matrix\.ps1').Count -ne 1 -or
+        -not $sections.Common.Contains('$scope = if ($IsMacOS) { ''Smoke'' } else { ''Full'' }')) {
+        throw 'The hosted shard plan must run the full driver exactly once.'
+    }
+    [ordered]@{
+        scenarios = [ordered]@{ Package = @(); Ordinary = @(); OrdinaryCli = @(); Verify = @(Get-ScenarioIds 'Linux') }
+        ordinaryProjects = $projects
+    } | ConvertTo-Json -Depth 4
+    return
+}
+
+foreach ($directory in @($env:HARNESS_EVIDENCE_DIR, $env:HARNESS_REFERENCE_DIR)) {
+    if (-not $directory -or -not [IO.Path]::IsPathFullyQualified($directory)) { throw 'Harness paths must be absolute.' }
+    [void](New-Item -ItemType Directory -Path $directory -Force)
+}
+foreach ($name in $inputs.Keys) {
+    [IO.File]::WriteAllBytes((Join-Path $env:HARNESS_REFERENCE_DIR $inputs[$name]), $checkerBytes[$name])
+}
+if ($Phase -eq 'Stage') { return }
+
+$jobs = @{
+    Package = 'sd060-matrix-linux-package'; Ordinary = 'sd060-matrix-linux-ordinary'
+    OrdinaryCli = 'sd060-matrix-linux-ordinary-cli'; Verify = 'sd060-matrix-linux'
+}
+if (-not $IsLinux -or $env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_JOB -cne $jobs[$Phase]) {
+    throw 'A hosted matrix shard must run in its assigned Linux job.'
+}
+. $program.Common
+
+function Read-Shard([string]$Path, [string]$ExpectedDigest, [string]$Kind) {
+    if ($ExpectedDigest -cnotmatch '^[a-f0-9]{64}$' -or (Get-Digest $Path) -cne $ExpectedDigest) {
+        throw "$Kind shard receipt does not match the successful job output. Rerun all jobs after a failed attempt."
+    }
+    $shard = Read-Json $Path
+    if ($shard.schema -cne 'sharpdeps-hosted-shard/1' -or $shard.candidate -cne $candidate -or
+        $shard.ci.repository -cne $ci.repository -or $shard.ci.runId -cne $ci.runId -or
+        $shard.ci.attempt -cne $ci.attempt -or $shard.ci.job -cne $jobs[$Kind]) {
+        throw "$Kind shard receipt belongs to a different candidate, run, attempt or job. Rerun all jobs."
+    }
+    foreach ($tool in $versions.Keys) {
+        if ($shard.versions[$tool] -cne $versions[$tool]) { throw "$Kind shard used a different $tool." }
+    }
+    $shard
+}
+
+function Write-Shard([string]$Kind, [System.Collections.IDictionary]$Data) {
+    Assert-Clean
+    $path = Join-Path $evidence "$Kind-shard.json"
+    $shard = [ordered]@{ schema = 'sharpdeps-hosted-shard/1'; candidate = $candidate; ci = $ci; versions = $versions }
+    foreach ($key in $Data.Keys) { $shard[$key] = $Data[$key] }
+    $shard | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $path -Encoding utf8
+    "sha256=$(Get-Digest $path)" >> $env:GITHUB_OUTPUT
+}
+
+if ($Phase -eq 'Package') {
+    . $program.Package
+    Write-Shard 'package' ([ordered]@{ artifacts = $hashes; observations = $observations })
+    return
+}
+
+$package = Read-Shard (Join-Path $evidence 'package-shard.json') $env:SD060_PACKAGE_RECEIPT 'Package'
+$artifacts = Join-Path $evidence 'packages'
+$archives = [ordered]@{ vsix = 'sharpdeps-check.vsix'; cli = 'SharpDeps.Cli.0.6.0.nupkg'; mcp = 'SharpDeps.Mcp.0.6.0.nupkg' }
+$hashes = [ordered]@{}
+foreach ($id in $archives.Keys) {
+    $hashes[$id] = Get-Digest (Join-Path $artifacts $archives[$id])
+    if ($hashes[$id] -cne $package.artifacts[$id]) { throw "Transferred $id differs from the package shard." }
+}
+$observations = [ordered]@{}
+foreach ($entry in ([ordered]@{ release = 'release-identity'; mcpStdio = 'mcp-stdio'; mcpMutation = 'mcp-mutation.json' }).GetEnumerator()) {
+    $observations[$entry.Key] = Get-Digest (Join-Path $evidence $entry.Value)
+    if ($observations[$entry.Key] -cne $package.observations[$entry.Key]) {
+        throw "Transferred $($entry.Key) differs from the package shard."
+    }
+}
+$cliPackage = Join-Path $artifacts $archives.cli
+$mcpPackage = Join-Path $artifacts $archives.mcp
+$vsix = Join-Path $artifacts $archives.vsix
+$mcpIdentity = Read-Json (Join-Path $evidence 'mcp-stdio')
+if ($mcpIdentity.sha256 -cne $hashes.mcp -or $mcpIdentity.candidate -cne $candidate) {
+    throw 'Packaged MCP stdio exercised a different archive or commit.'
+}
+
+Invoke-Checked $npm @('ci')
+Copy-Item -LiteralPath $vsix -Destination $archives.vsix
+$dev = Join-Path $env:RUNNER_TEMP 'sd060-development-extension'
+Invoke-Checked unzip @('-q', $vsix, 'extension/analyzer/bin/*', 'extension/out/extension.js',
+    'extension/media/app/entry.js', 'extension/media/workers/elkLayout.worker.js', '-d', $dev)
+Copy-Item -LiteralPath "$dev/extension/analyzer/bin" -Destination 'analyzer/bin' -Recurse
+Copy-Item -LiteralPath "$dev/extension/out" -Destination 'out' -Recurse
+Copy-Item -LiteralPath "$dev/extension/media/app/entry.js" -Destination 'media/app/entry.js'
+Copy-Item -LiteralPath "$dev/extension/media/workers/elkLayout.worker.js" -Destination 'media/workers/elkLayout.worker.js'
+Assert-Clean
+
+$trxDirectory = Join-Path $evidence 'normal-trx'
+. $program.FixturePreparation
+if ($Phase -in @('Ordinary', 'OrdinaryCli')) {
+    [void](New-Item -ItemType Directory -Path $trxDirectory)
+    foreach ($project in $projects[$Phase]) {
+        $file = [IO.Path]::GetFileNameWithoutExtension($project) + '.trx'
+        Invoke-DotnetVerification 'test' @($project, '-c', 'Release', '--logger', "trx;LogFileName=$file", '--results-directory', $trxDirectory)
+    }
+    $normalCounts = Get-TrxCounts $trxDirectory
+    if ($Phase -eq 'Ordinary') { . $program.OrdinaryNpm }
+    Write-Shard ($Phase.ToLowerInvariant()) ([ordered]@{ packageReceipt = $env:SD060_PACKAGE_RECEIPT; normalCounts = $normalCounts })
+    return
+}
+
+$normalCounts = Get-TrxCounts $trxDirectory
+$combined = [ordered]@{ executed = 0; passed = 0; failed = 0; skipped = 0 }
+$checkedFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($kind in @('Ordinary', 'OrdinaryCli')) {
+    $digest = if ($kind -eq 'Ordinary') { $env:SD060_ORDINARY_RECEIPT } else { $env:SD060_ORDINARY_CLI_RECEIPT }
+    $shard = Read-Shard (Join-Path $evidence ($kind.ToLowerInvariant() + '-shard.json')) $digest $kind
+    if ($shard.packageReceipt -cne $env:SD060_PACKAGE_RECEIPT) { throw 'Ordinary shard used a different package receipt.' }
+    Assert-Counts $shard.normalCounts $false
+    $files = @($projects[$kind] | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.trx' })
+    if (Compare-Object -ReferenceObject $files -DifferenceObject @($shard.normalCounts.files.Keys) -CaseSensitive) {
+        throw "$kind shard has incomplete or unexpected project TRX files."
+    }
+    foreach ($file in $files) {
+        if (-not $checkedFiles.Add($file) -or $normalCounts.files[$file] -cne $shard.normalCounts.files[$file]) {
+            throw "Transferred TRX bytes differ or were counted twice: $file"
+        }
+    }
+    foreach ($key in @('executed', 'passed', 'failed', 'skipped')) { $combined[$key] += $shard.normalCounts[$key] }
+}
+if ($normalCounts.files.Count -ne $checkedFiles.Count) { throw 'Unexpected ordinary TRX files were transferred.' }
+foreach ($key in $combined.Keys) {
+    if ($normalCounts[$key] -ne $combined[$key]) { throw 'Transferred ordinary test counts differ.' }
+}
+. $program.Verify
+if (Compare-Object -ReferenceObject @(Get-ScenarioIds 'Linux') -DifferenceObject @($fixture.scenarios.Keys) -CaseSensitive) {
+    Remove-Item -LiteralPath $receipt
+    throw 'Full Linux scenario coverage differs from the pinned ID set.'
+}
+foreach ($report in @('sd-027-e2e.json', 'sd-027-e2e-vsix.json', 'sd-030-saved-source.json')) {
+    Copy-Item -LiteralPath (Join-Path '.local/verification' $report) -Destination $evidence
+}

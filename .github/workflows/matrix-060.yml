@@ -14,20 +14,28 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
 
 jobs:
-  sd060-matrix-linux:
+  sd060-matrix-linux-package:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      SD060_PHASE: Package
+    outputs:
+      receipt: ${{ steps.verify.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - &checkout
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v7.2.0
+      - &setup-node
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 26.14.0
           cache: npm
-      - run: npm install --global npm@12.2.3
-      - uses: actions/setup-dotnet@v6.1.0
+      - &setup-npm
+        run: npm install --global npm@12.2.3
+      - &setup-dotnet
+        uses: actions/setup-dotnet@v6.1.0
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/matrix-dotnet
         with:
@@ -35,55 +43,124 @@ jobs:
             11.0.100
             10.0.404
           skip-lts-prepass: true
-      - name: Verify dedicated SDK root and install browser
+      - &setup-harness
+        name: Verify dedicated SDK root and configure evidence
         run: |
           dotnet_root="$RUNNER_TEMP/matrix-dotnet"
           test "$(readlink -f "$(command -v dotnet)")" = "$dotnet_root/dotnet"
           test -f "$dotnet_root/sdk/10.0.404/MSBuild.dll"
           test -f "$dotnet_root/sdk/11.0.100/MSBuild.dll"
           test -d "$dotnet_root/shared/Microsoft.NETCore.App/11.0.0"
-          echo "DOTNET_HOST_PATH=$dotnet_root/dotnet" >> "$GITHUB_ENV"
-          echo "SHARPDEPTS_E2E_VSCODE_CACHE=$RUNNER_TEMP/sd060-vscode-cache" >> "$GITHUB_ENV"
-          npx --yes --package=@playwright/test@1.65.2 playwright install --with-deps chromium
-      - name: Stage exact checker inputs
-        shell: pwsh
+          {
+            echo "DOTNET_HOST_PATH=$dotnet_root/dotnet"
+            echo "HARNESS_REFERENCE_DIR=$RUNNER_TEMP/sd060-checkers"
+            echo "HARNESS_EVIDENCE_DIR=$RUNNER_TEMP/sd060-matrix-linux"
+            echo "HARNESS_CANDIDATE=$GITHUB_SHA"
+            echo "SHARPDEPTS_E2E_VSCODE_CACHE=$RUNNER_TEMP/sd060-vscode-cache"
+            echo "CLAUDE_CONFIG_DIR=$RUNNER_TEMP/sd060-matrix-linux/rtk-config"
+            echo "LOCALAPPDATA=$RUNNER_TEMP/sd060-matrix-linux"
+          } >> "$GITHUB_ENV"
+      - &run-shard
+        name: Run pinned integrated verification shard
+        id: verify
+        shell: bash
         run: |
-          $source = 'eng/verification/matrix/checkers'
-          $manifestPath = "$source/manifest.json"
-          if ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne '25c6f44ee3326c514d87e061bd51d581cc086e936d9b0a29c41552e797170da5') {
-            throw 'Checker manifest differs from the pinned input.'
-          }
-          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
-          $refs = New-Item -ItemType Directory "$env:RUNNER_TEMP/sd060-checkers"
-          $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/sd060-matrix-linux"
-          $inputs = @{
-            'Check-Integrated060.ps1' = 'Check-Integrated060.ps1'
-            'Check-Release060.ps1' = 'check-release060.ps1'
-            'check-mcpv24.ps1' = 'check-mcpv24.ps1'
-            'Check-Syntamark.ps1' = 'Check-Syntamark.ps1'
-            'Feature-CheckCommon.ps1' = 'Feature-CheckCommon.ps1'
-            'Invoke-RtkDotNet.ps1' = 'Invoke-RtkDotNet.ps1'
-          }
-          foreach ($name in $inputs.Keys) {
-            $file = Get-Item -LiteralPath "$source/$name"
-            $entry = $manifest.staging[$name]
-            $sourceName = if ($entry) { $entry.source } else { $name }
-            if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $manifest.scripts[$sourceName]) {
-              throw "Checker bytes do not match the pinned manifest: $name"
-            }
-            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $refs.FullName $inputs[$name])
-          }
-          "HARNESS_REFERENCE_DIR=$($refs.FullName)" >> $env:GITHUB_ENV
-          "HARNESS_EVIDENCE_DIR=$($evidence.FullName)" >> $env:GITHUB_ENV
-          "HARNESS_CANDIDATE=$env:GITHUB_SHA" >> $env:GITHUB_ENV
-      - name: Run pinned native package verification
-        env:
-          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/sd060-matrix-linux/rtk-config
-          LOCALAPPDATA: ${{ runner.temp }}/sd060-matrix-linux
-        shell: pwsh
-        run: |
-          & (Join-Path $env:HARNESS_REFERENCE_DIR 'Check-Integrated060.ps1') -Mode Local
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          verifier=eng/verification/matrix/Invoke-HostedIntegrated060.ps1
+          printf '%s  %s\n' d8210f4960f7ebcbc4c48102ce0d39099b92c157445d1249f5cc9fad8dca7fb1 "$verifier" | sha256sum --check --strict
+          pwsh -NoProfile -File "$verifier" -Phase "$SD060_PHASE"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sd060-matrix-linux-package-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/sd060-matrix-linux/package-shard.json
+            ${{ runner.temp }}/sd060-matrix-linux/release-identity
+            ${{ runner.temp }}/sd060-matrix-linux/mcp-stdio
+            ${{ runner.temp }}/sd060-matrix-linux/mcp-mutation.json
+            ${{ runner.temp }}/sd060-matrix-linux/packages/
+          if-no-files-found: error
+
+  sd060-matrix-linux-ordinary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: sd060-matrix-linux-package
+    env:
+      SD060_PHASE: Ordinary
+      SD060_PACKAGE_RECEIPT: ${{ needs.sd060-matrix-linux-package.outputs.receipt }}
+    outputs:
+      receipt: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - *checkout
+      - *setup-node
+      - *setup-npm
+      - *setup-dotnet
+      - *setup-harness
+      - &download-package
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: sd060-matrix-linux-package-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sd060-matrix-linux
+      - *run-shard
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sd060-matrix-linux-ordinary-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/sd060-matrix-linux/ordinary-shard.json
+            ${{ runner.temp }}/sd060-matrix-linux/normal-trx/
+          if-no-files-found: error
+
+  sd060-matrix-linux-ordinary-cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: sd060-matrix-linux-package
+    env:
+      SD060_PHASE: OrdinaryCli
+      SD060_PACKAGE_RECEIPT: ${{ needs.sd060-matrix-linux-package.outputs.receipt }}
+    outputs:
+      receipt: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - *checkout
+      - *setup-node
+      - *setup-npm
+      - *setup-dotnet
+      - *setup-harness
+      - *download-package
+      - *run-shard
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sd060-matrix-linux-ordinary-cli-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/sd060-matrix-linux/ordinarycli-shard.json
+            ${{ runner.temp }}/sd060-matrix-linux/normal-trx/
+          if-no-files-found: error
+
+  sd060-matrix-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs:
+      [sd060-matrix-linux-package, sd060-matrix-linux-ordinary, sd060-matrix-linux-ordinary-cli]
+    env:
+      SD060_PHASE: Verify
+      SD060_PACKAGE_RECEIPT: ${{ needs.sd060-matrix-linux-package.outputs.receipt }}
+      SD060_ORDINARY_RECEIPT: ${{ needs.sd060-matrix-linux-ordinary.outputs.receipt }}
+      SD060_ORDINARY_CLI_RECEIPT: ${{ needs.sd060-matrix-linux-ordinary-cli.outputs.receipt }}
+    steps:
+      - *checkout
+      - *setup-node
+      - *setup-npm
+      - *setup-dotnet
+      - *setup-harness
+      - *download-package
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: sd060-matrix-linux-ordinary-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sd060-matrix-linux
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: sd060-matrix-linux-ordinary-cli-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sd060-matrix-linux
+      - name: Install browser
+        run: npx --yes --package=@playwright/test@1.65.2 playwright install --with-deps chromium
+      - *run-shard
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

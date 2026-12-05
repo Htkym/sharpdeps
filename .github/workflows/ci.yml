@@ -61,6 +61,7 @@ jobs:
 
       - name: Verify the formal Markdown runtime and source pair
         run: |
+          dotnet restore analyzer/src/SharpDeps.Analysis.Markdown/SharpDeps.Analysis.Markdown.csproj
           node --test eng/markdown/Verify-ConsumerArtifacts.Tests.mjs
           node eng/markdown/Verify-ConsumerArtifacts.mjs eng/markdown/feed/pair-manifest-3.0.0.json eng/markdown/feed analyzer/src/SharpDeps.Analysis.Markdown/obj/project.assets.json
 
