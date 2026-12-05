@@ -6,9 +6,9 @@ using Syntamark;
 /// <summary>MD-05 immutable runtime pin. Startup verification is host I/O, outside the pure parser.</summary>
 public static class MarkdownRuntimePin
 {
-    public const string ComponentVersion = "2.0.0";
-    public const string CanonicalSourceHash = "42136e5e42d027dc15b4487b4fe381b21bcaf47ab1d30fb954ec21fbff25560f";
-    public const string RuntimeAssemblySha256 = "b7b69d4879d8bede4a12a94557deacc6a64300077580abdf44bd91f1502f2264";
+    public const string ComponentVersion = "3.0.0";
+    public const string CanonicalSourceHash = "c6ffb49e460f994f09393424c605fbd075cd3d3ded13e6964a51144f0c2365dd";
+    public const string RuntimeAssemblySha256 = "b48739f3753eb4e98827a49c21913957e57c1cac50be159df834cb6407b17c6a";
     public const string ContractVersion = "2.0";
     public const string YamlProfileId = "native-yaml/1";
     public const string ParserVersion = "1/" + CanonicalSourceHash;

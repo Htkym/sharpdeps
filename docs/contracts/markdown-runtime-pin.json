@@ -1,28 +1,31 @@
 {
   "format": "sharpdeps-markdown-runtime-pin",
   "schemaVersion": 1,
-  "componentVersion": "2.0.0",
-  "sourceCommit": "47c997fb91315e8f73849f47610d2f2b21f811ba",
-  "canonicalSourceHash": "42136e5e42d027dc15b4487b4fe381b21bcaf47ab1d30fb954ec21fbff25560f",
-  "parserVersion": "1/42136e5e42d027dc15b4487b4fe381b21bcaf47ab1d30fb954ec21fbff25560f",
+  "componentVersion": "3.0.0",
+  "sourceCommit": "41d47084b7bf20dccafce107601fecc272a04ca6",
+  "canonicalSourceHash": "c6ffb49e460f994f09393424c605fbd075cd3d3ded13e6964a51144f0c2365dd",
+  "parserVersion": "1/c6ffb49e460f994f09393424c605fbd075cd3d3ded13e6964a51144f0c2365dd",
   "contractVersion": "2.0",
   "profileId": "lithosharp-markdown/1",
   "dependencies": [],
   "artifacts": {
     "runtime": {
       "packageId": "Syntamark",
-      "componentVersion": "2.0.0",
-      "fileName": "Syntamark.2.0.0.nupkg",
-      "sha256": "71b9424416c816e034d515da9be0e8935bea8edd6e0398d429fea5291c70a3de",
-      "byteLength": 602674,
-      "assemblySha256": "b7b69d4879d8bede4a12a94557deacc6a64300077580abdf44bd91f1502f2264"
+      "componentVersion": "3.0.0",
+      "fileName": "Syntamark.3.0.0.nupkg",
+      "sha256": "f140c7857d5b4975599dbe36fbe7c3d67a9a72d94eedcceb6839aadf6fcb0350",
+      "byteLength": 777923,
+      "assemblySha256": {
+        "net10.0": "6210725b376143e750e403daa6f2f79c276dc811880fcb668fe7992826f2d59f",
+        "net11.0": "b48739f3753eb4e98827a49c21913957e57c1cac50be159df834cb6407b17c6a"
+      }
     },
     "source": {
       "packageId": "Syntamark.Source",
-      "componentVersion": "2.0.0",
-      "fileName": "Syntamark.Source.2.0.0.nupkg",
-      "sha256": "2f47d7500e355cc0697dd45c5b69bff18b2dfd26208084dc3d6892128657e1b3",
-      "byteLength": 552549
+      "componentVersion": "3.0.0",
+      "fileName": "Syntamark.Source.3.0.0.nupkg",
+      "sha256": "31e4fbdd15c364ca8cabef56a0c97cd0c89dcc491f3e70464979a9b2a75d5a6a",
+      "byteLength": 552989
     }
   },
   "sourceRepository": {

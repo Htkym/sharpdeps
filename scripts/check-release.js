@@ -145,7 +145,8 @@ async function checkTool(file, version, definition, packageId, command, extraReq
       version.startsWith(`${definition.version}-rc.`),
     'Tool candidate version must use the declared base'
   );
-  const prefix = 'tools/net10.0/any/';
+  const tfm = 'net11.0';
+  const prefix = `tools/${tfm}/any/`;
   const required = [
     'DotnetToolSettings.xml',
     `${packageId}.dll`,
@@ -203,7 +204,7 @@ async function checkTool(file, version, definition, packageId, command, extraReq
   );
   assert.equal(
     hash(entries[prefix + 'Syntamark.dll']),
-    definition.pin.artifacts.runtime.assemblySha256,
+    definition.pin.artifacts.runtime.assemblySha256[tfm],
     `${packageId} fixed runtime bytes`
   );
   return { ...artifactIdentity(file), version };
