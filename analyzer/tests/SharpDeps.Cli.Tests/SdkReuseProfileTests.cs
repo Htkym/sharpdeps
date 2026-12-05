@@ -75,6 +75,40 @@ public sealed class SdkReuseProfileTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData("PackagePathMatches")]
+    [InlineData("PackageSetPathMatches")]
+    public void PackageImportsAllowOnlyTheProfileRootBoundToTheConfiguredCache(string validator)
+    {
+        var profile = OperatingSystem.IsWindows() ? Environment.GetEnvironmentVariable("USERPROFILE") : Path.GetTempPath();
+        Assert.NotNull(profile);
+        const string root = @"$(UserProfile)\.nuget\packages\";
+        var cache = Path.Combine(profile, ".nuget", "packages");
+        var other = Path.Combine(profile, "other");
+        var matches = typeof(CliReuseProof).GetMethod(validator, BindingFlags.Static | BindingFlags.NonPublic)!
+            .CreateDelegate<Func<string?, string?, bool>>();
+        Assert.True(Admits(cache, cache, cache, cache));
+        Assert.Equal(OperatingSystem.IsWindows(), Admits(root, cache, cache, cache));
+        Assert.False(Admits(root, cache, cache, other));
+        Assert.False(Admits(root, other, cache, cache));
+        Assert.False(Admits(root, null, cache, cache));
+        Assert.False(Admits(@"$(Home)\.nuget\packages\", cache, cache, cache));
+        Assert.False(Admits(root, root, cache, cache));
+        Assert.False(Admits(root, cache, root, cache));
+        if (validator == "PackageSetPathMatches")
+            Assert.False(Admits(root, Path.Combine(profile, "other", "..", ".nuget", "packages"), cache, cache));
+
+        bool Admits(string packageRoot, string? folders, string source, string configuredCache)
+        {
+            var ns = XNamespace.Get("http://schemas.microsoft.com/developer/msbuild/2003");
+            var document = new XDocument(new XElement(ns + "Project",
+                new XElement(ns + "PropertyGroup", new XElement(ns + "NuGetPackageRoot", packageRoot),
+                    folders is null ? null : new XElement(ns + "NuGetPackageFolders", folders)),
+                new XElement(ns + "ItemGroup", new XElement(ns + "SourceRoot", new XAttribute("Include", source)))));
+            return Assert.IsType<bool>(SdkProfileTestData.Invoke("PackageImportPathsMatch", document, configuredCache, matches));
+        }
+    }
+
+    [Theory]
     [InlineData("10.0.404")]
     [InlineData("11.0.100")]
     public void MatchingSdkDirectoryNameDoesNotAdmitMismatchedPayload(string version)

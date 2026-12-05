@@ -190,14 +190,8 @@ internal static partial class CliReuseProof
             {
                 var bytes = limits.Read(path);
                 using var xml = PackageXml(bytes);
-                foreach (var item in XDocument.Load(xml).Descendants())
-                {
-                    if (item.Name.LocalName is "NuGetPackageRoot" or "NuGetPackageFolders"
-                        && !PackageSetPathMatches(item.Value, cache))
-                        return null;
-                    if (item.Name.LocalName == "SourceRoot" && !PackageSetPathMatches((string?)item.Attribute("Include"), cache))
-                        return null;
-                }
+                if (!PackageImportPathsMatch(XDocument.Load(xml), cache, PackageSetPathMatches))
+                    return null;
                 AddInput(path, bytes);
             }
             var contracts = PackageSetOwners(projects, projectReferences, direct, references, limits);
