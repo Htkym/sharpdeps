@@ -507,7 +507,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     return (
       !!store.documentIdForPath(analysisId, relative) ||
       (!relative.startsWith('../') &&
-        /\.(cs|csproj|fsproj|vbproj|vcxproj|sln|slnx|props|targets)$/.test(file)) ||
+        /\.(cs|csproj|fsproj|vbproj|vcxproj|sln|slnx|slnf|props|targets)$/.test(file)) ||
       [
         'global.json',
         'Directory.Build.props',
@@ -581,7 +581,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
       const watcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(
           directory,
-          '**/*.{cs,csproj,fsproj,vbproj,vcxproj,sln,slnx,props,targets,json,config}'
+          '**/*.{cs,csproj,fsproj,vbproj,vcxproj,sln,slnx,slnf,props,targets,json,config}'
         )
       );
       targetWatchers.push(
@@ -722,10 +722,16 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
       async (progress, token) => {
         const cancellation = token.onCancellationRequested(cancelAnalysis);
         try {
+          let sdkDirectory = path.dirname(target.fsPath);
+          if (mode === 'semantic' && path.extname(target.fsPath).toLowerCase() === '.slnf') {
+            const text = await fs.promises.readFile(target.fsPath, 'utf8');
+            const parent: unknown = JSON.parse(text.replace(/^\uFEFF/, '')).solution?.path;
+            if (typeof parent !== 'string' || !/\.slnx?$/i.test(parent))
+              throw new AnalyzerError('The .slnf filter must name a parent solution.');
+            sdkDirectory = path.dirname(path.resolve(sdkDirectory, parent.replace(/\\/g, '/')));
+          }
           const dotnet =
-            mode === 'semantic'
-              ? await ensureSemanticDotnet(path.dirname(target.fsPath))
-              : await ensureDotnet(context);
+            mode === 'semantic' ? await ensureSemanticDotnet(sdkDirectory) : await ensureDotnet(context);
           const analyzer = locateAnalyzer(context, mode);
           if (
             ticket !== requestGeneration ||

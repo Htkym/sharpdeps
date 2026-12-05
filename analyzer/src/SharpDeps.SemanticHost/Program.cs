@@ -38,7 +38,21 @@ var json = new JsonSerializerOptions
     WriteIndented = true
 };
 
-if (!SemanticEnvironment.TryRegister(Path.GetDirectoryName(Path.GetFullPath(targetPath)) ?? ".", out var reason))
+var sdkTarget = Path.GetFullPath(targetPath);
+if (SolutionFilterTarget.IsFilter(sdkTarget))
+{
+    try
+    {
+        sdkTarget = SolutionFilterTarget.Read(sdkTarget).ParentPath;
+    }
+    catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 2;
+    }
+}
+
+if (!SemanticEnvironment.TryRegister(Path.GetDirectoryName(sdkTarget) ?? ".", out var reason))
 {
     Console.Error.WriteLine(reason);
     Console.Error.WriteLine(

@@ -25,12 +25,13 @@ public static class QuickAnalyzer
             var resolvedExtension = Path.GetExtension(resolvedSolutionPath);
             var isSolutionFile = string.Equals(resolvedExtension, ".sln", StringComparison.OrdinalIgnoreCase);
             var isSlnxFile = string.Equals(resolvedExtension, ".slnx", StringComparison.OrdinalIgnoreCase);
+            var isFilter = SolutionFilterTarget.IsFilter(resolvedSolutionPath);
             var isProjectFile = ProjectPaths.SupportedProjectExtensions.Contains(resolvedExtension);
 
-            if (!isSolutionFile && !isSlnxFile && !isProjectFile)
+            if (!isSolutionFile && !isSlnxFile && !isFilter && !isProjectFile)
             {
                 throw new InvalidOperationException(
-                    $"Only .sln, .slnx, .csproj, .fsproj, .vbproj, and .vcxproj are supported. Received: {resolvedSolutionPath}");
+                    $"Only .sln, .slnx, .slnf, .csproj, .fsproj, .vbproj, and .vcxproj are supported. Received: {resolvedSolutionPath}");
             }
 
             if (!File.Exists(resolvedSolutionPath))
@@ -43,7 +44,11 @@ public static class QuickAnalyzer
             var warnings = new List<string>();
 
             ParsedSolution parsedSolution;
-            if (isSlnxFile)
+            if (isFilter)
+            {
+                parsedSolution = await SolutionDiscovery.ParseFilterAsync(resolvedSolutionPath, warnings);
+            }
+            else if (isSlnxFile)
             {
                 parsedSolution = await SolutionDiscovery.ParseSlnxAsync(resolvedSolutionPath);
                 notes.Add("The selected .slnx file was parsed through XML project discovery.");
