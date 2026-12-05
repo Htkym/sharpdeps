@@ -14,6 +14,15 @@
 
 - On Windows without the .NET 11 runtime, the .NET Install Tool can fail with `Cannot connect to C: resolve failed` if Git for Windows tar comes before System32 tar on `PATH`. [Install the runtime manually or change the `PATH` order](docs/guide.md#windows-automatic-net-11-runtime-installation-fails).
 
+### 日本語
+
+- SharpDeps の実行基盤を .NET 11 ランタイムへ移行し、VS Code 拡張機能の対応バージョンを VS Code 1.149 以降に更新しました。セマンティック解析は .NET 10 と .NET 11 の C# プロジェクト（混在ソリューションを含む）に対応し、対象で選択された SDK を使います。クイック解析と保存済み索引の照会には対象 SDK は不要です。
+- VS Code で `.slnf` ソリューションフィルターを明示的に選択でき、CLI／MCP の索引作成や更新にも渡せるようになりました。フィルターは選択可能なプロジェクトを絞り込みますが、必要な参照先は引き続き読み込みます。絞り込んだ索引の鮮度は `unverified` となり、`require-fresh` では最新性を証明できません。
+- クイックとセマンティックで C# 15 の名前付きユニオンを認識します。セマンティックはユニオンのケース型への依存を記録し、拡張インデクサーの読み書きを宣言へ関連付けます。クイックとセマンティックは、宣言と関係の根拠を UTF-8 の JSON Lines でストリーム出力する report v3 を出力します。古い report v2 を置き換えるには、元の対象を再解析してください。
+- SQLite 索引のスキーマ互換性を維持しています。既存の 0.5.1 索引は引き続き読み取れますが、新しい解析結果を集めるには更新または再構築が必要です。差分更新は入力とツールチェーンの検査を通過した場合のみ解析を再利用し、それ以外は再解析します。更新に失敗しても直前の世代を保持します。
+- Markdown 解析を Syntamark 3.0.0 へ、stdio サーバーを MCP SDK 2.4.0 へ更新しました。保存済み索引の検証、カーソルの署名検証、Unicode 補助面の文字を含む名前の検索トークン化を改善しています。ツールと拡張機能を更新する前に[移行手順](docs/mcp.ja.md#051-からの移行)を確認してください。
+- 既知の問題（Windows）: .NET 11 ランタイムがない環境で `PATH` 上に System32 の `tar` より Git for Windows の `tar` が先にあると、.NET Install Tool が `Cannot connect to C: resolve failed` で失敗することがあります（上流の `dotnet/install-scripts#750`）。[ランタイムの手動インストールまたは `PATH` の順序変更](docs/guide.ja.md#windows-net-11-ランタイムの自動インストールに失敗する)で回避できます。
+
 ## 0.5.1
 
 - Index the C# projects you want to investigate in a large solution. Repeat `--project` in the CLI, or pass `target`, `projects` and `configuration` to the MCP `index` and `update` tools. Select both ends of a cross-project call to see its source locations. The existing MCP `arguments` array is also supported.
