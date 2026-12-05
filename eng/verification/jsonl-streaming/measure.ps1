@@ -48,7 +48,7 @@ foreach ($name in 'quick-declarations', 'quick-evidence', 'semantic-declarations
         $order = if ($round % 2 -eq 0) { @('before', 'candidate') } else { @('candidate', 'before') }
         foreach ($variant in $order) {
             $prefix = Join-Path $root "$name-$round-$variant"
-            $arguments = @($hosts[$variant], $variant, $name, "$prefix.ndjson")
+            $arguments = @($hosts[$variant], $name, "$prefix.ndjson")
             if ($IsWindows) {
                 $spec = "$prefix.json"
                 @{ command = $dotnet; arguments = $arguments; cwd = $repo; output = $prefix } |

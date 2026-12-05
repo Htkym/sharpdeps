@@ -68,6 +68,20 @@ public sealed class ReportV3JsonlAcceptanceTests : IDisposable
     }
 
     [Fact]
+    public async Task FlushesDestinationAtGroupBoundaries()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var destination = new FlushTrackingStream();
+        var first = Marker();
+        var index = Assert.IsType<DeclarationIndex>(await ReportJsonl.WriteDeclarationsAsync(destination,
+            "declarations.ndjson", [first, first with { DeclarationIndex = 1 }, first with { TypeId = "other" }], token));
+
+        Assert.Equal(2, index.Types.Count);
+        Assert.Equal(new[] { index.Types[1].StartByte, index.ByteLength }, destination.FlushPositions);
+        Assert.Equal(destination.Length, index.ByteLength);
+    }
+
+    [Fact]
     public async Task FailureAndCancellationKeepPriorReport()
     {
         var token = TestContext.Current.CancellationToken;
@@ -135,6 +149,18 @@ public sealed class ReportV3JsonlAcceptanceTests : IDisposable
     }
 
     private static DeclarationRecord Marker() => new("type", "variant", "document", "Test.cs", new(0, 1, 0, 0, 0, 1), 0, false);
+
+    private sealed class FlushTrackingStream : MemoryStream
+    {
+        public List<long> FlushPositions { get; } = [];
+
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            FlushPositions.Add(Position);
+            return Task.CompletedTask;
+        }
+    }
 
     public void Dispose() => Directory.Delete(root, recursive: true);
 }

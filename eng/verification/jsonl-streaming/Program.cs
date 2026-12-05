@@ -9,7 +9,7 @@ using SharpDeps.Analysis.Quick;
 using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Analysis.Roslyn.Symbols;
 
-var (variant, workload, output) = (args[0], args[1], args[2]);
+var (workload, output) = (args[0], args[1]);
 var semantic = workload.StartsWith("semantic-", StringComparison.Ordinal);
 var declarations = workload.EndsWith("-declarations", StringComparison.Ordinal);
 const string variantId = "var_0000000000000000";
@@ -31,14 +31,15 @@ var evidenceInput = types.SelectMany((type, i) => Enumerable.Range(0, 16).Select
         semantic ? "resolved" : "inferred", false, "日本語"))).ToArray();
 var ids = types.ToDictionary(type => type.Id, type => type.Id, StringComparer.Ordinal);
 var variants = new Dictionary<string, string>(StringComparer.Ordinal) { [variantId] = variantId };
-var writerType = typeof(EvidenceRecord).Assembly.GetType("SharpDeps.Analysis.Contracts.ReportJsonl");
-var baselineType = semantic ? typeof(SemanticReportWriter)
+var streamingWriterType = typeof(EvidenceRecord).Assembly.GetType("SharpDeps.Analysis.Contracts.ReportJsonl");
+var legacyWriterType = semantic ? typeof(SemanticReportWriter)
     : declarations ? typeof(QuickV2Mapper).Assembly.GetType("SharpDeps.Analysis.Quick.QuickTypeMapper")!
     : typeof(QuickV2Mapper);
 var methodName = declarations ? "WriteDeclarations" : "WriteEvidence";
-var method = variant == "before"
-    ? baselineType.GetMethod(methodName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!
-    : writerType!.GetMethod(methodName + "Async")!;
+var method = streamingWriterType is null
+    ? legacyWriterType.GetMethod(methodName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!
+    : streamingWriterType.GetMethod(methodName + "Async")!;
+var createStream = streamingWriterType?.GetMethod("Create", BindingFlags.NonPublic | BindingFlags.Static);
 var inputHash = declarations
     ? HashRecords(declarationsInput, EvidenceJsonContext.Default.DeclarationRecord)
     : HashRecords(evidenceInput, EvidenceJsonContext.Default.EvidenceRecord);
@@ -50,7 +51,7 @@ GC.Collect();
 var allocated = GC.GetTotalAllocatedBytes(precise: true);
 watch.Start();
 object? index;
-if (variant == "before")
+if (streamingWriterType is null)
 {
     object[] parameters = declarations
         ? semantic ? [types, ids, variants] : [declarationsInput]
@@ -61,8 +62,7 @@ if (variant == "before")
 }
 else
 {
-    await using var stream = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-        4096, FileOptions.Asynchronous);
+    await using var stream = (FileStream)createStream!.Invoke(null, [output])!;
     var result = method.Invoke(null,
         [stream, Path.GetFileName(output), declarations ? declarationsInput : evidenceInput, CancellationToken.None]);
     index = declarations

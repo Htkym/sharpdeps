@@ -35,14 +35,41 @@ public static class ReportJsonl
     {
         cancellationToken.ThrowIfCancellationRequested();
         var entries = new List<TEntry>();
+        using var deferredFlush = new DeferredFlushStream(destination);
         foreach (var group in groups)
         {
             var start = destination.Position;
-            await JsonSerializer.SerializeAsyncEnumerable(destination, group.ToAsyncEnumerable(), typeInfo,
+            await JsonSerializer.SerializeAsyncEnumerable(deferredFlush, group.ToAsyncEnumerable(), typeInfo,
                 topLevelValues: true, cancellationToken: cancellationToken).ConfigureAwait(false);
+            await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
             entries.Add(entry(group.Key, start, group.Count()));
         }
         return entries;
+    }
+
+    private sealed class DeferredFlushStream(Stream destination) : Stream
+    {
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => destination.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+        public override Task FlushAsync(CancellationToken cancellationToken)
+            => cancellationToken.IsCancellationRequested ? Task.FromCanceled(cancellationToken) : Task.CompletedTask;
+
+        public override void Write(byte[] buffer, int offset, int count) => destination.Write(buffer, offset, count);
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            => destination.WriteAsync(buffer, cancellationToken);
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
     }
 
     public static async Task<AnalysisSnapshot> PublishAsync(string directory, AnalysisSnapshot snapshot,
@@ -89,7 +116,7 @@ public static class ReportJsonl
     }
 
     private static FileStream Create(string path)
-        => new(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous);
+        => new(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 16 * 1024, FileOptions.Asynchronous);
 
     private static void TryDelete(string path)
     {
