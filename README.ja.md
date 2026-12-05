@@ -1,6 +1,6 @@
 # SharpDeps
 
-[English](README.md) · [MCP サーバー（NuGet）](https://www.nuget.org/packages/SharpDeps.Mcp) · [VS Code 拡張機能](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps)
+[English](https://github.com/Htkym/sharpdeps/blob/main/README.md) · [MCP サーバー（NuGet）](https://www.nuget.org/packages/SharpDeps.Mcp) · [VS Code 拡張機能](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps)
 
 SharpDeps は C# のコード検索と依存関係の調査に使えるローカルの MCP（Model Context Protocol）サーバーです。AI アシスタントは .NET のプロジェクトをまたいでメソッドの呼び出し元や呼び出し先をたどり、該当するファイルと行番号を回答に添えられます。VS Code 拡張機能ではプロジェクト間の参照から個々の型の依存関係まで、マップを見ながら調べられます。
 
@@ -55,4 +55,4 @@ VS Code 1.149 以降に [Visual Studio Marketplace の SharpDeps](https://market
 
 選択中の文脈を AI アシスタントに渡したいときは、「エージェント用にコピー」でクリップボードへコピーできます。クイックモードには .NET 11 ランタイムが必要で、必要に応じて拡張機能が取得できます。セマンティックモードではソリューションの SDK と復元済みの依存パッケージも必要です。アップグレード後に古い report v2 を report v3 へ置き換えるには、元の対象を開いて「解析」を実行してください。[VS Code 操作ガイド](docs/guide.ja.md)
 
-[MIT ライセンス](LICENSE) · [サードパーティーのライセンス](THIRD-PARTY-NOTICES.md)
+[MIT ライセンス](https://github.com/Htkym/sharpdeps/blob/main/LICENSE) · [サードパーティーのライセンス](THIRD-PARTY-NOTICES.md)
