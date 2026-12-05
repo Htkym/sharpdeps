@@ -4,12 +4,13 @@ Give your AI coding assistant a local Model Context Protocol (MCP) server for ex
 
 ## Connect your assistant
 
-Install the server with a .NET SDK. You need the .NET 10 runtime to run it. To index a solution, use an SDK compatible with the solution and restore its dependencies. Run the second command in your solution folder, replacing `Shop.sln` with its filename.
+Install 0.6.0 from a directory that selects the .NET 11 SDK. You need the .NET 11 runtime to run the server. If you also use `SharpDeps.Cli`, upgrade it to the same release and reconnect your MCP client.
 
 ```sh
-dotnet tool install --global SharpDeps.Mcp
-dotnet restore Shop.sln
+dotnet tool install --global SharpDeps.Mcp --version 0.6.0
 ```
+
+To index a .NET 10 or .NET 11 solution, use the SDK selected for that solution and run `dotnet restore Shop.sln` from its directory first. The target can select SDK 10 even when the server runs on Runtime 11. Reading a saved index, including one made by 0.5.1, does not need the target SDK.
 
 Add `sharpdeps-mcp` as a stdio server in your assistant's MCP settings. For clients that use `mcpServers`, replace the path below with the absolute path to your solution folder.
 
@@ -36,6 +37,6 @@ Reconnect your client and try these prompts. Substitute a method from your solut
 
 The assistant can query the `explore` tool with `{"query":"OrderStore.Save"}`. If the name matches several methods, choose the project, target framework and declaration you meant. A reported call describes the relationship found in that build configuration. When coverage is partial, other calls may fall outside the index.
 
-After changing code, ask the assistant to update the index with the same solution and configuration. An `unverified` result means SharpDeps could not confirm that all inputs still match the saved index.
+After changing code, ask the assistant to update the index with the same solution and configuration. The `index` and `update` tools also accept a `.slnf` as `target`. Use the same `projects` and `targetFramework` when you supplied them for indexing. A filtered or project-scoped index reports `unverified` freshness and cannot satisfy `require-fresh`.
 
 [CLI and MCP guide](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md) · [Dependency map for VS Code](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps)
