@@ -144,7 +144,8 @@ try
         .Concat(operationResult.Evidence)
         .ToArray();
 
-    await File.WriteAllTextAsync(outputPath, JsonSerializer.Serialize(report, json), cancellation.Token);
+    cancellation.Token.ThrowIfCancellationRequested();
+    await File.WriteAllTextAsync(outputPath, JsonSerializer.Serialize(report, json), CancellationToken.None);
     var snapshot = await SemanticReportWriter.PublishAsync(load, symbolIndex, evidence, operationResult.Stats,
         DateTimeOffset.UtcNow, targetPath, outputDirectory, analysisId, externalTypes.Entries, cancellation.Token);
 

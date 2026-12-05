@@ -22,8 +22,12 @@ public sealed class ReportV3JsonlAcceptanceTests : IDisposable
     {
         var token = TestContext.Current.CancellationToken;
         var target = CreateFixture();
-        var quickDir = Directory.CreateDirectory(Path.Combine(root, "quick")).FullName;
-        var semanticDir = Directory.CreateDirectory(Path.Combine(root, "semantic")).FullName;
+        var fixtureOutput = Environment.GetEnvironmentVariable("HARNESS_UNIT") == "jsonl-streaming"
+            && Environment.GetEnvironmentVariable("HARNESS_EVIDENCE_DIR") is { Length: > 0 } evidenceDirectory
+            ? Path.Combine(evidenceDirectory, "csharp-fixtures")
+            : root;
+        var quickDir = Directory.CreateDirectory(Path.Combine(fixtureOutput, "quick")).FullName;
+        var semanticDir = Directory.CreateDirectory(Path.Combine(fixtureOutput, "semantic")).FullName;
         var workspaceId = Identity.WorkspaceRootId(root);
         var quickCollector = new QuickSourceIndexCollector(workspaceId, root);
         var quick = await QuickAnalyzer.AnalyzeAsync(target, 40, 80, quickCollector, token);
@@ -57,13 +61,31 @@ public sealed class ReportV3JsonlAcceptanceTests : IDisposable
             var report = ReadReport(directory);
             var usage = Assert.IsType<EvidenceIndex>(report.EvidenceIndex);
             var declarations = Assert.IsType<DeclarationIndex>(report.DeclarationIndex);
-            Assert.True(usage.Relations.Count >= 2);
-            Assert.Contains(declarations.Types, entry => entry.Count > 1);
+            Assert.True(usage.Relations.Count >= 3);
+            Assert.True(declarations.Types.Count >= 3);
+            Assert.All(declarations.Types, entry => Assert.Equal(2, entry.Count));
             CheckGroups(directory, usage.FileName, usage.ByteLength,
                 usage.Relations.Select(entry => (entry.RelationId, entry.StartByte, entry.Count)), "relationId");
             Assert.Contains("部分.cs", Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(directory, declarations.FileName))));
             CheckGroups(directory, declarations.FileName, declarations.ByteLength,
                 declarations.Types.Select(entry => (entry.TypeId, entry.StartByte, entry.Count)), "typeId");
+        }
+
+        var emptyQuick = Directory.CreateDirectory(Path.Combine(fixtureOutput, "quick-empty")).FullName;
+        var emptySemantic = Directory.CreateDirectory(Path.Combine(fixtureOutput, "semantic-empty")).FullName;
+        await QuickV2Mapper.PublishAsync(quick, new QuickSourceIndex([], [], [], [], [], []),
+            Timestamp, emptyQuick, null, token);
+        await SemanticReportWriter.PublishAsync(load, symbols with { Namespaces = [], Types = [], Members = [], Documents = [] },
+            [], operations.Stats, Timestamp, target, emptySemantic, null, null, token);
+        foreach (var directory in new[] { emptyQuick, emptySemantic })
+        {
+            var report = ReadReport(directory);
+            var usage = Assert.IsType<EvidenceIndex>(report.EvidenceIndex);
+            Assert.Empty(usage.Relations);
+            Assert.Equal(0L, usage.ByteLength);
+            Assert.Equal(0L, new FileInfo(Path.Combine(directory, usage.FileName)).Length);
+            Assert.Null(report.DeclarationIndex);
+            Assert.Empty(Directory.GetFiles(directory, "declarations-*.ndjson"));
         }
     }
 
@@ -105,8 +127,22 @@ public sealed class ReportV3JsonlAcceptanceTests : IDisposable
         var target = Path.Combine(root, "Fixture.csproj");
         File.WriteAllText(Path.Combine(root, "global.json"), """{"sdk":{"version":"11.0.100","rollForward":"disable"}}""");
         File.WriteAllText(target, """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>""");
-        File.WriteAllText(Path.Combine(root, "型.cs"), "namespace Sample; public class Base {} public class Parent {} public partial class 子 : Base {} public class Other : Parent {}");
-        File.WriteAllText(Path.Combine(root, "部分.cs"), "namespace Sample; public partial class 子 { public Parent Build() => new Parent(); }");
+        File.WriteAllText(Path.Combine(root, "型.cs"), """
+            namespace Sample;
+            public partial class Base {}
+            public partial class Parent {}
+            public partial class 子 : Base {}
+            public partial class Other : Parent {}
+            public partial class Third : Parent {}
+            """);
+        File.WriteAllText(Path.Combine(root, "部分.cs"), """
+            namespace Sample;
+            public partial class Base {}
+            public partial class Parent {}
+            public partial class 子 { public Parent Build() => new Parent(); }
+            public partial class Other {}
+            public partial class Third {}
+            """);
         return target;
     }
 

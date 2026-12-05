@@ -8,7 +8,6 @@
 //   --analysis-id <id>  fixed analysis id so the caller can correlate progress
 //   --watch-stdin       cancel cooperatively when the caller closes stdin
 //
-//
 // This host must not reference MSBuild or the Roslyn workspace packages: it has to
 // run with a .NET runtime and no SDK installed.
 
@@ -61,8 +60,9 @@ try
     var report = await QuickAnalyzer.AnalyzeAsync(solutionPath, maxProjects, maxEdges, collector, cancellation.Token);
     var outputDirectory = Path.GetDirectoryName(Path.GetFullPath(outputPath))!;
     Directory.CreateDirectory(outputDirectory);
+    cancellation.Token.ThrowIfCancellationRequested();
     await File.WriteAllTextAsync(outputPath,
-        JsonSerializer.Serialize(report, CodeMapJsonContext.Default.CodeMapReport), cancellation.Token);
+        JsonSerializer.Serialize(report, CodeMapJsonContext.Default.CodeMapReport), CancellationToken.None);
     await QuickV2Mapper.PublishAsync(report, collector.Build(), DateTimeOffset.UtcNow, outputDirectory,
         analysisId, cancellation.Token);
     return 0;
