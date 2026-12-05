@@ -307,28 +307,42 @@ public sealed class OperationDependencyCollector
             }
 
             case IPropertyReferenceOperation property:
-                if (property.Property.ContainingType is null)
+            {
+                var target = property.Property;
+                if (target.ContainingType is null)
                 {
                     unresolved++;
                     return;
                 }
 
-                if (HasCandidatesOnly(model, property.Syntax))
+                var info = model.GetSymbolInfo(property.Syntax, cancellationToken);
+                if (info.Symbol is null && info.CandidateSymbols.Length > 0)
                 {
                     candidateOnly++;
                     return;
                 }
 
+                if (target is { IsIndexer: true, ContainingType.IsExtension: true })
+                {
+                    if (!SymbolEqualityComparer.Default.Equals(info.Symbol, target))
+                    {
+                        unresolved++;
+                        return;
+                    }
+                    target = target.OriginalDefinition;
+                }
+
                 AddEvidence(
                     input,
                     owner,
-                    property.Property.ContainingType,
+                    target.ContainingType,
                     property.Syntax,
                     "memberAccess",
                     results,
-                    member: property.Property,
+                    member: target,
                     access: AccessOf(property));
                 return;
+            }
 
             case IFieldReferenceOperation field:
                 if (field.Field.ContainingType is null)

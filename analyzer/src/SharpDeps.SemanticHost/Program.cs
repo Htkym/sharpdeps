@@ -158,40 +158,18 @@ try
         .Concat(operationResult.Evidence)
         .ToArray();
 
-    var semantic = SemanticReportWriter.Write(
-        load,
-        symbolIndex,
-        evidence,
-        operationResult.Stats,
-        DateTimeOffset.UtcNow,
-        sdkTarget,
-        analysisId,
-        externalTypes.Entries);
-
+    cancellation.Token.ThrowIfCancellationRequested();
     await File.WriteAllTextAsync(outputPath, JsonSerializer.Serialize(report, json), CancellationToken.None);
-    await File.WriteAllTextAsync(
-        Path.Combine(outputDirectory, "report-v3.json"),
-        JsonSerializer.Serialize(semantic.Snapshot, CodeMapJsonContext.Default.AnalysisSnapshot),
-        CancellationToken.None);
-    await File.WriteAllTextAsync(
-        Path.Combine(outputDirectory, "evidence.ndjson"),
-        semantic.EvidenceNdjson,
-        CancellationToken.None);
-    if (semantic.DeclarationsNdjson.Length > 0)
-    {
-        await File.WriteAllTextAsync(
-            Path.Combine(outputDirectory, "declarations.ndjson"),
-            semantic.DeclarationsNdjson,
-            CancellationToken.None);
-    }
+    var snapshot = await SemanticReportWriter.PublishAsync(load, symbolIndex, evidence, operationResult.Stats,
+        DateTimeOffset.UtcNow, sdkTarget, outputDirectory, analysisId, externalTypes.Entries, cancellation.Token);
 
     Progress(
         "write",
         new
         {
             variants = report.Variants.Count,
-            relations = semantic.Snapshot.Relations.Count,
-            types = semantic.Snapshot.Types.Count,
+            relations = snapshot.Relations.Count,
+            types = snapshot.Types.Count,
             references = report.References.Count,
             unresolved = report.Coverage.Unresolved,
             diagnostics = report.Diagnostics.Count,

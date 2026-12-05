@@ -35,6 +35,28 @@ public static class SemanticReportWriter
         string? analysisId = null,
         IReadOnlyDictionary<string, string>? externalTypes = null)
     {
+        var draft = Build(load, index, evidence, operationStats, createdAt, targetPath, analysisId, externalTypes);
+        var (evidenceNdjson, evidenceIndex) = WriteEvidence(draft.Evidence);
+        var (declarationsNdjson, declarationIndex) = WriteDeclarations(draft.Declarations);
+        return new Result(draft.Snapshot with { EvidenceIndex = evidenceIndex, DeclarationIndex = declarationIndex },
+            evidenceNdjson, declarationsNdjson);
+    }
+
+    public static Task<AnalysisSnapshot> PublishAsync(SemanticLoadResult load, SymbolIndex index,
+        IReadOnlyList<CollectedEvidence> evidence, OperationCollectionStats operationStats, DateTimeOffset createdAt,
+        string targetPath, string directory, string? analysisId, IReadOnlyDictionary<string, string>? externalTypes,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var draft = Build(load, index, evidence, operationStats, createdAt, targetPath, analysisId, externalTypes);
+        return ReportJsonl.PublishAsync(directory, draft.Snapshot, draft.Evidence, draft.Declarations, cancellationToken);
+    }
+
+    private static (AnalysisSnapshot Snapshot, IReadOnlyList<EvidenceRecord> Evidence, IEnumerable<DeclarationRecord> Declarations)
+        Build(SemanticLoadResult load, SymbolIndex index, IReadOnlyList<CollectedEvidence> evidence,
+            OperationCollectionStats operationStats, DateTimeOffset createdAt, string targetPath,
+            string? analysisId, IReadOnlyDictionary<string, string>? externalTypes)
+    {
         var report = load.Report;
         var configuration = report.Configuration;
         var platform = report.Profile.Platform;
@@ -316,11 +338,7 @@ public static class SemanticReportWriter
             }
         }
 
-        var (evidenceNdjson, evidenceIndex) = WriteEvidence(evidenceLines);
-        var (declarationsNdjson, declarationIndex) = WriteDeclarations(
-            index.Types,
-            entityIds,
-            variantIdByVariantKey);
+        var declarations = DeclarationRecords(index.Types, entityIds, variantIdByVariantKey);
         var limitations = BuildLimitations(report, operationStats);
 
         var loaded = report.Variants.Count(variant => variant.LoadState == "loaded");
@@ -380,12 +398,13 @@ public static class SemanticReportWriter
                     null,
                     resolvedAnalysisId))
                 .ToArray(),
-            EvidenceIndex: evidenceIndex,
-            DeclarationIndex: declarationIndex,
+            EvidenceIndex: null,
+            DeclarationIndex: null,
             SourceManifest: sourceDocuments.Values.OrderBy(document => document.RelativePath, StringComparer.Ordinal).ToArray(),
             Limitations: limitations);
 
-        return new Result(snapshot, evidenceNdjson, declarationsNdjson);
+        return (snapshot, evidenceLines.OrderBy(record => record.RelationId, StringComparer.Ordinal)
+            .ThenBy(record => record.Id, StringComparer.Ordinal).ToArray(), declarations);
     }
 
     private static IReadOnlyList<Limitation> ProjectLimitations(ProjectVariantInfo variant)
@@ -400,60 +419,37 @@ public static class SemanticReportWriter
         return result;
     }
 
-    /// <summary>
-    /// Declarations grouped by type id, in declaration order, so the editor can resolve a
-    /// cursor to a type and a type back to its declaration without the compilation.
-    /// </summary>
-    private static (string Ndjson, DeclarationIndex? Index) WriteDeclarations(
-        IReadOnlyList<Symbols.IndexedType> types,
-        IReadOnlyDictionary<string, string> entityIds,
+    private static IEnumerable<DeclarationRecord> DeclarationRecords(
+        IReadOnlyList<IndexedType> types, IReadOnlyDictionary<string, string> entityIds,
         IReadOnlyDictionary<string, string> variantIds)
+    {
+        foreach (var type in types.OrderBy(type => type.Id, StringComparer.Ordinal))
+        {
+            if (!entityIds.TryGetValue(type.Id, out var typeId)) continue;
+            var variantId = variantIds.GetValueOrDefault(type.ProjectVariantId, type.ProjectVariantId);
+            var ordinal = 0;
+            foreach (var declaration in type.Declarations)
+                yield return new DeclarationRecord(typeId, variantId, declaration.DocumentId, declaration.RelativePath,
+                    declaration.ToPhysicalSpan(), ordinal++, type.IsPartial);
+        }
+    }
+
+    private static (string Ndjson, DeclarationIndex? Index) WriteDeclarations(IEnumerable<DeclarationRecord> records)
     {
         var builder = new System.Text.StringBuilder();
         var entries = new List<DeclarationIndexEntry>();
         long offset = 0;
-
-        foreach (var type in types.OrderBy(entry => entry.Id, StringComparer.Ordinal))
+        foreach (var group in records.GroupBy(record => record.TypeId, StringComparer.Ordinal))
         {
-            // Types that are not part of the v2 model (external or compiler-generated)
-            // have no snapshot id, so their declarations cannot be addressed.
-            if (type.Declarations.Count == 0 || !entityIds.TryGetValue(type.Id, out var typeId))
+            entries.Add(new DeclarationIndexEntry(group.Key, offset, group.Count()));
+            foreach (var record in group)
             {
-                continue;
-            }
-
-            var variantId = variantIds.TryGetValue(type.ProjectVariantId, out var mapped)
-                ? mapped
-                : type.ProjectVariantId;
-            var start = offset;
-            var index = 0;
-            foreach (var declaration in type.Declarations)
-            {
-                var record = new DeclarationRecord(
-                    typeId,
-                    variantId,
-                    declaration.DocumentId,
-                    declaration.RelativePath,
-                    declaration.ToPhysicalSpan(),
-                    index,
-                    type.IsPartial);
-                var line = System.Text.Json.JsonSerializer.Serialize(
-                    record,
-                    EvidenceJsonContext.Default.DeclarationRecord) + "\n";
+                var line = System.Text.Json.JsonSerializer.Serialize(record, EvidenceJsonContext.Default.DeclarationRecord) + "\n";
                 builder.Append(line);
                 offset += System.Text.Encoding.UTF8.GetByteCount(line);
-                index++;
             }
-
-            entries.Add(new DeclarationIndexEntry(typeId, start, index));
         }
-
-        if (entries.Count == 0)
-        {
-            return (string.Empty, null);
-        }
-
-        return (builder.ToString(), new DeclarationIndex("ndjson", "declarations.ndjson", offset, entries));
+        return (builder.ToString(), entries.Count == 0 ? null : new DeclarationIndex("ndjson", "declarations.ndjson", offset, entries));
     }
 
     private static string? Translate(
@@ -467,10 +463,7 @@ public static class SemanticReportWriter
         var entries = new List<EvidenceIndexEntry>();
         long offset = 0;
 
-        foreach (var group in records
-                     .OrderBy(record => record.RelationId, StringComparer.Ordinal)
-                     .ThenBy(record => record.Id, StringComparer.Ordinal)
-                     .GroupBy(record => record.RelationId, StringComparer.Ordinal))
+        foreach (var group in records.GroupBy(record => record.RelationId, StringComparer.Ordinal))
         {
             var start = offset;
             var count = 0;

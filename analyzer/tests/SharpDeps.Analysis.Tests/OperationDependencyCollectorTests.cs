@@ -117,6 +117,27 @@ public sealed class OperationDependencyCollectorTests : IDisposable
     }
 
     [Fact]
+    public void UsesTheDeclaredMemberIdForConstructedExtensionIndexers()
+    {
+        var text = File.ReadAllText(TestPaths.Fixture("csharp15-extension-indexers", "Indexers.cs"));
+        var collected = CollectAllowingErrors(("Indexers.cs", text));
+        var extension = Assert.Single(collected.Index.Members, member =>
+            member.DocumentationId?.StartsWith("P:BagExtensions.", StringComparison.Ordinal) == true);
+        var accesses = collected.Evidence.Where(entry => entry.Evidence.TargetMemberId == extension.Id)
+            .OrderBy(entry => entry.Evidence.PhysicalSpan!.Start);
+        Assert.Collection(accesses, read => AssertAccess(read, "read"), write => AssertAccess(write, "write"));
+
+        void AssertAccess(CollectedEvidence entry, string access)
+        {
+            Assert.Equal(extension.Id, entry.CanonicalTargetMemberId);
+            Assert.Equal("memberAccess", entry.Evidence.Kind);
+            Assert.Equal(access, entry.Access);
+            var span = entry.Evidence.PhysicalSpan!;
+            Assert.Equal("bag[key]", text.Substring(span.Start, span.Length));
+        }
+    }
+
+    [Fact]
     public void KeepsRealAddScopedRolesTogetherInHarnessWithoutChangingLegacyCalls()
     {
         const string text = """
