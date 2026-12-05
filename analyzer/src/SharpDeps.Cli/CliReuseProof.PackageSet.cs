@@ -267,7 +267,7 @@ internal static partial class CliReuseProof
         out PackageSpec? package, out bool frameworkFree)
     {
         var valid = PlainProjectPackages(path, root, budget, out localGitScope, out var packages,
-            out _, out frameworkFree);
+            out _, out frameworkFree, out _);
         package = valid && packages.Count == 1 ? packages[0] : null;
         return valid && packages.Count <= 1;
     }
