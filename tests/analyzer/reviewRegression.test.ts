@@ -146,7 +146,10 @@ describe('review regressions through the published analyzers', () => {
     const consumerVariants = snapshot.projects
       .filter((item) => item.relativePath === 'Consumer/Consumer.csproj')
       .sort((first, second) => first.targetFramework.localeCompare(second.targetFramework));
-    expect(consumerVariants.map((variant) => variant.targetFramework)).toEqual(['net10.0', 'net11.0']);
+    expect(consumerVariants.map((variant) => variant.targetFramework)).toEqual([
+      'net10.0',
+      'net11.0'
+    ]);
     expect(new Set(consumerVariants.map((variant) => variant.variantId)).size).toBe(2);
 
     for (const [targetFramework, libraryType, line] of [

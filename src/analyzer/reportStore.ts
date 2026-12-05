@@ -199,7 +199,10 @@ export class ReportStore {
   private cursorSequence = 0;
   private readonly limits: ReportStoreLimits;
 
-  constructor(limits: Partial<ReportStoreLimits> = {}, private readonly language: Language = 'en') {
+  constructor(
+    limits: Partial<ReportStoreLimits> = {},
+    private readonly language: Language = 'en'
+  ) {
     this.limits = { ...DEFAULT_LIMITS, ...limits };
   }
 

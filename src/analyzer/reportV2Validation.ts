@@ -169,7 +169,10 @@ function optionalCount(value: unknown, path: string, errors: Errors): void {
 }
 
 /** Validates a full snapshot, including referential integrity between its parts. */
-export function validateSnapshot(input: unknown, language: Language = 'en'): ValidationResult<AnalysisSnapshot> {
+export function validateSnapshot(
+  input: unknown,
+  language: Language = 'en'
+): ValidationResult<AnalysisSnapshot> {
   const errors = new Errors();
   const snapshot = requireRecord(input, '$', errors);
   if (!snapshot) {
@@ -180,7 +183,10 @@ export function validateSnapshot(input: unknown, language: Language = 'en'): Val
     errors.add(
       '$.schemaVersion',
       snapshot.schemaVersion === 2
-        ? translate(language, 'Report v2 is no longer supported. Re-analyze the original target to create a report v3.')
+        ? translate(
+            language,
+            'Report v2 is no longer supported. Re-analyze the original target to create a report v3.'
+          )
         : 'unsupported schema version; expected 3'
     );
     return { ok: false, errors: errors.messages };

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { validateEvidenceRecord, validateSnapshot } from './reportV2Validation';
-import { IDS, makeEvidence, makeSnapshot as makeV2Snapshot } from '../../tests/helpers/reportV2Fixtures';
+import {
+  IDS,
+  makeEvidence,
+  makeSnapshot as makeV2Snapshot
+} from '../../tests/helpers/reportV2Fixtures';
 
 const makeSnapshot: typeof makeV2Snapshot = (overrides) =>
   makeV2Snapshot({ schemaVersion: 3, ...overrides });

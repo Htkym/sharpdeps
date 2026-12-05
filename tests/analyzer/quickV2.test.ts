@@ -88,7 +88,10 @@ function runAnalyzer(): AnalyzerOutput {
     const report = JSON.parse(
       fs.readFileSync(path.join(workDir, 'report-v3.json'), 'utf8')
     ) as AnalysisSnapshot;
-    const evidenceNdjson = fs.readFileSync(path.join(workDir, report.evidenceIndex!.fileName), 'utf8');
+    const evidenceNdjson = fs.readFileSync(
+      path.join(workDir, report.evidenceIndex!.fileName),
+      'utf8'
+    );
     const evidence = evidenceNdjson
       .split('\n')
       .filter((line) => line.trim().length > 0)

@@ -64,7 +64,10 @@ it('uses an existing runtime for saved queries without checking or acquiring an 
   configureDotnet(newHost);
   probe.mockResolvedValue(newRuntime);
 
-  await expect(ensureSavedQueryDotnet()).resolves.toEqual({ dotnetPath: newHost, source: 'config' });
+  await expect(ensureSavedQueryDotnet()).resolves.toEqual({
+    dotnetPath: newHost,
+    source: 'config'
+  });
   expect(probe.mock.calls.map(([, args]) => args)).toEqual([['--list-runtimes']]);
   expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
 });

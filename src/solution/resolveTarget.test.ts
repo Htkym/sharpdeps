@@ -25,5 +25,9 @@ it('slnf acceptance explicit selection', async () => {
 it('slnf acceptance unchanged auto-selection', async () => {
   api.window.activeTextEditor = { document: { uri: filter } };
   await expect(resolveAnalysisTarget()).resolves.toBe(solution);
-  expect(api.findFiles).toHaveBeenCalledWith('**/*.{sln,slnx}', '**/{node_modules,bin,obj}/**', 100);
+  expect(api.findFiles).toHaveBeenCalledWith(
+    '**/*.{sln,slnx}',
+    '**/{node_modules,bin,obj}/**',
+    100
+  );
 });
