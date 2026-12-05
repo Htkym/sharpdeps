@@ -65,7 +65,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     dispose: () => channel.dispose()
   } as unknown as vscode.OutputChannel;
   const diagnostics = new CycleDiagnostics(output);
-  const store = new ReportStore();
+  const store = new ReportStore({}, vscode.env.language?.split('-')[0] === 'ja' ? 'ja' : 'en');
   const projectionLimits = (granularity: 'project' | 'namespace' | 'type') => {
     const config = vscode.workspace.getConfiguration('sharpdeps');
     return {

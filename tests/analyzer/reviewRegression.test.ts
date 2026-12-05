@@ -28,7 +28,7 @@ function run(target: string, mode: 'quick' | 'semantic', args: string[] = []) {
     { encoding: 'utf8', timeout: 60000 }
   );
   const snapshot = JSON.parse(
-    fs.readFileSync(path.join(path.dirname(output), 'report-v2.json'), 'utf8')
+    fs.readFileSync(path.join(path.dirname(output), 'report-v3.json'), 'utf8')
   ) as AnalysisSnapshot;
   const evidence = fs
     .readFileSync(path.join(path.dirname(output), 'evidence.ndjson'), 'utf8')
@@ -45,6 +45,62 @@ beforeAll(() => {
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('review regressions through the published analyzers', () => {
+  it('validates the Semantic report for a union and a called extension member', () => {
+    const target = write(
+      'extension-owner/Fixture.csproj',
+      project('<TargetFramework>net11.0</TargetFramework>')
+    );
+    write(
+      'extension-owner/global.json',
+      JSON.stringify({ sdk: { version: '11.0.100', rollForward: 'disable' } })
+    );
+    write(
+      'extension-owner/Cases.cs',
+      `
+      namespace ReportFixture;
+      public sealed record Ok(int Value);
+      public sealed record Error(string Message);
+      public union Result(Ok, Error);
+      public struct Plain { }
+      public delegate int Transform(int value);
+      public static class Extensions
+      {
+          extension(string text)
+          {
+              public int Size() => text.Length;
+          }
+      }
+      public static class Caller
+      {
+          public static int Call() => "x".Size();
+      }
+    `
+    );
+    execFileSync(dotnet, ['restore', target], { encoding: 'utf8', timeout: 60000 });
+    const { snapshot, evidence } = run(target, 'semantic');
+    const types = new Map(snapshot.types.map((type) => [type.name, type]));
+    for (const [name, kind] of Object.entries({
+      Extensions: 'class',
+      Result: 'union',
+      Plain: 'struct',
+      Transform: 'delegate'
+    })) {
+      expect(types.get(name)?.kind).toBe(kind);
+    }
+    const ids = new Set(snapshot.types.map((type) => type.id));
+    for (const { sourceEntityId, targetEntityId } of [...snapshot.relations, ...evidence]) {
+      expect(ids.has(sourceEntityId)).toBe(true);
+      expect(ids.has(targetEntityId)).toBe(true);
+    }
+    expect(evidence).toContainEqual(
+      expect.objectContaining({
+        kind: 'calls',
+        sourceEntityId: types.get('Caller')!.id,
+        targetEntityId: types.get('Extensions')!.id
+      })
+    );
+  }, 120000);
+
   it('uses the SDK pinned by the target global.json and records the registered instance', () => {
     const sdk = '10.0.404';
     const target = write('sdk-pinned/Project/Project.csproj', project());
@@ -139,7 +195,7 @@ describe('review regressions through the published analyzers', () => {
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('Semantic analysis is unavailable');
     expect(fs.existsSync(output)).toBe(false);
-    expect(fs.existsSync(path.join(path.dirname(output), 'report-v2.json'))).toBe(false);
+    expect(fs.existsSync(path.join(path.dirname(output), 'report-v3.json'))).toBe(false);
   });
 
   it('retains failed projects and reports partial compilation per project', () => {

@@ -156,7 +156,7 @@ try
 
     await File.WriteAllTextAsync(outputPath, JsonSerializer.Serialize(report, json), CancellationToken.None);
     await File.WriteAllTextAsync(
-        Path.Combine(outputDirectory, "report-v2.json"),
+        Path.Combine(outputDirectory, "report-v3.json"),
         JsonSerializer.Serialize(semantic.Snapshot, CodeMapJsonContext.Default.AnalysisSnapshot),
         CancellationToken.None);
     await File.WriteAllTextAsync(

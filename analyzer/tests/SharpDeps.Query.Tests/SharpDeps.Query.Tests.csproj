@@ -10,6 +10,7 @@
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="..\..\src\SharpDeps.Query\SharpDeps.Query.csproj" />
+    <ProjectReference Include="..\..\src\SharpDeps.Analysis.Roslyn\SharpDeps.Analysis.Roslyn.csproj" />
     <ProjectReference Include="..\SharpDeps.Lifecycle.WriterProbe\SharpDeps.Lifecycle.WriterProbe.csproj" ReferenceOutputAssembly="false" OutputItemType="LifecycleWriterProbeTargetPath" />
   </ItemGroup>
   <Target Name="CopyLifecycleWriterProbe" AfterTargets="Build">

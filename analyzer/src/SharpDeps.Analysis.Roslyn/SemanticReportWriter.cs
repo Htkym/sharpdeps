@@ -340,7 +340,7 @@ public static class SemanticReportWriter
         var resolvedAnalysisId = analysisId ?? Identity.AnalysisId(rootId, Mode, profileHash, createdAtText);
 
         var snapshot = new AnalysisSnapshot(
-            SchemaVersion: 2,
+            SchemaVersion: AnalysisSnapshot.CurrentSchemaVersion,
             AnalyzerVersion: AnalyzerVersion,
             AnalysisId: resolvedAnalysisId,
             CreatedAt: createdAtText,

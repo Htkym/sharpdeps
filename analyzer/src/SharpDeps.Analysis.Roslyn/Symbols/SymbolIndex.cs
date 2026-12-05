@@ -188,7 +188,8 @@ public static class SymbolIndexBuilder
                     representativeByNamespace.TryAdd(namespaceId, declarations.FirstOrDefault()?.DocumentId ?? string.Empty);
                 }
 
-                foreach (var member in typeSymbol.GetMembers())
+                foreach (var member in typeSymbol.GetMembers().Concat(
+                    typeSymbol.GetTypeMembers().Where(nested => nested.IsExtension).SelectMany(block => block.GetMembers())))
                 {
                     if (member.IsImplicitlyDeclared || member is INamedTypeSymbol || member is IMethodSymbol { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove })
                     {
@@ -278,6 +279,7 @@ public static class SymbolIndexBuilder
     /// <summary>Stable declaration key: documentation id first, structural key second.</summary>
     public static string TypeKeyOf(INamedTypeSymbol type)
     {
+        type = SymbolResolver.OwningReportType(type);
         var key = Identity.TypeKey(
             type.GetDocumentationCommentId(),
             NamespaceOf(type),
@@ -328,7 +330,8 @@ public static class SymbolIndexBuilder
 
     private static IEnumerable<INamedTypeSymbol> EnumerateNestedTypes(INamedTypeSymbol type)
     {
-        foreach (var nested in type.GetTypeMembers().OrderBy(node => node.Name, StringComparer.Ordinal))
+        foreach (var nested in type.GetTypeMembers().Where(node => !node.IsExtension)
+                     .OrderBy(node => node.Name, StringComparer.Ordinal))
         {
             yield return nested;
             foreach (var deeper in EnumerateNestedTypes(nested))
@@ -417,6 +420,7 @@ public static class SymbolIndexBuilder
         { TypeKind: TypeKind.Interface } => "interface",
         { TypeKind: TypeKind.Enum } => "enum",
         { TypeKind: TypeKind.Delegate } => "delegate",
+        { IsUnion: true } => "union",
         { TypeKind: TypeKind.Struct } => type.IsRecord ? "record" : "struct",
         { TypeKind: TypeKind.Class } => type.IsRecord ? "record" : "class",
         _ => "unknown"

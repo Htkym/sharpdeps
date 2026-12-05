@@ -34,7 +34,7 @@ public sealed partial class McpQueryAdapter
         if (tool == "relations")
         {
             properties["direction"] = JsonNode.Parse("""{"type":"string","enum":["incoming","outgoing"],"default":"outgoing"}""");
-            properties["edgeKinds"] = JsonNode.Parse("""{"type":"array","minItems":1,"maxItems":9,"items":{"type":"string","enum":["calls","constructs","reads","writes","references_member","overrides","implements_explicitly","dispatch_candidates","candidate_relation"]}}""");
+            properties["edgeKinds"] = JsonNode.Parse("""{"type":"array","minItems":1,"maxItems":10,"items":{"type":"string","enum":["calls","constructs","reads","writes","references_member","overrides","implements_explicitly","dispatch_candidates","candidate_relation","signature"]}}""");
         }
         return JsonSerializer.SerializeToElement(new JsonObject
         {
@@ -65,7 +65,7 @@ public sealed partial class McpQueryAdapter
                 if (!allowedProperties.TryGetProperty(name, out _)) throw Invalid();
                 if (name is "selectors" or "edgeKinds")
                 {
-                    var limit = name == "selectors" ? 8 : 9;
+                    var limit = name == "selectors" ? 8 : 10;
                     if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() < 1 || value.GetArrayLength() > limit) throw Invalid();
                     var strings = new List<string>();
                     foreach (var item in value.EnumerateArray())

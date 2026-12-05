@@ -64,6 +64,7 @@ function writeAnalysis(
 
   const resolved = {
     ...snapshot,
+    schemaVersion: 3 as const,
     evidenceIndex: {
       format: 'ndjson' as const,
       fileName,
@@ -161,7 +162,7 @@ describe('ReportStore registration', () => {
     expect(store.currentAnalysisId).toBe(snapshot.analysisId);
   });
 
-  it('rejects a report that violates the v2 contract', () => {
+  it('rejects a report that violates the v3 contract', () => {
     const store = new ReportStore();
     const directory = createWorkspace();
     fs.writeFileSync(
@@ -884,7 +885,7 @@ describe.skipIf(!locateAnalyzerDll())(
       const store = new ReportStore();
       const snapshot = await store.register({
         directory: workDir,
-        reportFileName: 'report-v2.json'
+        reportFileName: 'report-v3.json'
       });
 
       const namespaces = store.search(snapshot.analysisId, 'Core', { limit: 10 });

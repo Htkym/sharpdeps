@@ -340,7 +340,8 @@ export function buildShell(root: HTMLElement, handlers: ShellHandlers): ShellEle
       'struct',
       'record',
       'enum',
-      'delegate'
+      'delegate',
+      'union'
     ]),
     relations: multiple('Relations', [
       'inherits',

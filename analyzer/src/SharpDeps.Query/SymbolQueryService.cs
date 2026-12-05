@@ -8,7 +8,7 @@ using SharpDeps.Index;
 public sealed partial class ExplorationService
 {
     private static readonly string[] SymbolEdgeKinds = ["calls", "constructs", "reads", "writes", "references_member",
-        "overrides", "implements_explicitly", "dispatch_candidates", "candidate_relation"];
+        "overrides", "implements_explicitly", "dispatch_candidates", "candidate_relation", "signature"];
 
     internal static SymbolQueryRequest NormalizeSymbols(SymbolQueryRequest request)
     {
@@ -22,7 +22,7 @@ public sealed partial class ExplorationService
                 || request.ProjectId is null || request.VariantId is null)
             throw new ArgumentException("Find requires a query; read/relations require exact occurrence selectors and explicit scope.");
         if (request.Operation != SymbolQueryOperation.Relations && (request.EdgeKinds is not null || request.Direction != "outgoing")
-            || request.EdgeKinds is { } kinds && (kinds.Count is < 1 or > 9 || kinds.Any(kind => !SymbolEdgeKinds.Contains(kind, StringComparer.Ordinal))))
+            || request.EdgeKinds is { } kinds && (kinds.Count == 0 || kinds.Count > SymbolEdgeKinds.Length || kinds.Any(kind => !SymbolEdgeKinds.Contains(kind, StringComparer.Ordinal))))
             throw new ArgumentException("Unsupported relation filter.");
         request = request with { Budget = request.Budget ?? new QueryBudget(MaxChars: 12000, MaxBytes: 48000),
             Selectors = request.Selectors?.Distinct(StringComparer.Ordinal).ToArray(), EdgeKinds = request.EdgeKinds?.Distinct(StringComparer.Ordinal).ToArray() };
@@ -234,7 +234,8 @@ public sealed partial class ExplorationService
             HarnessSymbolOccurrence occurrence, HashSet<string> omitted)
         {
             var relations = new List<SymbolRelation>();
-            var kinds = operation.EdgeKinds ?? ["calls", "constructs"];
+            var kinds = operation.EdgeKinds ?? (owner.nodes[occurrence.LogicalSymbolId].Kind == HarnessNodeKind.Type
+                ? ["calls", "constructs", "signature"] : ["calls", "constructs"]);
             var incoming = operation.Direction == "incoming";
             var available = Math.Max(0, Math.Min(operation.MaxResults, operation.Budget!.MaxEdges) - items.Sum(i => i.Relations.Count));
             var candidates = new SortedSet<HarnessEdge>(Comparer<HarnessEdge>.Create((left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id)));
