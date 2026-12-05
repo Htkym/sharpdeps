@@ -35,24 +35,24 @@ jobs:
           node-version: 20
       - uses: actions/setup-dotnet@v6.0.0
         with:
-          dotnet-version: 10.0.403
+          dotnet-version: 11.0.100
       - name: Test artifact identity gate
         run: node --test eng/markdown/Verify-ConsumerArtifacts.Tests.mjs
       - name: Prepare isolated SDK and feeds
         run: |
           dotnet_root="$(dirname "$(readlink -f "$(command -v dotnet)")")"
-          test -f "$dotnet_root/sdk/10.0.403/MSBuild.dll"
+          test -f "$dotnet_root/sdk/11.0.100/MSBuild.dll"
           {
             echo "ARTIFACTS_ROOT=$RUNNER_TEMP/markdown-session-artifacts"
             echo "NUGET_PACKAGES=$RUNNER_TEMP/markdown-session-packages"
             echo "DOTNET_CLI_HOME=$RUNNER_TEMP/markdown-session-home"
             echo "DOTNET_HOST_PATH=$dotnet_root/dotnet"
-            echo "MSBuildSDKsPath=$dotnet_root/sdk/10.0.403/Sdks"
-            echo "MSBUILD_EXE_PATH=$dotnet_root/sdk/10.0.403/MSBuild.dll"
+            echo "MSBuildSDKsPath=$dotnet_root/sdk/11.0.100/Sdks"
+            echo "MSBUILD_EXE_PATH=$dotnet_root/sdk/11.0.100/MSBuild.dll"
             echo 'MSBuildEnableWorkloadResolver=false'
           } >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/markdown-session-work"
-          printf '%s\n' '{"sdk":{"version":"10.0.403","rollForward":"disable"}}' > "$RUNNER_TEMP/markdown-session-work/global.json"
+          printf '%s\n' '{"sdk":{"version":"11.0.100","rollForward":"disable"}}' > "$RUNNER_TEMP/markdown-session-work/global.json"
           cat > "$RUNNER_TEMP/markdown-session-work/NuGet.Config" <<EOF
           <configuration>
             <packageSources>
@@ -73,7 +73,7 @@ jobs:
       - name: Generate and verify isolated locks
         working-directory: ${{ runner.temp }}/markdown-session-work
         run: |
-          test "$(dotnet --version)" = '10.0.403'
+          test "$(dotnet --version)" = '11.0.100'
           for project in SharpDeps.Markdown.Tests SharpDeps.Cli.Tests; do
             dotnet restore "$GITHUB_WORKSPACE/analyzer/tests/$project/$project.csproj" --configfile NuGet.Config -p:RestoreLockedMode=false -p:UseArtifactsOutput=true -p:ArtifactsPath="$ARTIFACTS_ROOT"
           done
@@ -87,7 +87,7 @@ jobs:
         run: |
           assets="$(dotnet msbuild "$GITHUB_WORKSPACE/analyzer/src/SharpDeps.Analysis.Markdown/SharpDeps.Analysis.Markdown.csproj" -getProperty:ProjectAssetsFile -p:UseArtifactsOutput=true -p:ArtifactsPath="$ARTIFACTS_ROOT")"
           node "$GITHUB_WORKSPACE/eng/markdown/Verify-ConsumerArtifacts.mjs" \
-            "$GITHUB_WORKSPACE/eng/markdown/feed/pair-manifest-2.0.0.json" \
+            "$GITHUB_WORKSPACE/eng/markdown/feed/pair-manifest-3.0.0.json" \
             "$GITHUB_WORKSPACE/eng/markdown/feed" "$assets" \
             "$GITHUB_WORKSPACE/docs/contracts/markdown-runtime-pin.json" > artifact-gate.json
       - name: Test session adapter and owner

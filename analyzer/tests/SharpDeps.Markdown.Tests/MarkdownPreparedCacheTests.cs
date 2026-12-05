@@ -37,6 +37,32 @@ public sealed class MarkdownPreparedCacheTests
     }
 
     [Fact]
+    public void RejectsPreviousVersionStamp()
+    {
+        const string previousStamp = "1/42136e5e42d027dc15b4487b4fe381b21bcaf47ab1d30fb954ec21fbff25560f";
+        var adapter = new LithoSharpMarkdownAdapter();
+        var request = Request();
+        var previous = request with { ExpectedParserVersion = previousStamp };
+        var options = new MarkdownParseOptions();
+        var facts = MarkdownParser.Parse(request.RawText, request.ScopeId, request.SourceId, request.SourceVersion, options);
+        var stale = new MarkdownPreparedInput(previous, options, facts, [], [], null);
+
+        Assert.Throws<InvalidOperationException>(() => adapter.Project(request, stale, true));
+        var cache = new MarkdownPreparedCache();
+        using var candidate = cache.BeginUpdate();
+        Assert.Throws<InvalidOperationException>(() => candidate.Prepare(adapter, previous, true, out _));
+        var rebuilt = candidate.Prepare(adapter, request, true, out var hit);
+        Assert.False(hit);
+        Assert.Equal(MarkdownRuntimePin.ParserVersion, rebuilt.Facts.ParserVersion);
+        Assert.Equal("2.0", rebuilt.Facts.ContractVersion);
+        Assert.True(candidate.Adopt());
+
+        using var next = cache.BeginUpdate();
+        Assert.Same(rebuilt, next.Prepare(adapter, request, true, out hit));
+        Assert.True(hit);
+    }
+
+    [Fact]
     public void SourceWorkspaceScopeAndEveryOptionArePartOfTheReuseBoundary()
     {
         var adapter = new LithoSharpMarkdownAdapter();
