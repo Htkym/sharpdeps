@@ -188,6 +188,52 @@ function Semantic([string]$Root, [string]$Target, [string]$Sdk, [string[]]$Frame
     [ordered]@{ probe = $probe; graph = $graph }
 }
 
+function Confirm-MixedCall([string]$Root, $Observation) {
+    $probe = $Observation.probe
+    $graph = $Observation.graph
+    Require ($graph.target.kind -ceq 'solution' -and $graph.target.relativePath -ceq 'Mixed.sln' -and
+        $probe.variants.Count -eq 2 -and $graph.coverage.failed -eq 0) 'Semantic did not analyze the two-project solution.'
+    foreach ($project in @(@{ path = 'App/App.csproj'; tfm = 'net11.0' }, @{ path = 'Library/Library.csproj'; tfm = 'net10.0' })) {
+        $loaded = @($probe.variants | Where-Object {
+            ([IO.Path]::GetRelativePath($Root, $_.projectPath) -replace '\\', '/') -ceq $project.path -and
+            $_.targetFramework -ceq $project.tfm -and $_.loadState -ceq 'loaded' -and $_.compilationObtained
+        })
+        Require ($loaded.Count -eq 1) "Semantic did not load $($project.path) as $($project.tfm)."
+    }
+    $app = @($graph.projects | Where-Object { $_.relativePath -ceq 'App/App.csproj' -and $_.targetFramework -ceq 'net11.0' -and $_.loadState -ceq 'loaded' })
+    $library = @($graph.projects | Where-Object { $_.relativePath -ceq 'Library/Library.csproj' -and $_.targetFramework -ceq 'net10.0' -and $_.loadState -ceq 'loaded' })
+    Require ($app.Count -eq 1 -and $library.Count -eq 1 -and $app[0].id -and $library[0].id -and
+        $app[0].id -cne $library[0].id -and $app[0].variantId -and $library[0].variantId -and
+        $app[0].variantId -cne $library[0].variantId) 'The graph did not publish distinct loaded project and TFM identities.'
+    $caller = @($graph.types | Where-Object { $_.projectVariantId -ceq $app[0].variantId -and $_.fullName -ceq 'MixedApp.EntryPoint' -and -not $_.isExternal })
+    $callee = @($graph.types | Where-Object { $_.projectVariantId -ceq $library[0].variantId -and $_.fullName -ceq 'MixedLibrary.LibraryApi' -and -not $_.isExternal })
+    Require ($caller.Count -eq 1 -and $callee.Count -eq 1) 'The graph did not bind both fixture types to their project variants.'
+    $relation = @($graph.relations | Where-Object {
+        $_.sourceEntityId -ceq $caller[0].id -and $_.targetEntityId -ceq $callee[0].id -and
+        'calls' -cin $_.kinds -and $_.basis -ceq 'symbolResolved' -and $_.confidence -ceq 'resolved'
+    })
+    Require ($relation.Count -eq 1) 'Missing resolved cross-project call from the net11 app to the net10 library.'
+    $reports = Join-Path $Root 'reports'
+    $declaration = @(Get-Content -LiteralPath (Join-Path $reports $graph.declarationIndex.fileName) |
+        ForEach-Object { $_ | ConvertFrom-Json -AsHashtable } | Where-Object {
+            $_.typeId -ceq $callee[0].id -and $_.projectVariantId -ceq $library[0].variantId -and $_.relativePath -ceq 'Library/LibraryApi.cs'
+        })
+    $source = @($graph.sourceManifest | Where-Object { $_.relativePath -ceq 'App/EntryPoint.cs' -and $_.origin -ceq 'userSource' })
+    Require ($declaration.Count -eq 1 -and $source.Count -eq 1) 'Missing physical declaration or caller source for the cross-project relation.'
+    $call = @(Get-Content -LiteralPath (Join-Path $reports $graph.evidenceIndex.fileName) |
+        ForEach-Object { $_ | ConvertFrom-Json -AsHashtable } | Where-Object {
+            $_.relationId -ceq $relation[0].id -and $_.sourceTypeId -ceq $caller[0].id -and $_.targetTypeId -ceq $callee[0].id -and
+            $_.sourceMemberId -and $_.targetMemberId -and $_.kind -ceq 'calls' -and $_.confidence -ceq 'resolved' -and $_.documentId -ceq $source[0].id
+        })
+    Require ($call.Count -eq 1) 'Missing physical call-site evidence for the resolved cross-project relation.'
+    $span = $call[0].physicalSpan
+    $text = Get-Content -LiteralPath (Join-Path $Root 'App/EntryPoint.cs') -Raw
+    $expression = $text.Substring($span.start, $span.length)
+    Require ($expression -ceq 'LibraryApi.ReadValue()') 'The call evidence does not point at the expected library invocation.'
+    [ordered]@{ app = $app[0]; library = $library[0]; relation = $relation[0]; call = $call[0];
+        expression = $expression; libraryDeclaration = $declaration[0] }
+}
+
 function Restore([string]$Root, [string]$Target = 'Fixture.csproj') {
     $null = Invoke-Native $dotnet @('restore', $Target, '-v', 'quiet') $Root
 }
@@ -320,12 +366,27 @@ try {
             }
         }
         Scenario 'mixed-solution' {
-            $root = New-Fixture 'mixed'
+            $root = (New-Item -ItemType Directory (Join-Path $work 'mixed')).FullName
+            $null = New-Item -ItemType Directory "$root/App", "$root/Library"
+            Pin-Sdk $root '11.0.100'
+            Copy-Item -LiteralPath (Join-Path $main 'NuGet.Config') -Destination $root
+            Set-Content -LiteralPath "$root/App/App.csproj" -Value '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include="../Library/Library.csproj"/></ItemGroup></Project>'
+            Set-Content -LiteralPath "$root/Library/Library.csproj" -Value '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>'
+            Set-Content -LiteralPath "$root/App/EntryPoint.cs" -Value 'using MixedLibrary; namespace MixedApp; internal static class EntryPoint { private static int Main() => LibraryApi.ReadValue(); }'
+            Set-Content -LiteralPath "$root/Library/LibraryApi.cs" -Value 'namespace MixedLibrary; public static class LibraryApi { public static int ReadValue() => 42; }'
+            $null = Invoke-Native $dotnet @('new', 'sln', '--name', 'Mixed', '--format', 'sln') $root
+            $null = Invoke-Native $dotnet @('sln', 'Mixed.sln', 'add', 'App/App.csproj', 'Library/Library.csproj') $root
+            Restore $root 'Mixed.sln'
+            $observation = Semantic $root 'Mixed.sln' '11.0.100' @('net10.0', 'net11.0')
+            $observation.crossProjectCall = Confirm-MixedCall $root $observation
+
+            $root = New-Fixture 'partial-load'
             $null = New-Item -ItemType Directory "$root/Broken"
             Set-Content -LiteralPath "$root/Broken/Broken.csproj" -Value '<Project Sdk="SharpDeps.Missing.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>'
             Set-Content -LiteralPath "$root/Mixed.slnx" -Value '<Solution><Project Path="Fixture.csproj"/><Project Path="Broken/Broken.csproj"/></Solution>'
             Restore $root
-            Semantic $root 'Mixed.slnx' '11.0.100' 'net10.0' -Mixed
+            $observation.partialLoad = Semantic $root 'Mixed.slnx' '11.0.100' 'net10.0' -Mixed
+            $observation
         }
         foreach ($sdk in @('10.0.404', '11.0.100')) {
             Scenario "generator-sdk$($sdk.Split('.')[0])" {
