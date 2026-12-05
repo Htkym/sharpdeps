@@ -30,8 +30,9 @@ function run(target: string, mode: 'quick' | 'semantic', args: string[] = []) {
   const snapshot = JSON.parse(
     fs.readFileSync(path.join(path.dirname(output), 'report-v3.json'), 'utf8')
   ) as AnalysisSnapshot;
+  if (!snapshot.evidenceIndex) throw new Error(`The report has no evidence index: ${output}`);
   const evidence = fs
-    .readFileSync(path.join(path.dirname(output), 'evidence.ndjson'), 'utf8')
+    .readFileSync(path.join(path.dirname(output), snapshot.evidenceIndex.fileName), 'utf8')
     .split('\n')
     .filter(Boolean)
     .map((line) => JSON.parse(line) as EvidenceRecord);
