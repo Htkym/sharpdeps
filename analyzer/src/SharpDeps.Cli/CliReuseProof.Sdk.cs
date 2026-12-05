@@ -1,10 +1,58 @@
 namespace SharpDeps.Cli;
 
+using System.Text.Json;
+using SharpDeps.Analysis.Contracts.Harness;
+using SharpDeps.Analysis.Core.Diagnostics;
+using SharpDeps.Index;
+
 internal static partial class CliReuseProof
 {
-    // The admitted package and Git read closures were compared at dotnet/dotnet
-    // a8dd0577 (10.0.402) and 5a2162bea6845eabc1fc721624a43568c65db3b1 (10.0.403).
-    // Matching source does not admit another SDK: each installed payload is pinned below.
+    private static bool Wave3Sdk(string version) => version is "10.0.404" or "11.0.100";
+
+    private static bool SupportsFramework(string sdk, string tfm)
+        => tfm == "net10.0" || tfm == "net11.0" && Path.GetFileName(sdk) == "11.0.100";
+
+    internal static bool CanReuseExactSdkGraph(IndexReuseProof proof, IReadOnlyList<HarnessVariant> variants)
+        => Wave3Sdk(Path.GetFileName(proof.SdkPath)) && variants.Count is > 0 and <= 64
+            && variants.All(variant => SupportsFramework(proof.SdkPath, variant.TargetFramework))
+            && variants.Select(variant => variant.ProjectId).Distinct(StringComparer.Ordinal).Count() == variants.Count;
+
+    private static bool ExactSdkPin(string path, string sdk, ProofBudget budget)
+    {
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (input.Length > 4096)
+            return false;
+        budget.Bytes(input.Length);
+        using var pin = JsonDocument.Parse(input);
+        return pin.RootElement.EnumerateObject().Count() == 1
+            && pin.RootElement.TryGetProperty("sdk", out var settings)
+            && settings.EnumerateObject().Count() == 2
+            && settings.TryGetProperty("version", out var version) && version.GetString() == Path.GetFileName(sdk)
+            && settings.TryGetProperty("rollForward", out var rollForward) && rollForward.GetString() == "disable";
+    }
+
+    private static bool MatchesSdkPayloads(string sdk, ProofBudget budget)
+    {
+        var version = Path.GetFileName(sdk);
+        var payloads = version switch
+        {
+            "10.0.404" => (Compiler: "6261b74de4ed457e11ca6d0dba1e0b5d81b84d4b34cf95ccaba2b6d4ef7d8742",
+                MSBuild: "3043cc9392f816045580bd0d80ab54576623e8316c7108510c10c6c9aaac4a88"),
+            "11.0.100" => (Compiler: "4caaec68ef7d6648d913dfe64131e939f1b8cb8ba66d79df7641803c3c774735",
+                MSBuild: "73ac03ee1fef8874e8da8690fca807bd7f4e3be74a778383cdda117ac12d6371"),
+            _ => default
+        };
+        return !Wave3Sdk(version) ||
+            payloads is (string compiler, string msbuild)
+            && PackageSdkPayloads(version) is { } package
+            && Matches("Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll", compiler)
+            && Matches("MSBuild.dll", msbuild)
+            && package.All(pin => Matches(pin.Path, pin.Hash));
+
+        bool Matches(string path, string expected)
+            => ReadFile(Path.Combine(sdk, path), budget, PhaseMetrics.ReadCategory.Sdk).Digest == expected;
+    }
+
     private static (string Path, string Hash)[]? PackageSdkPayloads(string version) => version switch
     {
         "10.0.402" =>
@@ -15,6 +63,16 @@ internal static partial class CliReuseProof
         "10.0.403" =>
         [
             ("Sdks/Microsoft.NET.Sdk/tools/net10.0/Microsoft.NET.Build.Tasks.dll", "cbb0248c51684837e1d76ba3b9984420fc35817290d0289ff2d9fd48711142f5"),
+            ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", "cb0a2cf6ea590fbd3dfbf333d32fc7ee1db3344908ab04dc31288c5591c5136c")
+        ],
+        "10.0.404" =>
+        [
+            ("Sdks/Microsoft.NET.Sdk/tools/net10.0/Microsoft.NET.Build.Tasks.dll", "a4e967c63b352f490df859735533b721d2baa4d99dc1838b0c8324619eded17c"),
+            ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", "cb0a2cf6ea590fbd3dfbf333d32fc7ee1db3344908ab04dc31288c5591c5136c")
+        ],
+        "11.0.100" =>
+        [
+            ("Sdks/Microsoft.NET.Sdk/tools/net11.0/Microsoft.NET.Build.Tasks.dll", "603db2c897c7dd4ae1e68691497f88665992e703a8d61472f3a5871b869da290"),
             ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", "cb0a2cf6ea590fbd3dfbf333d32fc7ee1db3344908ab04dc31288c5591c5136c")
         ],
         _ => null

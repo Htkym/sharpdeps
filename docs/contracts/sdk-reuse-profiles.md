@@ -1,11 +1,21 @@
 # Exact SDK package and Git reuse profiles
 
-Package and Git reuse proofs admit only the reviewed Windows .NET SDK 10.0.402 and
-10.0.403 payloads. The SDK directory name alone is insufficient. Every provider
+Git reuse proofs admit only the reviewed Windows .NET SDK 10.0.402 and
+10.0.403 payloads. Windows package proofs also pin the 10.0.404 and 11.0.100
+provider payloads for the existing `net10.0` closure. The SDK directory name
+alone is insufficient. Every provider
 payload listed in `CliReuseProof.Sdk.cs` must match its SHA256, and the existing
 full SDK, runtime, tool, environment, workspace, and dependency inventories still
 apply. Unknown SDK versions or modified provider payloads keep full extraction.
-Other existing profiles without package or Git inputs are unchanged.
+The exact 10.0.404 and 11.0.100 file profiles bind the SDK compiler payload,
+loaded Roslyn version, MSBuild and package resolver payloads, extractor version,
+and an exact `global.json` pin when present. `net11.0` requires 11.0.100 and does
+not admit packages. An unchanged, closed input inventory can reuse its saved
+semantic graph. Changed `net11.0` inputs still take the cold path because the
+project-level collector proof is restricted to `net10.0`. On Unix, only
+file links found during the SDK pack inventory may resolve to a regular file
+inside the selected .NET installation. The inventory hashes both the resolved
+path and final bytes; workspace and package-cache link rules are unchanged.
 
 ## Supported closure
 
@@ -46,7 +56,17 @@ strict environment allowlist. This audit concerns the admitted paths only.
 
 The exact payload pins are maintained in
 [`CliReuseProof.Sdk.cs`](../../analyzer/src/SharpDeps.Cli/CliReuseProof.Sdk.cs).
-Source equivalence does not automatically admit another build or SDK version.
+For 10.0.404 and 11.0.100 the pins record Windows-observed SHA-256 values
+for `Microsoft.CodeAnalysis.CSharp.dll`, `MSBuild.dll`,
+`Microsoft.NET.Build.Tasks.dll`, and
+`Microsoft.PackageDependencyResolution.targets`. The task DLL is under
+`tools/net10.0` for 10.0.404 and `tools/net11.0` for 11.0.100.
+Unlike the earlier source comparison, this records exact installed bytes,
+not source equivalence. On any OS, different payload bytes cause
+`sdk-payload-mismatch` and cold extraction; the SDK version alone cannot
+admit reuse. Cross-OS payload and pack-symlink parity is a Wave 4 Ubuntu
+Linux CI check and is not established by the Windows run. Native macOS
+remains untested.
 
 ## Bounded package-set extension
 
@@ -55,8 +75,8 @@ ordinary Git behavior, index format, full extraction, query revalidation and
 publication guards. A failed check returns no reuse proof and keeps full
 extraction under the existing trusted-indexing rules.
 
-The extension is gated to Windows local-drive paths, `net10.0`, and the same exact
-10.0.402/10.0.403 provider descriptors. It permits 2 through 32 direct declarations
+The extension is gated to Windows local-drive paths, `net10.0`, and the exact
+package provider descriptors in `CliReuseProof.Sdk.cs`. It permits 2 through 32 direct declarations
 across at most 128 project owners and 512 literal project edges, with at most 8
 case-consistent package IDs and one literal three-part version per ID. Several
 independent packages may be direct in one project; the same ID/version may be

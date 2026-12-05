@@ -199,13 +199,17 @@ public static class CliIndexer
             Path.GetRelativePath(root, target).Replace('\\', '/')))?.Reuse;
         var currentInputHash = options.AllowSemanticReuse && savedProof is not null
             ? await FingerprintInputs(root, options.IndexPath, includeOutputs: true, token) : null;
-        var currentFingerprint = currentInputHash is null || savedProof is null ? null
-            : CliReuseProof.Capture(root, savedProof.SdkPath, token);
+        var currentFingerprint = currentInputHash is not null && savedProof is not null && currentInputHash == savedProof.InputHash
+            ? CliReuseProof.Capture(root, savedProof.SdkPath, token) : null;
         var excludedTarget = new[] { target }.Concat(selectedPaths).Any(path => Path.GetRelativePath(root, path)
             .Replace('\\', '/').Split('/').Any(part => ExcludedDirectories.Contains(part)));
-        if (!excludedTarget && options.AllowSemanticReuse && previous is not null
+        var reusableGraph = savedProof is not null && previous is not null &&
+            (savedProof.Projects?.Version == CliProjectReuse.Version
+                || savedProof.Projects is null && CliReuseProof.CanReuseExactSdkGraph(savedProof, previous.Graph.Variants));
+        if (!excludedTarget && options.AllowSemanticReuse && previous is not null && savedProof is not null
             && !previous.Files.Any(QueryWorkspace.IsStored)
-            && savedProof?.Projects?.Version == CliProjectReuse.Version && currentInputHash is not null
+            && reusableGraph
+            && currentInputHash is not null && currentFingerprint is not null
             && CliReuseProof.Matches(savedProof, currentFingerprint, optionsHash, currentInputHash))
         {
             // Capture the same physical compile inputs (including obj sources) and retain their exact IDs.
@@ -224,8 +228,9 @@ public static class CliIndexer
             diagnostics = (graph.Diagnostics ?? []).ToDictionary(d => d.Code, d => d.Count, StringComparer.Ordinal);
             diagnostics["cli.semanticGraphReused"] = 1;
             reuseProof = savedProof;
-            semanticUpdate?.Retain(new(optionsHash, savedProof.Projects!.StructureHash,
-                currentFingerprint!.DependencyHash, currentFingerprint.EnvironmentHash, currentFingerprint.SdkPath), previous.Graph.Generation);
+            if (savedProof.Projects is { } projects)
+                semanticUpdate?.Retain(new(optionsHash, projects.StructureHash,
+                    currentFingerprint.DependencyHash, currentFingerprint.EnvironmentHash, currentFingerprint.SdkPath), previous.Graph.Generation);
         }
         else
         {
@@ -233,7 +238,8 @@ public static class CliIndexer
                 PhaseMetrics.Decision("reuse.semantic", excludedTarget ? "excluded-target"
                 : !options.AllowSemanticReuse ? "disabled" : previous is null ? "no-previous-snapshot"
                 : previous.Files.Any(QueryWorkspace.IsStored) ? "stored-generated-or-package-input"
-                : savedProof?.Projects?.Version != CliProjectReuse.Version ? "missing-or-unsupported-project-proof"
+                : savedProof is null ? "missing-proof"
+                : !reusableGraph ? "missing-or-unsupported-project-proof"
                 : currentInputHash is null ? "input-inventory-unavailable" : "proof-mismatch");
             enterStage("semantic-load");
             if (!SemanticEnvironment.TryRegister(Path.GetDirectoryName(semanticTarget)!, out var registrationFailure))

@@ -74,7 +74,7 @@ internal static class OracleProcess
     {
         if (run.ExactSdkVersion is not { } version)
             return;
-        if (version != "10.0.403")
+        if (version is not ("10.0.403" or "10.0.404" or "11.0.100"))
             throw new InvalidDataException("oracle-sdk-request-unsupported: " + version);
         var expected = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
             "..", "..", "..", "sdk", version));
@@ -89,11 +89,15 @@ internal static class OracleProcess
                 rollForward = "disable"
             }
         });
-        using (var stream = new FileStream(pin, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        var ownsPin = !File.Exists(pin);
+        if (ownsPin)
         {
+            using var stream = new FileStream(pin, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             var bytes = new UTF8Encoding(false, true).GetBytes(text);
             stream.Write(bytes);
         }
+        else if (File.ReadAllText(pin) != text)
+            throw new IOException("oracle-sdk-pin-conflict: " + pin);
         try
         {
             if (!SharpDeps.Analysis.Roslyn.SemanticEnvironment.TryRegister(run.Options.Root, out var reason))
@@ -104,12 +108,10 @@ internal static class OracleProcess
         }
         finally
         {
-            if (File.Exists(pin))
-            {
-                if (File.ReadAllText(pin) != text)
-                    throw new InvalidDataException("oracle-sdk-pin-changed: " + pin);
+            if (!File.Exists(pin) || File.ReadAllText(pin) != text)
+                throw new InvalidDataException("oracle-sdk-pin-changed: " + pin);
+            if (ownsPin)
                 File.Delete(pin);
-            }
         }
     }
     private static async Task<int> RunMainAsync(string[] args)
@@ -264,6 +266,11 @@ internal static class OracleProcess
         if (OperatingSystem.IsMacOS()
             && (args is ["--semantic-encoding-oracle", _] or ["--full-oracle", _, _]))
             Environment.SetEnvironmentVariable("__CF_USER_TEXT_ENCODING", null);
+        if (args is ["--oracle-cli", var result, .. var cliArgs])
+        {
+            using var stdout = File.CreateText(result);
+            return await CliApplication.RunAsync(cliArgs, stdout, Console.Error);
+        }
         if (args is ["--semantic-encoding-oracle", var encodingRoot])
             return await SemanticEncodingCliTests.RunFixtureAsync(encodingRoot);
         if (args is not ["--full-oracle", var input, var output])
