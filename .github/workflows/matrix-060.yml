@@ -77,6 +77,9 @@ jobs:
           "HARNESS_EVIDENCE_DIR=$($evidence.FullName)" >> $env:GITHUB_ENV
           "HARNESS_CANDIDATE=$env:GITHUB_SHA" >> $env:GITHUB_ENV
       - name: Run pinned native package verification
+        env:
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/sd060-matrix-linux/rtk-config
+          LOCALAPPDATA: ${{ runner.temp }}/sd060-matrix-linux
         shell: pwsh
         run: |
           & (Join-Path $env:HARNESS_REFERENCE_DIR 'Check-Integrated060.ps1') -Mode Local

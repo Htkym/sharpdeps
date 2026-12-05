@@ -108,31 +108,39 @@ public sealed class Sdk11IncrementalAcceptanceTests(ITestOutputHelper output)
         return updated;
     }
 
+    public sealed class LinuxNet10Oracle(ITestOutputHelper output)
+    {
+        [Fact]
+        [Trait("ControlledSdkOracle", "true")]
+        public Task ExactNet10WithoutPackages() => VerifyExactSdkGraphReuseAsync("10.0.404", "net10.0", output);
+    }
+
     public sealed class Sdk11Oracle(ITestOutputHelper output)
     {
         [Fact]
         [Trait("ControlledSdkOracle", "true")]
-        public async Task Sdk110100()
-        {
-            const string sdk = "11.0.100";
-            const string tfm = "net11.0";
+        public Task Sdk110100() => VerifyExactSdkGraphReuseAsync("11.0.100", "net11.0", output);
+    }
 
-            using var fixture = new Fixture(sdk, tfm, controlled: true);
-            await fixture.Restore();
-            var baseline = await fixture.Run("baseline", options: fixture.Options with
-            {
-                AllowSemanticReuse = false
-            });
-            var proof = baseline.Snapshot.Files.SingleOrDefault(f => f.Reuse is not null)?.Reuse;
-            Assert.True(proof is not null, fixture.ProofDiagnostic("baseline"));
-            Assert.Equal(sdk, Path.GetFileName(proof.SdkPath));
-            Assert.Equal(2, baseline.Snapshot.Graph.Variants.Count);
-            Assert.All(baseline.Snapshot.Graph.Variants, variant => Assert.Equal(tfm, variant.TargetFramework));
-            output.WriteLine($"SDK {proof.SdkPath}; TFM {tfm}; dependency hash {proof.DependencyHash}");
-            var updated = await fixture.Run("unchanged", baseline.Snapshot);
-            Assert.True(Count(updated, "cli.semanticGraphReused") == 1, fixture.ProofDiagnostic("unchanged"));
-            AssertEquivalent(baseline, updated);
-        }
+    private static async Task VerifyExactSdkGraphReuseAsync(string sdk, string tfm, ITestOutputHelper output)
+    {
+        using var fixture = new Fixture(sdk, tfm, controlled: true);
+        await fixture.Restore();
+        var baseline = await fixture.Run("baseline", options: fixture.Options with
+        {
+            AllowSemanticReuse = false
+        });
+        var proof = baseline.Snapshot.Files.SingleOrDefault(f => f.Reuse is not null)?.Reuse;
+        Assert.True(proof is not null, fixture.ProofDiagnostic("baseline"));
+        Assert.Equal(sdk, Path.GetFileName(proof.SdkPath));
+        Assert.Equal(2, baseline.Snapshot.Graph.Variants.Count);
+        Assert.All(baseline.Snapshot.Graph.Variants, variant => Assert.Equal(tfm, variant.TargetFramework));
+        Assert.Equal(0, Count(baseline, "cli.compilerErrors"));
+        Assert.Equal(0, Count(baseline, "cli.semanticGraphReused"));
+        output.WriteLine($"SDK {proof.SdkPath}; TFM {tfm}; dependency hash {proof.DependencyHash}");
+        var updated = await fixture.Run("unchanged", baseline.Snapshot);
+        Assert.True(Count(updated, "cli.semanticGraphReused") == 1, fixture.ProofDiagnostic("unchanged"));
+        AssertEquivalent(baseline, updated);
     }
 
     public sealed class LegacyIndex

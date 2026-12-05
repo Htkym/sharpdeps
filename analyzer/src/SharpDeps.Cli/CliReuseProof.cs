@@ -115,7 +115,8 @@ internal static partial class CliReuseProof
             Append(dependencies, git.Value.Hash);
             if (package is not null)
                 Append(dependencies, package.Hash);
-            AddTree(sdk, "sdk", dependencies, budget, PhaseMetrics.ReadCategory.Sdk);
+            var sdkLinkRoot = OperatingSystem.IsLinux() && Wave3Sdk(Path.GetFileName(sdk)) ? sdk : null;
+            AddTree(sdk, "sdk", dependencies, budget, PhaseMetrics.ReadCategory.Sdk, sdkLinkRoot);
             if (Environment.GetEnvironmentVariable("MSBuildEnableWorkloadResolver") == "false")
                 AddTree(Path.Combine(dotnetRoot, "packs", "Microsoft.NETCore.App.Ref"), "dotnet/packs/Microsoft.NETCore.App.Ref", dependencies, budget, PhaseMetrics.ReadCategory.Sdk, dotnetRoot);
             else
@@ -667,7 +668,7 @@ internal static partial class CliReuseProof
     }
 
     internal static void AddTree(string directory, string label, IncrementalHash hash, ProofBudget budget,
-        PhaseMetrics.ReadCategory category = PhaseMetrics.ReadCategory.Workspace, string? sdkPackRoot = null)
+        PhaseMetrics.ReadCategory category = PhaseMetrics.ReadCategory.Workspace, string? sdkLinkRoot = null)
     {
         Append(hash, label);
         if (!Exists(directory))
@@ -675,7 +676,7 @@ internal static partial class CliReuseProof
             Append(hash, "absent");
             return;
         }
-        if (sdkPackRoot is not null)
+        if (sdkLinkRoot is not null)
             CliPaths.RejectLinks(directory);
         Append(hash, "present");
         var directories = new Stack<string>();
@@ -686,15 +687,12 @@ internal static partial class CliReuseProof
             var files = new List<string>();
             foreach (var entry in Entries(current, budget))
             {
-                if (sdkPackRoot is not null && !OperatingSystem.IsWindows()
+                if (sdkLinkRoot is not null && !OperatingSystem.IsWindows()
                     && (File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
                 {
-                    var target = new FileInfo(entry).ResolveLinkTarget(returnFinalTarget: false)
-                        ?? throw new IOException("SDK pack link has no target.");
-                    var resolved = CliPaths.InRoot(sdkPackRoot, target.FullName);
-                    CliPaths.RejectLinks(resolved);
+                    var resolved = ResolveSdkFileLink(sdkLinkRoot, entry);
                     Append(hash, "sdk-pack-link");
-                    Append(hash, Path.GetRelativePath(sdkPackRoot, resolved));
+                    Append(hash, Path.GetRelativePath(sdkLinkRoot, resolved));
                     AddFile(resolved, Path.GetRelativePath(directory, entry), hash, budget, category);
                 }
                 else if ((Attributes(entry) & FileAttributes.Directory) != 0)
@@ -720,6 +718,13 @@ internal static partial class CliReuseProof
             for (var index = 0; index < files.Count; index++)
                 AppendFile(hash, Path.GetRelativePath(directory, files[index]), fingerprints[index]);
         }
+    }
+
+    private static string ResolveSdkFileLink(string sdkLinkRoot, string path)
+    {
+        var target = new FileInfo(path).ResolveLinkTarget(returnFinalTarget: false)
+            ?? throw new IOException("SDK file link has no target.");
+        return CliPaths.InRoot(sdkLinkRoot, target.FullName);
     }
 
     private static string AddFile(string path, string label, IncrementalHash hash, ProofBudget budget,

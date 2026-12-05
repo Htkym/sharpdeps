@@ -10,19 +10,22 @@ using Xunit;
 public sealed class SdkReuseProfileTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData("10.0.402", "a673d48e1aa2ede63547cf63cc94d59b90b361512e13210943dc70171e1c1ed1", "a68655c3c976a8837897f9bae8308069691e3477922d60cc92636a1483fb8ecb")]
-    [InlineData("10.0.403", "cbb0248c51684837e1d76ba3b9984420fc35817290d0289ff2d9fd48711142f5", "34e7a0fe3858c8a723122e8d128af9b1f33247b6c42aa3dabc55bbff86ecf8f9")]
-    [InlineData("10.0.404", "a4e967c63b352f490df859735533b721d2baa4d99dc1838b0c8324619eded17c", null)]
-    [InlineData("11.0.100", "603db2c897c7dd4ae1e68691497f88665992e703a8d61472f3a5871b869da290", null)]
-    public void ExactSdkDescriptorsRetainEveryPayloadPin(string version, string packageTask, string? gitTask)
+    [InlineData("10.0.402", "a673d48e1aa2ede63547cf63cc94d59b90b361512e13210943dc70171e1c1ed1", null, "a68655c3c976a8837897f9bae8308069691e3477922d60cc92636a1483fb8ecb")]
+    [InlineData("10.0.403", "cbb0248c51684837e1d76ba3b9984420fc35817290d0289ff2d9fd48711142f5", null, "34e7a0fe3858c8a723122e8d128af9b1f33247b6c42aa3dabc55bbff86ecf8f9")]
+    [InlineData("10.0.404", "a4e967c63b352f490df859735533b721d2baa4d99dc1838b0c8324619eded17c", "b52f6eadded48bd3f853c184031cf97ce4e2862a6c24c3f8d09f65bd82617051", null)]
+    [InlineData("11.0.100", "603db2c897c7dd4ae1e68691497f88665992e703a8d61472f3a5871b869da290", "77803d196fb71c12d595420bd5ce49dea726c4f1b8e8ef185bcba976750f6066", null)]
+    public void ExactSdkDescriptorsRetainEveryPayloadPin(string version, string packageTask, string? linuxPackageTask, string? gitTask)
     {
         var package = Assert.IsType<(string Path, string Hash)[]>(SdkProfileTestData.Invoke("PackageSdkPayloads", version));
         var git = SdkProfileTestData.Invoke("GitSdkPayloads", version);
         var runtime = version == "11.0.100" ? "net11.0" : "net10.0";
+        var linux = OperatingSystem.IsLinux() && linuxPackageTask is not null;
         Assert.Equal(new[]
         {
-            ($"Sdks/Microsoft.NET.Sdk/tools/{runtime}/Microsoft.NET.Build.Tasks.dll", packageTask),
-            ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", "cb0a2cf6ea590fbd3dfbf333d32fc7ee1db3344908ab04dc31288c5591c5136c")
+            ($"Sdks/Microsoft.NET.Sdk/tools/{runtime}/Microsoft.NET.Build.Tasks.dll", linux ? linuxPackageTask! : packageTask),
+            ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", linux
+                ? "825da447fff4e47d196b41bea5c2453178d5db4ad06f526d9fd671feab4134d8"
+                : "cb0a2cf6ea590fbd3dfbf333d32fc7ee1db3344908ab04dc31288c5591c5136c")
         }, package);
         if (gitTask is null)
         {
@@ -152,6 +155,11 @@ public sealed class SdkReuseProfileTests(ITestOutputHelper output)
             File.CreateSymbolicLink(link, Path.Combine(sdk, "other.dll"));
             Assert.NotEqual(original, Digest(sdk));
             Assert.Throws<IOException>(() => Digest(null));
+            var indirect = Path.Combine(sdk, "indirect.dll");
+            File.CreateSymbolicLink(indirect, Path.Combine(sdk, "target.dll"));
+            File.Delete(link);
+            File.CreateSymbolicLink(link, indirect);
+            Assert.Equal("PATH_LINK_FORBIDDEN", Assert.Throws<CliFailure>(() => Digest(sdk)).Code);
             File.Delete(link);
             File.CreateSymbolicLink(link, Path.Combine(root, "outside.dll"));
             Assert.Equal("PATH_OUTSIDE_ROOT", Assert.Throws<CliFailure>(() => Digest(sdk)).Code);
@@ -161,7 +169,7 @@ public sealed class SdkReuseProfileTests(ITestOutputHelper output)
         string Digest(string? packRoot)
         {
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            CliReuseProof.AddTree(packs, "packs", hash, new CliReuseProof.ProofBudget(default), sdkPackRoot: packRoot);
+            CliReuseProof.AddTree(packs, "packs", hash, new CliReuseProof.ProofBudget(default), sdkLinkRoot: packRoot);
             return Convert.ToHexString(hash.GetHashAndReset());
         }
     }

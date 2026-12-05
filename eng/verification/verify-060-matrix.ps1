@@ -489,12 +489,21 @@ try {
             $session = Test-Trx 'markdown-session' $project $filter 1 @{ SharpDepsUseMarkdownSessions = 'true' }
             [ordered]@{ normal = $normal; session = $session }
         }
-        foreach ($case in @(@{ id = 'controlled-sdk10'; name = 'Sdk10Oracle.Sdk100404' },
-            @{ id = 'controlled-sdk11'; name = 'Sdk11Oracle.Sdk110100' })) {
+        $sdk10 = if ($IsLinux) {
+            @{ name = 'LinuxNet10Oracle.ExactNet10WithoutPackages'; profile = 'exact-sdk-no-package' }
+        } else {
+            @{ name = 'Sdk10Oracle.Sdk100404'; profile = 'exact-sdk-single-package' }
+        }
+        foreach ($case in @((@{ id = 'controlled-sdk10' } + $sdk10),
+            @{ id = 'controlled-sdk11'; name = 'Sdk11Oracle.Sdk110100'; profile = 'exact-sdk-no-package' })) {
             Scenario $case.id {
                 $class, $method = $case.name.Split('.')
-                Test-Trx $case.id 'SharpDeps.Cli.Tests' "ControlledSdkOracle=true&FullyQualifiedName~$class&FullyQualifiedName~$method" 1 -Controlled
+                $record = Test-Trx $case.id 'SharpDeps.Cli.Tests' "ControlledSdkOracle=true&FullyQualifiedName~$class&FullyQualifiedName~$method" 1 -Controlled
+                Require ($record.counts.executed -eq 1) "$($case.id) must execute exactly one controlled test."
+                $record['profile'] = $case.profile
+                $record
             }
+            $results[$case.id]['profile'] = $case.profile
         }
         foreach ($case in @(@{id = 'vsix-quick-auto-fetch'; kind = 'quick'}, @{id = 'vsix-semantic-sdk'; kind = 'semantic'},
             @{id = 'vsix-saved-query'; kind = 'query'})) {

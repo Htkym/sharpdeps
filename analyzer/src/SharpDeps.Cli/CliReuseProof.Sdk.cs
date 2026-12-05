@@ -44,11 +44,15 @@ internal static partial class CliReuseProof
     private static bool MatchesSdkPayloads(string sdk, ProofBudget budget)
     {
         var version = Path.GetFileName(sdk);
-        var payloads = version switch
+        var payloads = (version, OperatingSystem.IsLinux()) switch
         {
-            "10.0.404" => (Compiler: "6261b74de4ed457e11ca6d0dba1e0b5d81b84d4b34cf95ccaba2b6d4ef7d8742",
+            ("10.0.404", true) => (Compiler: "a64522b3578106b2c426df3b4e80e03523a4b97dda4b05151be24a22ad88f308",
+                MSBuild: "d372332603f90b36f775c98d086e96f6506d69dad3643a4660594bea158572c3"),
+            ("11.0.100", true) => (Compiler: "daba8c0337db5d4a6be3060af94d4b3a4ab06ad8f4bd25ef2d66a6888668ae67",
+                MSBuild: "6f35de8bdfe96749f8e70b683dac585f8708a03023d7f8c8a0345889eff137c2"),
+            ("10.0.404", false) => (Compiler: "6261b74de4ed457e11ca6d0dba1e0b5d81b84d4b34cf95ccaba2b6d4ef7d8742",
                 MSBuild: "3043cc9392f816045580bd0d80ab54576623e8316c7108510c10c6c9aaac4a88"),
-            "11.0.100" => (Compiler: "4caaec68ef7d6648d913dfe64131e939f1b8cb8ba66d79df7641803c3c774735",
+            ("11.0.100", false) => (Compiler: "4caaec68ef7d6648d913dfe64131e939f1b8cb8ba66d79df7641803c3c774735",
                 MSBuild: "73ac03ee1fef8874e8da8690fca807bd7f4e3be74a778383cdda117ac12d6371"),
             _ => default
         };
@@ -60,27 +64,42 @@ internal static partial class CliReuseProof
             && package.All(pin => Matches(pin.Path, pin.Hash));
 
         bool Matches(string path, string expected)
-            => ReadFile(Path.Combine(sdk, path), budget, PhaseMetrics.ReadCategory.Sdk).Digest == expected;
+        {
+            var input = Path.Combine(sdk, path);
+            if (OperatingSystem.IsLinux() && (File.GetAttributes(input) & FileAttributes.ReparsePoint) != 0)
+                input = ResolveSdkFileLink(sdk, input);
+            return ReadFile(input, budget, PhaseMetrics.ReadCategory.Sdk).Digest == expected;
+        }
     }
 
-    private static (string Path, string Hash)[]? PackageSdkPayloads(string version) => version switch
+    private static (string Path, string Hash)[]? PackageSdkPayloads(string version) => (version, OperatingSystem.IsLinux()) switch
     {
-        "10.0.402" =>
+        ("10.0.404", true) =>
+        [
+            ("Sdks/Microsoft.NET.Sdk/tools/net10.0/Microsoft.NET.Build.Tasks.dll", "b52f6eadded48bd3f853c184031cf97ce4e2862a6c24c3f8d09f65bd82617051"),
+            ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", "825da447fff4e47d196b41bea5c2453178d5db4ad06f526d9fd671feab4134d8")
+        ],
+        ("11.0.100", true) =>
+        [
+            ("Sdks/Microsoft.NET.Sdk/tools/net11.0/Microsoft.NET.Build.Tasks.dll", "77803d196fb71c12d595420bd5ce49dea726c4f1b8e8ef185bcba976750f6066"),
+            ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", "825da447fff4e47d196b41bea5c2453178d5db4ad06f526d9fd671feab4134d8")
+        ],
+        ("10.0.402", _) =>
         [
             ("Sdks/Microsoft.NET.Sdk/tools/net10.0/Microsoft.NET.Build.Tasks.dll", "a673d48e1aa2ede63547cf63cc94d59b90b361512e13210943dc70171e1c1ed1"),
             ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", "cb0a2cf6ea590fbd3dfbf333d32fc7ee1db3344908ab04dc31288c5591c5136c")
         ],
-        "10.0.403" =>
+        ("10.0.403", _) =>
         [
             ("Sdks/Microsoft.NET.Sdk/tools/net10.0/Microsoft.NET.Build.Tasks.dll", "cbb0248c51684837e1d76ba3b9984420fc35817290d0289ff2d9fd48711142f5"),
             ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", "cb0a2cf6ea590fbd3dfbf333d32fc7ee1db3344908ab04dc31288c5591c5136c")
         ],
-        "10.0.404" =>
+        ("10.0.404", false) =>
         [
             ("Sdks/Microsoft.NET.Sdk/tools/net10.0/Microsoft.NET.Build.Tasks.dll", "a4e967c63b352f490df859735533b721d2baa4d99dc1838b0c8324619eded17c"),
             ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", "cb0a2cf6ea590fbd3dfbf333d32fc7ee1db3344908ab04dc31288c5591c5136c")
         ],
-        "11.0.100" =>
+        ("11.0.100", false) =>
         [
             ("Sdks/Microsoft.NET.Sdk/tools/net11.0/Microsoft.NET.Build.Tasks.dll", "603db2c897c7dd4ae1e68691497f88665992e703a8d61472f3a5871b869da290"),
             ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", "cb0a2cf6ea590fbd3dfbf333d32fc7ee1db3344908ab04dc31288c5591c5136c")

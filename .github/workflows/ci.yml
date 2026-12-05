@@ -262,6 +262,7 @@ jobs:
         env:
           SHARPDEPTS_E2E_MODE: ${{ matrix.scenario != 'workspace' && 'vsix' || '' }}
           SHARPDEPTS_E2E_SCENARIO: ${{ matrix.scenario == 'saved-source' && 'saved-source' || '' }}
+          SHARPDEPTS_E2E_VSCODE_CACHE: ${{ runner.temp }}/sd060-vscode-cache
         run: xvfb-run -a npm run test:e2e
       - uses: actions/upload-artifact@v7.0.2
         if: always()
