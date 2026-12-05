@@ -13,7 +13,7 @@ const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 function fixture(t, dependencies) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sharpdeps-artifact-gate-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const version = '2.0.0';
+  const version = '3.0.0';
   const runtime = Buffer.from('runtime package');
   const source = Buffer.from('source package');
   const assembly = Buffer.from('runtime assembly');
@@ -35,8 +35,11 @@ function fixture(t, dependencies) {
     fs.mkdirSync(restored, { recursive: true });
     fs.writeFileSync(path.join(restored, fileName.toLowerCase()), bytes);
   }
-  artifacts.runtime.assemblySha256 = hash(assembly);
-  const lib = path.join(root, 'syntamark', version, 'lib/net10.0');
+  artifacts.runtime.assemblySha256 = {
+    'net10.0': hash(Buffer.from('other framework')),
+    'net11.0': hash(assembly)
+  };
+  const lib = path.join(root, 'syntamark', version, 'lib/net11.0');
   fs.mkdirSync(lib, { recursive: true });
   fs.writeFileSync(path.join(lib, 'Syntamark.dll'), assembly);
   const pin = {
@@ -57,8 +60,9 @@ function fixture(t, dependencies) {
       ['Syntamark.Source/' + version]: { path: 'syntamark.source/' + version }
     },
     targets: {
-      net10: {
+      'net11.0': {
         [runtimeKey]: {
+          runtime: { 'lib/net11.0/Syntamark.dll': {} },
           dependencies: Object.fromEntries(dependencies.map((d) => [d.packageId, d.version]))
         }
       }
@@ -104,7 +108,7 @@ test('stable YAML dependency still requires its exact restored version', (t) => 
 
 test('unexpected dependency on a supposedly dependency-free runtime is rejected', (t) => {
   const f = fixture(t, []);
-  f.assets.targets.net10['Syntamark/2.0.0'].dependencies = { YamlDotNet: '18.1.0' };
+  f.assets.targets['net11.0']['Syntamark/3.0.0'].dependencies = { YamlDotNet: '18.1.0' };
   const result = f.run();
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /dependency set differs/);
@@ -118,7 +122,7 @@ test('missing runtime target cannot pass an otherwise matching package inventory
 
 test('formal runtime requires the exact restored Source package too', (t) => {
   const f = fixture(t, []);
-  delete f.assets.libraries['Syntamark.Source/2.0.0'];
+  delete f.assets.libraries['Syntamark.Source/3.0.0'];
   const result = f.run();
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Restored source exact version missing/);

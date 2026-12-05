@@ -48,6 +48,7 @@ jobs:
         run: |
           dotnet_root="$(dirname "$(readlink -f "$(command -v dotnet)")")"
           test -f "$dotnet_root/sdk/10.0.403/MSBuild.dll"
+          test -f "$dotnet_root/sdk/11.0.100/MSBuild.dll"
           test -d "$dotnet_root/shared/Microsoft.NETCore.App/11.0.0"
           {
             echo "ARTIFACTS_ROOT=$RUNNER_TEMP/markdown-session-artifacts"
@@ -92,7 +93,7 @@ jobs:
         run: |
           assets="$(dotnet msbuild "$GITHUB_WORKSPACE/analyzer/src/SharpDeps.Analysis.Markdown/SharpDeps.Analysis.Markdown.csproj" -getProperty:ProjectAssetsFile -p:UseArtifactsOutput=true -p:ArtifactsPath="$ARTIFACTS_ROOT")"
           node "$GITHUB_WORKSPACE/eng/markdown/Verify-ConsumerArtifacts.mjs" \
-            "$GITHUB_WORKSPACE/eng/markdown/feed/pair-manifest-2.0.0.json" \
+            "$GITHUB_WORKSPACE/eng/markdown/feed/pair-manifest-3.0.0.json" \
             "$GITHUB_WORKSPACE/eng/markdown/feed" "$assets" \
             "$GITHUB_WORKSPACE/docs/contracts/markdown-runtime-pin.json" > artifact-gate.json
       - name: Test session adapter and owner
