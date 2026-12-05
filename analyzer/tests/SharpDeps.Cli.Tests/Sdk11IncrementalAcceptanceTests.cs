@@ -1,35 +1,111 @@
 namespace SharpDeps.Cli.Tests;
 
+using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Security.Cryptography;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using SharpDeps.Index;
 using SharpDeps.Query;
 using Xunit;
 
 public sealed class Sdk11IncrementalAcceptanceTests(ITestOutputHelper output)
 {
-    public sealed class Sdk10Oracle
+    public sealed class Sdk10Oracle(ITestOutputHelper output)
     {
         [Fact]
         [Trait("ControlledSdkOracle", "true")]
-        public async Task Sdk100404()
+        public Task Sdk100404() => VerifyPackageReuse("10.0.404", set: false, output);
+    }
+
+    public sealed class Sdk10PackageSetOracle(ITestOutputHelper output)
+    {
+        [Fact]
+        [Trait("ControlledSdkOracle", "true")]
+        public Task Sdk100404PackageSet() => VerifyPackageReuse("10.0.404", set: true, output);
+    }
+
+    public sealed class Sdk11PackageOracle(ITestOutputHelper output)
+    {
+        [Fact]
+        [Trait("ControlledSdkOracle", "true")]
+        public Task Sdk110100Net10Package() => VerifyPackageReuse("11.0.100", set: false, output);
+    }
+
+    public sealed class Sdk11PackageSetOracle(ITestOutputHelper output)
+    {
+        [Fact]
+        [Trait("ControlledSdkOracle", "true")]
+        public Task Sdk110100Net10PackageSet() => VerifyPackageReuse("11.0.100", set: true, output);
+    }
+
+    public sealed class Sdk11Net11PackageOracle(ITestOutputHelper output)
+    {
+        [Fact]
+        [Trait("ControlledSdkOracle", "true")]
+        public async Task Sdk110100Net11PackageRejected()
         {
-            using var fixture = new Fixture("10.0.404", "net10.0", writeProjects: false, controlled: true);
-            fixture.AddPackage();
-            await fixture.Restore("App.csproj", lockFile: true);
-            var options = fixture.Options with { Target = Path.Combine(fixture.Root, "App.csproj") };
+            using var fixture = new Fixture("11.0.100", "net11.0", writeProjects: false, controlled: true);
+            var options = fixture.AddPackages("net11.0", set: false);
+            await fixture.Restore(options.Target, lockFile: true);
             var prime = await fixture.Run("prime-package-cache", options: options);
             var baseline = await fixture.Run("package-baseline", prime.Snapshot, options);
-            var proof = baseline.Snapshot.Files.SingleOrDefault(f => f.Reuse is not null)?.Reuse;
-            Assert.True(proof is not null, fixture.ProofDiagnostic("package-baseline"));
-            Assert.Equal("10.0.404", Path.GetFileName(proof.SdkPath));
+            Assert.DoesNotContain(baseline.Snapshot.Files, f => f.Reuse is not null);
             Assert.Equal(0, Count(baseline, "cli.compilerErrors"));
-            var updated = await fixture.Run("package-unchanged", baseline.Snapshot, options);
-            Assert.Equal(1, Count(updated, "cli.semanticGraphReused"));
-            AssertEquivalent(baseline, updated);
+            await PackageStep(fixture, options, "package-unchanged", baseline, 0, output);
         }
+    }
+
+    private static async Task VerifyPackageReuse(string sdk, bool set, ITestOutputHelper output)
+    {
+        using var fixture = new Fixture(sdk, "net10.0", writeProjects: false, controlled: true);
+        var options = fixture.AddPackages("net10.0", set);
+        await fixture.Restore(options.Target, lockFile: true);
+        var prime = await fixture.Run("prime-package-cache", options: options);
+        var baseline = await fixture.Run("package-baseline", prime.Snapshot, options);
+        var proof = baseline.Snapshot.Files.SingleOrDefault(f => f.Reuse is not null)?.Reuse;
+        Assert.True(proof is not null, fixture.ProofDiagnostic("package-baseline"));
+        Assert.Equal(sdk, Path.GetFileName(proof.SdkPath));
+        Assert.Equal(0, Count(baseline, "cli.compilerErrors"));
+        output.WriteLine($"SDK {proof.SdkPath}; package set {set}; dependency hash {proof.DependencyHash}");
+        var unchanged = await PackageStep(fixture, options, "package-unchanged", baseline, 1, output);
+
+        var assembly = fixture.PackageAssembly(Fixture.ProofPackage, "1.0.0");
+        var bytes = File.ReadAllBytes(assembly);
+        var written = File.GetLastWriteTimeUtc(assembly);
+        File.WriteAllBytes(assembly, Fixture.CompileAssembly(Fixture.ProofPackage, "public static class OtherApi { public static int Value => 0; }"));
+        File.SetLastWriteTimeUtc(assembly, written);
+        var changed = await PackageStep(fixture, options, "package-bytes", unchanged, 0, output);
+        Assert.True(Count(changed, "cli.compilerErrors") > 0);
+        File.WriteAllBytes(assembly, bytes);
+        File.SetLastWriteTimeUtc(assembly, written);
+
+        fixture.UpgradePackage("net10.0", set);
+        await fixture.Restore(options.Target, lockFile: true);
+        await fixture.Run("prime-package-version", options: options with { IndexPath = fixture.Index("prime-package-version") });
+        var upgraded = await PackageStep(fixture, options, "package-version", unchanged, 0, output);
+        Assert.Equal(0, Count(upgraded, "cli.compilerErrors"));
+    }
+
+    private static async Task<OracleObservation> PackageStep(Fixture fixture, CliIndexOptions options, string step,
+        OracleObservation previous, int reused, ITestOutputHelper output)
+    {
+        var updated = await fixture.Run(step, previous.Snapshot, options with { IndexPath = fixture.Index(step) });
+        var fresh = await fixture.Run(step + "-fresh", previous.Snapshot, options with
+        {
+            IndexPath = fixture.Index(step + "-fresh"),
+            AllowSemanticReuse = false
+        });
+        Assert.True(Count(updated, "cli.semanticGraphReused") == reused, fixture.ProofDiagnostic(step));
+        Assert.Equal(0, Count(fresh, "cli.semanticGraphReused"));
+        Assert.True(fresh.Snapshot.Files.Any(f => f.Reuse is not null) == updated.Snapshot.Files.Any(f => f.Reuse is not null),
+            fixture.ProofDiagnostic(step) + Environment.NewLine + fixture.ProofDiagnostic(step + "-fresh"));
+        AssertEquivalent(fresh, updated);
+        output.WriteLine($"{step}: reuse {reused}; compiler errors {Count(updated, "cli.compilerErrors")}; full difference count 0");
+        return updated;
     }
 
     public sealed class Sdk11Oracle(ITestOutputHelper output)
@@ -116,20 +192,21 @@ public sealed class Sdk11IncrementalAcceptanceTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task MatchesFreshIndexAfterSourceAndReferenceEdits()
+    public Task MatchesFreshIndexAfterSourceAndReferenceEdits() => VerifyEdits("10.0.404", "net10.0", output);
+
+    public sealed class Net11Edits(ITestOutputHelper output)
     {
-        var net10 = VerifyEdits("10.0.404", "net10.0");
-        if (Directory.GetParent(SdkProfileTestData.InstalledSdk("11.0.100")) is { } sdkRoot
-            && sdkRoot.EnumerateDirectories("11.*").Any())
-            await Task.WhenAll(net10, VerifyEdits("11.0.100", "net11.0"));
-        else
+        [Fact]
+        public Task MatchesFreshIndexAfterSourceAndReferenceEdits()
         {
-            output.WriteLine("net11.0 equivalence was not run: no .NET 11 SDK is installed.");
-            await net10;
+            if (!(Directory.GetParent(SdkProfileTestData.InstalledSdk("11.0.100")) is { Exists: true } sdkRoot
+                && sdkRoot.EnumerateDirectories("11.*").Any()))
+                Assert.Skip("net11.0 equivalence needs an installed .NET 11 SDK.");
+            return VerifyEdits("11.0.100", "net11.0", output);
         }
     }
 
-    private async Task VerifyEdits(string sdk, string tfm)
+    private static async Task VerifyEdits(string sdk, string tfm, ITestOutputHelper output)
     {
         using var fixture = new Fixture(sdk, tfm, preferExactSdk: true);
         fixture.Write("Directory.Build.props", "<Project><Import Project=\"Compiler.props\" /></Project>");
@@ -146,7 +223,8 @@ public sealed class Sdk11IncrementalAcceptanceTests(ITestOutputHelper output)
         var previous = await fixture.Run("baseline");
         var proof = Assert.Single(previous.Snapshot.Files, f => f.RelativePath == "Fixture.slnx").Reuse;
         var incremental = tfm == "net10.0" && (proof?.Projects is not null
-            || OperatingSystem.IsWindows() && Directory.Exists(SdkProfileTestData.InstalledSdk(sdk)));
+            || OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64
+                && Directory.Exists(SdkProfileTestData.InstalledSdk(sdk)));
         if (incremental)
             Assert.True(proof?.Projects is not null, fixture.ProofDiagnostic("baseline"));
         if (tfm == "net11.0")
@@ -264,17 +342,92 @@ public sealed class Sdk11IncrementalAcceptanceTests(ITestOutputHelper output)
                 + "<EnableNETAnalyzers>false</EnableNETAnalyzers></PropertyGroup>"
                 + (reference ? "<ItemGroup><ProjectReference Include=\"../B/B.csproj\" /></ItemGroup>" : "") + "</Project>";
 
-        internal void AddPackage()
+        internal const string ProofPackage = "Proof.Package";
+        internal const string SecondPackage = "Second.Package";
+
+        internal CliIndexOptions AddPackages(string tfm, bool set)
         {
-            Write("App.csproj", SdkProfileTestData.Project);
-            Write("Service.cs", "public class Service { public int Run() => ProofPackage.PackageApi.Value; }");
-            const string archive = "proof.package.1.0.0.nupkg";
             var feed = Directory.CreateDirectory(Path.Combine(directory, "feed")).FullName;
-            File.WriteAllBytes(Path.Combine(feed, archive), SdkProfileTestData.PackageFiles()[archive]);
             File.WriteAllText(Path.Combine(directory, "restore.config"), new XElement("configuration",
                 new XElement("packageSources", new XElement("clear"),
                     new XElement("add", new XAttribute("key", "fixture"), new XAttribute("value", feed)))).ToString());
+            Publish(ProofPackage, "1.0.0");
+            if (!set)
+            {
+                WritePackageProject("App.csproj", tfm, ProofPackage, "1.0.0", reference: null);
+                Write("Service.cs", "public class Service { public int Run() => ProofPackage.PackageApi.Value; }");
+                return Options with { Target = Path.Combine(Root, "App.csproj") };
+            }
+            Publish(SecondPackage, "1.0.0");
+            WritePackageProject("Lib/Lib.csproj", tfm, ProofPackage, "1.0.0", reference: null);
+            WritePackageProject("App/App.csproj", tfm, SecondPackage, "1.0.0", reference: "../Lib/Lib.csproj");
+            Write("Lib/Library.cs", "public class Library { public int Value => ProofPackage.PackageApi.Value; }");
+            Write("App/Service.cs", "public class Service { public int Run() => new Library().Value + SecondPackage.PackageApi.Value; }");
+            return Options with { Target = Path.Combine(Root, "App", "App.csproj") };
         }
+
+        internal void UpgradePackage(string tfm, bool set)
+        {
+            var id = set ? SecondPackage : ProofPackage;
+            Publish(id, "2.0.0");
+            if (set)
+            {
+                WritePackageProject("App/App.csproj", tfm, id, "2.0.0", reference: "../Lib/Lib.csproj");
+                Write("App/Service.cs", "public class Service { public int Run() => new Library().Value + SecondPackage.PackageApi.Next; }");
+            }
+            else
+            {
+                WritePackageProject("App.csproj", tfm, id, "2.0.0", reference: null);
+                Write("Service.cs", "public class Service { public int Run() => ProofPackage.PackageApi.Next; }");
+            }
+        }
+
+        internal string PackageAssembly(string id, string version)
+            => Path.Combine(directory, "packages", id.ToLowerInvariant(), version, "lib", "net10.0", id + ".dll");
+
+        internal string Index(string label) => Path.Combine(Root, ".sharpdeps", label + ".sqlite");
+
+        internal static byte[] CompileAssembly(string id, string declarations)
+        {
+            var compilation = CSharpCompilation.Create(id,
+                [CSharpSyntaxTree.ParseText($"namespace {id.Replace(".", "", StringComparison.Ordinal)}; {declarations}",
+                    encoding: SdkProfileTestData.Utf8)],
+                [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, optimizationLevel: OptimizationLevel.Release, deterministic: true));
+            using var image = new MemoryStream();
+            var emitted = compilation.Emit(image);
+            if (!emitted.Success)
+                throw new InvalidOperationException(string.Join("\n", emitted.Diagnostics));
+            return image.ToArray();
+        }
+
+        private void Publish(string id, string version)
+        {
+            var api = version == "1.0.0"
+                ? "public static class PackageApi { public static int Value => 1; }"
+                : "public static class PackageApi { public static int Value => 2; public static int Next => 3; }";
+            var files = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+            {
+                [id.ToLowerInvariant() + ".nuspec"] = SdkProfileTestData.Utf8.GetBytes(new XElement("package",
+                    new XElement("metadata", new XElement("id", id), new XElement("version", version),
+                        new XElement("authors", "SharpDeps fixture"), new XElement("description", "Closed DLL fixture"))).ToString()),
+                ["lib/net10.0/" + id + ".dll"] = CompileAssembly(id, api)
+            };
+            using var archive = File.Create(Path.Combine(directory, "feed", $"{id.ToLowerInvariant()}.{version}.nupkg"));
+            using var zip = new ZipArchive(archive, ZipArchiveMode.Create);
+            foreach (var (name, bytes) in files)
+            {
+                using var entry = zip.CreateEntry(name).Open();
+                entry.Write(bytes);
+            }
+        }
+
+        private void WritePackageProject(string relative, string tfm, string id, string version, string? reference)
+            => Write(relative, new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
+                new XElement("PropertyGroup", new XElement("TargetFramework", tfm), new XElement("EnableNETAnalyzers", "false"),
+                    new XElement("GitRepositoryConfigurationScope", "local")),
+                new XElement("ItemGroup", new XElement("PackageReference", new XAttribute("Include", id), new XAttribute("Version", version)),
+                    reference is null ? null : new XElement("ProjectReference", new XAttribute("Include", reference)))).ToString());
 
         internal Task Restore(string target = "Fixture.slnx", bool lockFile = false) => OracleProcess.ExecuteAsync(Root,
             ["restore", target, "--configfile", Path.Combine(directory, "restore.config"), "--verbosity", "quiet",

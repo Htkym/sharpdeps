@@ -47,10 +47,52 @@ public sealed class SdkReuseProfileTests(ITestOutputHelper output)
         try
         {
             SdkProfileTestData.Write(sdk, "Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll", "wrong compiler bytes");
-            Assert.Equal(false, SdkProfileTestData.Invoke("MatchesSdkPayloads", sdk, new CliReuseProof.ProofBudget(default)));
+            Assert.False(Matches());
+            var installed = SdkProfileTestData.InstalledSdk(version);
+            string[] pins = ["Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll", "MSBuild.dll",
+                .. Assert.IsType<(string Path, string Hash)[]>(SdkProfileTestData.Invoke("PackageSdkPayloads", version)).Select(pin => pin.Path)];
+            foreach (var pin in pins)
+            {
+                var source = Path.Combine(installed, pin);
+                if (!File.Exists(source))
+                    Assert.Skip($"The installed {version} SDK does not contain {pin}.");
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(sdk, pin)) ?? sdk);
+                File.Copy(source, Path.Combine(sdk, pin), overwrite: true);
+            }
+            if (!Matches())
+                Assert.Skip($"The installed {version} SDK payloads differ from the pinned profile.");
+            foreach (var pin in pins)
+            {
+                var path = Path.Combine(sdk, pin);
+                var original = File.ReadAllBytes(path);
+                File.WriteAllBytes(path, [.. original, 0]);
+                Assert.False(Matches(), pin);
+                File.WriteAllBytes(path, original);
+            }
+            Assert.True(Matches());
         }
         finally { Directory.Delete(root, recursive: true); }
+
+        bool Matches() => Assert.IsType<bool>(SdkProfileTestData.Invoke("MatchesSdkPayloads", sdk, new CliReuseProof.ProofBudget(default)));
     }
+
+    [Theory]
+    [InlineData("10.0.402", "net10.0", 1, true)]
+    [InlineData("10.0.402", "net10.0;net10.0", 2, true)]
+    [InlineData("10.0.403", "net10.0", 1, true)]
+    [InlineData("10.0.403", "net10.0;net10.0", 2, true)]
+    [InlineData("10.0.404", "net10.0", 1, true)]
+    [InlineData("10.0.404", "net10.0;net10.0", 2, true)]
+    [InlineData("11.0.100", "net10.0", 1, true)]
+    [InlineData("11.0.100", "net10.0;net10.0", 2, true)]
+    [InlineData("10.0.401", "net10.0", 1, false)]
+    [InlineData("11.0.101", "net10.0", 1, false)]
+    [InlineData("11.0.100", "net11.0", 1, false)]
+    [InlineData("11.0.100", "net11.0;net11.0", 2, false)]
+    [InlineData("11.0.100", "net10.0;net11.0", 2, false)]
+    [InlineData("10.0.404", "net10.0", 0, false)]
+    public void PackageClosureAdmitsOnlyOracleProvenProfiles(string sdk, string frameworks, int declarations, bool expected)
+        => Assert.Equal(expected, SdkProfileTestData.Invoke("AdmitsPackageClosure", sdk, frameworks.Split(';'), declarations));
 
     [Theory]
     [InlineData("10.0.404", "TargetFramework", "net11.0", false, false)]

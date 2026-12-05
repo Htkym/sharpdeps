@@ -190,7 +190,7 @@ internal static partial class CliReuseProof
         var directories = new Stack<string>();
         directories.Push(root);
         var projects = 0;
-        var nonNet10 = false;
+        var frameworks = new List<string>();
         while (directories.TryPop(out var directory))
         {
             foreach (var entry in Entries(directory, budget))
@@ -238,7 +238,7 @@ internal static partial class CliReuseProof
                     continue;
                 if (!PlainProjectPackages(entry, root, budget, out var local, out var references, out var referencedProjects, out var frameworkFree, out var tfm, sdk))
                     return false;
-                nonNet10 |= tfm != "net10.0";
+                frameworks.Add(tfm);
                 projectPaths.Add(entry);
                 projectReferences.Add(entry, referencedProjects.ToArray());
                 if (frameworkFree)
@@ -252,7 +252,7 @@ internal static partial class CliReuseProof
             return false;
         if (packages.Count == 0)
             return assets.All(path => PlainAssets(path, root, sdk, budget, projectPaths, frameworkFreeProjects));
-        if (nonNet10)
+        if (!AdmitsPackageClosure(Path.GetFileName(sdk), frameworks, packages.Count))
             return false;
         if (packages.Count == 1)
         {

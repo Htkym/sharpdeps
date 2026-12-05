@@ -12,6 +12,16 @@ internal static partial class CliReuseProof
     private static bool SupportsFramework(string sdk, string tfm)
         => tfm == "net10.0" || tfm == "net11.0" && Path.GetFileName(sdk) == "11.0.100";
 
+    private static readonly HashSet<(string Sdk, bool Set)> ProvenPackageProfiles =
+    [
+        ("10.0.402", false), ("10.0.402", true), ("10.0.403", false), ("10.0.403", true),
+        ("10.0.404", false), ("10.0.404", true), ("11.0.100", false), ("11.0.100", true)
+    ];
+
+    private static bool AdmitsPackageClosure(string version, IReadOnlyCollection<string> frameworks, int declarations)
+        => declarations > 0 && frameworks.Count > 0 && frameworks.All(tfm => tfm == "net10.0")
+            && ProvenPackageProfiles.Contains((version, declarations > 1));
+
     internal static bool CanReuseExactSdkGraph(IndexReuseProof proof, IReadOnlyList<HarnessVariant> variants)
         => Wave3Sdk(Path.GetFileName(proof.SdkPath)) && variants.Count is > 0 and <= 64
             && variants.All(variant => SupportsFramework(proof.SdkPath, variant.TargetFramework))

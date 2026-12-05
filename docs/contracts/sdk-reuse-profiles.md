@@ -1,9 +1,29 @@
 # Exact SDK package and Git reuse profiles
 
 Git reuse proofs admit only the reviewed Windows .NET SDK 10.0.402 and
-10.0.403 payloads. Windows package proofs also pin the 10.0.404 and 11.0.100
-provider payloads for the existing `net10.0` closure. The SDK directory name
-alone is insufficient. Every provider
+10.0.403 payloads. Package proofs admit only the SDK and closure profiles
+listed in `ProvenPackageProfiles` in `CliReuseProof.Sdk.cs`. Every project in an
+admitted package closure targets `net10.0`. A package closure with a `net11.0`,
+mixed, or unknown target framework keeps full extraction, as does any other SDK
+version or closure shape.
+
+| SDK | Single package | Package set | Evidence |
+| --- | --- | --- | --- |
+| 10.0.402 | admitted | admitted | existing source audit below |
+| 10.0.403 | admitted | admitted | source audit, `SdkPackageSetOracleTests`, `SdkPackageGitProfileOracleTests` |
+| 10.0.404 | admitted | admitted | `Sdk11IncrementalAcceptanceTests`: `Sdk100404`, `Sdk100404PackageSet` |
+| 11.0.100 | admitted | admitted | `Sdk11IncrementalAcceptanceTests`: `Sdk110100Net10Package`, `Sdk110100Net10PackageSet` |
+
+The 10.0.404 and 11.0.100 oracles restore real packages from a local feed under
+an exact `global.json` pin. An unchanged rerun must reuse the saved graph and
+equal an independent full rebuild. A cached package DLL replaced with its
+timestamp kept, and a package version upgrade, must each take full extraction
+and equal the independent full rebuild. `Sdk110100Net11PackageRejected` shows
+that a `net11.0` package closure produces no proof. The pinned payload bytes were
+observed on Windows x64; other architectures have different bytes and keep
+full extraction.
+
+The SDK directory name alone is insufficient. Every provider
 payload listed in `CliReuseProof.Sdk.cs` must match its SHA256, and the existing
 full SDK, runtime, tool, environment, workspace, and dependency inventories still
 apply. Unknown SDK versions or modified provider payloads keep full extraction.
@@ -75,8 +95,9 @@ ordinary Git behavior, index format, full extraction, query revalidation and
 publication guards. A failed check returns no reuse proof and keeps full
 extraction under the existing trusted-indexing rules.
 
-The extension is gated to Windows local-drive paths, `net10.0`, and the exact
-package provider descriptors in `CliReuseProof.Sdk.cs`. It permits 2 through 32 direct declarations
+The extension is gated to Windows local-drive paths, `net10.0`, the exact
+package provider descriptors in `CliReuseProof.Sdk.cs`, and the package-set
+profiles in the table above. It permits 2 through 32 direct declarations
 across at most 128 project owners and 512 literal project edges, with at most 8
 case-consistent package IDs and one literal three-part version per ID. Several
 independent packages may be direct in one project; the same ID/version may be
