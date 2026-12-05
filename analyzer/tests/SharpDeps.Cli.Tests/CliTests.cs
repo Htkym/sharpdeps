@@ -1902,21 +1902,8 @@ public sealed partial class CliTests
     private static async Task RestoreAndBuildAsync(string root, string target, CancellationToken token)
     {
         foreach (var command in new[] { "restore", "build" })
-        {
-            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
-            { WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true };
-            start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
-            start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-            foreach (var argument in new[] { command, target, "--verbosity", "quiet" })
-                start.ArgumentList.Add(argument);
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("Fixture " + command + " did not start.");
-            var output = process.StandardOutput.ReadToEndAsync();
-            var errors = process.StandardError.ReadToEndAsync();
-            try { await process.WaitForExitAsync(token); }
-            finally { if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); } }
-            Assert.True(process.ExitCode == 0, await output + await errors);
-        }
+            await OracleProcess.ExecuteAsync(root,
+                [command, target, "--verbosity", "quiet", "--disable-build-servers", "-nodeReuse:false", "-p:UseSharedCompilation=false"], token);
     }
 
     private static void TryDeleteDirectory(string path)
