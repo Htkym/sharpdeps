@@ -405,7 +405,9 @@ internal static partial class CliReuseProof
                         if (property.Value != "$(MSBuildThisFileDirectory)project.assets.json")
                             return false;
                     }
-                    else if (!Static(property.Value))
+                    else if (!Static(property.Value)
+                        && (key != "NuGetPackageRoot" || !MatchesNuGetUserProfileRoot(property.Value,
+                            (string?)group.Element(ns + "NuGetPackageFolders"))))
                         return false;
                 }
             }
@@ -420,6 +422,21 @@ internal static partial class CliReuseProof
                 return false;
         }
         return true;
+    }
+
+    private static bool MatchesNuGetUserProfileRoot(string value, string? folders)
+    {
+        const string prefix = @"$(UserProfile)\";
+        if (!OperatingSystem.IsWindows() || !value.StartsWith(prefix, StringComparison.Ordinal)
+            || folders is null || !Static(folders) || !Path.IsPathFullyQualified(folders)
+            || Environment.GetEnvironmentVariable("USERPROFILE") is not { Length: > 0 } profile || !Static(profile))
+            return false;
+        var relative = value[prefix.Length..];
+        if (!Static(relative) || Path.IsPathRooted(relative) || relative.Split('\\', '/').Any(part =>
+            part is "." or ".." || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
+            return false;
+        var expanded = CliPaths.InRoot(CliPaths.Root(profile), relative);
+        return CliPaths.SamePath(Path.TrimEndingDirectorySeparator(expanded), Path.TrimEndingDirectorySeparator(folders));
     }
 
     private static bool PlainAssets(string path, string root, string sdk, ProofBudget budget, IReadOnlyList<string> projectPaths, IReadOnlySet<string> frameworkFreeProjects)

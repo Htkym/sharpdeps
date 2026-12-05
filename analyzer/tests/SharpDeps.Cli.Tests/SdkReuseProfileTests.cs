@@ -4,6 +4,7 @@ using System.Collections;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using Xunit;
 
 [Collection("markdown-index")]
@@ -38,6 +39,39 @@ public sealed class SdkReuseProfileTests(ITestOutputHelper output)
             ("build/Microsoft.Build.Tasks.Git.targets", "a3499b2ed15095be71667a690d86e4a18abb7889f224f52c7bc5459c8479ad34"),
             ("build/Microsoft.Build.Tasks.Git.props", "19a1134fa4c2825c016df1b8c42e375f0c744e9b1a2262222c2ac101e74f0544")
         }, Assert.IsType<(string Path, string Hash)[]>(git));
+    }
+
+    [Fact]
+    public void PlainRestoreImportAdmitsOnlyTheBoundNuGetProfileSubstitution()
+    {
+        var root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var profile = OperatingSystem.IsWindows() ? Environment.GetEnvironmentVariable("USERPROFILE") : root;
+            Assert.NotNull(profile);
+            var folders = Path.Combine(profile, ".nuget", "packages") + Path.DirectorySeparatorChar;
+            Assert.True(Admits(folders, folders));
+            Assert.Equal(OperatingSystem.IsWindows(), Admits(@"$(UserProfile)\.nuget\packages\", folders));
+            Assert.False(Admits(@"$(Unknown)\.nuget\packages\", folders));
+            Assert.False(Admits(@"$(UserProfile)\$(Unknown)\packages\", folders));
+            Assert.False(Admits(@"$(UserProfile)\..\.nuget\packages\", folders));
+            Assert.False(Admits(@"$(UserProfile)\.nuget\packages\", Path.Combine(profile, "other")));
+        }
+        finally { Directory.Delete(root, true); }
+
+        bool Admits(string packageRoot, string folders)
+        {
+            File.WriteAllText(Path.Combine(root, "A.csproj"), "<Project />");
+            var obj = Directory.CreateDirectory(Path.Combine(root, "obj")).FullName;
+            var props = Path.Combine(obj, "A.csproj.nuget.g.props");
+            var ns = XNamespace.Get("http://schemas.microsoft.com/developer/msbuild/2003");
+            new XElement(ns + "Project", new XAttribute("ToolsVersion", "14.0"),
+                new XElement(ns + "PropertyGroup", new XAttribute("Condition", " '$(ExcludeRestorePackageImports)' != 'true' "),
+                    new XElement(ns + "NuGetPackageRoot", new XAttribute("Condition", " '$(NuGetPackageRoot)' == '' "), packageRoot),
+                    new XElement(ns + "NuGetPackageFolders", new XAttribute("Condition", " '$(NuGetPackageFolders)' == '' "), folders)))
+                .Save(props);
+            return Assert.IsType<bool>(SdkProfileTestData.Invoke("PlainRestoreImport", props, new CliReuseProof.ProofBudget(default)));
+        }
     }
 
     [Theory]
