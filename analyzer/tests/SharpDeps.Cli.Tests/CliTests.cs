@@ -1099,12 +1099,7 @@ public sealed partial class CliTests
         try
         {
             await acquired.Task.WaitAsync(deadline.Token);
-            var (sdkRoot, _) = SemanticBaselineFixture();
-            Assert.True(SharpDeps.Analysis.Roslyn.SemanticEnvironment.TryRegister(sdkRoot, out var reason), reason);
-            var sdk = SharpDeps.Analysis.Roslyn.SemanticEnvironment.Describe(fixture.Root).SdkVersion;
-            Assert.NotNull(sdk);
-            File.WriteAllText(Path.Combine(fixture.Root, "global.json"), JsonSerializer.Serialize(new
-            { sdk = new { version = sdk, rollForward = "disable" } }));
+            PinRegisteredSdk(fixture.Root);
             var target = Path.Combine(fixture.Root, "App.csproj");
             File.WriteAllText(target, $$"""
                 <Project Sdk="Microsoft.NET.Sdk">
@@ -1862,6 +1857,16 @@ public sealed partial class CliTests
             }
         }
         """;
+
+    internal static void PinRegisteredSdk(string root)
+    {
+        var (sdkRoot, _) = SemanticBaselineFixture();
+        Assert.True(SharpDeps.Analysis.Roslyn.SemanticEnvironment.TryRegister(sdkRoot, out var reason), reason);
+        var sdk = SharpDeps.Analysis.Roslyn.SemanticEnvironment.Describe(root).SdkVersion;
+        Assert.NotNull(sdk);
+        File.WriteAllText(Path.Combine(root, "global.json"), JsonSerializer.Serialize(new
+        { sdk = new { version = sdk, rollForward = "disable" } }));
+    }
 
     private static (string Root, string Target) SemanticBaselineFixture()
     {

@@ -358,6 +358,7 @@ public sealed class CliMarkdownInputTests
         public Fixture()
         {
             Directory.CreateDirectory(Root);
+            CliTests.PinRegisteredSdk(Root);
             File.WriteAllText(Path.Combine(Root, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
             File.WriteAllText(Path.Combine(Root, "Example.cs"), "public sealed class Example { }");
             File.WriteAllText(MarkdownPath, "`IReadOnlyState<T>`");

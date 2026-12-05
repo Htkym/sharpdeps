@@ -386,6 +386,7 @@ public sealed class PackageSourceTests
             Directory.CreateDirectory(Path.GetDirectoryName(SourcePath)!);
             File.WriteAllText(ProjectPath, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
                 + "<ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>");
+            CliTests.PinRegisteredSdk(Root);
             Assert.True(SemanticEnvironment.TryRegister(Root, out var reason), reason);
             File.WriteAllText(SourcePath, Text, new UTF8Encoding(bom));
             WriteArchive("build/Source.cs", Text, bom);
