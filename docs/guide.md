@@ -1,6 +1,6 @@
 # SharpDeps user guide
 
-English · [日本語](guide.ja.md) · [README](../README.md)
+English · [日本語](guide.ja.md) · [README](https://github.com/Htkym/sharpdeps/blob/main/README.md)
 
 Install the extension from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) or select a downloaded VSIX with **Extensions: Install from VSIX…**. This guide describes 0.6.0, which requires VS Code 1.149 or later. Check the Marketplace or release page for availability. Quick does not require a separate CLI installation. Use the [tagged 0.5.1 guide](https://github.com/Htkym/sharpdeps/blob/v0.5.1/docs/guide.md) for that release.
 

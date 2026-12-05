@@ -1,6 +1,6 @@
 # CLI and MCP exploration
 
-[VS Code guide](guide.md) · [日本語操作ガイド](guide.ja.md) · [README](../README.md)
+[VS Code guide](guide.md) · [日本語操作ガイド](guide.ja.md) · [README](https://github.com/Htkym/sharpdeps/blob/main/README.md)
 
 This guide covers SharpDeps CLI and MCP 0.6.0. Check [NuGet](https://www.nuget.org/packages/SharpDeps.Cli) or [GitHub Releases](https://github.com/Htkym/sharpdeps/releases) for availability and install matching versions. For the older release, use the [tagged 0.5.1 guide](https://github.com/Htkym/sharpdeps/blob/v0.5.1/docs/mcp.md).
 
