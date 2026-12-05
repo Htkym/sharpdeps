@@ -19,6 +19,7 @@
     <ProjectReference Include="..\..\src\SharpDeps.Analysis.Core\SharpDeps.Analysis.Core.csproj" />
     <ProjectReference Include="..\..\src\SharpDeps.Analysis.Quick\SharpDeps.Analysis.Quick.csproj" />
     <ProjectReference Include="..\..\src\SharpDeps.Analysis.Roslyn\SharpDeps.Analysis.Roslyn.csproj" />
+    <ProjectReference Include="..\..\src\SharpDeps.SemanticHost\SharpDeps.SemanticHost.csproj" />
   </ItemGroup>
 
 </Project>

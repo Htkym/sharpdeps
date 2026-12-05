@@ -532,7 +532,7 @@ public static class SemanticReportWriter
 
     private static string TargetKind(string targetPath) => Path.GetExtension(targetPath).ToLowerInvariant() switch
     {
-        ".sln" => "solution",
+        ".sln" or ".slnf" => "solution",
         ".slnx" => "slnx",
         _ => "project"
     };

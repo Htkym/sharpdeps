@@ -51,8 +51,8 @@ public sealed partial class McpQueryAdapter(McpHostOptions host) : IAsyncDisposa
           "type":"object",
           "description":"Use target and optional selection fields, or use arguments by itself. The host fixes the workspace, index and trust.",
           "properties":{
-            "target":{"type":"string","minLength":1,"maxLength":8192,"description":"Required for typed input. Path to a .sln, .slnx or .csproj inside the host root."},
-            "projects":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"string","minLength":1,"maxLength":8192},"description":"Select .csproj paths inside the host root for a scoped index. Scoped freshness is unverified; omit projects for full indexing."},
+            "target":{"type":"string","minLength":1,"maxLength":8192,"description":"Required for typed input. Path to a .sln, .slnx, .slnf or .csproj inside the host root."},
+            "projects":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"string","minLength":1,"maxLength":8192},"description":"Select .csproj paths inside the host root for a scoped index. Scoped freshness is unverified. Omit projects to index the target's default scope. .slnf targets are always scoped to the filter and required references; explicit projects must belong to the filter."},
             "configuration":{"type":"string","minLength":1,"maxLength":8192,"default":"Debug"},
             "platform":{"type":"string","minLength":1,"maxLength":8192},
             "targetFramework":{"type":"string","minLength":1,"maxLength":8192,"description":"Requested TFM, for example net10.0."},

@@ -46,7 +46,7 @@ If you prefer to create the index yourself, use the CLI and omit `--allow-mutati
 
 Install [SharpDeps from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) in VS Code 1.90 or later. The extension works independently of the MCP server.
 
-1. Open a solution folder you trust. In Explorer, right-click a `.sln`, `.slnx` or `.csproj` file and choose **SharpDeps: Show Dependency Map**.
+1. Open a solution folder you trust. In Explorer, right-click a `.sln`, `.slnx`, `.slnf` or `.csproj` file and choose **SharpDeps: Show Dependency Map**.
 2. Use **Quick** for an overview of project references. To inspect C# calls and type references, restore the solution, select **Semantic**, then choose **Analyze**.
 3. Select a connection on the map. In **Details**, choose **Open in editor** beside a reference to jump to the source line.
 

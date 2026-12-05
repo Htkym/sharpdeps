@@ -1,3 +1,4 @@
+using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Core.Diagnostics;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -8,6 +9,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Core.Xml;
+using SharpDeps.Analysis.Core.Paths;
 
 namespace SharpDeps.Analysis.Roslyn;
 
@@ -101,6 +103,16 @@ public static class SemanticLoader
             throw new FileNotFoundException($"Analysis target was not found: {targetPath}", targetPath);
         }
 
+        if (SolutionFilterTarget.IsFilter(targetPath))
+        {
+            var filter = SolutionFilterTarget.Read(targetPath);
+            targetPath = filter.ParentPath;
+            var selected = filter.Projects.Where(ProjectPaths.LooksLikeProjectPath).ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            if (selected.Count == 0)
+                throw new InvalidDataException("The .slnf filter must select at least one supported project.");
+            options = options with { TargetPath = targetPath, SelectedProjectPaths = selected };
+        }
+
         var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["Configuration"] = options.Configuration
@@ -190,7 +202,6 @@ public static class SemanticLoader
             }
             foreach (var id in solution.ProjectIds.Where(id => !closure.Contains(id)).ToArray())
                 solution = solution.RemoveProject(id);
-            return solution;
         }
         if (options.ProjectVariants is { Count: > 0 })
         {
