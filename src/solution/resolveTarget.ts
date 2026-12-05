@@ -29,7 +29,7 @@ function isSupportedAnalysisTarget(uri: vscode.Uri): boolean {
  * Returns undefined when nothing is found or the user cancels.
  */
 export async function resolveAnalysisTarget(target?: vscode.Uri): Promise<vscode.Uri | undefined> {
-  if (target && isSupportedAnalysisTarget(target)) {
+  if (target && (isSupportedAnalysisTarget(target) || hasAnyExtension(target, ['.slnf']))) {
     return target;
   }
 

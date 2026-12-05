@@ -2,6 +2,7 @@ namespace SharpDeps.Analysis.Quick;
 
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Core.Graph;
+using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Core.Paths;
 
 /// <summary>
@@ -11,12 +12,23 @@ using SharpDeps.Analysis.Core.Paths;
 /// </summary>
 public static class QuickAnalyzer
 {
-        public static async Task<CodeMapReport> AnalyzeAsync(
-        string solutionPath,
-        int maxProjects,
-        int maxEdges,
-        QuickSourceIndexCollector? collector = null,
-        CancellationToken cancellationToken = default)
+        public static Task<CodeMapReport> AnalyzeAsync(
+            string solutionPath, int maxProjects, int maxEdges, QuickSourceIndexCollector? collector = null,
+            CancellationToken cancellationToken = default)
+            => AnalyzeCoreAsync(solutionPath, maxProjects, maxEdges, _ => collector, cancellationToken);
+
+        public static async Task<(CodeMapReport Report, QuickSourceIndex Index)> AnalyzeIndexedAsync(
+            string solutionPath, int maxProjects, int maxEdges, CancellationToken cancellationToken = default)
+        {
+            QuickSourceIndexCollector? collector = null;
+            var report = await AnalyzeCoreAsync(solutionPath, maxProjects, maxEdges,
+                root => collector = new(Identity.WorkspaceRootId(root), root), cancellationToken);
+            return (report, collector!.Build());
+        }
+
+        private static async Task<CodeMapReport> AnalyzeCoreAsync(
+            string solutionPath, int maxProjects, int maxEdges,
+            Func<string, QuickSourceIndexCollector?> createCollector, CancellationToken cancellationToken)
         {
             var resolvedSolutionPath = Path.GetFullPath(string.IsNullOrWhiteSpace(solutionPath)
                 ? throw new InvalidOperationException("A solution path is required.")
@@ -25,12 +37,13 @@ public static class QuickAnalyzer
             var resolvedExtension = Path.GetExtension(resolvedSolutionPath);
             var isSolutionFile = string.Equals(resolvedExtension, ".sln", StringComparison.OrdinalIgnoreCase);
             var isSlnxFile = string.Equals(resolvedExtension, ".slnx", StringComparison.OrdinalIgnoreCase);
+            var isFilter = SolutionFilterTarget.IsFilter(resolvedSolutionPath);
             var isProjectFile = ProjectPaths.SupportedProjectExtensions.Contains(resolvedExtension);
 
-            if (!isSolutionFile && !isSlnxFile && !isProjectFile)
+            if (!isSolutionFile && !isSlnxFile && !isFilter && !isProjectFile)
             {
                 throw new InvalidOperationException(
-                    $"Only .sln, .slnx, .csproj, .fsproj, .vbproj, and .vcxproj are supported. Received: {resolvedSolutionPath}");
+                    $"Only .sln, .slnx, .slnf, .csproj, .fsproj, .vbproj, and .vcxproj are supported. Received: {resolvedSolutionPath}");
             }
 
             if (!File.Exists(resolvedSolutionPath))
@@ -43,7 +56,11 @@ public static class QuickAnalyzer
             var warnings = new List<string>();
 
             ParsedSolution parsedSolution;
-            if (isSlnxFile)
+            if (isFilter)
+            {
+                parsedSolution = await SolutionDiscovery.ParseFilterAsync(resolvedSolutionPath, warnings);
+            }
+            else if (isSlnxFile)
             {
                 parsedSolution = await SolutionDiscovery.ParseSlnxAsync(resolvedSolutionPath);
                 notes.Add("The selected .slnx file was parsed through XML project discovery.");
@@ -58,6 +75,7 @@ public static class QuickAnalyzer
                 notes.Add("The selected project file was parsed by following ProjectReference edges without a .sln or .slnx file.");
             }
 
+            var collector = createCollector(parsedSolution.SolutionDirectoryPath);
             if (parsedSolution.Projects.Count == 0)
             {
                 return new CodeMapReport(

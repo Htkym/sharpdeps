@@ -9,7 +9,7 @@ The screenshots show the 0.1.0 workbench with external types hidden. They illust
 ## Open a solution or project
 
 1. Open the target folder in VS Code and trust the workspace if you intend to run analysis.
-2. In Explorer, right-click a `.sln`, `.slnx`, or project file and choose **SharpDeps: Show Dependency Map**. Quick accepts `.csproj`, `.fsproj`, `.vbproj`, and `.vcxproj`; Semantic is intended for SDK-style C# projects.
+2. In Explorer, right-click a `.sln`, `.slnx`, `.slnf`, or project file and choose **SharpDeps: Show Dependency Map**. Quick accepts `.csproj`, `.fsproj`, `.vbproj`, and `.vcxproj`; Semantic is intended for SDK-style C# projects. Choose a `.slnf` explicitly to analyze its listed projects and their required references. Automatic solution selection still looks for `.sln` and `.slnx` files.
 3. Wait for analysis to finish. The target and status appear at the top; the node and connection counts describe the current display.
 
 From the Command Palette, the same command uses a supported file in the active editor, or discovers solutions in the workspace. If several candidates are found, select the target you want. A project-file target includes its transitive project references.

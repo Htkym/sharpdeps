@@ -48,7 +48,7 @@ export function savedUpdateArguments(selection: SavedUpdateSelection, requestId:
     selection.timeoutSeconds > 3600
   )
     throw new SavedUpdateError('SAVED_UPDATE_SELECTION_INVALID');
-  selectedPath(selection.root, selection.target, ['.csproj', '.sln', '.slnx']);
+  selectedPath(selection.root, selection.target, ['.csproj', '.sln', '.slnx', '.slnf']);
   if (selection.project) selectedPath(selection.root, selection.project, ['.csproj']);
   const args = [
     '--vscode-mutation-helper',

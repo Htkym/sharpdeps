@@ -38,7 +38,21 @@ var json = new JsonSerializerOptions
     WriteIndented = true
 };
 
-if (!SemanticEnvironment.TryRegister(Path.GetDirectoryName(Path.GetFullPath(targetPath)) ?? ".", out var reason))
+var sdkTarget = Path.GetFullPath(targetPath);
+if (SolutionFilterTarget.IsFilter(sdkTarget))
+{
+    try
+    {
+        sdkTarget = SolutionFilterTarget.Read(sdkTarget).ParentPath;
+    }
+    catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 2;
+    }
+}
+
+if (!SemanticEnvironment.TryRegister(Path.GetDirectoryName(sdkTarget) ?? ".", out var reason))
 {
     Console.Error.WriteLine(reason);
     Console.Error.WriteLine(
@@ -69,7 +83,7 @@ try
     Directory.CreateDirectory(outputDirectory);
 
     // v2 model: symbol index + declaration/usage evidence -> AnalysisSnapshot.
-    var solutionDirectory = Path.GetDirectoryName(Path.GetFullPath(targetPath)) ?? ".";
+    var solutionDirectory = Path.GetDirectoryName(sdkTarget) ?? ".";
     var documents = new SourceDocumentRegistry(
         Identity.WorkspaceRootId(solutionDirectory),
         solutionDirectory);
@@ -150,7 +164,7 @@ try
         evidence,
         operationResult.Stats,
         DateTimeOffset.UtcNow,
-        targetPath,
+        sdkTarget,
         analysisId,
         externalTypes.Entries);
 

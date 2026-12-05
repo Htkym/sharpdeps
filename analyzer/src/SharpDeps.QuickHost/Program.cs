@@ -20,7 +20,6 @@
 using System.Text.Json;
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Core.Cli;
-using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Quick;
 
 // Cooperative cancellation: stdin EOF means the caller stopped us.
@@ -56,15 +55,11 @@ if (options.GetOptional("watch-stdin") is not null)
     _ = WatchForCancellationAsync(cancellation);
 }
 
-var solutionDirectory = Path.GetDirectoryName(Path.GetFullPath(solutionPath)) ?? ".";
-var collector = new QuickSourceIndexCollector(
-    Identity.WorkspaceRootId(solutionDirectory),
-    solutionDirectory);
-
 CodeMapReport report;
+QuickSourceIndex index;
 try
 {
-    report = await QuickAnalyzer.AnalyzeAsync(solutionPath, maxProjects, maxEdges, collector, cancellation.Token);
+    (report, index) = await QuickAnalyzer.AnalyzeIndexedAsync(solutionPath, maxProjects, maxEdges, cancellation.Token);
 }
 catch (OperationCanceledException)
 {
@@ -78,7 +73,7 @@ await File.WriteAllTextAsync(
     outputPath,
     JsonSerializer.Serialize(report, CodeMapJsonContext.Default.CodeMapReport));
 
-var v2 = QuickV2Mapper.Map(report, collector.Build(), DateTimeOffset.UtcNow, analysisId: analysisId);
+var v2 = QuickV2Mapper.Map(report, index, DateTimeOffset.UtcNow, analysisId: analysisId);
 await File.WriteAllTextAsync(
     Path.Combine(outputDirectory, "report-v2.json"),
     JsonSerializer.Serialize(v2.Snapshot, CodeMapJsonContext.Default.AnalysisSnapshot));

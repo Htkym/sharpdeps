@@ -171,6 +171,7 @@ interface RegisteredAnalysis {
   relationsByEntity: Map<string, AnalysisRelation[]>;
   cycleMembers: Set<string>;
   targetPath?: string;
+  rootDirectory?: string;
   stale: boolean;
 }
 
@@ -188,6 +189,7 @@ export interface RegisterOptions {
   /** Checked after asynchronous IO, immediately before publishing the result. */
   isCurrent?: () => boolean;
   targetPath?: string;
+  solutionPath?: string;
 }
 
 export class ReportStore {
@@ -283,6 +285,8 @@ export class ReportStore {
 
     const analysis = this.buildAnalysis(report, evidencePath, evidenceBytes, relationOffsets);
     analysis.targetPath = options.targetPath;
+    const solutionPath = options.solutionPath ?? options.targetPath;
+    analysis.rootDirectory = solutionPath ? path.dirname(solutionPath) : undefined;
 
     // Declarations are optional (Quick has none). When present, the file must satisfy
     // the same path and count rules as the evidence file.
@@ -449,6 +453,9 @@ export class ReportStore {
 
   getTargetPath(analysisId: string): string | undefined {
     return this.requireAnalysis(analysisId).targetPath;
+  }
+  getRootDirectory(analysisId: string): string | undefined {
+    return this.requireAnalysis(analysisId).rootDirectory;
   }
   markStale(analysisId: string): void {
     this.requireAnalysis(analysisId).stale = true;

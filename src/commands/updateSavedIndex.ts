@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import { ensureSemanticDotnet } from '../runtime/ensureDotnet';
+import { resolveParentSolution } from '../solution/resolveParentSolution';
 import {
   runSavedUpdate,
   verifySavedUpdateSelection,
@@ -40,7 +41,7 @@ export async function updateSavedIndex(options: {
     canSelectFiles: true,
     canSelectFolders: false,
     openLabel: 'Select saved index target',
-    filters: { '.NET target': ['sln', 'slnx', 'csproj'] }
+    filters: { '.NET target': ['sln', 'slnx', 'slnf', 'csproj'] }
   });
   check();
   if (!targets?.[0] || targets[0].scheme !== 'file') return;
@@ -58,7 +59,12 @@ export async function updateSavedIndex(options: {
   check();
   if (platform === undefined) return;
   const scope = await vscode.window.showQuickPick(
-    ['All projects and target frameworks', 'Select one project and target framework'],
+    [
+      path.extname(targets[0].fsPath).toLowerCase() === '.slnf'
+        ? 'Filter projects and their required references'
+        : 'All projects and target frameworks',
+      'Select one project and target framework'
+    ],
     {
       placeHolder:
         'Choose the evaluated update scope; saved variant IDs do not imply this selection'
@@ -100,7 +106,9 @@ export async function updateSavedIndex(options: {
   };
   await verifySavedUpdateSelection(selection);
   check();
-  const dotnet = await ensureSemanticDotnet(path.dirname(selection.target));
+  const dotnet = await ensureSemanticDotnet(
+    path.dirname(await resolveParentSolution(selection.target))
+  );
   check();
   options.onUpdating?.();
   return vscode.window.withProgress(
