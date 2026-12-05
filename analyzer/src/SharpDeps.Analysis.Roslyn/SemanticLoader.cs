@@ -1,3 +1,4 @@
+using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Core.Diagnostics;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -99,6 +100,13 @@ public static class SemanticLoader
         if (!File.Exists(targetPath))
         {
             throw new FileNotFoundException($"Analysis target was not found: {targetPath}", targetPath);
+        }
+
+        if (SolutionFilterTarget.IsFilter(targetPath))
+        {
+            var filter = SolutionFilterTarget.Read(targetPath);
+            targetPath = filter.ParentPath;
+            options = options with { TargetPath = targetPath, SelectedProjectPaths = filter.Projects };
         }
 
         var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)

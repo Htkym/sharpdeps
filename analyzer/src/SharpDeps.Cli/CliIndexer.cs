@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Syntamark;
+using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Core.Text;
@@ -21,6 +22,7 @@ public sealed record CliIndexOptions(string Root, string Target, string IndexPat
     string? TargetFramework = null, int TimeoutSeconds = CliIndexOptions.DefaultTimeoutSeconds, bool AllowSemanticReuse = false)
 {
     internal string? MetricsDirectory { get; init; }
+    internal string? FilterSdkDirectory { get; init; }
     internal const int DefaultTimeoutSeconds = 1800;
     internal const int MaximumTimeoutSeconds = 3600;
 }
@@ -128,7 +130,7 @@ public static class CliIndexer
                 throw new CliIndexException("CLI_WORKSPACE_MISMATCH");
         }
         var target = InsideRoot(root, options.Target);
-        if (!File.Exists(target) || !new[] { ".csproj", ".sln", ".slnx" }
+        if (!File.Exists(target) || !new[] { ".csproj", ".sln", ".slnx", ".slnf" }
                 .Contains(Path.GetExtension(target), StringComparer.OrdinalIgnoreCase))
             throw new CliIndexException("CLI_TARGET_NOT_SUPPORTED");
         var selectedPaths = (options.ProjectPaths ?? []).Select(path => InsideRoot(root, path))
@@ -151,6 +153,33 @@ public static class CliIndexer
 
         // An explicit project selection indexes compilation inputs. Arbitrary MSBuild tasks,
         // imports and globs prevent that selection from proving a closed dependency inventory.
+        var semanticTarget = target;
+        var isFilter = SolutionFilterTarget.IsFilter(target);
+        if (isFilter)
+        {
+            var input = await Capture(target, "configuration");
+            SolutionFilterTarget filter;
+            try
+            {
+                filter = SolutionFilterTarget.Parse(target, input.Text);
+            }
+            catch (InvalidDataException error)
+            {
+                throw new CliIndexException("CLI_FILTER_INVALID", error.Message, inner: error);
+            }
+
+            semanticTarget = InsideRoot(root, filter.ParentPath);
+            if (options.FilterSdkDirectory is { } sdkDirectory
+                && !PathComparer.Equals(sdkDirectory, Path.GetDirectoryName(semanticTarget)))
+                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+            foreach (var project in filter.Projects)
+                InsideRoot(root, project);
+            if (!selectedPaths.IsSubsetOf(filter.Projects))
+                throw new CliIndexException("CLI_PROJECT_OUTSIDE_FILTER");
+            if (selectedPaths.Count == 0)
+                selectedPaths.UnionWith(filter.Projects);
+            await Capture(semanticTarget, "configuration");
+        }
         var scoped = selectedPaths.Count != 0;
         if (!scoped)
             foreach (var path in WalkInputs(root, options.IndexPath, token))
@@ -207,7 +236,7 @@ public static class CliIndexer
                 : savedProof?.Projects?.Version != CliProjectReuse.Version ? "missing-or-unsupported-project-proof"
                 : currentInputHash is null ? "input-inventory-unavailable" : "proof-mismatch");
             enterStage("semantic-load");
-            if (!SemanticEnvironment.TryRegister(Path.GetDirectoryName(target)!, out var registrationFailure))
+            if (!SemanticEnvironment.TryRegister(Path.GetDirectoryName(semanticTarget)!, out var registrationFailure))
                 throw new CliIndexException("CLI_TARGET_SDK_UNAVAILABLE",
                     registrationFailure ?? "No target MSBuild SDK is available.");
             var fullFingerprint = scoped || excludedTarget ? null
@@ -239,17 +268,18 @@ public static class CliIndexer
                         fullFingerprint.EnvironmentHash, fullFingerprint.SdkPath), previous.Graph.Generation, SemanticSources(), token);
                 }
             }
-            using var coldLoad = warmed is null ? await SemanticLoader.LoadCandidateAsync(new(target, options.Configuration,
+            using var coldLoad = warmed is null ? await SemanticLoader.LoadCandidateAsync(new(semanticTarget, options.Configuration,
                 options.Platform, options.TimeoutSeconds, selections)
             {
                 SelectedProjectPaths = selectedPaths,
                 SelectedTargetFramework = options.TargetFramework
             }, token) : null;
             var loaded = warmed ?? coldLoad!.Result;
-            var variants = loaded.Report.Variants.Where(v => selectedPaths.Count == 0
+            var selectedVariants = loaded.Report.Variants.Where(v => selectedPaths.Count == 0
                     || selectedPaths.Contains(Path.GetFullPath(v.ProjectPath)))
                 .Where(v => options.TargetFramework is null || v.TargetFramework == options.TargetFramework).ToArray();
-            var required = selectedPaths.Count == 0 ? variants : loaded.Report.Variants;
+            var required = selectedPaths.Count == 0 ? selectedVariants : loaded.Report.Variants;
+            var variants = isFilter && options.ProjectPaths is not { Count: > 0 } ? required : selectedVariants;
             var failed = required.FirstOrDefault(v => v.LoadState != "loaded" || !v.CompilationObtained
                 || !loaded.Compilations.ContainsKey(v.VariantKey) || string.IsNullOrWhiteSpace(v.TargetFramework)
                 || selectedPaths.Count > 0 && v.ErrorDiagnosticCount > 0);
@@ -257,10 +287,10 @@ public static class CliIndexer
                 || selectedPaths.Count > 0 && (loaded.Report.Coverage.Unresolved > 0
                     || loaded.Report.Diagnostics.Any(d => d.Kind == "Failure")))
                 throw CliIndexDiagnostics.Semantic("CLI_SEMANTIC_LOAD_INCOMPLETE", loaded.Report, failed);
-            var missing = selectedPaths.FirstOrDefault(path => !variants.Any(v => PathComparer.Equals(path, Path.GetFullPath(v.ProjectPath))));
+            var missing = selectedPaths.FirstOrDefault(path => !selectedVariants.Any(v => PathComparer.Equals(path, Path.GetFullPath(v.ProjectPath))));
             if (missing is not null)
                 throw CliIndexDiagnostics.Semantic("CLI_SELECTED_VARIANT_NOT_AVAILABLE", loaded.Report, null, missing, options.TargetFramework);
-            if (variants.Length == 0)
+            if (variants.Count == 0)
                 throw CliIndexDiagnostics.Semantic("CLI_SEMANTIC_LOAD_INCOMPLETE", loaded.Report, null, target, options.TargetFramework);
             // A variant whose generated documents could not even be enumerated cannot
             // be indexed honestly: fail with the reason and keep the previous snapshot.
@@ -1123,7 +1153,7 @@ public static class CliIndexer
         || Path.GetExtension(path).Equals(".markdown", StringComparison.OrdinalIgnoreCase)
         || Path.GetExtension(path).Equals(".mdx", StringComparison.OrdinalIgnoreCase);
     private static bool IsConfiguration(string path) => Path.GetExtension(path).ToLowerInvariant() is
-        ".csproj" or ".fsproj" or ".vbproj" or ".sln" or ".slnx" or ".props" or ".targets" or ".editorconfig"
+        ".csproj" or ".fsproj" or ".vbproj" or ".sln" or ".slnx" or ".slnf" or ".props" or ".targets" or ".editorconfig"
         || Path.GetFileName(path).ToLowerInvariant() is "global.json" or "nuget.config" or "packages.lock.json" or ".editorconfig";
 
     private static async Task<(string Text, string Hash, long Bytes, bool HasBom, string EncodingName)> ReadInput(string path, CancellationToken token)

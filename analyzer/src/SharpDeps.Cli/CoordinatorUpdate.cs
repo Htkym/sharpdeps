@@ -3,6 +3,7 @@ namespace SharpDeps.Cli;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Markdown;
 using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Index;
@@ -15,7 +16,7 @@ internal sealed record CoordinatorUpdate(CliIndexOptions Options, bool Full)
             || !arguments.Has("trusted"))
             throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
         var target = CliPaths.InRoot(root, arguments.Require("target"));
-        if (!File.Exists(target) || Path.GetExtension(target).ToLowerInvariant() is not (".sln" or ".slnx" or ".csproj"))
+        if (!File.Exists(target) || Path.GetExtension(target).ToLowerInvariant() is not (".sln" or ".slnx" or ".slnf" or ".csproj"))
             throw new CliFailure("TARGET_INVALID", 2);
         var projects = arguments.Many("project")?.Select(path => CliPaths.InRoot(root, path))
             .Order(StringComparer.Ordinal).ToArray();
@@ -81,16 +82,31 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
     private async Task<CliIndexBuild> BuildCoreAsync(CliIndexOptions options, bool full, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        var directory = Path.GetDirectoryName(options.Target)!;
+        if (SolutionFilterTarget.IsFilter(options.Target))
+        {
+            try
+            {
+                var filter = SolutionFilterTarget.Read(CliPaths.InRoot(options.Root, options.Target));
+                directory = Path.GetDirectoryName(CliPaths.InRoot(options.Root, filter.ParentPath))!;
+            }
+            catch (InvalidDataException)
+            {
+                throw new CliFailure("CLI_FILTER_INVALID", 2);
+            }
+            options = options with { FilterSdkDirectory = directory };
+        }
+
         CliSdkSelection selected;
-        try { selected = CliSdkSelection.Capture(Path.GetDirectoryName(options.Target)!); }
+        try { selected = CliSdkSelection.Capture(directory); }
         catch (CliFailure failure) when (selection is not null && failure.Code == "CLI_SDK_UNAVAILABLE")
         { throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6); }
         if (selection is not null && !selection.SameSdk(selected))
             throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6);
-        selected.VerifyRegistered(Path.GetDirectoryName(options.Target)!);
+        selected.VerifyRegistered(directory);
         // Locator initializes MSBuild environment variables. Capture the publication stamp after that
         // initialization, and bind the owner to SDK identity rather than a target's ancestor path list.
-        var current = CliSdkSelection.Capture(Path.GetDirectoryName(options.Target)!);
+        var current = CliSdkSelection.Capture(directory);
         if (!selected.SameSdk(current)) throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6);
         selection ??= current;
         IndexSnapshot? previous = null;
@@ -107,7 +123,6 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
             if (full)
                 options = options with { AllowSemanticReuse = false };
             var build = await CliIndexer.BuildForPublicationAsync(options, previous, token, null, null, null, candidate, semantic);
-            var directory = Path.GetDirectoryName(options.Target)!;
             var prepared = build with
             {
                 VerifySelection = PublicationGuard(current, directory, build.VerifySelection),

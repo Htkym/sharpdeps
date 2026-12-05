@@ -137,12 +137,37 @@ public static class SolutionDiscovery
                 projects);
         }
 
+        public static async Task<ParsedSolution> ParseFilterAsync(string path, List<string> warnings)
+        {
+            var filter = SolutionFilterTarget.Read(path);
+            var parent = filter.ParentPath.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase)
+                ? await ParseSlnxAsync(filter.ParentPath)
+                : await ParseSlnAsync(filter.ParentPath);
+            var entries = parent.Projects.ToDictionary(project => ProjectPaths.NormalizePathKey(project.FullPath));
+            if (filter.Projects.Any(project => !entries.ContainsKey(ProjectPaths.NormalizePathKey(project))))
+                throw new InvalidDataException("A project in the .slnf filter does not belong to its parent solution.");
+
+            var closure = await ParseProjectClosureAsync(filter.Projects, parent.SolutionDirectoryPath, 10000, warnings);
+            return parent with
+            {
+                Projects = closure.Select(project => entries.GetValueOrDefault(ProjectPaths.NormalizePathKey(project.FullPath), project))
+                    .OrderBy(project => project.Name, StringComparer.Ordinal).ToArray()
+            };
+        }
+
         public static async Task<ParsedSolution> ParseProjectClosureAsync(string projectPath, int maxProjects, List<string> warnings)
         {
             var resolvedProjectPath = Path.GetFullPath(projectPath);
             var rootDirectoryPath = Path.GetDirectoryName(resolvedProjectPath)
                 ?? throw new InvalidOperationException($"Could not determine the project directory for {resolvedProjectPath}");
             var rootProjectName = Path.GetFileNameWithoutExtension(resolvedProjectPath);
+            return new ParsedSolution(resolvedProjectPath, $"{rootProjectName} (project scope)", rootDirectoryPath,
+                await ParseProjectClosureAsync([resolvedProjectPath], rootDirectoryPath, maxProjects, warnings));
+        }
+
+        private static async Task<SolutionProjectEntry[]> ParseProjectClosureAsync(
+            IEnumerable<string> roots, string rootDirectoryPath, int maxProjects, List<string> warnings)
+        {
             var traversalLimit = Math.Max(1, maxProjects);
             var visited = new HashSet<string>(StringComparer.Ordinal);
             var queued = new HashSet<string>(StringComparer.Ordinal);
@@ -150,9 +175,9 @@ public static class SolutionDiscovery
             var projectEntries = new Dictionary<string, SolutionProjectEntry>(StringComparer.Ordinal);
             var traversalCapped = false;
 
-            var rootLookupKey = ProjectPaths.NormalizePathKey(resolvedProjectPath);
-            pending.Enqueue(resolvedProjectPath);
-            queued.Add(rootLookupKey);
+            foreach (var project in roots)
+                if (queued.Add(ProjectPaths.NormalizePathKey(project)))
+                    pending.Enqueue(project);
 
             while (pending.Count > 0)
             {
@@ -222,13 +247,7 @@ public static class SolutionDiscovery
                 warnings.Add($"Project-scoped traversal reached the safety limit of {traversalLimit} project(s). Analyze a smaller project scope to inspect the remaining projects.");
             }
 
-            return new ParsedSolution(
-                resolvedProjectPath,
-                $"{rootProjectName} (project scope)",
-                rootDirectoryPath,
-                projectEntries.Values
-                    .OrderBy(entry => entry.Name, StringComparer.Ordinal)
-                    .ToArray());
+            return projectEntries.Values.OrderBy(entry => entry.Name, StringComparer.Ordinal).ToArray();
         }
 
         private static string BuildGroupPath(
