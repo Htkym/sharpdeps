@@ -44,7 +44,7 @@ const extensionConfig = {
   outfile: 'out/extension.js',
   platform: 'node',
   format: 'cjs',
-  target: 'node18',
+  target: 'node24',
   external: ['vscode']
 };
 

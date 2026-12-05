@@ -1,14 +1,14 @@
 {
   "codegraph": {
     "integrity": {
-      "main": "sha512-hODH/mGnCf3IUMs6rzktv/zbecJIKJfdZAYHZ9mqecb0G7ZkHaA8CZafDVnswANFEL1YFcG+lfAwc5SIXzUH6Q==",
+      "main": "sha512-A3k8VPDF8T5bpVHuLVzpWvBgl3Hh4avvWlFYo6jY7CAEZ7Qcx1fFVvN/aFkPAEIRpFlkr7fs0v3R6yHRx0bNgw==",
       "platforms": {
         "linux-x64": {
-          "integrity": "sha512-DJWizz1qHNr1MsbK6fz1mjVUQjeTH3T+L0D2BGaLkygWzBnNMG30MvLq1ae0m6cUV414U8aEow5Eb/kIORA8+w==",
+          "integrity": "sha512-9ar7iSDcTwvPCXzB2UYRfsZ+i+sLSsQ5P03PzXsxZKAekHSfGcHTI+j9fVKdQkKzOh6y7ZUxRnCQtADcLoHn5A==",
           "package": "@colbymchenry/codegraph-linux-x64"
         },
         "win32-x64": {
-          "integrity": "sha512-3psrtVSdZIoqHLmdeL1b9OCPeKtuPKmVjg2/3XcOLaBwu0osMRwYFHG6uN1iSKQOKfre8jL+t2KXV8fYl1VxAQ==",
+          "integrity": "sha512-3sJog6gH6Dn/aQgK6Fus7pbH0r8+jGCzIIjpiRDyTWZFs4CJ0MX/zD9LS3fmzA2rTyc4UfropvSHCIV20dPHWw==",
           "package": "@colbymchenry/codegraph-win32-x64"
         }
       }
@@ -20,8 +20,8 @@
       "DO_NOT_TRACK": "1"
     },
     "registry": "https://registry.npmjs.org",
-    "sourceCommit": "6560052a6f856855d3f71eee838fd66ccfa4285d",
-    "version": "1.6.2"
+    "sourceCommit": "1dd70eb2f9987e2110f8962557f467f6107a94ae",
+    "version": "1.6.7"
   },
   "corpora": [
     {

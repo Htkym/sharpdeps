@@ -4,9 +4,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { pipeline } = require('node:stream/promises');
-const { checkMcp } = require('./check-release');
+const { analyzerTargetFramework, checkMcp } = require('./check-release');
 
 async function extractTool(file, destination) {
+  const prefix = `tools/${analyzerTargetFramework()}/any/`;
   await new Promise((resolve, reject) => {
     require('yauzl').open(file, { lazyEntries: true }, (error, zip) => {
       if (error) {
@@ -32,7 +33,6 @@ async function extractTool(file, destination) {
         ) {
           return fail(new Error(`Unsafe package entry: ${name}`));
         }
-        const prefix = 'tools/net10.0/any/';
         if (!name.startsWith(prefix) || name.endsWith('/')) {
           return zip.readEntry();
         }

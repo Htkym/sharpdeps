@@ -269,7 +269,15 @@ function Prepare-CodeGraph {
     if ($platformIntegrity -ne $platform.integrity) {
         throw "Platform package integrity mismatch. Registry: $platformIntegrity Pin: $($platform.integrity)"
     }
-    $manifest.steps += [ordered]@{ name = 'tools-codegraph-integrity'; exitCode = 0; platform = $platformKey }
+    $manifest.steps += [ordered]@{
+        name = 'tools-codegraph-integrity'
+        exitCode = 0
+        version = $cg.version
+        sourceCommit = $cg.sourceCommit
+        platform = $platformKey
+        mainIntegrity = $mainIntegrity
+        platformIntegrity = $platformIntegrity
+    }
 
     $prefix = Join-Path $toolsDir 'codegraph'
     $cache = Join-Path $cacheDir 'npm'

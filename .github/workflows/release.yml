@@ -29,6 +29,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/Test-MainRelease.ps1 -CiWorkflow ci.yml -ReleaseTag $env:GITHUB_REF_NAME -RequireTag
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.14.0
+          cache: npm
+      - name: Set up npm
+        run: npm install --global npm@12.2.3
 
       - name: Validate publication target
         id: targets
@@ -40,16 +47,13 @@ jobs:
           node scripts/check-release.js --tag "$GITHUB_REF_NAME"
           echo "VSIX_PATH=sharpdeps-$version.vsix" >> "$GITHUB_ENV"
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7.1.0
+      - name: Set up product and compatibility .NET SDKs
+        uses: actions/setup-dotnet@v6.1.0
         with:
-          node-version: 20
-          cache: npm
-
-      - name: Set up .NET SDK
-        uses: actions/setup-dotnet@v6.0.0
-        with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            11.0.100
+            10.0.404
+          skip-lts-prepass: true
 
       - name: Install dependencies
         run: npm ci
@@ -64,10 +68,13 @@ jobs:
         run: npm run build:analyzer
 
       - name: Prepare semantic fixture
+        working-directory: tests/fixtures/semantic-baseline
         run: |
-          dotnet restore tests/fixtures/semantic-baseline/SemanticBaseline.sln
-          dotnet restore tests/fixtures/project-kinds/ProjectKinds.slnx
-          dotnet build tests/fixtures/semantic-baseline/src/Generator/Generator.csproj --no-restore
+          dotnet restore SemanticBaseline.sln
+          dotnet build src/Generator/Generator.csproj --no-restore
+
+      - name: Prepare project kinds fixture
+        run: dotnet restore tests/fixtures/project-kinds/ProjectKinds.slnx
 
       - name: C# tests
         run: dotnet test analyzer/SharpDeps.Analyzer.slnx -c Release
@@ -113,7 +120,7 @@ jobs:
 
       - name: Publish to Open VSX
         if: steps.targets.outputs.publish_open_vsx == 'true'
-        run: npx --yes ovsx publish "$VSIX_PATH" --pat "$OVSX_PAT"
+        run: npx --yes ovsx@1.4.0 publish "$VSIX_PATH" --pat "$OVSX_PAT"
 
       - name: Create GitHub Release
         env:
@@ -148,13 +155,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/Test-MainRelease.ps1 -CiWorkflow ci.yml -ReleaseTag $env:GITHUB_REF_NAME -RequireTag
-      - uses: actions/setup-dotnet@v6.0.0
+      - uses: actions/setup-dotnet@v6.1.0
         with:
-          dotnet-version: 10.0.x
-      - uses: actions/setup-node@v7.1.0
+          dotnet-version: 11.0.100
+          skip-lts-prepass: true
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 20
+          node-version: 26.14.0
           package-manager-cache: false
+      - name: Set up npm
+        run: npm install --global npm@12.2.3
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - uses: actions/download-artifact@v8.0.2
         with:
