@@ -8,8 +8,6 @@
 //   --analysis-id <id>  fixed analysis id so the caller can correlate progress
 //   --watch-stdin       cancel cooperatively when the caller closes stdin
 //
-//   <output directory>/evidence.ndjson  one evidence record per line
-//   <output directory>/declarations.ndjson one type declaration per line
 //
 // This host must not reference MSBuild or the Roslyn workspace packages: it has to
 // run with a .NET runtime and no SDK installed.
@@ -58,28 +56,19 @@ var collector = new QuickSourceIndexCollector(
     Identity.WorkspaceRootId(solutionDirectory),
     solutionDirectory);
 
-CodeMapReport report;
 try
 {
-    report = await QuickAnalyzer.AnalyzeAsync(solutionPath, maxProjects, maxEdges, collector, cancellation.Token);
+    var report = await QuickAnalyzer.AnalyzeAsync(solutionPath, maxProjects, maxEdges, collector, cancellation.Token);
+    var outputDirectory = Path.GetDirectoryName(Path.GetFullPath(outputPath))!;
+    Directory.CreateDirectory(outputDirectory);
+    await File.WriteAllTextAsync(outputPath,
+        JsonSerializer.Serialize(report, CodeMapJsonContext.Default.CodeMapReport), cancellation.Token);
+    await QuickV2Mapper.PublishAsync(report, collector.Build(), DateTimeOffset.UtcNow, outputDirectory,
+        analysisId, cancellation.Token);
+    return 0;
 }
 catch (OperationCanceledException)
 {
     Console.Error.WriteLine("Quick analysis was cancelled.");
     return 3;
 }
-var outputDirectory = Path.GetDirectoryName(Path.GetFullPath(outputPath))!;
-Directory.CreateDirectory(outputDirectory);
-
-await File.WriteAllTextAsync(
-    outputPath,
-    JsonSerializer.Serialize(report, CodeMapJsonContext.Default.CodeMapReport));
-
-var snapshot = QuickV2Mapper.Map(report, collector.Build(), DateTimeOffset.UtcNow, analysisId: analysisId);
-await File.WriteAllTextAsync(
-    Path.Combine(outputDirectory, "report-v3.json"),
-    JsonSerializer.Serialize(snapshot.Snapshot, CodeMapJsonContext.Default.AnalysisSnapshot));
-await File.WriteAllTextAsync(Path.Combine(outputDirectory, "evidence.ndjson"), snapshot.EvidenceNdjson);
-await File.WriteAllTextAsync(Path.Combine(outputDirectory, "declarations.ndjson"), snapshot.DeclarationsNdjson);
-
-return 0;

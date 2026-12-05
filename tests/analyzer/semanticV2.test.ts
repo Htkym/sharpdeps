@@ -60,7 +60,7 @@ function runSemanticHost(): SemanticOutput {
     fs.readFileSync(path.join(directory, 'report-v3.json'), 'utf8')
   ) as AnalysisSnapshot;
   const lines = fs
-    .readFileSync(path.join(directory, 'evidence.ndjson'), 'utf8')
+    .readFileSync(path.join(directory, snapshot.evidenceIndex!.fileName), 'utf8')
     .split('\n')
     .filter((line) => line.trim().length > 0);
 
@@ -157,7 +157,7 @@ describe.skipIf(!fs.existsSync(hostDll))('Semantic report v2', () => {
       // SD-019: declaration positions are part of the result and match the file.
       expect(snapshot.declarationIndex).toBeTruthy();
       const declarationLines = fs
-        .readFileSync(path.join(directory, 'declarations.ndjson'), 'utf8')
+        .readFileSync(path.join(directory, snapshot.declarationIndex!.fileName), 'utf8')
         .split('\n')
         .filter((line) => line.trim().length > 0);
       const indexedDeclarations = (snapshot.declarationIndex?.types ?? []).reduce(
@@ -175,7 +175,7 @@ describe.skipIf(!fs.existsSync(hostDll))('Semantic report v2', () => {
       expect(declaration.span.length).toBeGreaterThan(0);
 
       const serialized = `${JSON.stringify(snapshot)}\n${fs.readFileSync(
-        path.join(directory, 'evidence.ndjson'),
+        path.join(directory, snapshot.evidenceIndex!.fileName),
         'utf8'
       )}`;
       expect(serialized).not.toContain(fixtureDirectory);
