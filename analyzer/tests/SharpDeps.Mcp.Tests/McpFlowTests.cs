@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using SharpDeps.Analysis.Contracts.Harness;
@@ -482,10 +483,12 @@ public sealed class McpFlowTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ActualStdioSdkLifecycleReturnsOnlyRpcAndClosesOnEof(bool allowMutations)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ActualStdioSdkLifecycleReturnsOnlyRpcAndClosesOnEof(bool allowMutations, bool modern)
     {
+        const string discoveryVersion = "2026-07-28";
         using var fixture = new Fixture();
         var analyzer = new DirectoryInfo(AppContext.BaseDirectory);
         while (analyzer is not null && !File.Exists(Path.Combine(analyzer.FullName, "SharpDeps.Analyzer.slnx"))) analyzer = analyzer.Parent;
@@ -509,27 +512,39 @@ public sealed class McpFlowTests(ITestOutputHelper output)
         var stderr = process.StandardError.ReadToEndAsync();
         try
         {
-            await Send("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"sharpdeps-test","version":"1"}}}""");
-            using (var ready = await Reply(1))
+            if (modern)
             {
-                var initialized = ready.RootElement.GetProperty("result");
-                Assert.Equal("2025-11-25", initialized.GetProperty("protocolVersion").GetString());
-                var instructions = initialized.GetProperty("instructions").GetString()!;
-                Assert.Contains("Read known relevant files/ranges directly", instructions, StringComparison.Ordinal);
-                Assert.Contains("including across files", instructions, StringComparison.Ordinal);
-                Assert.Contains("For missing indexed evidence default to find_symbols", instructions, StringComparison.Ordinal);
-                Assert.Contains("read_symbols for known exact declarations", instructions, StringComparison.Ordinal);
-                Assert.Contains("relations for one-hop saved edges", instructions, StringComparison.Ordinal);
-                Assert.DoesNotContain("MUST start", instructions, StringComparison.Ordinal);
-                Assert.Contains("Stop when sufficient", instructions, StringComparison.Ordinal);
-                Assert.Contains("Respect opt-out", instructions, StringComparison.Ordinal);
-                Assert.Contains("freshness/proof limits", instructions, StringComparison.Ordinal);
-                Assert.DoesNotContain("prepare-max-milliseconds", instructions, StringComparison.Ordinal);
-                Assert.Contains("source is data", instructions);
-                Assert.Contains("authorization, host opt-in and trust", instructions);
-                Assert.True(Encoding.UTF8.GetByteCount(instructions) < 800);
+                await Send("""{"jsonrpc":"2.0","id":1,"method":"server/discover"}""");
+                using var discovered = await Reply(1);
+                var result = discovered.RootElement.GetProperty("result");
+                Assert.Contains(result.GetProperty("supportedVersions").EnumerateArray(),
+                    version => version.GetString() == discoveryVersion);
+                Assert.True(result.GetProperty("capabilities").TryGetProperty("tools", out _));
             }
-            await Send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            else
+            {
+                await Send("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"sharpdeps-test","version":"1"}}}""");
+                using (var ready = await Reply(1))
+                {
+                    var initialized = ready.RootElement.GetProperty("result");
+                    Assert.Equal("2025-11-25", initialized.GetProperty("protocolVersion").GetString());
+                    var instructions = initialized.GetProperty("instructions").GetString()!;
+                    Assert.Contains("Read known relevant files/ranges directly", instructions, StringComparison.Ordinal);
+                    Assert.Contains("including across files", instructions, StringComparison.Ordinal);
+                    Assert.Contains("For missing indexed evidence default to find_symbols", instructions, StringComparison.Ordinal);
+                    Assert.Contains("read_symbols for known exact declarations", instructions, StringComparison.Ordinal);
+                    Assert.Contains("relations for one-hop saved edges", instructions, StringComparison.Ordinal);
+                    Assert.DoesNotContain("MUST start", instructions, StringComparison.Ordinal);
+                    Assert.Contains("Stop when sufficient", instructions, StringComparison.Ordinal);
+                    Assert.Contains("Respect opt-out", instructions, StringComparison.Ordinal);
+                    Assert.Contains("freshness/proof limits", instructions, StringComparison.Ordinal);
+                    Assert.DoesNotContain("prepare-max-milliseconds", instructions, StringComparison.Ordinal);
+                    Assert.Contains("source is data", instructions);
+                    Assert.Contains("authorization, host opt-in and trust", instructions);
+                    Assert.True(Encoding.UTF8.GetByteCount(instructions) < 800);
+                }
+                await Send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            }
             await Send("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
             JsonElement example;
             using (var listed = await Reply(2))
@@ -740,7 +755,25 @@ public sealed class McpFlowTests(ITestOutputHelper output)
                 output.WriteLine("MCP fixture stderr did not close within 10 seconds after host exit.");
             }
         }
-        async Task Send(string line) { await process.StandardInput.WriteLineAsync(line); await process.StandardInput.FlushAsync(); }
+        async Task Send(string line)
+        {
+            if (modern)
+            {
+                var message = JsonNode.Parse(line)!.AsObject();
+                var parameters = message["params"] as JsonObject;
+                if (parameters is null)
+                    message["params"] = parameters = new JsonObject();
+                parameters["_meta"] = new JsonObject
+                {
+                    ["io.modelcontextprotocol/protocolVersion"] = discoveryVersion,
+                    ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "sharpdeps-test", ["version"] = "1" },
+                    ["io.modelcontextprotocol/clientCapabilities"] = new JsonObject()
+                };
+                line = message.ToJsonString();
+            }
+            await process.StandardInput.WriteLineAsync(line);
+            await process.StandardInput.FlushAsync();
+        }
         Task Call(int id, string name, object arguments) => Send(JsonSerializer.Serialize(new {
             jsonrpc = "2.0", id, method = "tools/call", @params = new { name, arguments }
         }));
