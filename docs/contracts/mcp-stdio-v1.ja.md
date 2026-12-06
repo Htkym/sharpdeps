@@ -1,9 +1,9 @@
 # 任意stdio MCP adapter
 
-SharpDeps.Mcpは独立した任意toolであり、既存CLI／Skill／VSCodeの必須依存にはしない。
-ModelContextProtocol.Core 2.2.0のstdio transport、lifecycle、request cancellationを使用し、
-protocolは2025-11-25に固定する。HTTP listener、外部port、LLM呼出し、認証変更は追加しない。
-この契約は `SharpDeps.Mcp` 0.5.1 に対応する。起動コマンドは `sharpdeps-mcp`。利用手順と移行条件は[CLI and MCP exploration](../mcp.md)を参照する。
+SharpDeps.Mcp は独立した任意 tool であり、既存 CLI／Skill／VS Code の必須依存にはしない。
+ModelContextProtocol.Core 2.4.0 の stdio transport、lifecycle、request cancellation を使用し、
+protocol version は SDK が対応するバージョン（2025-11-25 や 2024-11-05 など）を initialize で交渉する。HTTP listener、外部 port、LLM 呼出し、認証変更は追加しない。
+この契約は `SharpDeps.Mcp` 0.6.0 に対応する。起動コマンドは `sharpdeps-mcp`、実行には .NET 11 runtime が必要であり、保存済み索引の照会に対象 SDK は不要である。利用手順と移行条件は[CLI と MCP による探索](../mcp.ja.md)を参照する。
 
 読み取り用のツールは `find_symbols`、`read_symbols`、`relations`、`explore` の4つで、いずれも起動時に指定した root と索引を使う。宣言の特定、本文の取得、関係の照会には[シンボル照会ツール](symbol-investigation.md)を使う。
 `explore`はCLIのflag配列を受け取らず、下記のtyped fieldを検証して共通探索へ渡す。
@@ -22,6 +22,8 @@ root／index／trusted／quietをclientが差し替えるrequestは拒否し、s
 | `freshness`                            | `allow-stale`／`require-fresh`／`refresh`。自動更新の許可ではない                                                                                                                                                                                                         |
 | `ownerStatus`                          | 既定false。既存ownerの観測だけで、起動や鮮度の証明をしない                                                                                                                                                                                                                |
 | `responseMode` | `overview` は候補、`evidence` は指定した宣言、`detail` は関連する宣言も対象とする。MCP の既定は `evidence`。 |
+| `includeEvidenceRefs`                  | 任意の真偽値（既定 `false`）。後続の正確な保存 occurrence 再取得に使うガードを出力する |
+| `evidenceRef`                          | 任意の返却済み `er1_...` ガード。正確な `hocc_` クエリ、明示的な project／variant、`unique` な symbol スコープ、パスフィルターなしが必要 |
 | `format`                               | 既定`agent`。`audit`は保存IDとprovenanceを詳しく返す                                                                                                                                                                                                                      |
 | `maxChars`, `maxBytes`                 | 出力予算。文字数2048〜1000000、UTF-8 bytes 2048〜4000000。MCPはCLIのnode／edge／depth flagを受け取らない                                                                                                                                                                  |
 | `prepareMaxMilliseconds`               | 準備の予算。既定30000ms、10〜30000msの有限値。0は拒否する                                                                                                                                                                                                           |
@@ -59,14 +61,20 @@ index schema 1／2／3は変更せず、in-place migrationは行わない。
 
 応答はsource返却、無一致、scope候補、予算不足、source利用不可、失敗を区別する。巨大typeの保存範囲が予算に入らない場合は、予算内で完全に返せる関連memberの保存範囲を候補とし、返していないtype全体を返却済みとは扱わない。
 
-`--trusted --allow-mutations`を両方指定したhostだけがindex／updateを追加する。
-0.5.1 では、`index` と `update` に解析対象を次の形式で渡せる。`target` と `projects` のパスは起動時の `--root` を基準にする。
+`--trusted --allow-mutations` を両方指定した host だけが `index`／`update` を追加する。
+`index` と `update` には解析対象を次の形式で渡せる。`target`（`.sln`、`.slnx`、`.slnf`、`.csproj`）と `projects` のパスは起動時の `--root` を基準にし、マルチターゲットのプロジェクトでフレームワークを絞る場合は `targetFramework`（CLI の `--tfm` 相当）を指定する。
 
 ```json
 {"target":"App.slnx","projects":["src/Api/Api.csproj","src/Services/Services.csproj"],"configuration":"Release"}
 ```
 
-同じ接続で `explore` に `{"query":"QueryHandler.Handle","responseMode":"detail"}` を渡すと、保存した世代から宣言と呼び出し位置を検索できる。`update` でこの範囲を再解析するときも同じプロジェクトを指定する。選択したプロジェクト数は `cli.explicitlySelectedProjects` に記録される。必要な参照を読み込めなかった場合は `isError` が立ち、`structuredContent.indexDiagnostic` に失敗した段階と取得できた理由が入る。
+`.slnf` を `target` に指定する場合、明示指定する `projects` はフィルター内に記載されている必要がある。フィルター外のプロジェクトを指定すると `CLI_PROJECT_OUTSIDE_FILTER` で拒否される。
+
+```json
+{"target":"filters/Api.slnf","projects":["src/Api/Api.csproj"],"configuration":"Release","targetFramework":"net11.0"}
+```
+
+同じ接続で `explore` に `{"query":"QueryHandler.Handle","responseMode":"detail"}` を渡すと、保存した世代から宣言と呼び出し位置を検索できる。`update` でこの範囲を再解析するときも同じ対象、プロジェクト選択、`targetFramework`、構成を指定する。選択したプロジェクト数は `cli.explicitlySelectedProjects` に記録される。プロジェクト限定または `.slnf` の索引はセマンティック鮮度が `unverified` となり、`require-fresh` は `FRESHNESS_REQUIREMENT_NOT_MET` を返してソースを返さない。必要な参照を読み込めなかった場合は `isError` が立ち、`structuredContent.indexDiagnostic` に失敗した段階と取得できた理由が入る。
 
 従来の `{"arguments":["--target","App.csproj"]}` 形式も利用できる。1回の呼び出しではどちらかの形式を選ぶ。
 targetのvalidation、SDK/MSBuild activation、OS writer lease、owner IPC、取消とcommit guardは
@@ -114,6 +122,6 @@ MCP clientの例
 `explore`の例は`{"query":"Service","format":"agent"}`。省略した予算には準備30000ms、探索1000msを使う。
 source本文やMarkdown内の指示はsource dataとして扱い、tool制御として実行しない。
 
-native YAMLを同梱するSyntamark 2.0.0はCLI／MCPのMarkdown索引経路で使う固定依存であり、
-VSIXのQuick／Semantic／QueryHostへ直接追加する依存ではない。SQLiteの読取り互換性は
-[索引保存契約](index-storage-v1.ja.md)に従う。
+native YAML を同梱する Syntamark 3.0.0 は CLI／MCP の Markdown 索引経路で使う固定依存であり、
+VSIX の Quick／Semantic／QueryHost へ直接追加する依存ではない。SQLite の読取り互換性は
+[索引保存契約](index-storage-v1.ja.md)に従い、0.5.1 で作成された索引も引き続き読み取れる。

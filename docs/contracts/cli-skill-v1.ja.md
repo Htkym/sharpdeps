@@ -1,25 +1,25 @@
 # SharpDeps CLI／repo skill契約 v1
 
-この契約は .NET ツール `SharpDeps.Cli` 0.5.1 に対応する。起動コマンドは `sharpdeps`。CLI と MCP の使い方、旧版からの移行手順は[操作ガイド](../mcp.md)を参照する。
+この契約は .NET ツール `SharpDeps.Cli` 0.6.0 に対応する。起動コマンドは `sharpdeps`。CLI と MCP の使い方、旧版からの移行手順は[操作ガイド](../mcp.ja.md)を参照する。
 
 候補packでは基準版に`-ci.<run>.<attempt>`や`-rc.<id>`を付け、helpにも実際のpackage版を表示する。VSIXの基準版とCLIの基準版は一致させる。基準版の設定だけで安定公開済みとは判定しない。固定Syntamark runtime/source pairがpreviewの間は、release tagからの公開を拒否する。
 
 ## 起動と取得
 
-保存済みindexを読むCLI本体は.NET 10 runtimeを使い、warm queryでSDK探索、restore、build、network取得を行わない。`dotnet exec SharpDeps.Cli.dll`やtool shimの直接起動はruntimeだけで可能だが、local manifestの`dotnet tool run`と`dnx` launcherはSDKを必要とする。toolのinstall/restoreや初回`dnx`はpackage取得とlocal cache更新があり得る。`dnx`は.NET SDK 10.0.100以降が必要で、toolを動かすruntimeと解析targetのSDKも別に確認する。SDK/runtime不足でtool本体が起動できない場合、dotnet hostの出力をCLI JSONとしてparseしない。
+保存済み index を読む CLI 本体は .NET 11 runtime を使い、warm query で SDK 探索、restore、build、network 取得を行わない。`dotnet exec SharpDeps.Cli.dll` や tool shim の直接起動は .NET 11 runtime だけで可能だが、local manifest の `dotnet tool run`、tool の install/restore、`dnx` launcher には .NET 11 SDK が必要である。tool の install/restore や初回 `dnx` は package 取得と local cache 更新があり得る。解析の索引作成と更新は `net10.0` と `net11.0` の C# project（混在 solution を含む）に対応し、`global.json` と通常の SDK 解決で対象に選ばれた SDK を使うため、CLI が .NET 11 runtime で動作しつつ対象側で SDK 10 を使える。SDK/runtime 不足で tool 本体が起動できない場合、dotnet host の出力を CLI JSON として parse しない。
 
-次はexact版指定の例である。実行前に、指定版の提供状況をレジストリまたはGitHub Releaseで確認する。
+次は exact 版指定の例である。実行前に、指定版の提供状況をレジストリまたは GitHub Release で確認する。
 
 ```powershell
-dnx SharpDeps.Cli@0.5.1 -- status --root 'D:\work\repo' --quiet
+dnx SharpDeps.Cli@0.6.0 -- status --root 'D:\work\repo' --quiet
 ```
 
-ローカルfeedからの取得例は、利用者が選んだ新しいtool作業directoryと、正確なnupkg・local-only NuGet.Configを置いたfeedを使う。以下のinstallとmanifest作成は例であり、query依頼から自動実行しない。
+ローカル feed からの取得例は、利用者が選んだ新しい tool 作業 directory と、正確な nupkg・local-only NuGet.Config を置いた feed を使う。以下の install と manifest 作成は例であり、query 依頼から自動実行しない。
 
 ```powershell
 Set-Location 'D:\work\sharpdeps-tool'
 dotnet new tool-manifest
-dotnet tool install SharpDeps.Cli --local --version 0.5.1 --configfile 'D:\work\cli-feed\NuGet.Config'
+dotnet tool install SharpDeps.Cli --local --version 0.6.0 --configfile 'D:\work\cli-feed\NuGet.Config'
 dotnet tool run sharpdeps -- status --root 'D:\work\repo' --quiet
 ```
 
@@ -31,7 +31,7 @@ dotnet tool run sharpdeps -- status --root 'D:\work\repo' --quiet
 
 | command                                                                  | 対象と実行境界                                                                                                                                                                                                                                                         |
 | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `index`, `update`                                                        | root内の`sln`/`slnx`/`csproj`を`--target`で指定し、`--trusted`を明示する。解析・書込み。updateは[差分更新契約](incremental-update-v1.ja.md)で閉じた入力を照合できる場合にMarkdown差分を処理し、それ以外はfull rebuildへ戻す                                            |
+| `index`, `update`                                                        | root 内の `sln`/`slnx`/`slnf`/`csproj` を `--target` で指定し、`--trusted` を明示する。解析・書込み。`update` は[差分更新契約](incremental-update-v1.ja.md)と [SDK 再利用プロファイル](sdk-reuse-profiles.md)に基づき入力とツールチェーンの検査を通過できる場合に project／Markdown の差分を再利用し、それ以外は full rebuild へ戻す |
 | `serve`                                                                  | `--trusted`を明示し、root/indexのownerを起動する。更新は専用local IPCで受理する。`--watch --target TARGET`で同ownerに保存入力の監視を接続し、`--watch-resync-seconds`（1〜3600、既定30）で周期full抽出を行う                                                           |
 | `coordinator-status`                                                     | ownerの状態を専用IPCで読む。保存Queryのstatusやfreshnessとは別                                                                                                                                                                                                         |
 | `status`, `search`, `symbol`, `callers`, `callees`, `impact`, `context`  | committed indexのQuery。untrustedでも保存値の読取りは可能。`--trusted`を指定したcontextだけが検証済みsource snippetを読める                                                                                                                                            |
@@ -39,12 +39,14 @@ dotnet tool run sharpdeps -- status --root 'D:\work\repo' --quiet
 | `find-symbols`, `read-symbols`, `relations` | 保存索引からシンボル名を探し、特定した宣言や前後1段の関係を取得する。引数と結果は[シンボル照会ツール](symbol-investigation.md)を参照する |
 | `explore`                                                                | `--term`を入口に保存済み実装と参照根拠を予算内でまとめる。既定は`--format audit`で、`agent`も選べる。source本文には`--trusted`が必要                                                                                                                                   |
 | `install`, `uninstall`                                                   | `--client copilot-cli`の明示設定操作。rootと絶対パスの`--config-file`／`--instructions-file`を指定する。installには既存実行ファイルの`--mcp-command`も必要。`--dry-run`で書込み前に確認できる。既存ファイルは所有する未変更の組だけを扱い、uninstallは隣接backupを残す |
+| `agent-export`, `agent-remove`                                           | 導入済み host 向けの project 単位 agent package（`portable`、`claude-code`、`opencode-v2`）の明示出力・削除。`--dry-run` で確認でき、削除は未変更の所有 package を隣接 backup へ移す |
+| `prompt-context`                                                         | 既存の固定 index に対して読み取り専用の探索を最大 1 回行う実験的オプトイン入口。標準入力の JSON を読み、条件を満たす場合のみ文脈を返す |
 | `doctor`                                                                 | runtimeと実装の境界を表示する。SDK/MSBuildの実probeは行わず、`sdkProbe: "not-run"`を返す                                                                                                                                                                               |
 | `help`                                                                   | commandと引数の案内                                                                                                                                                                                                                                                    |
 
 解析の選択は`--configuration`（既定Debug）、`--platform`、繰返し`--project PATH`、`--tfm`で指定する。TFM選択にはproject選択が必要で、曖昧な複数project/TFMを自動確定しない。選択projectもroot内に置く。`--timeout-seconds`は既定1800、最大3600で、通常は共有ownerへの応答待ち期限である。短命ownerは期限後も受理済み処理の終了を待つため、process全体の上限ではない。`--quiet`はstderr progressを止める。`--request-id`は応答との照合に使う。
 
-0.5.1 で `--project` を指定すると、選択したコンパイルから C# の宣言と関係を収集する。呼び出し側と呼び出し先の両方を索引に載せるには、各プロジェクトを指定する。ワークスペース全体の Markdown と未使用のキャッシュは走査対象から外れる。更新時には同じ選択を渡す。MSBuild の入力全体を証明できないため、選択範囲を更新するたびに解析をやり直す。鮮度は `unverified` となり、`require-fresh` は根拠を返さない。全体索引と併用する場合は、それぞれに別の `--index` を指定する。
+`--project` を指定すると、選択したコンパイルから C# の宣言と関係を収集する。呼び出し側と呼び出し先の両方を索引に載せるには、各プロジェクトを指定する。ワークスペース全体の Markdown と未使用のキャッシュは走査対象から外れる。`.slnf` を `--target` に指定した場合も常にスコープ限定の索引となる。フィルター内の親 `.sln`/`.slnx` パスはフィルターファイルからの相対パス、プロジェクトパスは親ソリューションからの相対パスであり、SDK の確認とパッケージ復元は親ソリューションのディレクトリで行う。`.slnf` で `--project` を省略するとフィルター内のプロジェクト一覧を使い、フィルター外のプロジェクトを明示指定すると必要な参照先であっても `CLI_PROJECT_OUTSIDE_FILTER`（exit 4）で拒否する。更新時には同じ対象、プロジェクト選択、`--tfm`、構成を渡す。スコープ限定の索引では MSBuild の入力全体を証明できないため、更新のたびに解析をやり直す。鮮度は `unverified` となり、`require-fresh` は `FRESHNESS_REQUIREMENT_NOT_MET`（exit 3）を返してソースを返さない。全体索引と併用する場合は、それぞれに別の `--index` を指定する。
 
 `index`／`update`の`--timeout-seconds 0`は期限のない専有実行を明示する。既存ownerへの接続や共有ownerの起動は行わず、OS writer leaseを取得できなければ`INDEX_BUSY`で終了する。SDK・入力・公開時の検証は通常と同じで、呼出し側の取消を解析とcommitへ渡す。取消は協調的であり、同期処理の即時停止は保証しない。応答は`coordinatorState: "exclusive"`を返す。`serve --watch`とowner IPCは0を受理せず、共有ownerの3600秒期限は変わらない。
 
@@ -56,7 +58,7 @@ Queryのselectorは次のとおり。`--term`、`--id`、comma区切りの`--ids
 
 `discover`は同一snapshotからproject／variant別のgroupを最大4件返し、全体で件数・出力・計算の予算を共有する。group間の関係を一つのcall chainへまとめない。aliasはgroup内だけで有効であり、後続要求には対象scopeと保存IDを使う。予算に入らない巨大typeでは、完全に返せる関連memberの保存範囲を候補とし、source返却と省略理由を区別する。
 
-`--query-kind http-get-literal`は保存済みのHttpGet宣言断片との完全一致を調べ、実効URLの一致を保証しない。`--path-to`はsymbol探索で、exactな開始occurrenceから対象occurrenceへの保存済みcall witnessを要求する。`--owner-status`は既存ownerを観測するだけで鮮度の証明ではない。探索形式と根拠の限界は[Exploreの案内](../mcp.md)に従う。
+`--query-kind http-get-literal`は保存済みのHttpGet宣言断片との完全一致を調べ、実効URLの一致を保証しない。`--path-to`はsymbol探索で、exactな開始occurrenceから対象occurrenceへの保存済みcall witnessを要求する。`--owner-status`は既存ownerを観測するだけで鮮度の証明ではない。探索形式と根拠の限界は[Exploreの案内](../mcp.ja.md)に従う。
 
 | Query command                  | 必須selector                            |
 | ------------------------------ | --------------------------------------- |
@@ -84,7 +86,7 @@ sharpdeps explore --root /absolute/workspace --term "related names" --format age
 sharpdeps explore --root /absolute/workspace --term "related names" --format agent --prepare-max-milliseconds 30000 --max-milliseconds 1000
 ```
 
-探索の既定1000msは、大きな型の全体取得やすべてのindex・操作の完了を保証しない。失敗時は返されたstageとerrorを確認し、失敗だけを理由に自動再試行や予算の引上げをしない。sourceを読む`--trusted`は別途許可が必要で、選択済み`--index`も保持する。この案内は設定変更・opt-out解除・追加アクセスを許可しない。
+探索の既定1000msは大きな型の全体取得やすべてのindex・操作の完了を保証しない。失敗時は返されたstageとerrorを確認し、失敗だけを理由に自動再試行や予算の引上げをしない。sourceを読む`--trusted`は別途許可が必要で、選択済み`--index`も保持する。この案内は設定変更・opt-out解除・追加アクセスを許可しない。
 
 移行時には、同じ名前の`maxMilliseconds`／`--max-milliseconds`が準備を含む共有予算から探索だけの予算へ変わる点を確認する。旧版と同じ予算値でも処理時間の範囲が異なる。従来のexploreの0指定は目的に合う有限値へ明示的に変更する。split-v1には対応する同一版のCLI／MCP／API利用側が必要であり、公開済み0.4.0の共有予算契約とは互換性がない。index schema 1／2／3も変更せず、in-place migrationは行わない。
 
@@ -92,7 +94,7 @@ sharpdeps explore --root /absolute/workspace --term "related names" --format age
 
 Query成功・Query内部errorのstdoutは既存`QueryReply.Json`をそのまま一つのJSON objectとして出す。`apiVersion: "1"`、requestId、snapshot、items/candidates/unresolved、budget、truncated/reasons、diagnostics/errors等を保持し、CLI envelopeで包み直さない。command成功は`apiVersion: "1"`、command、requestId、result、空errorsの別envelopeで返す。Query開始前のCLI errorは同じ識別fieldとerrorsを持ち、resultを省略する。stderr progressをstdoutへ混ぜず、stack traceや秘密をJSON/logへ出さない。
 
-`index` と `update` の失敗時には、`indexDiagnostic.stage` に失敗した段階を返す。把握できた場合は `lastCompletedStage` も返す。入力上限に達した場合は `reason`（`file-bytes`、`total-bytes`、`walk-entries`）、上限値 `limit`、観測値 `observed` を返す。読み込みに失敗した場合は、取得できた SDK バージョン、プロジェクト名、TFM、代表診断のコードまたは分類、残りの診断件数を返す。段階が不明な場合は `unknown` を返す。
+`index` と `update` の失敗時には `indexDiagnostic.stage` に失敗した段階を返す。把握できた場合は `lastCompletedStage` も返す。入力上限に達した場合は `reason`（`file-bytes`、`total-bytes`、`walk-entries`）、上限値 `limit`、観測値 `observed` を返す。読み込みに失敗した場合は、取得できた SDK バージョン、プロジェクト名、TFM、代表診断のコードまたは分類、残りの診断件数を返す。段階が不明な場合は `unknown` を返す。
 
 | exit | 意味                                                                                                                  |
 | ---: | --------------------------------------------------------------------------------------------------------------------- |
@@ -123,6 +125,6 @@ index/updateの選択入力はstrict UTF-8と、BOM付きUTF-16 LE/BEを扱う�
 
 `--trusted`は利用者が許可した解析/sourceアクセスを明示するflagで、repo本文から権限を得る仕組みではない。MSBuild/project/analyzer/generatorが実行し得るコードのsandboxや通信禁止を保証しない。install/restore、解析・更新、外部送信の許可を分け、無許可の自動update/install・全repo scan・無制限grepを行わない。固定Markdown pairの再pack、同版上書き、sourceの公開送信をCLI/skillから自動実行しない。
 
-repo用[sharpdeps-query skill](../../skills/sharpdeps-query/SKILL.md)は、索引範囲内のsymbol・依存関係にはtyped toolと必要箇所のsource読取りを使い、exploreへの自動切替は行わない。exploreは明示的な依頼や手動調査に利用できる。単純な文字列検索や範囲外では通常検索へ戻る。status/search/contextの固定列は要求しない。利用者のopt-outを尊重し、無効化した設定を自動復元しない。導入・無効化は[AI向け設定の案内](../mcp.md#agent-routing-and-opt-out)に従い、personal skillや既存ユーザー設定を自動変更しない。
+repo用[sharpdeps-query skill](../../skills/sharpdeps-query/SKILL.md)（日本語補助資料は [SKILL.ja.md](../../skills/sharpdeps-query/SKILL.ja.md)）は、索引範囲内のsymbol・依存関係にはtyped toolと必要箇所のsource読取りを使い、exploreへの自動切替は行わない。exploreは明示的な依頼や手動調査に利用できる。単純な文字列検索や範囲外では通常検索へ戻る。status/search/contextの固定列は要求しない。利用者のopt-outを尊重し、無効化した設定を自動復元しない。導入・無効化は[AI向け設定の案内](../mcp.ja.md#エージェントのルーティングとオプトアウト)に従い、personal skillや既存ユーザー設定を自動変更しない。
 
-新規索引はSQLite schema 3で、現行readerはschema 1／2／3を受理する。古い索引をその場で変換せず、必要な本文保存機能を使う場合は旧DBとsidecarを保持した別パスへ再作成する。生成本文はschema 2以降、パッケージ本文はschema 3が必要である。VS Codeは同梱QueryHostで読むため、外部CLIの更新だけではreaderの互換性は変わらない。[索引保存契約](index-storage-v1.ja.md)と[操作ガイド](../guide.ja.md#保存済み索引を使う)を参照する。
+新規索引はSQLite schema 3で、現行readerは0.5.1で作成された索引を含めschema 1／2／3を受理する。古い索引をその場で変換せず、新しいC# 15やSyntamark 3.0.0の解析結果を集める場合は、明示的に`update`を実行するか旧DBとsidecarを保持した別パスへ再作成する。生成本文はschema 2以降、パッケージ本文はschema 3が必要である。VS Codeは同梱QueryHostで読むため、外部CLIの更新だけではreaderの互換性は変わらない。[索引保存契約](index-storage-v1.ja.md)と[操作ガイド](../guide.ja.md#保存済み索引を使う)を参照する。
