@@ -59,39 +59,67 @@ public sealed class Sdk11IncrementalAcceptanceTests(ITestOutputHelper output)
         }
     }
 
-    private static async Task VerifyPackageReuse(string sdk, bool set, ITestOutputHelper output)
+    private static async Task VerifyPackageReuse(string sdk, bool set, ITestOutputHelper output, bool expectReuse = true)
     {
         using var fixture = new Fixture(sdk, "net10.0", writeProjects: false, controlled: true);
         var options = fixture.AddPackages("net10.0", set);
-        await fixture.Restore(options.Target, lockFile: true);
+        await RestorePackageVersion("1.0.0");
         var prime = await fixture.Run("prime-package-cache", options: options);
         var baseline = await fixture.Run("package-baseline", prime.Snapshot, options);
-        var proof = baseline.Snapshot.Files.SingleOrDefault(f => f.Reuse is not null)?.Reuse;
-        Assert.True(proof is not null, fixture.ProofDiagnostic("package-baseline"));
-        Assert.Equal(sdk, Path.GetFileName(proof.SdkPath));
+        if (expectReuse)
+        {
+            var proof = baseline.Snapshot.Files.SingleOrDefault(f => f.Reuse is not null)?.Reuse;
+            Assert.True(proof is not null, fixture.ProofDiagnostic("package-baseline"));
+            Assert.Equal(sdk, Path.GetFileName(proof.SdkPath));
+            output.WriteLine($"SDK {proof.SdkPath}; package set {set}; dependency hash {proof.DependencyHash}");
+        }
+        else
+        {
+            AssertPackageFullExtraction(baseline);
+        }
         Assert.Equal(0, Count(baseline, "cli.compilerErrors"));
-        output.WriteLine($"SDK {proof.SdkPath}; package set {set}; dependency hash {proof.DependencyHash}");
-        var unchanged = await PackageStep(fixture, options, "package-unchanged", baseline, 1, output);
+        var unchanged = await PackageStep(fixture, options, "package-unchanged", baseline, expectReuse ? 1 : 0, output,
+            requireFullExtraction: !expectReuse);
 
         var assembly = fixture.PackageAssembly(Fixture.ProofPackage, "1.0.0");
         var bytes = File.ReadAllBytes(assembly);
         var written = File.GetLastWriteTimeUtc(assembly);
         File.WriteAllBytes(assembly, Fixture.CompileAssembly(Fixture.ProofPackage, "public static class OtherApi { public static int Value => 0; }"));
         File.SetLastWriteTimeUtc(assembly, written);
-        var changed = await PackageStep(fixture, options, "package-bytes", unchanged, 0, output);
+        Assert.False(bytes.AsSpan().SequenceEqual(File.ReadAllBytes(assembly)));
+        Assert.Equal(written, File.GetLastWriteTimeUtc(assembly));
+        output.WriteLine($"Replaced {assembly} with different bytes at {written:O}");
+        var changed = await PackageStep(fixture, options, "package-bytes", unchanged, 0, output,
+            requireFullExtraction: !expectReuse);
         Assert.True(Count(changed, "cli.compilerErrors") > 0);
         File.WriteAllBytes(assembly, bytes);
         File.SetLastWriteTimeUtc(assembly, written);
 
         fixture.UpgradePackage("net10.0", set);
-        await fixture.Restore(options.Target, lockFile: true);
+        await RestorePackageVersion("2.0.0");
         await fixture.Run("prime-package-version", options: options with { IndexPath = fixture.Index("prime-package-version") });
-        var upgraded = await PackageStep(fixture, options, "package-version", unchanged, 0, output);
+        var upgraded = await PackageStep(fixture, options, "package-version", unchanged, 0, output,
+            requireFullExtraction: !expectReuse);
         Assert.Equal(0, Count(upgraded, "cli.compilerErrors"));
+
+        async Task RestorePackageVersion(string version)
+        {
+            await fixture.Restore(options.Target, lockFile: true);
+            if (expectReuse)
+                return;
+            await fixture.Restore(options.Target, lockFile: true, lockedMode: true);
+            var lockPath = Path.Combine(fixture.Root, "packages.lock.json");
+            using var packageLock = JsonDocument.Parse(File.ReadAllText(lockPath));
+            var resolved = packageLock.RootElement.GetProperty("dependencies").GetProperty("net10.0")
+                .GetProperty(Fixture.ProofPackage).GetProperty("resolved").GetString();
+            Assert.Equal(version, resolved);
+            Assert.True(File.Exists(fixture.PackageAssembly(Fixture.ProofPackage, version)));
+            output.WriteLine($"SDK {sdk}; locked restore of {Fixture.ProofPackage} {version} at {lockPath}");
+        }
     }
 
     private static async Task<OracleObservation> PackageStep(Fixture fixture, CliIndexOptions options, string step,
-        OracleObservation previous, int reused, ITestOutputHelper output)
+        OracleObservation previous, int reused, ITestOutputHelper output, bool requireFullExtraction = false)
     {
         var updated = await fixture.Run(step, previous.Snapshot, options with { IndexPath = fixture.Index(step) });
         var fresh = await fixture.Run(step + "-fresh", previous.Snapshot, options with
@@ -103,16 +131,36 @@ public sealed class Sdk11IncrementalAcceptanceTests(ITestOutputHelper output)
         Assert.Equal(0, Count(fresh, "cli.semanticGraphReused"));
         Assert.True(fresh.Snapshot.Files.Any(f => f.Reuse is not null) == updated.Snapshot.Files.Any(f => f.Reuse is not null),
             fixture.ProofDiagnostic(step) + Environment.NewLine + fixture.ProofDiagnostic(step + "-fresh"));
+        if (requireFullExtraction)
+        {
+            AssertPackageFullExtraction(updated);
+            AssertPackageFullExtraction(fresh);
+        }
         AssertEquivalent(fresh, updated);
         output.WriteLine($"{step}: reuse {reused}; compiler errors {Count(updated, "cli.compilerErrors")}; full difference count 0");
         return updated;
+    }
+
+    private static void AssertPackageFullExtraction(OracleObservation observation)
+    {
+        Assert.DoesNotContain(observation.Snapshot.Files, file => file.Reuse is not null);
+        Assert.Equal(0, Count(observation, "cli.semanticGraphReused"));
+        Assert.Equal(0, Count(observation, "cli.projectCollectorsReused"));
+        Assert.Equal(1, Count(observation, "cli.projectCollectorsExtracted"));
+        Assert.Equal("net10.0", Assert.Single(observation.Snapshot.Graph.Variants).TargetFramework);
+        Assert.Contains(observation.Snapshot.Files, file => file.RelativePath == "Service.cs");
     }
 
     public sealed class LinuxNet10Oracle(ITestOutputHelper output)
     {
         [Fact]
         [Trait("ControlledSdkOracle", "true")]
-        public Task ExactNet10WithoutPackages() => VerifyExactSdkGraphReuseAsync("10.0.404", "net10.0", output);
+        public async Task ExactNet10GraphAndPackageFallback()
+        {
+            Assert.True(OperatingSystem.IsLinux());
+            await VerifyExactSdkGraphReuseAsync("10.0.404", "net10.0", output);
+            await VerifyPackageReuse("10.0.404", set: false, output, expectReuse: false);
+        }
     }
 
     public sealed class Sdk11Oracle(ITestOutputHelper output)
@@ -437,9 +485,9 @@ public sealed class Sdk11IncrementalAcceptanceTests(ITestOutputHelper output)
                 new XElement("ItemGroup", new XElement("PackageReference", new XAttribute("Include", id), new XAttribute("Version", version)),
                     reference is null ? null : new XElement("ProjectReference", new XAttribute("Include", reference)))).ToString());
 
-        internal Task Restore(string target = "Fixture.slnx", bool lockFile = false) => OracleProcess.ExecuteAsync(Root,
+        internal Task Restore(string target = "Fixture.slnx", bool lockFile = false, bool lockedMode = false) => OracleProcess.ExecuteAsync(Root,
             ["restore", target, "--configfile", Path.Combine(directory, "restore.config"), "--verbosity", "quiet",
-                $"-p:RestorePackagesWithLockFile={lockFile}", "-p:NuGetAudit=false"],
+                $"-p:RestorePackagesWithLockFile={lockFile}", $"-p:RestoreLockedMode={lockedMode}", "-p:NuGetAudit=false"],
             Token, packageRoot: Path.Combine(directory, "packages"));
 
         internal Task<OracleObservation> Run(string label, IndexSnapshot? previous = null, CliIndexOptions? options = null,

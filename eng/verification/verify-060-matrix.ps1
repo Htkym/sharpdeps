@@ -490,7 +490,7 @@ try {
             [ordered]@{ normal = $normal; session = $session }
         }
         $sdk10 = if ($IsLinux) {
-            @{ name = 'LinuxNet10Oracle.ExactNet10WithoutPackages'; profile = 'exact-sdk-no-package' }
+            @{ name = 'LinuxNet10Oracle.ExactNet10GraphAndPackageFallback'; profile = 'exact-sdk-graph-reuse-and-package-fallback' }
         } else {
             @{ name = 'Sdk10Oracle.Sdk100404'; profile = 'exact-sdk-single-package' }
         }
