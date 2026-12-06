@@ -13,6 +13,7 @@
 // start in the middle of a multi-byte character.
 
 import { createHash } from 'node:crypto';
+import type { Language } from '../../media/app/i18n';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type {
@@ -171,6 +172,7 @@ interface RegisteredAnalysis {
   relationsByEntity: Map<string, AnalysisRelation[]>;
   cycleMembers: Set<string>;
   targetPath?: string;
+  rootDirectory?: string;
   stale: boolean;
 }
 
@@ -188,6 +190,7 @@ export interface RegisterOptions {
   /** Checked after asynchronous IO, immediately before publishing the result. */
   isCurrent?: () => boolean;
   targetPath?: string;
+  solutionPath?: string;
 }
 
 export class ReportStore {
@@ -196,7 +199,10 @@ export class ReportStore {
   private cursorSequence = 0;
   private readonly limits: ReportStoreLimits;
 
-  constructor(limits: Partial<ReportStoreLimits> = {}) {
+  constructor(
+    limits: Partial<ReportStoreLimits> = {},
+    private readonly language: Language = 'en'
+  ) {
     this.limits = { ...DEFAULT_LIMITS, ...limits };
   }
 
@@ -229,10 +235,10 @@ export class ReportStore {
       );
     }
 
-    const validation = validateSnapshot(parsed);
+    const validation = validateSnapshot(parsed, this.language);
     if (!validation.ok) {
       throw new ReportStoreError(
-        `The report does not satisfy the v2 contract: ${validation.errors.join('; ')}`,
+        `The report does not satisfy the v3 contract: ${validation.errors.join('; ')}`,
         'invalidReport'
       );
     }
@@ -283,6 +289,8 @@ export class ReportStore {
 
     const analysis = this.buildAnalysis(report, evidencePath, evidenceBytes, relationOffsets);
     analysis.targetPath = options.targetPath;
+    const solutionPath = options.solutionPath ?? options.targetPath;
+    analysis.rootDirectory = solutionPath ? path.dirname(solutionPath) : undefined;
 
     // Declarations are optional (Quick has none). When present, the file must satisfy
     // the same path and count rules as the evidence file.
@@ -449,6 +457,9 @@ export class ReportStore {
 
   getTargetPath(analysisId: string): string | undefined {
     return this.requireAnalysis(analysisId).targetPath;
+  }
+  getRootDirectory(analysisId: string): string | undefined {
+    return this.requireAnalysis(analysisId).rootDirectory;
   }
   markStale(analysisId: string): void {
     this.requireAnalysis(analysisId).stale = true;

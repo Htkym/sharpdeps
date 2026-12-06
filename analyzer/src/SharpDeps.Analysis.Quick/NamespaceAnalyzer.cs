@@ -384,11 +384,11 @@ public static class NamespaceAnalyzer
         }
 
         foreach (var declaration in root.DescendantNodes().OfType<MemberDeclarationSyntax>()
-                     .Where(node => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax))
+                     .Where(IsReportType))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var ancestors = declaration.Ancestors().OfType<MemberDeclarationSyntax>()
-                .Where(node => node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
+                .Where(IsReportType)
                 .Take(QuickSourceIndexCollector.MaxTypeDepth).ToArray();
             var namespaceNodes = declaration.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
                 .Take(QuickSourceIndexCollector.MaxNamespaceParts + 1).ToArray();
@@ -423,9 +423,11 @@ public static class NamespaceAnalyzer
                 RecordDeclarationSyntax record => record.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword) ? "recordStruct" : "recordClass",
                 ClassDeclarationSyntax => "class",
                 StructDeclarationSyntax => "struct",
+                UnionDeclarationSyntax => "union",
                 InterfaceDeclarationSyntax => "interface",
                 EnumDeclarationSyntax => "enum",
-                _ => "delegate"
+                DelegateDeclarationSyntax => "delegate",
+                _ => throw new InvalidOperationException("Expected a named type declaration.")
             };
             var access = modifiers.Where(token => token.IsKind(SyntaxKind.PublicKeyword)
                 || token.IsKind(SyntaxKind.PrivateKeyword) || token.IsKind(SyntaxKind.ProtectedKeyword)
@@ -467,6 +469,10 @@ public static class NamespaceAnalyzer
             }
         }
     }
+
+    private static bool IsReportType(MemberDeclarationSyntax declaration)
+        => declaration is not ExtensionBlockDeclarationSyntax
+            && declaration is (BaseTypeDeclarationSyntax or DelegateDeclarationSyntax);
 
     private static SyntaxToken TypeIdentifier(MemberDeclarationSyntax declaration)
         => declaration is BaseTypeDeclarationSyntax type ? type.Identifier : ((DelegateDeclarationSyntax)declaration).Identifier;

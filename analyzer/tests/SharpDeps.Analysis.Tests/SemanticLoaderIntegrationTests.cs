@@ -142,7 +142,7 @@ public sealed class SemanticLoaderIntegrationTests
         Assert.False(string.IsNullOrWhiteSpace(report.Environment.RoslynVersion));
         Assert.False(string.IsNullOrWhiteSpace(report.Environment.HostRuntimeVersion));
         Assert.EndsWith("global.json", report.Environment.GlobalJsonPath ?? string.Empty, StringComparison.Ordinal);
-        Assert.Equal("10.0.300", report.Environment.GlobalJsonSdkVersion);
+        Assert.Equal("10.0.404", report.Environment.GlobalJsonSdkVersion);
     }
 
     [Fact]

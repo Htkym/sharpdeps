@@ -8,7 +8,6 @@ using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Query;
 using Xunit;
-using Xunit.Abstractions;
 
 [Collection("markdown-index")]
 public sealed class SemanticSessionWorkspaceTests(ITestOutputHelper output)

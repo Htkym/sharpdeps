@@ -308,7 +308,7 @@ export function adaptLegacyReport(options: LegacyAdapterOptions): LegacyAdaptati
   const discovered = Math.max(report.projectCount ?? projects.length, projects.length);
 
   const snapshot: AnalysisSnapshot = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     analyzerVersion: options.analyzerVersion ?? LEGACY_ANALYZER_VERSION,
     analysisId: analysis,
     createdAt,

@@ -7,8 +7,8 @@
   <ItemGroup>
     <ProjectReference Include="..\SharpDeps.Analysis.Contracts\SharpDeps.Analysis.Contracts.csproj" />
     <ProjectReference Include="..\SharpDeps.Analysis.Core\SharpDeps.Analysis.Core.csproj" />
-    <PackageReference Include="Syntamark" VersionOverride="[2.0.0]" />
-    <PackageReference Include="Syntamark.Source" VersionOverride="[2.0.0]" PrivateAssets="all" IncludeAssets="none" />
+    <PackageReference Include="Syntamark" VersionOverride="[3.0.0]" />
+    <PackageReference Include="Syntamark.Source" VersionOverride="[3.0.0]" PrivateAssets="all" IncludeAssets="none" />
   </ItemGroup>
   <ItemGroup Condition="'$(SharpDepsUseMarkdownSessions)' != 'true'">
     <Compile Remove="LithoSharpMarkdownAdapter.Session.cs" />

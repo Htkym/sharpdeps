@@ -434,7 +434,7 @@ public sealed class PackageSetV2Tests
         return f;
     }
 
-    private static object Nested(string name, params object?[] arguments) => Activator.CreateInstance(
+    internal static object Nested(string name, params object?[] arguments) => Activator.CreateInstance(
         typeof(CliReuseProof).GetNestedType(name, BindingFlags.NonPublic)!, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
         binder: null, args: arguments, culture: null)!;
     private static object? Instance(object value, string name, params object?[] arguments) => value.GetType()
@@ -503,6 +503,36 @@ public sealed class PackageSetV2Tests
         internal string LockName => Name.ToLowerInvariant();
     }
 
+    internal static Dictionary<string, byte[]> CreatePackageFiles(string id, string source, CompressionLevel level = CompressionLevel.Optimal)
+    {
+        var compilation = CSharpCompilation.Create(id,
+            [CSharpSyntaxTree.ParseText(source, encoding: SdkProfileTestData.Utf8)],
+            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, optimizationLevel: OptimizationLevel.Release, deterministic: true));
+        using var dll = new MemoryStream();
+        var emitted = compilation.Emit(dll);
+        Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics));
+        var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            [id.ToLowerInvariant() + ".nuspec"] = SdkProfileTestData.Utf8.GetBytes("<package><metadata><id>" + id + "</id><version>1.0.0</version><authors>Fixture</authors><description>Closed package</description></metadata></package>"),
+            ["lib/net10.0/" + id + ".dll"] = dll.ToArray(),
+            ["ref/net10.0/Unselected.dll"] = dll.ToArray()
+        };
+        using var archive = new MemoryStream();
+        using (var zip = new ZipArchive(archive, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (path, bytes) in files)
+            {
+                using var output = zip.CreateEntry(path, level).Open();
+                output.Write(bytes);
+            }
+            using var metadata = zip.CreateEntry("[Content_Types].xml", CompressionLevel.Optimal).Open();
+            metadata.Write(SdkProfileTestData.Utf8.GetBytes("<Types/>"));
+        }
+        Fixture.BindArchive(files, id.ToLowerInvariant() + ".1.0.0.nupkg", archive.ToArray());
+        return files;
+    }
+
     private sealed class Fixture
     {
         internal string RunRoot { get; } = SdkProfileTestData.NewRoot("sharpdeps-package-set-v2");
@@ -514,32 +544,7 @@ public sealed class PackageSetV2Tests
 
         internal void AddPackage(string id)
         {
-            var compilation = CSharpCompilation.Create(id,
-                [CSharpSyntaxTree.ParseText("namespace Fixture; public static class PackageApi { public static int Value => 7; }", encoding: SdkProfileTestData.Utf8)],
-                [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, optimizationLevel: OptimizationLevel.Release, deterministic: true));
-            using var dll = new MemoryStream();
-            var emitted = compilation.Emit(dll);
-            Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics));
-            var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
-            {
-                [id.ToLowerInvariant() + ".nuspec"] = SdkProfileTestData.Utf8.GetBytes("<package><metadata><id>" + id + "</id><version>1.0.0</version><authors>Fixture</authors><description>Closed package</description></metadata></package>"),
-                ["lib/net10.0/" + id + ".dll"] = dll.ToArray(),
-                ["ref/net10.0/Unselected.dll"] = dll.ToArray()
-            };
-            using var archive = new MemoryStream();
-            using (var zip = new ZipArchive(archive, ZipArchiveMode.Create, leaveOpen: true))
-            {
-                foreach (var (path, bytes) in files)
-                {
-                    using var output = zip.CreateEntry(path, CompressionLevel.Optimal).Open();
-                    output.Write(bytes);
-                }
-                using var metadata = zip.CreateEntry("[Content_Types].xml", CompressionLevel.Optimal).Open();
-                metadata.Write(SdkProfileTestData.Utf8.GetBytes("<Types/>"));
-            }
-            var name = id.ToLowerInvariant() + ".1.0.0.nupkg";
-            BindArchive(files, name, archive.ToArray());
+            var files = CreatePackageFiles(id, "namespace Fixture; public static class PackageApi { public static int Value => 7; }");
             Packages.Add(new(id, Path.Combine(Cache, id.ToLowerInvariant(), "1.0.0"), files));
         }
 
@@ -787,7 +792,7 @@ public sealed class PackageSetV2Tests
             return files;
         }
 
-        private static void BindArchive(Dictionary<string, byte[]> files, string name, byte[] bytes)
+        internal static void BindArchive(Dictionary<string, byte[]> files, string name, byte[] bytes)
         {
             var hash = Convert.ToBase64String(SHA512.HashData(bytes));
             files[name] = bytes;

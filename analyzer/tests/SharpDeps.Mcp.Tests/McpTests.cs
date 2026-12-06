@@ -58,6 +58,13 @@ public sealed class McpTests
         {
             var schema = tool.InputSchema;
             Assert.Equal("object", schema.GetProperty("type").GetString());
+            if (tool.Name == "relations")
+            {
+                var kinds = schema.GetProperty("properties").GetProperty("edgeKinds");
+                var names = kinds.GetProperty("items").GetProperty("enum").EnumerateArray().Select(value => value.GetString()).ToArray();
+                Assert.Contains("signature", names);
+                Assert.Equal(names.Length, kinds.GetProperty("maxItems").GetInt32());
+            }
             foreach (var keyword in new[] { "anyOf", "oneOf", "allOf", "not", "if", "then", "else" })
                 Assert.False(schema.TryGetProperty(keyword, out _), $"{tool.Name}: unsupported top-level {keyword}");
         }

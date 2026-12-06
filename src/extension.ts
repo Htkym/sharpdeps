@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import type { ProfileRequest, HostToWebviewMessage, SavedUpdatePhase } from './view/protocolV2';
 import * as vscode from 'vscode';
 import { resolveAnalysisTarget } from './solution/resolveTarget';
+import { resolveParentSolution } from './solution/resolveParentSolution';
 import {
   ensureDotnet,
   ensureSemanticDotnet,
@@ -65,7 +66,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     dispose: () => channel.dispose()
   } as unknown as vscode.OutputChannel;
   const diagnostics = new CycleDiagnostics(output);
-  const store = new ReportStore();
+  const store = new ReportStore({}, vscode.env.language?.split('-')[0] === 'ja' ? 'ja' : 'en');
   const projectionLimits = (granularity: 'project' | 'namespace' | 'type') => {
     const config = vscode.workspace.getConfiguration('sharpdeps');
     return {
@@ -104,7 +105,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     workRoot = os.tmpdir();
   }
 
-  const targets = new Map<string, string>();
+  const targets = new Map<string, { targetPath: string; solutionPath?: string }>();
   let requestGeneration = 0;
   let activeAnalysisId: string | undefined;
   let inputVersion = 0;
@@ -157,7 +158,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
       await store.register({
         directory: path.dirname(outcome.reportPath),
         reportFileName: path.basename(outcome.reportPath),
-        targetPath: targets.get(outcome.analysisId),
+        ...targets.get(outcome.analysisId),
         isCurrent
       });
     }
@@ -174,8 +175,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     analysisId = savedProvider?.analysisId ?? store.currentAnalysisId
   ): string | undefined => {
     if (savedProvider && savedProvider.analysisId === analysisId) return savedProvider.root;
-    const target = analysisId ? store.getTargetPath(analysisId) : undefined;
-    return target ? path.dirname(target) : undefined;
+    return analysisId ? store.getRootDirectory(analysisId) : undefined;
   };
 
   /**
@@ -504,10 +504,17 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     const root = rootDirectory(analysisId);
     if (!root || /[\\/](bin|obj|node_modules|\.git)[\\/]/.test(file)) return false;
     const relative = path.relative(root, file).replace(/\\/g, '/');
+    const target = store.getTargetPath(analysisId);
+    const report = store.getReport(analysisId);
     return (
+      (target !== undefined && path.relative(target, file) === '') ||
+      report.projects.some(
+        (project) => path.relative(path.resolve(root, project.relativePath), file) === ''
+      ) ||
       !!store.documentIdForPath(analysisId, relative) ||
-      (!relative.startsWith('../') &&
-        /\.(cs|csproj|fsproj|vbproj|vcxproj|sln|slnx|props|targets)$/.test(file)) ||
+      (!path.isAbsolute(relative) &&
+        !relative.startsWith('../') &&
+        /\.(cs|csproj|fsproj|vbproj|vcxproj|sln|slnx|slnf|props|targets)$/i.test(file)) ||
       [
         'global.json',
         'Directory.Build.props',
@@ -573,7 +580,14 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     targetWatchers.splice(0).forEach((watcher) => watcher.dispose());
     const root = rootDirectory(analysisId)!;
     const directories = new Set([root]);
-    for (const doc of store.getReport(analysisId).sourceManifest) {
+    const target = store.getTargetPath(analysisId);
+    if (target) directories.add(path.dirname(target));
+    const report = store.getReport(analysisId);
+    for (const project of report.projects) {
+      if (project.relativePath.startsWith('../') || path.isAbsolute(project.relativePath))
+        directories.add(path.dirname(path.resolve(root, project.relativePath)));
+    }
+    for (const doc of report.sourceManifest) {
       if (doc.origin === 'userSource' && doc.relativePath.startsWith('..'))
         directories.add(path.dirname(path.resolve(root, doc.relativePath)));
     }
@@ -581,7 +595,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
       const watcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(
           directory,
-          '**/*.{cs,csproj,fsproj,vbproj,vcxproj,sln,slnx,props,targets,json,config}'
+          '**/*.{cs,csproj,fsproj,vbproj,vcxproj,sln,slnx,slnf,props,targets,json,config}'
         )
       );
       targetWatchers.push(
@@ -706,7 +720,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     const analysisId = `an_${randomBytes(8).toString('hex')}`;
     const versionAtStart = inputVersion;
     activeAnalysisId = analysisId;
-    targets.set(analysisId, target.fsPath);
+    targets.set(analysisId, { targetPath: target.fsPath });
     const panel = CodeMapPanel.show(context.extensionUri, panelHost());
     panel.notifyStarted(analysisId, mode, {
       name: path.basename(target.fsPath),
@@ -722,9 +736,12 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
       async (progress, token) => {
         const cancellation = token.onCancellationRequested(cancelAnalysis);
         try {
+          const solutionPath = await resolveParentSolution(target.fsPath);
+          targets.set(analysisId, { targetPath: target.fsPath, solutionPath });
+          const sdkDirectory = path.dirname(solutionPath);
           const dotnet =
             mode === 'semantic'
-              ? await ensureSemanticDotnet(path.dirname(target.fsPath))
+              ? await ensureSemanticDotnet(sdkDirectory)
               : await ensureDotnet(context);
           const analyzer = locateAnalyzer(context, mode);
           if (

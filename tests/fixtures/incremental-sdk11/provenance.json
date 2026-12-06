@@ -1,0 +1,23 @@
+{
+  "sourceCommit": "08ed4fdff68ab62f4a63cfbce6feb55fec482b7d",
+  "version": "0.5.1",
+  "sdk": "10.0.404",
+  "workspaceUuid": "0f8a283b-1a46-4f1b-bc81-4b3137653ecf",
+  "command": [
+    "dotnet",
+    "SharpDeps.Cli.dll",
+    "index",
+    "--root",
+    ".",
+    "--target",
+    "Legacy.csproj",
+    "--trusted",
+    "--timeout-seconds",
+    "0"
+  ],
+  "sha256": "0171647922422568df8af8dff15dc5e25a0e7aebe3152d95dc76b6110fe6a9bc",
+  "sidecarSha256": {
+    "-shm": "6f22a9612697ac1e1ea5fa94ef0e90b72e44e2481cbb20b73d1081c80ee0b19a",
+    "-wal": "db39ccbbc36032781c2aaf03a87d93af1d0e2772a9792bacc46e284c237fd598"
+  }
+}

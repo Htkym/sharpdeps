@@ -1,13 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>SharpDeps.Index.Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
     <IsTestProject>true</IsTestProject>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
-    <PackageReference Include="xunit" />
-    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="..\..\src\SharpDeps.Index\SharpDeps.Index.csproj" />
     <ProjectReference Include="WriterLockProbe\WriterLockProbe.csproj" ReferenceOutputAssembly="false" OutputItemType="WriterLockProbeTargetPath" />
     <Compile Remove="WriterLockProbe\**\*.cs" />

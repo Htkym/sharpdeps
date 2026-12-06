@@ -28,10 +28,11 @@ function run(target: string, mode: 'quick' | 'semantic', args: string[] = []) {
     { encoding: 'utf8', timeout: 60000 }
   );
   const snapshot = JSON.parse(
-    fs.readFileSync(path.join(path.dirname(output), 'report-v2.json'), 'utf8')
+    fs.readFileSync(path.join(path.dirname(output), 'report-v3.json'), 'utf8')
   ) as AnalysisSnapshot;
+  if (!snapshot.evidenceIndex) throw new Error(`The report has no evidence index: ${output}`);
   const evidence = fs
-    .readFileSync(path.join(path.dirname(output), 'evidence.ndjson'), 'utf8')
+    .readFileSync(path.join(path.dirname(output), snapshot.evidenceIndex.fileName), 'utf8')
     .split('\n')
     .filter(Boolean)
     .map((line) => JSON.parse(line) as EvidenceRecord);
@@ -45,23 +46,75 @@ beforeAll(() => {
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('review regressions through the published analyzers', () => {
+  it('validates the Semantic report for a union and a called extension member', () => {
+    const target = write(
+      'extension-owner/Fixture.csproj',
+      project('<TargetFramework>net11.0</TargetFramework>')
+    );
+    write(
+      'extension-owner/global.json',
+      JSON.stringify({ sdk: { version: '11.0.100', rollForward: 'disable' } })
+    );
+    write(
+      'extension-owner/Cases.cs',
+      `
+      namespace ReportFixture;
+      public sealed record Ok(int Value);
+      public sealed record Error(string Message);
+      public union Result(Ok, Error);
+      public struct Plain { }
+      public delegate int Transform(int value);
+      public static class Extensions
+      {
+          extension(string text)
+          {
+              public int Size() => text.Length;
+          }
+      }
+      public static class Caller
+      {
+          public static int Call() => "x".Size();
+      }
+    `
+    );
+    execFileSync(dotnet, ['restore', target], { encoding: 'utf8', timeout: 60000 });
+    const { snapshot, evidence } = run(target, 'semantic');
+    const types = new Map(snapshot.types.map((type) => [type.name, type]));
+    for (const [name, kind] of Object.entries({
+      Extensions: 'class',
+      Result: 'union',
+      Plain: 'struct',
+      Transform: 'delegate'
+    })) {
+      expect(types.get(name)?.kind).toBe(kind);
+    }
+    const ids = new Set(snapshot.types.map((type) => type.id));
+    for (const { sourceEntityId, targetEntityId } of [...snapshot.relations, ...evidence]) {
+      expect(ids.has(sourceEntityId)).toBe(true);
+      expect(ids.has(targetEntityId)).toBe(true);
+    }
+    expect(evidence).toContainEqual(
+      expect.objectContaining({
+        kind: 'calls',
+        sourceEntityId: types.get('Caller')!.id,
+        targetEntityId: types.get('Extensions')!.id
+      })
+    );
+  }, 120000);
+
   it('uses the SDK pinned by the target global.json and records the registered instance', () => {
-    const sdk = execFileSync(dotnet, ['--list-sdks'], { encoding: 'utf8' })
-      .split('\n')
-      .map((line) => line.split(' ')[0])
-      .filter((version) => /^10\.\d+\.\d+$/.test(version))
-      .sort((first, second) => first.localeCompare(second, undefined, { numeric: true }))[0];
-    expect(sdk, 'A .NET 10 SDK is required for Semantic contract tests.').toBeDefined();
+    const sdk = '10.0.404';
     const target = write('sdk-pinned/Project/Project.csproj', project());
     write('sdk-pinned/Project/Types.cs', 'public class Pinned {}');
     const globalJson = write(
       'sdk-pinned/global.json',
       JSON.stringify({ sdk: { version: sdk, rollForward: 'disable' } })
     );
-    execFileSync(dotnet, ['restore', target], {
+    execFileSync(dotnet, ['build', target, '--nologo'], {
       cwd: path.dirname(target),
       encoding: 'utf8',
-      timeout: 60000
+      timeout: 60000,
+      stdio: 'inherit'
     });
     const { snapshot, output } = run(target, 'semantic');
     const report = JSON.parse(fs.readFileSync(output, 'utf8'));
@@ -71,6 +124,64 @@ describe('review regressions through the published analyzers', () => {
     expect(path.basename(report.environment.msBuildPath)).toBe(sdk);
     expect(path.resolve(report.environment.globalJsonPath)).toBe(globalJson);
     expect(report.environment.globalJsonSdkVersion).toBe(sdk);
+    expect(report.environment.hostRuntimeVersion).toMatch(/^\.NET 11\.0\./);
+    expect(snapshot.profile.projectVariants.map((variant) => variant.targetFramework)).toEqual([
+      'net10.0'
+    ]);
+  }, 90000);
+
+  it('binds each net10.0 and net11.0 caller variant to its net10.0 library', () => {
+    const fixture = path.resolve('tests/fixtures/semantic-net11');
+    const solution = path.join(fixture, 'SemanticNet11.slnx');
+    execFileSync(dotnet, ['build', solution, '--nologo'], {
+      cwd: fixture,
+      timeout: 60000,
+      stdio: 'inherit'
+    });
+    const { snapshot, output } = run(solution, 'semantic');
+    const report = JSON.parse(fs.readFileSync(output, 'utf8'));
+    expect(report.environment.sdkVersion).toBe('11.0.100');
+    expect(path.basename(report.environment.msBuildPath)).toBe('11.0.100');
+    expect(snapshot.completeness).toBe('completeWithinScope');
+    const consumerVariants = snapshot.projects
+      .filter((item) => item.relativePath === 'Consumer/Consumer.csproj')
+      .sort((first, second) => first.targetFramework.localeCompare(second.targetFramework));
+    expect(consumerVariants.map((variant) => variant.targetFramework)).toEqual([
+      'net10.0',
+      'net11.0'
+    ]);
+    expect(new Set(consumerVariants.map((variant) => variant.variantId)).size).toBe(2);
+
+    for (const [targetFramework, libraryType, line] of [
+      ['net10.0', 'Net10Api', 8],
+      ['net11.0', 'Net11Api', 6]
+    ] as const) {
+      const choice = snapshot.profile.projectVariants.find(
+        (variant) =>
+          variant.targetFramework === targetFramework &&
+          consumerVariants.some((consumer) => consumer.variantId === variant.variantId)
+      )!;
+      const selected = run(solution, 'semantic', [
+        '--project-variants',
+        JSON.stringify([{ projectLogicalId: choice.projectLogicalId, targetFramework }])
+      ]);
+      const consumer = selected.snapshot.types.filter((type) => type.name === 'Consumer');
+      expect(consumer).toMatchObject([{ projectVariantId: choice.variantId }]);
+      const library = selected.snapshot.projects.find(
+        (item) => item.relativePath === 'Library/Library.csproj'
+      );
+      expect(library?.targetFramework).toBe('net10.0');
+      const target = selected.snapshot.types.find(
+        (type) => type.name === libraryType && type.projectVariantId === library?.variantId
+      );
+      expect(target).toBeDefined();
+      const calls = selected.evidence.filter(
+        (record) => record.kind === 'calls' && record.sourceTypeId === consumer[0].id
+      );
+      expect(calls).toMatchObject([
+        { targetTypeId: target!.id, confidence: 'resolved', physicalSpan: { startLine: line } }
+      ]);
+    }
   }, 90000);
 
   it('rejects an unavailable pinned SDK instead of choosing a different installation', () => {
@@ -88,7 +199,7 @@ describe('review regressions through the published analyzers', () => {
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('Semantic analysis is unavailable');
     expect(fs.existsSync(output)).toBe(false);
-    expect(fs.existsSync(path.join(path.dirname(output), 'report-v2.json'))).toBe(false);
+    expect(fs.existsSync(path.join(path.dirname(output), 'report-v3.json'))).toBe(false);
   });
 
   it('retains failed projects and reports partial compilation per project', () => {

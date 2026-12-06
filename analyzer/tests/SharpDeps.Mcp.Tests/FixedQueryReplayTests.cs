@@ -4,7 +4,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
-using Xunit.Abstractions;
 
 public sealed class FixedQueryReplayTests(ITestOutputHelper output)
 {

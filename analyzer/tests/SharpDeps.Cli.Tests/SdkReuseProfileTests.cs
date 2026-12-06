@@ -2,38 +2,252 @@ namespace SharpDeps.Cli.Tests;
 
 using System.Collections;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using Xunit;
 
 [Collection("markdown-index")]
-public sealed class SdkReuseProfileTests
+public sealed class SdkReuseProfileTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData("10.0.402", "a673d48e1aa2ede63547cf63cc94d59b90b361512e13210943dc70171e1c1ed1", "a68655c3c976a8837897f9bae8308069691e3477922d60cc92636a1483fb8ecb")]
-    [InlineData("10.0.403", "cbb0248c51684837e1d76ba3b9984420fc35817290d0289ff2d9fd48711142f5", "34e7a0fe3858c8a723122e8d128af9b1f33247b6c42aa3dabc55bbff86ecf8f9")]
-    public void ExactSdkDescriptorsRetainEveryPayloadPin(string version, string packageTask, string gitTask)
+    [InlineData("10.0.402", "a673d48e1aa2ede63547cf63cc94d59b90b361512e13210943dc70171e1c1ed1", null, "a68655c3c976a8837897f9bae8308069691e3477922d60cc92636a1483fb8ecb")]
+    [InlineData("10.0.403", "cbb0248c51684837e1d76ba3b9984420fc35817290d0289ff2d9fd48711142f5", null, "34e7a0fe3858c8a723122e8d128af9b1f33247b6c42aa3dabc55bbff86ecf8f9")]
+    [InlineData("10.0.404", "a4e967c63b352f490df859735533b721d2baa4d99dc1838b0c8324619eded17c", "b52f6eadded48bd3f853c184031cf97ce4e2862a6c24c3f8d09f65bd82617051", null)]
+    [InlineData("11.0.100", "603db2c897c7dd4ae1e68691497f88665992e703a8d61472f3a5871b869da290", "77803d196fb71c12d595420bd5ce49dea726c4f1b8e8ef185bcba976750f6066", null)]
+    public void ExactSdkDescriptorsRetainEveryPayloadPin(string version, string packageTask, string? linuxPackageTask, string? gitTask)
     {
-        var package = ((string Path, string Hash)[])SdkProfileTestData.Invoke("PackageSdkPayloads", version)!;
-        var git = ((string Path, string Hash)[])SdkProfileTestData.Invoke("GitSdkPayloads", version)!;
+        var package = Assert.IsType<(string Path, string Hash)[]>(SdkProfileTestData.Invoke("PackageSdkPayloads", version));
+        var git = SdkProfileTestData.Invoke("GitSdkPayloads", version);
+        var runtime = version == "11.0.100" ? "net11.0" : "net10.0";
+        var linux = OperatingSystem.IsLinux() && linuxPackageTask is not null;
         Assert.Equal(new[]
         {
-            ("Sdks/Microsoft.NET.Sdk/tools/net10.0/Microsoft.NET.Build.Tasks.dll", packageTask),
-            ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", "cb0a2cf6ea590fbd3dfbf333d32fc7ee1db3344908ab04dc31288c5591c5136c")
+            ($"Sdks/Microsoft.NET.Sdk/tools/{runtime}/Microsoft.NET.Build.Tasks.dll", linux ? linuxPackageTask! : packageTask),
+            ("Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets", linux
+                ? "825da447fff4e47d196b41bea5c2453178d5db4ad06f526d9fd671feab4134d8"
+                : "cb0a2cf6ea590fbd3dfbf333d32fc7ee1db3344908ab04dc31288c5591c5136c")
         }, package);
+        if (gitTask is null)
+        {
+            Assert.Null(git);
+            return;
+        }
         Assert.Equal(new[]
         {
             ("tools/net/Microsoft.Build.Tasks.Git.dll", gitTask),
             ("build/Microsoft.Build.Tasks.Git.targets", "a3499b2ed15095be71667a690d86e4a18abb7889f224f52c7bc5459c8479ad34"),
             ("build/Microsoft.Build.Tasks.Git.props", "19a1134fa4c2825c016df1b8c42e375f0c744e9b1a2262222c2ac101e74f0544")
-        }, git);
+        }, Assert.IsType<(string Path, string Hash)[]>(git));
+    }
+
+    [Fact]
+    public void PlainRestoreImportAdmitsOnlyTheBoundNuGetProfileSubstitution()
+    {
+        var root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var profile = OperatingSystem.IsWindows() ? Environment.GetEnvironmentVariable("USERPROFILE") : root;
+            Assert.NotNull(profile);
+            var folders = Path.Combine(profile, ".nuget", "packages") + Path.DirectorySeparatorChar;
+            Assert.True(Admits(folders, folders));
+            Assert.Equal(OperatingSystem.IsWindows(), Admits(@"$(UserProfile)\.nuget\packages\", folders));
+            Assert.False(Admits(@"$(Unknown)\.nuget\packages\", folders));
+            Assert.False(Admits(@"$(UserProfile)\$(Unknown)\packages\", folders));
+            Assert.False(Admits(@"$(UserProfile)\..\.nuget\packages\", folders));
+            Assert.False(Admits(@"$(UserProfile)\.nuget\packages\", Path.Combine(profile, "other")));
+        }
+        finally { Directory.Delete(root, true); }
+
+        bool Admits(string packageRoot, string folders)
+        {
+            File.WriteAllText(Path.Combine(root, "A.csproj"), "<Project />");
+            var obj = Directory.CreateDirectory(Path.Combine(root, "obj")).FullName;
+            var props = Path.Combine(obj, "A.csproj.nuget.g.props");
+            var ns = XNamespace.Get("http://schemas.microsoft.com/developer/msbuild/2003");
+            new XElement(ns + "Project", new XAttribute("ToolsVersion", "14.0"),
+                new XElement(ns + "PropertyGroup", new XAttribute("Condition", " '$(ExcludeRestorePackageImports)' != 'true' "),
+                    new XElement(ns + "NuGetPackageRoot", new XAttribute("Condition", " '$(NuGetPackageRoot)' == '' "), packageRoot),
+                    new XElement(ns + "NuGetPackageFolders", new XAttribute("Condition", " '$(NuGetPackageFolders)' == '' "), folders)))
+                .Save(props);
+            return Assert.IsType<bool>(SdkProfileTestData.Invoke("PlainRestoreImport", props, new CliReuseProof.ProofBudget(default)));
+        }
+    }
+
+    [Theory]
+    [InlineData("PackagePathMatches")]
+    [InlineData("PackageSetPathMatches")]
+    public void PackageImportsAllowOnlyTheProfileRootBoundToTheConfiguredCache(string validator)
+    {
+        var profile = OperatingSystem.IsWindows() ? Environment.GetEnvironmentVariable("USERPROFILE") : Path.GetTempPath();
+        Assert.NotNull(profile);
+        const string root = @"$(UserProfile)\.nuget\packages\";
+        var cache = Path.Combine(profile, ".nuget", "packages");
+        var other = Path.Combine(profile, "other");
+        var matches = typeof(CliReuseProof).GetMethod(validator, BindingFlags.Static | BindingFlags.NonPublic)!
+            .CreateDelegate<Func<string?, string?, bool>>();
+        Assert.True(Admits(cache, cache, cache, cache));
+        Assert.Equal(OperatingSystem.IsWindows(), Admits(root, cache, cache, cache));
+        Assert.False(Admits(root, cache, cache, other));
+        Assert.False(Admits(root, other, cache, cache));
+        Assert.False(Admits(root, null, cache, cache));
+        Assert.False(Admits(@"$(Home)\.nuget\packages\", cache, cache, cache));
+        Assert.False(Admits(root, root, cache, cache));
+        Assert.False(Admits(root, cache, root, cache));
+        if (validator == "PackageSetPathMatches")
+            Assert.False(Admits(root, Path.Combine(profile, "other", "..", ".nuget", "packages"), cache, cache));
+
+        bool Admits(string packageRoot, string? folders, string source, string configuredCache)
+        {
+            var ns = XNamespace.Get("http://schemas.microsoft.com/developer/msbuild/2003");
+            var document = new XDocument(new XElement(ns + "Project",
+                new XElement(ns + "PropertyGroup", new XElement(ns + "NuGetPackageRoot", packageRoot),
+                    folders is null ? null : new XElement(ns + "NuGetPackageFolders", folders)),
+                new XElement(ns + "ItemGroup", new XElement(ns + "SourceRoot", new XAttribute("Include", source)))));
+            return Assert.IsType<bool>(SdkProfileTestData.Invoke("PackageImportPathsMatch", document, configuredCache, matches));
+        }
+    }
+
+    [Theory]
+    [InlineData("10.0.404")]
+    [InlineData("11.0.100")]
+    public void MatchingSdkDirectoryNameDoesNotAdmitMismatchedPayload(string version)
+    {
+        var root = SdkProfileTestData.NewRoot("sharpdeps-sdk-payload-mismatch");
+        var sdk = Path.Combine(root, version);
+        try
+        {
+            SdkProfileTestData.Write(sdk, "Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll", "wrong compiler bytes");
+            Assert.False(Matches());
+            var installed = SdkProfileTestData.InstalledSdk(version);
+            string[] pins = ["Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll", "MSBuild.dll",
+                .. Assert.IsType<(string Path, string Hash)[]>(SdkProfileTestData.Invoke("PackageSdkPayloads", version)).Select(pin => pin.Path)];
+            foreach (var pin in pins)
+            {
+                var source = Path.Combine(installed, pin);
+                if (!File.Exists(source))
+                    Assert.Skip($"The installed {version} SDK does not contain {pin}.");
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(sdk, pin)) ?? sdk);
+                File.Copy(source, Path.Combine(sdk, pin), overwrite: true);
+            }
+            if (!Matches())
+                Assert.Skip($"The installed {version} SDK payloads differ from the pinned profile.");
+            foreach (var pin in pins)
+            {
+                var path = Path.Combine(sdk, pin);
+                var original = File.ReadAllBytes(path);
+                File.WriteAllBytes(path, [.. original, 0]);
+                Assert.False(Matches(), pin);
+                File.WriteAllBytes(path, original);
+            }
+            Assert.True(Matches());
+        }
+        finally { Directory.Delete(root, recursive: true); }
+
+        bool Matches() => Assert.IsType<bool>(SdkProfileTestData.Invoke("MatchesSdkPayloads", sdk, new CliReuseProof.ProofBudget(default)));
+    }
+
+    [Theory]
+    [InlineData("10.0.402", "net10.0", 1, true)]
+    [InlineData("10.0.402", "net10.0;net10.0", 2, true)]
+    [InlineData("10.0.403", "net10.0", 1, true)]
+    [InlineData("10.0.403", "net10.0;net10.0", 2, true)]
+    [InlineData("10.0.404", "net10.0", 1, true)]
+    [InlineData("10.0.404", "net10.0;net10.0", 2, true)]
+    [InlineData("11.0.100", "net10.0", 1, true)]
+    [InlineData("11.0.100", "net10.0;net10.0", 2, true)]
+    [InlineData("10.0.401", "net10.0", 1, false)]
+    [InlineData("11.0.101", "net10.0", 1, false)]
+    [InlineData("11.0.100", "net11.0", 1, false)]
+    [InlineData("11.0.100", "net11.0;net11.0", 2, false)]
+    [InlineData("11.0.100", "net10.0;net11.0", 2, false)]
+    [InlineData("10.0.404", "net10.0", 0, false)]
+    public void PackageClosureAdmitsOnlyOracleProvenProfiles(string sdk, string frameworks, int declarations, bool expected)
+        => Assert.Equal(expected, SdkProfileTestData.Invoke("AdmitsPackageClosure", sdk, frameworks.Split(';'), declarations));
+
+    [Theory]
+    [InlineData("10.0.404", "TargetFramework", "net11.0", false, false)]
+    [InlineData("11.0.100", "TargetFramework", "net11.0", false, true)]
+    [InlineData("11.0.100", "TargetFramework", "net11.0", true, false)]
+    [InlineData("11.0.100", "TargetFrameworks", "net10.0;net11.0", false, false)]
+    [InlineData("10.0.404", "TargetFramework", "net10.0", false, true)]
+    public void WorkspaceClosureRejectsUnsupportedFrameworksAndPackages(
+        string sdk, string property, string framework, bool package, bool expected)
+    {
+        var root = SdkProfileTestData.NewRoot("sharpdeps-framework-profile");
+        try
+        {
+            var project = package ? SdkProfileTestData.Project.Replace("net10.0", framework, StringComparison.Ordinal)
+                : $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><{property}>{framework}</{property}></PropertyGroup></Project>";
+            SdkProfileTestData.Write(root, "App.csproj", project);
+            Assert.Equal(expected, SdkProfileTestData.Invoke("PlainProjects", root, SdkProfileTestData.InstalledSdk(sdk),
+                new CliReuseProof.ProofBudget(default), false, null, null));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void SdkPackLinksBindInRootTargetAndBytesButRejectOutsideRoot()
+    {
+        var root = SdkProfileTestData.NewRoot("sharpdeps-sdk-pack-link");
+        var sdk = Path.Combine(root, "dotnet");
+        var packs = Path.Combine(sdk, "packs");
+        var link = Path.Combine(packs, "linked.dll");
+        try
+        {
+            Directory.CreateDirectory(packs);
+            SdkProfileTestData.Write(sdk, "target.dll", "first");
+            SdkProfileTestData.Write(sdk, "other.dll", "first");
+            SdkProfileTestData.Write(root, "outside.dll", "first");
+            try { File.CreateSymbolicLink(link, Path.Combine(sdk, "target.dll")); }
+            catch (IOException error) when (OperatingSystem.IsWindows() && (error.HResult & 0xffff) == 1314)
+            {
+                SdkProfileTestData.Write(packs, "regular.dll", "first");
+                var regular = Digest(sdk);
+                SdkProfileTestData.Write(packs, "regular.dll", "second");
+                Assert.NotEqual(regular, Digest(sdk));
+                output.WriteLine("Windows denied symbolic link creation (ERROR_PRIVILEGE_NOT_HELD); checked regular pack bytes.");
+                return;
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.Throws<IOException>(() => Digest(sdk));
+                return;
+            }
+
+            var original = Digest(sdk);
+            SdkProfileTestData.Write(sdk, "target.dll", "second");
+            Assert.NotEqual(original, Digest(sdk));
+            File.Delete(link);
+            File.CreateSymbolicLink(link, Path.Combine(sdk, "other.dll"));
+            Assert.NotEqual(original, Digest(sdk));
+            Assert.Throws<IOException>(() => Digest(null));
+            var indirect = Path.Combine(sdk, "indirect.dll");
+            File.CreateSymbolicLink(indirect, Path.Combine(sdk, "target.dll"));
+            File.Delete(link);
+            File.CreateSymbolicLink(link, indirect);
+            Assert.Equal("PATH_LINK_FORBIDDEN", Assert.Throws<CliFailure>(() => Digest(sdk)).Code);
+            File.Delete(link);
+            File.CreateSymbolicLink(link, Path.Combine(root, "outside.dll"));
+            Assert.Equal("PATH_OUTSIDE_ROOT", Assert.Throws<CliFailure>(() => Digest(sdk)).Code);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+
+        string Digest(string? packRoot)
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            CliReuseProof.AddTree(packs, "packs", hash, new CliReuseProof.ProofBudget(default), sdkLinkRoot: packRoot);
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
     }
 
     [Theory]
     [InlineData("10.0.401")]
-    [InlineData("10.0.404")]
+    [InlineData("10.0.405")]
     [InlineData("10.0.403-servicing.26523.112")]
     [InlineData("10.0.403/other")]
-    [InlineData("11.0.100")]
+    [InlineData("11.0.101")]
     [InlineData("")]
     public void UnknownSdkVersionsHaveNoPackageOrGitDescriptor(string version)
     {
@@ -46,7 +260,7 @@ public sealed class SdkReuseProfileTests
     {
         var root = SdkProfileTestData.NewRoot("sharpdeps-oracle-sdk-request");
         var options = new CliIndexOptions(root, Path.Combine(root, "App.csproj"), Path.Combine(root, "index.sqlite"), Guid.NewGuid());
-        var run = new OracleRun(options, null, []) { ExactSdkVersion = "10.0.404" };
+        var run = new OracleRun(options, null, []) { ExactSdkVersion = "10.0.405" };
         var method = typeof(OracleProcess).GetMethod("RegisterExactOracleSdk", BindingFlags.Static | BindingFlags.NonPublic)!;
         var failure = Assert.Throws<TargetInvocationException>(() => method.Invoke(null, [run]));
         Assert.StartsWith("oracle-sdk-request-unsupported:", Assert.IsType<InvalidDataException>(failure.InnerException).Message);

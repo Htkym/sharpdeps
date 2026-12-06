@@ -5,7 +5,6 @@ using System.Text;
 using System.Text.Json;
 using SharpDeps.Index;
 using Xunit;
-using Xunit.Abstractions;
 
 [Collection("markdown-index")]
 public sealed class ReuseClosureProfileTests(ITestOutputHelper output)
@@ -19,9 +18,9 @@ public sealed class ReuseClosureProfileTests(ITestOutputHelper output)
         Directory.CreateDirectory(root);
         var sdkRoot = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", "sdk"));
         var sdk = Directory.EnumerateDirectories(sdkRoot).Select(Path.GetFileName)
-            .Where(s => s is not null && s.StartsWith("10.", StringComparison.Ordinal) && Version.TryParse(s, out _))
+            .Where(s => s is not null && s.StartsWith("11.", StringComparison.Ordinal) && Version.TryParse(s, out _))
             .OrderByDescending(s => Version.Parse(s!)).First()
-            ?? throw new InvalidOperationException("An installed .NET 10 SDK is required by the reuse profile.");
+            ?? throw new InvalidOperationException("An installed .NET 11 SDK is required by the reuse profile.");
         Write("global.json", JsonSerializer.Serialize(new { sdk = new { version = sdk, rollForward = "disable" } }));
         File.WriteAllText(Path.Combine(runRoot, "restore.config"), "<configuration><packageSources><clear /></packageSources></configuration>");
         Write("App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>" +

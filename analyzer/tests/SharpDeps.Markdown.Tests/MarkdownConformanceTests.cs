@@ -17,9 +17,9 @@ public sealed class MarkdownConformanceTests
         using var pinFile = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "markdown-runtime-pin.json")));
         var pin = pinFile.RootElement;
         Assert.False(pin.TryGetProperty("developmentOnly", out _));
-        Assert.Equal("2.0.0", MarkdownRuntimePin.ComponentVersion);
+        Assert.Equal("3.0.0", MarkdownRuntimePin.ComponentVersion);
         Assert.Equal(MarkdownRuntimePin.ComponentVersion, pin.GetProperty("componentVersion").GetString());
-        Assert.Equal("47c997fb91315e8f73849f47610d2f2b21f811ba", pin.GetProperty("sourceCommit").GetString());
+        Assert.Equal("41d47084b7bf20dccafce107601fecc272a04ca6", pin.GetProperty("sourceCommit").GetString());
         Assert.Equal(MarkdownRuntimePin.CanonicalSourceHash, pin.GetProperty("canonicalSourceHash").GetString());
         Assert.Equal(MarkdownRuntimePin.ParserVersion, pin.GetProperty("parserVersion").GetString());
         Assert.Equal(MarkdownRuntimePin.ContractVersion, pin.GetProperty("contractVersion").GetString());
@@ -29,7 +29,7 @@ public sealed class MarkdownConformanceTests
         var artifacts = pin.GetProperty("artifacts");
         Assert.Equal(MarkdownRuntimePin.ComponentVersion, artifacts.GetProperty("runtime").GetProperty("componentVersion").GetString());
         Assert.Equal(MarkdownRuntimePin.ComponentVersion, artifacts.GetProperty("source").GetProperty("componentVersion").GetString());
-        Assert.Equal(MarkdownRuntimePin.RuntimeAssemblySha256, artifacts.GetProperty("runtime").GetProperty("assemblySha256").GetString());
+        Assert.Equal(MarkdownRuntimePin.RuntimeAssemblySha256, artifacts.GetProperty("runtime").GetProperty("assemblySha256").GetProperty("net11.0").GetString());
         MarkdownRuntimePin.RequireLoaded(MarkdownRuntimePin.ParserVersion);
     }
 
@@ -66,7 +66,7 @@ public sealed class MarkdownConformanceTests
         using var pinFile = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "markdown-runtime-pin.json")));
         Assert.Equal(MarkdownRuntimePin.CanonicalSourceHash, pinFile.RootElement.GetProperty("canonicalSourceHash").GetString());
         Assert.Equal(MarkdownRuntimePin.RuntimeAssemblySha256,
-            pinFile.RootElement.GetProperty("artifacts").GetProperty("runtime").GetProperty("assemblySha256").GetString());
+            pinFile.RootElement.GetProperty("artifacts").GetProperty("runtime").GetProperty("assemblySha256").GetProperty("net11.0").GetString());
     }
 
     // The same normalized property selection/order as the accepted MD-05 artifact comparison,

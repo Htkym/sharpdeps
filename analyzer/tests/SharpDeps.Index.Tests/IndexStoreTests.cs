@@ -1061,7 +1061,7 @@ public sealed class IndexStoreTests
     [Fact]
     public async Task WriterLockIsExclusiveAcrossProcessesAndReleasedWhenItsOwnerIsTerminated()
     {
-        using var fixture = new StoreFixture();
+        using var fixture = new StoreFixture { WaitForCleanupSharingRelease = true };
         var probe = Path.Combine(AppContext.BaseDirectory, "WriterLockProbe", "WriterLockProbe.dll");
         Assert.True(File.Exists(probe), "The build must copy the writer-lock probe beside the test assembly.");
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
@@ -1326,6 +1326,7 @@ public sealed class IndexStoreTests
         public const string Markdown = "# 設定\r\n\r\n😀 Service の設定の手順を説明する。\r\n";
         public Guid Workspace { get; }
         public Guid Document { get; }
+        public bool WaitForCleanupSharingRelease { get; init; }
         public string Root { get; } = Path.GetFullPath(Path.Combine(FixtureBase, Guid.NewGuid().ToString("N")));
         public string IndexPath => Path.Combine(Root, ".sharpdeps", "index.sqlite");
         public string BackupPath => Path.Combine(Root, "backup", "index.sqlite");
@@ -1397,7 +1398,32 @@ public sealed class IndexStoreTests
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!resolved.StartsWith(allowed, comparison))
                 throw new InvalidOperationException("Fixture cleanup escaped the designated run directory.");
-            Directory.Delete(resolved, recursive: true);
+            DeleteFixtureRoot(resolved, WaitForCleanupSharingRelease);
         }
+
+        private static void DeleteFixtureRoot(string root, bool waitForSharingRelease)
+        {
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException error) when (waitForSharingRelease && OperatingSystem.IsWindows() && IsSharingViolation(error))
+            {
+                var retryWindow = Stopwatch.StartNew();
+                while (retryWindow.ElapsedMilliseconds < 250)
+                {
+                    try
+                    {
+                        Directory.Delete(root, recursive: true);
+                        return;
+                    }
+                    catch (IOException retry) when (IsSharingViolation(retry))
+                    {
+                        Thread.Sleep(10);
+                    }
+                }
+                throw;
+            }
+        }
+
+        private static bool IsSharingViolation(IOException error) =>
+            error.HResult == unchecked((int)0x80070020) || error.HResult == unchecked((int)0x80070021);
     }
 }

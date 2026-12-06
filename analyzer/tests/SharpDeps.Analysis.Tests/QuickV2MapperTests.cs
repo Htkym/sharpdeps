@@ -34,12 +34,41 @@ public sealed class QuickV2MapperTests : IDisposable
     }
 
     [Fact]
+    public async Task SiblingSolutionFilterMapsSelectedProjectsAndRequiredReferencesFromParentRoot()
+    {
+        var root = Directory.CreateTempSubdirectory("quick-slnf-").FullName;
+        _temporaryDirectories.Add(root);
+        var solution = Directory.CreateDirectory(Path.Combine(root, "solution")).FullName;
+        var filters = Directory.CreateDirectory(Path.Combine(root, "filters")).FullName;
+        var parent = Path.Combine(solution, "Target.slnx");
+        var target = Path.Combine(filters, "Target.slnf");
+        File.WriteAllText(parent, """<Solution><Project Path="Caller/Caller.csproj" /><Project Path="Library/Library.csproj" /><Project Path="Unrelated/Unrelated.csproj" /><Project Path="Shared.shproj" /></Solution>""");
+        File.WriteAllText(target, """{"solution":{"path":"..\\solution\\Target.slnx","projects":["Caller\\Caller.csproj","Shared.shproj"]}}""");
+        foreach (var name in new[] { "Caller", "Library", "Unrelated" })
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(solution, name)).FullName;
+            var reference = name == "Caller" ? """<ItemGroup><ProjectReference Include="../Library/Library.csproj" /></ItemGroup>""" : "";
+            File.WriteAllText(Path.Combine(directory, name + ".csproj"), $"""<Project Sdk="Microsoft.NET.Sdk">{reference}</Project>""");
+            File.WriteAllText(Path.Combine(directory, name + ".cs"), $"public class {name} {{ }}");
+        }
+
+        var (report, index) = await QuickAnalyzer.AnalyzeIndexedAsync(target, 60, 200, TestContext.Current.CancellationToken);
+        var snapshot = QuickV2Mapper.Map(report, index, FixedTimestamp).Snapshot;
+        Assert.Equal(parent, report.SolutionPath);
+        Assert.Equal(new[] { "Caller", "Library" }, snapshot.Projects.Select(project => project.Name));
+        Assert.Equal(new[] { "Caller/Caller.cs", "Caller/Caller.csproj", "Library/Library.cs", "Library/Library.csproj" },
+            snapshot.SourceManifest.Select(document => document.RelativePath).Order(StringComparer.Ordinal));
+        Assert.All(snapshot.SourceManifest, document => Assert.Equal(
+            Identity.DocumentId(snapshot.Target.RootId, document.RelativePath, document.Origin), document.Id));
+    }
+
+    [Fact]
     public async Task MapsTheBaselineFixtureToAConsistentSnapshot()
     {
         var result = await MapFixtureAsync();
         var snapshot = result.Snapshot;
 
-        Assert.Equal(2, snapshot.SchemaVersion);
+        Assert.Equal(3, snapshot.SchemaVersion);
         Assert.Equal("quick", snapshot.Mode);
         Assert.Equal("partial", snapshot.Completeness);
         Assert.True(snapshot.Capabilities.TypeGraph);

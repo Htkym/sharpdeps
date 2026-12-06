@@ -1,0 +1,21 @@
+{
+  "status": "known-issue",
+  "upstream": "https://github.com/dotnet/install-scripts/issues/750",
+  "installer": "ms-dotnettools.vscode-dotnet-runtime@3.2.0/dist/install scripts/dotnet-install.ps1:926",
+  "reproduction": {
+    "candidate": "9615ef2ead86745a27dfd2d87734d5706a3202bd",
+    "command": ["npm.cmd", "run", "test:e2e"],
+    "scenario": "vsix-quick-auto-fetch",
+    "conditions": "Fresh VS Code 1.149.0 profile, installed SharpDeps VSIX 0.6.0, only Runtime 10 discoverable before auto-fetch.",
+    "installerCommand": "& tar -tzf $TarPath",
+    "tarPathOrder": ["C:\\Program Files\\Git\\usr\\bin\\tar.exe", "C:\\windows\\system32\\tar.exe"],
+    "installerExitCode": 1,
+    "error": "tar.exe : tar (child): Cannot connect to C: resolve failed"
+  },
+  "sameArchiveControl": {
+    "arguments": ["-tzf", "D:\\hv\\sd060\\tmp\\release-v1\\tar-compat-fixture.tar.gz"],
+    "gitTar": { "exitCode": 2, "error": "tar (child): Cannot connect to D: resolve failed" },
+    "systemTar": { "exitCode": 0, "output": "fixture.txt" }
+  },
+  "workaround": "Put %SystemRoot%\\System32 before Git's usr\\bin on PATH before launching VS Code."
+}

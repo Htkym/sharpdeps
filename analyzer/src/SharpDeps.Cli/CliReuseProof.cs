@@ -80,7 +80,7 @@ internal static partial class CliReuseProof
             var sdkParent = Path.Combine(dotnetRoot, "sdk");
             // Check containment before following a saved path or examining its ancestors.
             if (!PathComparer.Equals(Path.GetDirectoryName(sdk), sdkParent)
-                || !Path.GetFileName(sdk).StartsWith("10.", StringComparison.Ordinal))
+                || !Path.GetFileName(sdk).StartsWith("10.", StringComparison.Ordinal) && !Wave3Sdk(Path.GetFileName(sdk)))
                 return NoProof("unsupported-sdk");
             _ = CliPaths.InRoot(dotnetRoot, sdk);
             if (!Directory.Exists(sdk) || !File.Exists(Path.Combine(sdk, "MSBuild.dll")))
@@ -88,6 +88,8 @@ internal static partial class CliReuseProof
             CliPaths.RejectLinks(Path.Combine(sdk, "MSBuild.dll"));
 
             var budget = new ProofBudget(token);
+            if (!MatchesSdkPayloads(sdk, budget))
+                return NoProof("sdk-payload-mismatch");
             var environment = NormalizeEnvironment(Environment.GetEnvironmentVariables(), sdk);
             if (environment is null || HasUserHooks() || HasAncestorConfiguration(root))
                 return NoProof("environment-hooks-or-ancestor-configuration");
@@ -100,14 +102,25 @@ internal static partial class CliReuseProof
             Append(dependencies, OwnerVersion);
             Append(dependencies, dotnetRoot);
             Append(dependencies, sdk);
+            if (Wave3Sdk(Path.GetFileName(sdk)))
+            {
+                if (typeof(Microsoft.CodeAnalysis.Compilation).Assembly.GetName().Version is not { } roslyn)
+                    return NoProof("roslyn-version-unavailable");
+                Append(dependencies, roslyn.ToString());
+                Append(dependencies, CliProjectReuse.Version);
+                var pin = Path.Combine(root, "global.json");
+                if (Exists(pin))
+                    AddFile(pin, "global.json", dependencies, budget);
+            }
             Append(dependencies, git.Value.Hash);
             if (package is not null)
                 Append(dependencies, package.Hash);
-            AddTree(sdk, "sdk", dependencies, budget, PhaseMetrics.ReadCategory.Sdk);
+            var sdkLinkRoot = OperatingSystem.IsLinux() && Wave3Sdk(Path.GetFileName(sdk)) ? sdk : null;
+            AddTree(sdk, "sdk", dependencies, budget, PhaseMetrics.ReadCategory.Sdk, sdkLinkRoot);
             if (Environment.GetEnvironmentVariable("MSBuildEnableWorkloadResolver") == "false")
-                AddTree(Path.Combine(dotnetRoot, "packs", "Microsoft.NETCore.App.Ref"), "dotnet/packs/Microsoft.NETCore.App.Ref", dependencies, budget, PhaseMetrics.ReadCategory.Sdk);
+                AddTree(Path.Combine(dotnetRoot, "packs", "Microsoft.NETCore.App.Ref"), "dotnet/packs/Microsoft.NETCore.App.Ref", dependencies, budget, PhaseMetrics.ReadCategory.Sdk, dotnetRoot);
             else
-                AddTree(Path.Combine(dotnetRoot, "packs"), "dotnet/packs", dependencies, budget, PhaseMetrics.ReadCategory.Sdk);
+                AddTree(Path.Combine(dotnetRoot, "packs"), "dotnet/packs", dependencies, budget, PhaseMetrics.ReadCategory.Sdk, dotnetRoot);
             foreach (var name in new[] { "shared", "host", "sdk-manifests", "metadata" })
                 AddTree(Path.Combine(dotnetRoot, name), "dotnet/" + name, dependencies, budget, PhaseMetrics.ReadCategory.Sdk);
             foreach (var entry in Entries(dotnetRoot, budget))
@@ -178,6 +191,7 @@ internal static partial class CliReuseProof
         var directories = new Stack<string>();
         directories.Push(root);
         var projects = 0;
+        var frameworks = new List<string>();
         while (directories.TryPop(out var directory))
         {
             foreach (var entry in Entries(directory, budget))
@@ -205,6 +219,9 @@ internal static partial class CliReuseProof
                         return false;
                     continue;
                 }
+                if (name == "global.json" && Wave3Sdk(Path.GetFileName(sdk))
+                    && CliPaths.SamePath(entry, Path.Combine(root, "global.json")) && ExactSdkPin(entry, sdk, budget))
+                    continue;
                 if (ImplicitConfiguration.Any(candidate => string.Equals(candidate, name, StringComparison.OrdinalIgnoreCase)))
                     return false;
                 if (Path.GetExtension(entry).Equals(".fsproj", StringComparison.OrdinalIgnoreCase)
@@ -220,8 +237,9 @@ internal static partial class CliReuseProof
                     assets.Add(entry);
                 if (!Path.GetExtension(entry).Equals(".csproj", StringComparison.OrdinalIgnoreCase))
                     continue;
-                if (!PlainProjectPackages(entry, root, budget, out var local, out var references, out var referencedProjects, out var frameworkFree))
+                if (!PlainProjectPackages(entry, root, budget, out var local, out var references, out var referencedProjects, out var frameworkFree, out var tfm, sdk))
                     return false;
+                frameworks.Add(tfm);
                 projectPaths.Add(entry);
                 projectReferences.Add(entry, referencedProjects.ToArray());
                 if (frameworkFree)
@@ -235,6 +253,8 @@ internal static partial class CliReuseProof
             return false;
         if (packages.Count == 0)
             return assets.All(path => PlainAssets(path, root, sdk, budget, projectPaths, frameworkFreeProjects));
+        if (!AdmitsPackageClosure(Path.GetFileName(sdk), frameworks, packages.Count))
+            return false;
         if (packages.Count == 1)
         {
             if (!CapturePackage(root, sdk, packages[0], projectPaths, imports, assets, budget, out var single) || single is null)
@@ -247,12 +267,13 @@ internal static partial class CliReuseProof
     }
 
     private static bool PlainProjectPackages(string path, string root, ProofBudget budget, out bool localGitScope,
-        out List<PackageSpec> packages, out List<string> projectReferences, out bool frameworkFree)
+        out List<PackageSpec> packages, out List<string> projectReferences, out bool frameworkFree, out string tfm, string sdk = "")
     {
         localGitScope = false;
         packages = [];
         projectReferences = [];
         frameworkFree = false;
+        tfm = "";
         CliPaths.RejectLinks(path);
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var readMetrics = PhaseMetrics.ObserveRead(PhaseMetrics.ReadCategory.Workspace, input);
@@ -294,7 +315,8 @@ internal static partial class CliReuseProof
                     if (property.Name.LocalName == "TargetFramework")
                     {
                         frameworks++;
-                        if (property.Value.Trim() != "net10.0")
+                        tfm = property.Value.Trim();
+                        if (!SupportsFramework(sdk, tfm))
                             return false;
                     }
                     if (property.Name.LocalName == "GitRepositoryConfigurationScope")
@@ -383,7 +405,9 @@ internal static partial class CliReuseProof
                         if (property.Value != "$(MSBuildThisFileDirectory)project.assets.json")
                             return false;
                     }
-                    else if (!Static(property.Value))
+                    else if (!Static(property.Value)
+                        && (key != "NuGetPackageRoot" || !MatchesNuGetUserProfileRoot(property.Value,
+                            (string?)group.Element(ns + "NuGetPackageFolders"))))
                         return false;
                 }
             }
@@ -398,6 +422,21 @@ internal static partial class CliReuseProof
                 return false;
         }
         return true;
+    }
+
+    private static bool MatchesNuGetUserProfileRoot(string value, string? folders)
+    {
+        const string prefix = @"$(UserProfile)\";
+        if (!OperatingSystem.IsWindows() || !value.StartsWith(prefix, StringComparison.Ordinal)
+            || folders is null || !Static(folders) || !Path.IsPathFullyQualified(folders)
+            || Environment.GetEnvironmentVariable("USERPROFILE") is not { Length: > 0 } profile || !Static(profile))
+            return false;
+        var relative = value[prefix.Length..];
+        if (!Static(relative) || Path.IsPathRooted(relative) || relative.Split('\\', '/').Any(part =>
+            part is "." or ".." || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
+            return false;
+        var expanded = CliPaths.InRoot(CliPaths.Root(profile), relative);
+        return CliPaths.SamePath(Path.TrimEndingDirectorySeparator(expanded), Path.TrimEndingDirectorySeparator(folders));
     }
 
     private static bool PlainAssets(string path, string root, string sdk, ProofBudget budget, IReadOnlyList<string> projectPaths, IReadOnlySet<string> frameworkFreeProjects)
@@ -426,8 +465,12 @@ internal static partial class CliReuseProof
     {
         if (!assets.TryGetProperty("libraries", out var libraries) || libraries.ValueKind != JsonValueKind.Object
             || !assets.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Object
-            || targets.EnumerateObject().Count() != 1 || !targets.TryGetProperty("net10.0", out var target)
-            || target.ValueKind != JsonValueKind.Object)
+            || targets.EnumerateObject().Count() != 1)
+            return false;
+        var targetEntry = targets.EnumerateObject().First();
+        var tfm = targetEntry.Name;
+        var target = targetEntry.Value;
+        if (!SupportsFramework(sdk, tfm) || target.ValueKind != JsonValueKind.Object)
             return false;
         foreach (var library in libraries.EnumerateObject())
         {
@@ -455,15 +498,15 @@ internal static partial class CliReuseProof
         if (target.EnumerateObject().Count() != libraries.EnumerateObject().Count()
             || !assets.TryGetProperty("project", out var owner)
             || !owner.TryGetProperty("frameworks", out var frameworks) || frameworks.ValueKind != JsonValueKind.Object
-            || frameworks.EnumerateObject().Count() != 1 || !frameworks.TryGetProperty("net10.0", out var framework)
+            || frameworks.EnumerateObject().Count() != 1 || !frameworks.TryGetProperty(tfm, out var framework)
             || framework.ValueKind != JsonValueKind.Object)
             return false;
         if (framework.EnumerateObject().Any(field => field.Name is not ("framework" or "targetAlias" or "imports"
                 or "assetTargetFallback" or "warn" or "frameworkReferences" or "runtimeIdentifierGraphPath"
                 or "packagesToPrune" or "dependencies" or "downloadDependencies")))
             return false;
-        if (!framework.TryGetProperty("framework", out var targetFramework) || targetFramework.GetString() != "net10.0"
-            || (framework.TryGetProperty("targetAlias", out var alias) && alias.GetString() != "net10.0"))
+        if (!framework.TryGetProperty("framework", out var targetFramework) || targetFramework.GetString() != tfm
+            || (framework.TryGetProperty("targetAlias", out var alias) && alias.GetString() != tfm))
             return false;
         if (framework.TryGetProperty("dependencies", out var dependencies) && dependencies.EnumerateObject().Any())
             return false;
@@ -642,7 +685,7 @@ internal static partial class CliReuseProof
     }
 
     internal static void AddTree(string directory, string label, IncrementalHash hash, ProofBudget budget,
-        PhaseMetrics.ReadCategory category = PhaseMetrics.ReadCategory.Workspace)
+        PhaseMetrics.ReadCategory category = PhaseMetrics.ReadCategory.Workspace, string? sdkLinkRoot = null)
     {
         Append(hash, label);
         if (!Exists(directory))
@@ -650,6 +693,8 @@ internal static partial class CliReuseProof
             Append(hash, "absent");
             return;
         }
+        if (sdkLinkRoot is not null)
+            CliPaths.RejectLinks(directory);
         Append(hash, "present");
         var directories = new Stack<string>();
         directories.Push(directory);
@@ -659,7 +704,15 @@ internal static partial class CliReuseProof
             var files = new List<string>();
             foreach (var entry in Entries(current, budget))
             {
-                if ((Attributes(entry) & FileAttributes.Directory) != 0)
+                if (sdkLinkRoot is not null && !OperatingSystem.IsWindows()
+                    && (File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
+                {
+                    var resolved = ResolveSdkFileLink(sdkLinkRoot, entry);
+                    Append(hash, "sdk-pack-link");
+                    Append(hash, Path.GetRelativePath(sdkLinkRoot, resolved));
+                    AddFile(resolved, Path.GetRelativePath(directory, entry), hash, budget, category);
+                }
+                else if ((Attributes(entry) & FileAttributes.Directory) != 0)
                     directories.Push(entry);
                 else
                     files.Add(entry);
@@ -682,6 +735,13 @@ internal static partial class CliReuseProof
             for (var index = 0; index < files.Count; index++)
                 AppendFile(hash, Path.GetRelativePath(directory, files[index]), fingerprints[index]);
         }
+    }
+
+    private static string ResolveSdkFileLink(string sdkLinkRoot, string path)
+    {
+        var target = new FileInfo(path).ResolveLinkTarget(returnFinalTarget: false)
+            ?? throw new IOException("SDK file link has no target.");
+        return CliPaths.InRoot(sdkLinkRoot, target.FullName);
     }
 
     private static string AddFile(string path, string label, IncrementalHash hash, ProofBudget budget,

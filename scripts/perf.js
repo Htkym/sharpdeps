@@ -131,7 +131,7 @@ const save = () => fs.writeFileSync(evidencePath, JSON.stringify(report, null, 2
       fs.readFileSync(output + '.measurement.json', 'utf8').replace(/^\uFEFF/, '')
     );
     const snapshot = JSON.parse(
-      fs.readFileSync(path.join(path.dirname(output), 'report-v2.json'), 'utf8')
+      fs.readFileSync(path.join(path.dirname(output), 'report-v3.json'), 'utf8')
     );
     const correctness = {
       projects: snapshot.projects.filter((p) => p.targetFramework !== 'external').length,
@@ -175,7 +175,7 @@ const save = () => fs.writeFileSync(evidencePath, JSON.stringify(report, null, 2
   const store = new ReportStore();
   const snapshot = await store.register({
     directory: path.join(root, 'run-2'),
-    reportFileName: 'report-v2.json'
+    reportFileName: 'report-v3.json'
   });
   const summarize = (values) => ({
     samplesMs: values,

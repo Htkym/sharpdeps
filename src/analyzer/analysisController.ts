@@ -418,7 +418,7 @@ export class AnalysisController {
     workDirectory: string
   ): AnalysisOutcome {
     const durationMs = this.now() - run.startedAt;
-    const reportPath = path.join(workDirectory, 'report-v2.json');
+    const reportPath = path.join(workDirectory, 'report-v3.json');
     const base: AnalysisOutcome = {
       requestId: run.requestId,
       analysisId: run.analysisId,

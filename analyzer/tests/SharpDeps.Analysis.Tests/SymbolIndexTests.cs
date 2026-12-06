@@ -60,6 +60,30 @@ public sealed class SymbolIndexTests : IDisposable
     }
 
     [Fact]
+    public void DistinguishesUnionsFromStructsAndDelegates()
+    {
+        var index = BuildFromSource(("Cases.cs", """
+            public sealed record Ok(int Value);
+            public sealed record Error(string Message);
+            public union Result(Ok, Error);
+            public struct Plain { }
+            public delegate int Transform(int value);
+            public static class Extensions
+            {
+                extension(string text)
+                {
+                    public int Size() => text.Length;
+                }
+            }
+            """));
+
+        Assert.Equal("Result", Assert.Single(index.Types, type => type.Kind == "union").Name);
+        Assert.Equal("struct", Assert.Single(index.Types, type => type.Name == "Plain").Kind);
+        Assert.Equal("delegate", Assert.Single(index.Types, type => type.Name == "Transform").Kind);
+        Assert.Equal("class", Assert.Single(index.Types, type => type.Name == "Extensions").Kind);
+    }
+
+    [Fact]
     public void DistinguishesFileLocalTypesAndUsesTheDeclaredNamespaceOfNestedTypes()
     {
         var index = BuildFromSource(

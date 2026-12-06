@@ -3,7 +3,6 @@ namespace SharpDeps.Cli.Tests;
 using System.Text.Json;
 using SharpDeps.Index;
 using Xunit;
-using Xunit.Abstractions;
 
 [Collection("markdown-index")]
 public sealed class SdkPackageGitProfileOracleTests(ITestOutputHelper output)

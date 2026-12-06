@@ -1,13 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>SharpDeps.Markdown.Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
     <IsTestProject>true</IsTestProject>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
-    <PackageReference Include="xunit" />
-    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="..\..\src\SharpDeps.Analysis.Markdown\SharpDeps.Analysis.Markdown.csproj" />
     <None Include="..\..\..\docs\contracts\markdown-consumer-conformance-v1.json" Link="markdown-consumer-conformance-v1.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\..\docs\contracts\markdown-runtime-pin.json" Link="markdown-runtime-pin.json" CopyToOutputDirectory="PreserveNewest" />

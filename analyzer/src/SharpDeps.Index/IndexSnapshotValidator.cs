@@ -3,6 +3,7 @@ namespace SharpDeps.Index;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json;
+using System.Text.Unicode;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 
@@ -564,9 +565,8 @@ public static class IndexSnapshotValidator
     {
         if (value is null || value.Length > limit || value.Contains('\0'))
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", label + " must be present and bounded without NUL.");
-        try { _ = StrictUtf8.GetByteCount(value); }
-        catch (EncoderFallbackException error)
-        { throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", label + " contains invalid UTF-16.", error); }
+        if (!Utf16.IsValid(value))
+            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", label + " contains invalid UTF-16.");
     }
 
     private static void Require([DoesNotReturnIf(false)] bool condition, string message)

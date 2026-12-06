@@ -243,7 +243,7 @@ public sealed class IndexReader : IDisposable
         token.ThrowIfCancellationRequested();
         if(utf8Rows)return ReadUtf8Batches<T>(table,token);
         var result=new List<T>();
-        var typeInfo=(JsonTypeInfo<T>)IndexReadJsonContext.Default.GetTypeInfo(typeof(T))!;
+        var typeInfo=IndexReadJsonContext.Default.Options.GetTypeInfo<T>();
         using var command=IndexDatabase.Command(connection,transaction,$"SELECT json FROM {table}{(singleGeneration ? " NOT INDEXED" : "")} WHERE generation=$g ORDER BY rowid",("$g",header.Generation));
         using var rows=command.ExecuteReader();
         while(ReadRow(rows,token))
@@ -260,7 +260,7 @@ public sealed class IndexReader : IDisposable
         const int maximumRows = 4096;
         const long maximumBatchBytes = 4 * 1024 * 1024;
         var result = new List<T>();
-        var typeInfo = (JsonTypeInfo<T>)IndexReadJsonContext.Default.GetTypeInfo(typeof(T))!;
+        var typeInfo = IndexReadJsonContext.Default.Options.GetTypeInfo<T>();
         using var command = IndexDatabase.Command(connection, transaction,
             $"SELECT CAST(json AS BLOB) FROM {table}{(singleGeneration ? " NOT INDEXED" : "")} WHERE generation=$g ORDER BY rowid", ("$g", header.Generation));
         using var rows = command.ExecuteReader();

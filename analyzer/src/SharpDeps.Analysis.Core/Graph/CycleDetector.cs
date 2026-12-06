@@ -105,6 +105,7 @@ public static class CycleDetector
             var callStack = new Stack<(string Node, int ChildIndex)>();
             callStack.Push((start, 0));
 
+            TraverseFrames:
             while (callStack.Count > 0)
             {
                 var (node, childIndex) = callStack.Pop();
@@ -124,7 +125,6 @@ public static class CycleDetector
                 }
 
                 var neighbors = adjacency[node];
-                var pushedChild = false;
                 for (var i = childIndex; i < neighbors.Count; i++)
                 {
                     var next = neighbors[i];
@@ -132,19 +132,13 @@ public static class CycleDetector
                     {
                         callStack.Push((node, i + 1));
                         callStack.Push((next, 0));
-                        pushedChild = true;
-                        break;
+                        continue TraverseFrames;
                     }
 
                     if (onStack.Contains(next))
                     {
                         low[node] = Math.Min(low[node], index[next]);
                     }
-                }
-
-                if (pushedChild)
-                {
-                    continue;
                 }
 
                 if (low[node] == index[node])

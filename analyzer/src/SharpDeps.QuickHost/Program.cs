@@ -8,19 +8,12 @@
 //   --analysis-id <id>  fixed analysis id so the caller can correlate progress
 //   --watch-stdin       cancel cooperatively when the caller closes stdin
 //
-// Besides the v1 report (still consumed by the extension), the host writes the v2
-// model next to it:
-//   <output directory>/report-v2.json   AnalysisSnapshot (schemas/report-v2.schema.json)
-//   <output directory>/evidence.ndjson  one evidence record per line
-//   <output directory>/declarations.ndjson one type declaration per line
-//
 // This host must not reference MSBuild or the Roslyn workspace packages: it has to
 // run with a .NET runtime and no SDK installed.
 
 using System.Text.Json;
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Core.Cli;
-using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Quick;
 
 // Cooperative cancellation: stdin EOF means the caller stopped us.
@@ -56,33 +49,20 @@ if (options.GetOptional("watch-stdin") is not null)
     _ = WatchForCancellationAsync(cancellation);
 }
 
-var solutionDirectory = Path.GetDirectoryName(Path.GetFullPath(solutionPath)) ?? ".";
-var collector = new QuickSourceIndexCollector(
-    Identity.WorkspaceRootId(solutionDirectory),
-    solutionDirectory);
-
-CodeMapReport report;
 try
 {
-    report = await QuickAnalyzer.AnalyzeAsync(solutionPath, maxProjects, maxEdges, collector, cancellation.Token);
+    var (report, index) = await QuickAnalyzer.AnalyzeIndexedAsync(solutionPath, maxProjects, maxEdges, cancellation.Token);
+    var outputDirectory = Path.GetDirectoryName(Path.GetFullPath(outputPath))!;
+    Directory.CreateDirectory(outputDirectory);
+    cancellation.Token.ThrowIfCancellationRequested();
+    await File.WriteAllTextAsync(outputPath,
+        JsonSerializer.Serialize(report, CodeMapJsonContext.Default.CodeMapReport), CancellationToken.None);
+    await QuickV2Mapper.PublishAsync(report, index, DateTimeOffset.UtcNow, outputDirectory,
+        analysisId, cancellation.Token);
+    return 0;
 }
 catch (OperationCanceledException)
 {
     Console.Error.WriteLine("Quick analysis was cancelled.");
     return 3;
 }
-var outputDirectory = Path.GetDirectoryName(Path.GetFullPath(outputPath))!;
-Directory.CreateDirectory(outputDirectory);
-
-await File.WriteAllTextAsync(
-    outputPath,
-    JsonSerializer.Serialize(report, CodeMapJsonContext.Default.CodeMapReport));
-
-var v2 = QuickV2Mapper.Map(report, collector.Build(), DateTimeOffset.UtcNow, analysisId: analysisId);
-await File.WriteAllTextAsync(
-    Path.Combine(outputDirectory, "report-v2.json"),
-    JsonSerializer.Serialize(v2.Snapshot, CodeMapJsonContext.Default.AnalysisSnapshot));
-await File.WriteAllTextAsync(Path.Combine(outputDirectory, "evidence.ndjson"), v2.EvidenceNdjson);
-await File.WriteAllTextAsync(Path.Combine(outputDirectory, "declarations.ndjson"), v2.DeclarationsNdjson);
-
-return 0;

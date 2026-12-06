@@ -60,6 +60,8 @@
   "record": "レコード",
   "enum": "列挙型",
   "delegate": "デリゲート",
+  "union": "ユニオン",
+  "Report v2 is no longer supported. Re-analyze the original target to create a report v3.": "レポート v2 はサポートされていません。元の対象を再解析してレポート v3 を作成してください。",
   "inherits": "継承",
   "implements": "実装",
   "signature": "シグネチャ",

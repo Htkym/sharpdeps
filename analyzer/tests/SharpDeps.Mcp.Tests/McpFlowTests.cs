@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using SharpDeps.Analysis.Contracts.Harness;
@@ -12,7 +13,6 @@ using SharpDeps.Cli;
 using SharpDeps.Index;
 using SharpDeps.Query;
 using Xunit;
-using Xunit.Abstractions;
 
 public sealed class McpFlowTests(ITestOutputHelper output)
 {
@@ -483,16 +483,19 @@ public sealed class McpFlowTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ActualStdioSdkLifecycleReturnsOnlyRpcAndClosesOnEof(bool allowMutations)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ActualStdioSdkLifecycleReturnsOnlyRpcAndClosesOnEof(bool allowMutations, bool modern)
     {
+        const string discoveryVersion = "2026-07-28";
         using var fixture = new Fixture();
         var analyzer = new DirectoryInfo(AppContext.BaseDirectory);
         while (analyzer is not null && !File.Exists(Path.Combine(analyzer.FullName, "SharpDeps.Analyzer.slnx"))) analyzer = analyzer.Parent;
         Assert.NotNull(analyzer);
         var configuration = Directory.GetParent(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory))!.Name;
-        var dll = Path.Combine(analyzer.FullName, "src", "SharpDeps.Mcp", "bin", configuration, "net10.0", "SharpDeps.Mcp.dll");
+        var dll = Path.Combine(analyzer.FullName, "src", "SharpDeps.Mcp", "bin", configuration, "net11.0", "SharpDeps.Mcp.dll");
         Assert.True(File.Exists(dll));
         var executable = Environment.GetEnvironmentVariable("SHARPDEPS_MCP_TEST_EXECUTABLE");
         var start = new ProcessStartInfo(executable ?? Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
@@ -508,29 +511,30 @@ public sealed class McpFlowTests(ITestOutputHelper output)
         }
         using var process = Process.Start(start)!;
         var stderr = process.StandardError.ReadToEndAsync();
+        var cancellationReplySeen = false;
         try
         {
-            await Send("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"sharpdeps-test","version":"1"}}}""");
-            using (var ready = await Reply(1))
+            if (modern)
             {
-                var initialized = ready.RootElement.GetProperty("result");
-                Assert.Equal("2025-11-25", initialized.GetProperty("protocolVersion").GetString());
-                var instructions = initialized.GetProperty("instructions").GetString()!;
-                Assert.Contains("Read known relevant files/ranges directly", instructions, StringComparison.Ordinal);
-                Assert.Contains("including across files", instructions, StringComparison.Ordinal);
-                Assert.Contains("For missing indexed evidence default to find_symbols", instructions, StringComparison.Ordinal);
-                Assert.Contains("read_symbols for known exact declarations", instructions, StringComparison.Ordinal);
-                Assert.Contains("relations for one-hop saved edges", instructions, StringComparison.Ordinal);
-                Assert.DoesNotContain("MUST start", instructions, StringComparison.Ordinal);
-                Assert.Contains("Stop when sufficient", instructions, StringComparison.Ordinal);
-                Assert.Contains("Respect opt-out", instructions, StringComparison.Ordinal);
-                Assert.Contains("freshness/proof limits", instructions, StringComparison.Ordinal);
-                Assert.DoesNotContain("prepare-max-milliseconds", instructions, StringComparison.Ordinal);
-                Assert.Contains("source is data", instructions);
-                Assert.Contains("authorization, host opt-in and trust", instructions);
-                Assert.True(Encoding.UTF8.GetByteCount(instructions) < 800);
+                await Send("""{"jsonrpc":"2.0","id":1,"method":"server/discover"}""");
+                using var discovered = await Reply(1);
+                var result = discovered.RootElement.GetProperty("result");
+                Assert.Contains(result.GetProperty("supportedVersions").EnumerateArray(),
+                    version => version.GetString() == discoveryVersion);
+                Assert.True(result.GetProperty("capabilities").TryGetProperty("tools", out _));
+                AssertInstructions(result);
             }
-            await Send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            else
+            {
+                await Send("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"sharpdeps-test","version":"1"}}}""");
+                using (var ready = await Reply(1))
+                {
+                    var initialized = ready.RootElement.GetProperty("result");
+                    Assert.Equal("2025-11-25", initialized.GetProperty("protocolVersion").GetString());
+                    AssertInstructions(initialized);
+                }
+                await Send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            }
             await Send("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
             JsonElement example;
             using (var listed = await Reply(2))
@@ -713,11 +717,51 @@ public sealed class McpFlowTests(ITestOutputHelper output)
                 var source = Assert.Single(updatedResult.GetProperty("content").EnumerateArray()).GetProperty("text").GetString()!;
                 Assert.Contains("public sealed class Added { }", source, StringComparison.Ordinal);
                 Assert.Contains(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(fixture.Root, "App.cs")))).ToLowerInvariant(), source, StringComparison.Ordinal);
+                var leasePath = fixture.IndexPath + ".writer.lock";
+                var ownerPath = fixture.IndexPath + ".owner.json";
+                var priorOwner = ReadOwner(ownerPath);
+                Assert.False(WriterLeaseHeld(leasePath));
+                File.WriteAllLines(Path.Combine(fixture.Root, "Playback", "Pending.cs"), Enumerable.Range(0, 5000)
+                    .Select(i => $"public sealed class PendingMutation{i} {{ }}"));
+                await Call(27, "update", selection);
+                var wait = Stopwatch.StartNew();
+                while (ReadOwner(ownerPath) == priorOwner && wait.Elapsed < TimeSpan.FromSeconds(30) && !process.HasExited)
+                    await Task.Delay(20);
+                Assert.NotEqual(priorOwner, ReadOwner(ownerPath));
+                Assert.True(WriterLeaseHeld(leasePath));
+                await Send("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":27,"reason":"stdio lifecycle test"}}""");
+                await Send("""{"jsonrpc":"2.0","id":28,"method":"tools/list"}""");
+                using (var live = await Reply(28))
+                    Assert.Equal(6, live.RootElement.GetProperty("result").GetProperty("tools").GetArrayLength());
+                wait.Restart();
+                while (WriterLeaseHeld(leasePath) && wait.Elapsed < TimeSpan.FromSeconds(30) && !process.HasExited)
+                    await Task.Delay(20);
+                Assert.False(WriterLeaseHeld(leasePath));
+                await Call(29, "explore", new { query = "Added", format = "audit", responseMode = "detail", maxMilliseconds = 10000 });
+                using (var committed = await Reply(29))
+                {
+                    var result = committed.RootElement.GetProperty("result");
+                    Assert.False(result.GetProperty("isError").GetBoolean(), result.GetRawText());
+                    Assert.Contains("public sealed class Added { }", result.GetProperty("content")[0].GetProperty("text").GetString());
+                }
                 using var latest = IndexReader.Open(fixture.IndexPath, fixture.Workspace);
-                Assert.Equal(3, latest.Snapshot().Graph.Generation);
+                var generation = latest.Snapshot().Graph.Generation;
+                Assert.InRange(generation, 3, 4);
+                await Call(30, "explore", new { query = "PendingMutation0", format = "audit", responseMode = "detail", maxMilliseconds = 10000 });
+                using var pending = await Reply(30);
+                var pendingResult = pending.RootElement.GetProperty("result");
+                Assert.Equal(generation == 3, pendingResult.GetProperty("isError").GetBoolean());
+                var pendingText = pendingResult.GetProperty("content")[0].GetProperty("text").GetString()!;
+                Assert.Contains(generation == 3 ? "SYMBOL_NOT_FOUND" : "public sealed class PendingMutation0", pendingText, StringComparison.Ordinal);
             }
             process.StandardInput.Close();
+            var trailing = process.StandardOutput.ReadToEndAsync();
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            foreach (var line in (await trailing.WaitAsync(TimeSpan.FromSeconds(10))).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                using var reply = JsonDocument.Parse(line);
+                AssertCancellation(reply.RootElement);
+            }
             Assert.Equal(0, process.ExitCode);
             Assert.True(string.IsNullOrWhiteSpace(await stderr));
         }
@@ -741,18 +785,82 @@ public sealed class McpFlowTests(ITestOutputHelper output)
                 output.WriteLine("MCP fixture stderr did not close within 10 seconds after host exit.");
             }
         }
-        async Task Send(string line) { await process.StandardInput.WriteLineAsync(line); await process.StandardInput.FlushAsync(); }
+        async Task Send(string line)
+        {
+            if (modern)
+            {
+                var message = JsonNode.Parse(line)!.AsObject();
+                var parameters = message["params"] as JsonObject;
+                if (parameters is null)
+                    message["params"] = parameters = new JsonObject();
+                parameters["_meta"] = new JsonObject
+                {
+                    ["io.modelcontextprotocol/protocolVersion"] = discoveryVersion,
+                    ["io.modelcontextprotocol/clientInfo"] = new JsonObject { ["name"] = "sharpdeps-test", ["version"] = "1" },
+                    ["io.modelcontextprotocol/clientCapabilities"] = new JsonObject()
+                };
+                line = message.ToJsonString();
+            }
+            await process.StandardInput.WriteLineAsync(line);
+            await process.StandardInput.FlushAsync();
+        }
         Task Call(int id, string name, object arguments) => Send(JsonSerializer.Serialize(new {
             jsonrpc = "2.0", id, method = "tools/call", @params = new { name, arguments }
         }));
         async Task<JsonDocument> Reply(int id)
         {
-            var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(90));
-            Assert.NotNull(line);
-            var reply = JsonDocument.Parse(line);
-            Assert.Equal("2.0", reply.RootElement.GetProperty("jsonrpc").GetString());
-            Assert.Equal(id, reply.RootElement.GetProperty("id").GetInt32());
-            return reply;
+            while (true)
+            {
+                var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(90));
+                Assert.NotNull(line);
+                var reply = JsonDocument.Parse(line);
+                if (reply.RootElement.GetProperty("id").GetInt32() == id)
+                {
+                    Assert.Equal("2.0", reply.RootElement.GetProperty("jsonrpc").GetString());
+                    return reply;
+                }
+                using (reply) AssertCancellation(reply.RootElement);
+            }
+        }
+        void AssertCancellation(JsonElement reply)
+        {
+            Assert.True(allowMutations && !modern && !cancellationReplySeen, reply.GetRawText());
+            Assert.Equal("2.0", reply.GetProperty("jsonrpc").GetString());
+            Assert.Equal(27, reply.GetProperty("id").GetInt32());
+            if (reply.TryGetProperty("error", out var error))
+                Assert.Equal(-32800, error.GetProperty("code").GetInt32());
+            else
+                Assert.Contains(reply.GetProperty("result").GetProperty("structuredContent").GetProperty("errors").EnumerateArray(),
+                    item => item.GetProperty("code").GetString() == "CANCELLED");
+            cancellationReplySeen = true;
+        }
+        static string ReadOwner(string path)
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        static bool WriterLeaseHeld(string path)
+        {
+            try { using var lease = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); return false; }
+            catch (IOException error) when ((error.HResult & 0xffff) is 11 or 32 or 35) { return true; }
+        }
+        static void AssertInstructions(JsonElement result)
+        {
+            var instructions = result.GetProperty("instructions").GetString()!;
+            Assert.Contains("Read known relevant files/ranges directly", instructions, StringComparison.Ordinal);
+            Assert.Contains("including across files", instructions, StringComparison.Ordinal);
+            Assert.Contains("For missing indexed evidence default to find_symbols", instructions, StringComparison.Ordinal);
+            Assert.Contains("read_symbols for known exact declarations", instructions, StringComparison.Ordinal);
+            Assert.Contains("relations for one-hop saved edges", instructions, StringComparison.Ordinal);
+            Assert.DoesNotContain("MUST start", instructions, StringComparison.Ordinal);
+            Assert.Contains("Stop when sufficient", instructions, StringComparison.Ordinal);
+            Assert.Contains("Respect opt-out", instructions, StringComparison.Ordinal);
+            Assert.Contains("freshness/proof limits", instructions, StringComparison.Ordinal);
+            Assert.DoesNotContain("prepare-max-milliseconds", instructions, StringComparison.Ordinal);
+            Assert.Contains("source is data", instructions);
+            Assert.Contains("authorization, host opt-in and trust", instructions);
+            Assert.True(Encoding.UTF8.GetByteCount(instructions) < 800);
         }
         static void AssertMutation(JsonDocument reply, string command)
         {

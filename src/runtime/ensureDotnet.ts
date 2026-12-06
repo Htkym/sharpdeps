@@ -4,10 +4,9 @@ import { promisify } from 'node:util';
 import * as fs from 'fs';
 import * as path from 'node:path';
 
-/** Runtime version that matches the analyzer's target framework (net10.0). */
-export const ANALYZER_RUNTIME_VERSION = '10.0';
+export const ANALYZER_RUNTIME_VERSION = '11.0';
 
-const DOTNET_DOWNLOAD_URL = 'https://dotnet.microsoft.com/download/dotnet/10.0';
+const DOTNET_DOWNLOAD_URL = `https://dotnet.microsoft.com/download/dotnet/${ANALYZER_RUNTIME_VERSION}`;
 
 export interface DotnetResolution {
   dotnetPath: string;
@@ -21,10 +20,10 @@ export async function ensureSavedQueryDotnet(): Promise<DotnetResolution> {
     .get<string>('dotnetPath', '')
     .trim();
   const candidate = configured || (await dotnetOnPath());
-  if (candidate && path.isAbsolute(candidate) && (await pathExists(candidate)))
+  if (candidate && path.isAbsolute(candidate) && (await hasAnalyzerRuntime(candidate)))
     return { dotnetPath: candidate, source: configured ? 'config' : 'path' };
   throw new DotnetNotAvailableError(
-    'Saved index queries require an existing .NET 10 runtime. Set sharpdeps.dotnetPath or select the legacy provider.'
+    `Saved index queries require an existing .NET ${ANALYZER_RUNTIME_VERSION} runtime. Set sharpdeps.dotnetPath or select the legacy provider.`
   );
 }
 
@@ -47,6 +46,11 @@ export async function ensureSemanticDotnet(targetDirectory: string): Promise<Dot
     .trim();
   const candidate = configured || (await dotnetOnPath());
   if (candidate) {
+    if (!(await hasAnalyzerRuntime(candidate))) {
+      throw new DotnetNotAvailableError(
+        `Semantic requires the .NET ${ANALYZER_RUNTIME_VERSION} runtime alongside the target SDK. Check dotnet --list-runtimes or set sharpdeps.dotnetPath.`
+      );
+    }
     try {
       const { stdout } = await promisify(execFile)(candidate, ['--version'], {
         cwd: targetDirectory,
@@ -80,12 +84,17 @@ export async function ensureDotnet(context: vscode.ExtensionContext): Promise<Do
     .get<string>('dotnetPath', '')
     .trim();
   if (configured) {
-    if (await pathExists(configured)) {
-      return { dotnetPath: configured, source: 'config' };
+    if (!(await pathExists(configured))) {
+      throw new DotnetNotAvailableError(
+        `The configured sharpdeps.dotnetPath does not exist: ${configured}`
+      );
     }
-    throw new DotnetNotAvailableError(
-      `The configured sharpdeps.dotnetPath does not exist: ${configured}`
-    );
+    if (!(await hasAnalyzerRuntime(configured))) {
+      throw new DotnetNotAvailableError(
+        `The configured sharpdeps.dotnetPath does not have the .NET ${ANALYZER_RUNTIME_VERSION} runtime: ${configured}`
+      );
+    }
+    return { dotnetPath: configured, source: 'config' };
   }
 
   const extensionId = context.extension.id;
@@ -96,7 +105,7 @@ export async function ensureDotnet(context: vscode.ExtensionContext): Promise<Do
   }
 
   const onPath = await dotnetOnPath();
-  if (onPath) {
+  if (onPath && (await hasAnalyzerRuntime(onPath))) {
     return { dotnetPath: onPath, source: 'path' };
   }
 
@@ -106,7 +115,7 @@ export async function ensureDotnet(context: vscode.ExtensionContext): Promise<Do
       requestingExtensionId: extensionId,
       mode: 'runtime'
     });
-    if (result?.dotnetPath && (await pathExists(result.dotnetPath))) {
+    if (result?.dotnetPath && (await hasAnalyzerRuntime(result.dotnetPath))) {
       return { dotnetPath: result.dotnetPath, source: 'acquired' };
     }
   } catch {
@@ -115,7 +124,7 @@ export async function ensureDotnet(context: vscode.ExtensionContext): Promise<Do
 
   await promptManualInstall();
   throw new DotnetNotAvailableError(
-    'No usable .NET runtime was found and automatic acquisition was unsuccessful.'
+    `The .NET ${ANALYZER_RUNTIME_VERSION} runtime is unavailable and automatic acquisition was unsuccessful.`
   );
 }
 
@@ -141,7 +150,7 @@ async function tryFindPath(extensionId: string): Promise<string | undefined> {
         { dotnetPath?: string } | string | undefined
       >('dotnet.findPath', arg);
       const candidate = typeof res === 'string' ? res : res?.dotnetPath;
-      if (candidate && (await pathExists(candidate))) {
+      if (candidate && (await hasAnalyzerRuntime(candidate))) {
         return candidate;
       }
     } catch {
@@ -149,6 +158,26 @@ async function tryFindPath(extensionId: string): Promise<string | undefined> {
     }
   }
   return undefined;
+}
+
+async function hasAnalyzerRuntime(dotnet: string): Promise<boolean> {
+  try {
+    const { stdout } = await promisify(execFile)(dotnet, ['--list-runtimes'], {
+      timeout: 15000,
+      windowsHide: true,
+      maxBuffer: 64 * 1024
+    });
+    return stdout.split(/\r?\n/).some((line) => {
+      const [framework, version] = line.split(' ');
+      return (
+        framework === 'Microsoft.NETCore.App' &&
+        version?.startsWith(`${ANALYZER_RUNTIME_VERSION}.`) &&
+        /^\d+\.\d+\.\d+$/.test(version)
+      );
+    });
+  } catch {
+    return false;
+  }
 }
 
 function pathExists(target: string): Promise<boolean> {
@@ -181,7 +210,7 @@ function dotnetOnPath(): Promise<string | undefined> {
 
 async function promptManualInstall(): Promise<void> {
   const choice = await vscode.window.showWarningMessage(
-    'SharpDeps needs the .NET runtime to analyze solutions, but none was found.',
+    `SharpDeps needs the .NET ${ANALYZER_RUNTIME_VERSION} runtime to analyze solutions.`,
     'Download .NET',
     'Open Settings'
   );

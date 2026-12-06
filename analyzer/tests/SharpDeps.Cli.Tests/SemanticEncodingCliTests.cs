@@ -9,7 +9,6 @@ using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Index;
 using SharpDeps.Query;
 using Xunit;
-using Xunit.Abstractions;
 
 [Collection("markdown-index")]
 public sealed class SemanticEncodingCliTests(ITestOutputHelper output)
@@ -48,7 +47,7 @@ public sealed class SemanticEncodingCliTests(ITestOutputHelper output)
         Directory.CreateDirectory(Path.Combine(root, "Nested"));
         var sdkRoot = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", "sdk"));
         var sdk = Directory.EnumerateDirectories(sdkRoot).Select(Path.GetFileName)
-            .Where(s => s is not null && s.StartsWith("10.", StringComparison.Ordinal) && Version.TryParse(s, out _))
+            .Where(s => s is not null && s.StartsWith("11.", StringComparison.Ordinal) && Version.TryParse(s, out _))
             .OrderByDescending(s => Version.Parse(s!)).First()!;
         Write("global.json", JsonSerializer.Serialize(new { sdk = new { version = sdk, rollForward = "disable" } }));
         Write("Oracle.slnx", "<Solution><Project Path=\"App.csproj\" /><Project Path=\"Nested/Other.csproj\" /></Solution>");

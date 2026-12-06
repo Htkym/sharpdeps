@@ -7,7 +7,6 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Index;
 using SharpDeps.Query;
 using Xunit;
-using Xunit.Abstractions;
 
 [Collection("markdown-index")]
 public sealed class FullBuildOracleTests(ITestOutputHelper output)
@@ -21,9 +20,9 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
         Directory.CreateDirectory(root);
         var sdkRoot = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", "sdk"));
         var sdk = Directory.EnumerateDirectories(sdkRoot).Select(Path.GetFileName)
-            .Where(s => s is not null && s.StartsWith("10.", StringComparison.Ordinal) && Version.TryParse(s, out _))
+            .Where(s => s is not null && s.StartsWith("11.", StringComparison.Ordinal) && Version.TryParse(s, out _))
             .OrderByDescending(s => Version.Parse(s!)).First()
-            ?? throw new InvalidOperationException("An installed .NET 10 SDK is required by the reuse profile.");
+            ?? throw new InvalidOperationException("An installed .NET 11 SDK is required by the reuse profile.");
         Write("global.json", JsonSerializer.Serialize(new { sdk = new { version = sdk, rollForward = "disable" } }));
         File.WriteAllText(Path.Combine(runRoot, "restore.config"), "<configuration><packageSources><clear /></packageSources></configuration>");
         Write("Oracle.slnx", "<Solution><Project Path=\"A/A.csproj\" /><Project Path=\"B/B.csproj\" /><Project Path=\"C/C.csproj\" /></Solution>");
@@ -157,9 +156,9 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => OracleProcess.ExecuteAsync(Path.GetTempPath(),
-            [typeof(OracleProcess).Assembly.Location, "--unknown"], cancelled.Token));
+            [typeof(OracleProcess).Assembly.Location, "--oracle-unknown"], cancelled.Token));
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => OracleProcess.ExecuteAsync(Path.GetTempPath(),
-            [typeof(OracleProcess).Assembly.Location, "--unknown"], default));
+            [typeof(OracleProcess).Assembly.Location, "--oracle-unknown"], default));
         Assert.Contains("exited 2", failure.Message, StringComparison.Ordinal);
         var marker = Path.Combine(Path.GetTempPath(), "oracle-process-" + Guid.NewGuid().ToString("N"));
         using var stop = new CancellationTokenSource();

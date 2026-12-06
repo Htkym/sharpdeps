@@ -14,6 +14,12 @@ const xmlValue = (xml, name) => {
   return matches[0][1];
 };
 
+function analyzerTargetFramework() {
+  const framework = xmlValue(read('analyzer/Directory.Build.props'), 'TargetFramework');
+  assert.match(framework, /^net\d+\.\d+$/);
+  return framework;
+}
+
 function checkDefinitions(tag) {
   const manifest = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
@@ -145,7 +151,8 @@ async function checkTool(file, version, definition, packageId, command, extraReq
       version.startsWith(`${definition.version}-rc.`),
     'Tool candidate version must use the declared base'
   );
-  const prefix = 'tools/net10.0/any/';
+  const framework = analyzerTargetFramework();
+  const prefix = `tools/${framework}/any/`;
   const required = [
     'DotnetToolSettings.xml',
     `${packageId}.dll`,
@@ -201,9 +208,10 @@ async function checkTool(file, version, definition, packageId, command, extraReq
     deps.libraries[`Syntamark/${definition.pairVersion}`],
     `${packageId} selected runtime dependency`
   );
+  const assemblySha256 = definition.pin.artifacts.runtime.assemblySha256;
   assert.equal(
     hash(entries[prefix + 'Syntamark.dll']),
-    definition.pin.artifacts.runtime.assemblySha256,
+    typeof assemblySha256 === 'string' ? assemblySha256 : assemblySha256[framework],
     `${packageId} fixed runtime bytes`
   );
   return { ...artifactIdentity(file), version };
@@ -267,7 +275,14 @@ async function main() {
   console.log(JSON.stringify(report, null, 2));
 }
 
-module.exports = { checkDefinitions, checkVsix, checkCli, checkMcp, checkPublishedTool };
+module.exports = {
+  analyzerTargetFramework,
+  checkDefinitions,
+  checkVsix,
+  checkCli,
+  checkMcp,
+  checkPublishedTool
+};
 if (require.main === module)
   main().catch((error) => {
     console.error(error.message);

@@ -1,33 +1,34 @@
-// Launching VS Code needs a real installation: this script uses an existing one
-// (SHARPDEPTS_VSCODE or a PATH installation) or the one @vscode/test-electron would
-// download. When neither is available it exits with code 2 and says so, so a missing
-// machine never looks like a passing test.
-
 const fs = require('node:fs');
 const path = require('node:path');
+const { engines } = require('../package.json');
+const { analyzerTargetFramework } = require('./check-release');
 
 const repoRoot = path.resolve(__dirname, '..');
+const vscodeVersion = engines.vscode.slice(1);
 const scenario = process.env.SHARPDEPTS_E2E_SCENARIO;
 const storageSchema = process.env.SHARPDEPTS_E2E_STORAGE_SCHEMA;
 if (scenario === 'schema' && !['1', '3'].includes(storageSchema))
   throw new Error('The schema scenario requires SHARPDEPTS_E2E_STORAGE_SCHEMA=1 or 3.');
-const reportPath = path.join(
-  repoRoot,
-  '.local',
-  'verification',
-  scenario === 'schema'
-    ? `sd-040-schema-${storageSchema}.json`
-    : scenario
-      ? `sd-030-${scenario}.json`
-      : process.env.SHARPDEPTS_E2E_MODE === 'vsix'
-        ? 'sd-027-e2e-vsix.json'
-        : 'sd-027-e2e.json'
-);
+const reportPath =
+  process.env.SHARPDEPTS_E2E_REPORT_PATH ??
+  path.join(
+    repoRoot,
+    '.local',
+    'verification',
+    scenario === 'schema'
+      ? `sd-040-schema-${storageSchema}.json`
+      : scenario
+        ? `sd-030-${scenario}.json`
+        : process.env.SHARPDEPTS_E2E_MODE === 'vsix'
+          ? 'sd-027-e2e-vsix.json'
+          : 'sd-027-e2e.json'
+  );
 
 function findInstalledCode() {
   if (process.env.SHARPDEPTS_VSCODE) {
     return process.env.SHARPDEPTS_VSCODE;
   }
+  if (process.env.CI) return undefined;
 
   const candidates = [
     path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Microsoft VS Code', 'Code.exe'),
@@ -35,7 +36,25 @@ function findInstalledCode() {
     path.join(process.env.HOME ?? '', '.local', 'share', 'code', 'code'),
     '/usr/share/code/code'
   ];
-  return candidates.find((candidate) => candidate && fs.existsSync(candidate));
+  return candidates.find((candidate) => {
+    if (!fs.existsSync(candidate)) return false;
+    const installRoot = path.dirname(candidate);
+    const cliScript =
+      process.platform === 'win32' && windowsCliScript(path.join(installRoot, 'bin', 'code.cmd'));
+    const manifest = cliScript
+      ? path.join(path.dirname(cliScript), '..', 'package.json')
+      : path.join(installRoot, 'resources/app/package.json');
+    return (
+      fs.existsSync(manifest) &&
+      JSON.parse(fs.readFileSync(manifest, 'utf8')).version === vscodeVersion
+    );
+  });
+}
+
+function windowsCliScript(cli) {
+  if (!fs.existsSync(cli)) return undefined;
+  const script = fs.readFileSync(cli, 'utf8').match(/"%~dp0([^"]+cli\.js)"/i)?.[1];
+  return script && path.resolve(path.dirname(cli), script);
 }
 
 function loadTestElectron() {
@@ -55,7 +74,13 @@ async function main() {
   fs.rmSync(reportPath, { force: true });
   const testElectron = loadTestElectron();
   if (!testElectron) throw new Error('Run npm ci to install the pinned VS Code test runner.');
-  const executable = findInstalledCode() ?? (await testElectron.downloadAndUnzipVSCode());
+  const executable =
+    findInstalledCode() ??
+    (await testElectron.downloadAndUnzipVSCode({
+      version: vscodeVersion,
+      cachePath:
+        process.env.SHARPDEPTS_E2E_VSCODE_CACHE ?? path.join(repoRoot, '.local', 'vscode-test')
+    }));
   const vsixMode = process.env.SHARPDEPTS_E2E_MODE === 'vsix';
   const profile = path.resolve(
     repoRoot,
@@ -71,16 +96,13 @@ async function main() {
   });
   const { spawnSync } = require('node:child_process');
   const install = (extension) => {
-    const cliScript =
-      process.platform === 'win32'
-        ? fs.readFileSync(cli, 'utf8').match(/"%~dp0([^"]+cli\.js)"/i)?.[1]
-        : undefined;
+    const cliScript = process.platform === 'win32' ? windowsCliScript(cli) : undefined;
     if (process.platform === 'win32' && !cliScript)
       throw new Error('The VS Code CLI entry point was not found.');
     const result = spawnSync(
       cliScript ? executable : cli,
       [
-        ...(cliScript ? [path.resolve(path.dirname(cli), cliScript)] : cliArgs),
+        ...(cliScript ? [cliScript] : cliArgs),
         ...profileArgs,
         '--install-extension',
         extension,
@@ -96,8 +118,13 @@ async function main() {
     if (result.status !== 0)
       throw new Error(`Extension install failed: ${extension}\n${result.stderr ?? result.error}`);
   };
-  install('ms-dotnettools.vscode-dotnet-runtime');
-  if (vsixMode) install(path.join(repoRoot, 'sharpdeps-check.vsix'));
+  install(
+    scenario === 'matrix'
+      ? 'ms-dotnettools.vscode-dotnet-runtime@3.2.0'
+      : 'ms-dotnettools.vscode-dotnet-runtime'
+  );
+  if (vsixMode)
+    install(process.env.SHARPDEPTS_E2E_VSIX ?? path.join(repoRoot, 'sharpdeps-check.vsix'));
   // VS Code starts extension tests only in a development host. Use a separate,
   // empty harness so SharpDeps itself is still loaded from the installed VSIX.
   const harness = path.join(profile, 'test-harness');
@@ -109,7 +136,7 @@ async function main() {
         name: 'sharpdeps-test-harness',
         publisher: 'sharpdeps-tests',
         version: '0.0.0',
-        engines: { vscode: '^1.90.0' }
+        engines
       })
     );
   }
@@ -139,9 +166,11 @@ async function main() {
         ? 'schema.js'
         : scenario === 'saved-source'
           ? 'saved-source.js'
-          : scenario
-            ? 'acceptance.js'
-            : 'suite.js'
+          : scenario === 'matrix'
+            ? 'matrix.js'
+            : scenario
+              ? 'acceptance.js'
+              : 'suite.js'
     ),
     extensionTestsEnv: {
       SHARPDEPTS_E2E_REPORT: reportPath,
@@ -157,7 +186,7 @@ async function main() {
           'SharpDeps.Cli',
           'bin',
           'Release',
-          'net10.0',
+          analyzerTargetFramework(),
           'SharpDeps.Cli.dll'
         ),
       SHARPDEPTS_E2E_DOTNET:

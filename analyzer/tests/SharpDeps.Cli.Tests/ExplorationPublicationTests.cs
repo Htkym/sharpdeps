@@ -7,7 +7,6 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Index;
 using SharpDeps.Query;
 using Xunit;
-using Xunit.Abstractions;
 
 [Collection("markdown-index")]
 public sealed class ExplorationPublicationTests(ITestOutputHelper output)
@@ -267,12 +266,9 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
     public async Task ScopedRegistrationRolesSurvivePublicationWithoutBecomingCalls()
     {
         using var fixture = new Fixture();
-        var dependency = System.Security.SecurityElement.Escape(
-            typeof(Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions).Assembly.Location);
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"),
             "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
-            + "<ItemGroup><Reference Include=\"Microsoft.Extensions.DependencyInjection.Abstractions\"><HintPath>"
-            + dependency + "</HintPath></Reference></ItemGroup></Project>", Fixture.Utf8);
+            + "<ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>", Fixture.Utf8);
         const string site = "services.AddScoped<IWork, Worker>()";
         File.WriteAllText(fixture.SourcePath, """
             using Microsoft.Extensions.DependencyInjection;
@@ -498,6 +494,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         public Fixture()
         {
             Directory.CreateDirectory(Root);
+            CliTests.PinRegisteredSdk(Root);
             File.WriteAllText(Path.Combine(Root, "App.csproj"),
                 "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>", Utf8);
             File.WriteAllText(Path.Combine(Root, "Anchor.cs"), "public sealed class Anchor { }", Utf8);

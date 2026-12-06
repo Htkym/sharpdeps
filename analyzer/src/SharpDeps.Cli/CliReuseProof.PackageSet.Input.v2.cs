@@ -1,5 +1,6 @@
 namespace SharpDeps.Cli;
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
@@ -243,22 +244,21 @@ internal static partial class CliReuseProof
             if (!PackageSetArchiveMetadata(entry.FullName)
                 && (!files.TryGetValue(entry.FullName, out bytes) || entry.Length != bytes.LongLength))
                 return false;
-            using var compressed = new MemoryStream(archive, expected.DataOffset, expected.CompressedLength, writable: false);
-            // ZipArchiveEntry.Open caps inflation to the declared size and can hide excess output.
-            using var inflater = expected.Method == 8
-                ? new DeflateStream(compressed, CompressionMode.Decompress, leaveOpen: true)
-                : null;
-            Stream input = inflater is null ? compressed : inflater;
-            long consumed = 0;
-            while (consumed < expected.Expanded)
+            var compressed = archive.AsSpan(expected.DataOffset, expected.CompressedLength);
+            if (expected.Method == 0)
             {
-                budget.Check();
-                var read = input.Read(scratch[..(int)Math.Min(scratch.Length, expected.Expanded - consumed)]);
-                if (read == 0 || bytes is not null && !scratch[..read].SequenceEqual(bytes.AsSpan((int)consumed, read)))
-                    return false;
-                consumed += read;
+                if (bytes is null)
+                    continue;
+                for (var offset = 0; offset < compressed.Length;)
+                {
+                    budget.Check();
+                    var length = Math.Min(scratch.Length, compressed.Length - offset);
+                    if (!compressed.Slice(offset, length).SequenceEqual(bytes.AsSpan(offset, length)))
+                        return false;
+                    offset += length;
+                }
             }
-            if (input.ReadByte() != -1)
+            else if (!PackageSetDeflateMatches(compressed, expected.Expanded, bytes, scratch, budget))
                 return false;
         }
         var archivedNames = manifest.Select(entry => entry.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -267,5 +267,28 @@ internal static partial class CliReuseProof
         budget.Check();
         contentHash = recorded;
         return true;
+    }
+
+    private static bool PackageSetDeflateMatches(ReadOnlySpan<byte> compressed, long expanded, byte[]? bytes,
+        Span<byte> scratch, PackageSetInputBudget budget)
+    {
+        using var decoder = new DeflateDecoder();
+        var offset = 0;
+        while (true)
+        {
+            budget.Check();
+            var output = scratch[..(int)Math.Min(scratch.Length, expanded - offset + 1)];
+            var status = decoder.Decompress(compressed, output, out var consumed, out var written);
+            if (status == OperationStatus.InvalidData)
+                throw new InvalidDataException("Package ZIP deflate data is invalid.");
+            if (written > expanded - offset || bytes is not null && !output[..written].SequenceEqual(bytes.AsSpan(offset, written)))
+                return false;
+            offset += written;
+            compressed = compressed[consumed..];
+            if (status == OperationStatus.Done)
+                return compressed.IsEmpty && offset == expanded;
+            if (status != OperationStatus.DestinationTooSmall || consumed == 0 && written == 0)
+                return false;
+        }
     }
 }

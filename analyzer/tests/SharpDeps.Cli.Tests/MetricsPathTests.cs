@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using SharpDeps.Analysis.Core.Diagnostics;
 using Xunit;
-using Xunit.Abstractions;
 
 public sealed class MetricsPathTests(ITestOutputHelper output)
 {

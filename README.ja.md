@@ -46,7 +46,7 @@ AI アシスタントの MCP 設定に `sharpdeps-mcp` を標準入出力（stdi
 
 VS Code 1.90 以降で [SharpDeps 拡張機能](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps)をインストールします。拡張機能は単独でも使えます。
 
-1. 信頼できるソリューションのフォルダーを開きます。エクスプローラーで `.sln`、`.slnx` または `.csproj` ファイルを右クリックし、「SharpDeps: Show Dependency Map」を選びます。
+1. 信頼できるソリューションのフォルダーを開きます。エクスプローラーで `.sln`、`.slnx`、`.slnf` または `.csproj` ファイルを右クリックし、「SharpDeps: Show Dependency Map」を選びます。
 2. プロジェクト参照を見渡すには「クイック」を使います。C# の呼び出しや型の参照を調べるには、パッケージを復元してから「セマンティック」を選び、「解析」を押します。
 3. マップの接続線を選びます。「詳細」に出た参照の横にある「エディターで開く」を押すと、該当するソース行に移動します。
 

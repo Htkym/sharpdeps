@@ -8,7 +8,6 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Index;
 using Xunit;
-using Xunit.Abstractions;
 
 [CollectionDefinition(Name, DisableParallelization = true)]
 public sealed class PreparedRetentionCollection

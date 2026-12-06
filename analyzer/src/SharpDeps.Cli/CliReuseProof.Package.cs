@@ -15,6 +15,25 @@ internal static partial class CliReuseProof
 {
     private sealed record PackageSpec(string Project, string Id, string Version);
 
+    private static bool PackageImportPathsMatch(XDocument document, string cache, Func<string?, string?, bool> matches)
+    {
+        foreach (var item in document.Descendants())
+        {
+            switch (item.Name.LocalName)
+            {
+                case "NuGetPackageRoot" when !matches(item.Value, cache):
+                    var folders = (string?)item.Parent?.Element(item.Name.Namespace + "NuGetPackageFolders");
+                    if (!matches(folders, cache) || !MatchesNuGetUserProfileRoot(item.Value, folders))
+                        return false;
+                    break;
+                case "NuGetPackageFolders" when !matches(item.Value, cache):
+                case "SourceRoot" when !matches((string?)item.Attribute("Include"), cache):
+                    return false;
+            }
+        }
+        return true;
+    }
+
     private static bool PlainPackageReference(XElement item, string project, out PackageSpec? package)
     {
         package = null;
@@ -111,15 +130,8 @@ internal static partial class CliReuseProof
             {
                 var bytes = PackageBytes(path, budget);
                 using var xml = PackageXml(bytes);
-                var document = XDocument.Load(xml);
-                foreach (var item in document.Descendants())
-                {
-                    if (item.Name.LocalName is "NuGetPackageRoot" or "NuGetPackageFolders"
-                        && !PackagePathMatches(item.Value, cache))
-                        return null;
-                    if (item.Name.LocalName == "SourceRoot" && !PackagePathMatches((string?)item.Attribute("Include"), cache))
-                        return null;
-                }
+                if (!PackageImportPathsMatch(XDocument.Load(xml), cache, PackagePathMatches))
+                    return null;
                 AddInput(path, bytes);
             }
             foreach (var path in assets.Order(StringComparer.Ordinal))

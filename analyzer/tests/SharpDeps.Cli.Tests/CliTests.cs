@@ -608,6 +608,13 @@ public sealed partial class CliTests
             });
         });
         var emptyOwner = await Run(observationArguments);
+        while (emptyOwner.Exit == 0 && emptyOwner.Json.Contains(
+            "Owner observation state=unavailable generation=unknown pin=unknown revision=unknown desired=unknown;", StringComparison.Ordinal))
+        {
+            Assert.DoesNotContain(originalText.TrimEnd('\r', '\n'), emptyOwner.Json);
+            await Task.Delay(25, deadline.Token);
+            emptyOwner = await Run(observationArguments);
+        }
         Assert.Equal(0, emptyOwner.Exit);
         Assert.Contains("Owner observation state=idle generation=unknown pin=unknown revision=0 desired=0;", emptyOwner.Json);
         Assert.DoesNotContain(originalText.TrimEnd('\r', '\n'), emptyOwner.Json);
@@ -1099,12 +1106,7 @@ public sealed partial class CliTests
         try
         {
             await acquired.Task.WaitAsync(deadline.Token);
-            var (sdkRoot, _) = SemanticBaselineFixture();
-            Assert.True(SharpDeps.Analysis.Roslyn.SemanticEnvironment.TryRegister(sdkRoot, out var reason), reason);
-            var sdk = SharpDeps.Analysis.Roslyn.SemanticEnvironment.Describe(fixture.Root).SdkVersion;
-            Assert.NotNull(sdk);
-            File.WriteAllText(Path.Combine(fixture.Root, "global.json"), JsonSerializer.Serialize(new
-            { sdk = new { version = sdk, rollForward = "disable" } }));
+            PinRegisteredSdk(fixture.Root);
             var target = Path.Combine(fixture.Root, "App.csproj");
             File.WriteAllText(target, $$"""
                 <Project Sdk="Microsoft.NET.Sdk">
@@ -1530,9 +1532,9 @@ public sealed partial class CliTests
             "--trusted", "--target", "App.csproj"]), fixture.Root, fixture.IndexPath, fixture.Uuid);
         if (measured)
             update = update with { Options = update.Options with { MetricsDirectory = directory } };
-        owner.StartWatch(update, TimeSpan.FromSeconds(30));
+        owner.StartWatch(update, TimeSpan.FromSeconds(30), nativeNotifications: false);
         await entered.Task.WaitAsync(deadline.Token);
-        owner.Watch!.SetNotificationsEnabled(false);
+        Assert.False(owner.Watch!.NativeAvailable);
         File.WriteAllText(markdown, "# Changed without notification\n");
         release.TrySetResult();
         await WaitUntilAsync(() => owner.Status("guard").ErrorCode == "WATCH_INPUT_CHANGED", deadline.Token);
@@ -1545,8 +1547,9 @@ public sealed partial class CliTests
         await owner.StopWatchAsync();
         entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        owner.StartWatch(update, TimeSpan.FromSeconds(30));
+        owner.StartWatch(update, TimeSpan.FromSeconds(30), nativeNotifications: false);
         await entered.Task.WaitAsync(deadline.Token);
+        Assert.False(owner.Watch!.NativeAvailable);
         await owner.StopWatchAsync(); // cancels only the watch waiter, invalidating its eventual publication
         release.TrySetResult();
         await owner.DrainAsync();
@@ -1863,6 +1866,16 @@ public sealed partial class CliTests
         }
         """;
 
+    internal static void PinRegisteredSdk(string root)
+    {
+        var (sdkRoot, _) = SemanticBaselineFixture();
+        Assert.True(SharpDeps.Analysis.Roslyn.SemanticEnvironment.TryRegister(sdkRoot, out var reason), reason);
+        var sdk = SharpDeps.Analysis.Roslyn.SemanticEnvironment.Describe(root).SdkVersion;
+        Assert.NotNull(sdk);
+        File.WriteAllText(Path.Combine(root, "global.json"), JsonSerializer.Serialize(new
+        { sdk = new { version = sdk, rollForward = "disable" } }));
+    }
+
     private static (string Root, string Target) SemanticBaselineFixture()
     {
         var repository = Environment.GetEnvironmentVariable("SHARPDEPS_TEST_REPOSITORY_ROOT");
@@ -1897,21 +1910,8 @@ public sealed partial class CliTests
     private static async Task RestoreAndBuildAsync(string root, string target, CancellationToken token)
     {
         foreach (var command in new[] { "restore", "build" })
-        {
-            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
-            { WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true };
-            start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
-            start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-            foreach (var argument in new[] { command, target, "--verbosity", "quiet" })
-                start.ArgumentList.Add(argument);
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("Fixture " + command + " did not start.");
-            var output = process.StandardOutput.ReadToEndAsync();
-            var errors = process.StandardError.ReadToEndAsync();
-            try { await process.WaitForExitAsync(token); }
-            finally { if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); } }
-            Assert.True(process.ExitCode == 0, await output + await errors);
-        }
+            await OracleProcess.ExecuteAsync(root,
+                [command, target, "--verbosity", "quiet", "--disable-build-servers", "-nodeReuse:false", "-p:UseSharedCompilation=false"], token);
     }
 
     private static void TryDeleteDirectory(string path)
