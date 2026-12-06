@@ -1,15 +1,15 @@
 # SharpDeps user guide
 
-English · [日本語](guide.ja.md) · [README](../README.md)
+English · [日本語](guide.ja.md) · [README](https://github.com/Htkym/sharpdeps/blob/main/README.md)
 
-Install the extension from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) or select a downloaded VSIX with **Extensions: Install from VSIX…**. This guide describes 0.5.1; check the Marketplace or release page for availability. Quick does not require a separate CLI installation. Use the [tagged 0.5.0 guide](https://github.com/Htkym/sharpdeps/blob/v0.5.0/docs/guide.md) for that release.
+Install the extension from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) or select a downloaded VSIX with **Extensions: Install from VSIX…**. This guide describes 0.6.0, which requires VS Code 1.149 or later. Check the Marketplace or release page for availability. Quick does not require a separate CLI installation. Use the [tagged 0.5.1 guide](https://github.com/Htkym/sharpdeps/blob/v0.5.1/docs/guide.md) for that release.
 
 The screenshots show the 0.1.0 workbench with external types hidden. They illustrate navigation and graph controls; saved-index compatibility depends on the installed reader version.
 
 ## Open a solution or project
 
 1. Open the target folder in VS Code and trust the workspace if you intend to run analysis.
-2. In Explorer, right-click a `.sln`, `.slnx`, `.slnf`, or project file and choose **SharpDeps: Show Dependency Map**. Quick accepts `.csproj`, `.fsproj`, `.vbproj`, and `.vcxproj`; Semantic is intended for SDK-style C# projects. Choose a `.slnf` explicitly to analyze its listed projects and their required references. Automatic solution selection still looks for `.sln` and `.slnx` files.
+2. In Explorer, right-click a `.sln`, `.slnx`, `.slnf`, or project file and choose **SharpDeps: Show Dependency Map**. Quick accepts `.csproj`, `.fsproj`, `.vbproj`, and `.vcxproj`; Semantic is intended for SDK-style C# projects. Choose a `.slnf` explicitly to analyze its listed projects and their required references. The filter's solution path is relative to the filter file, and its project paths are relative to the parent solution. Automatic solution selection still looks for `.sln` and `.slnx` files.
 3. Wait for analysis to finish. The target and status appear at the top; the node and connection counts describe the current display.
 
 From the Command Palette, the same command uses a supported file in the active editor, or discovers solutions in the workspace. If several candidates are found, select the target you want. A project-file target includes its transitive project references.
@@ -20,16 +20,18 @@ In this example, `Infrastructure` depends on `Domain(net10.0)`. `Domain(netstand
 
 ## Choose an analysis mode
 
-Use **Quick** to inspect projects, namespaces, and C# type declarations. It reads project XML and C# syntax without MSBuild evaluation or symbol binding, so conditional references and unused imports may appear. Where a base-list name has one matching declaration, such as within the same project and namespace, it can appear as a syntax type reference. This does not prove callers or resolved inheritance. Quick needs a .NET 10 runtime; it does not require an SDK or package restore. Runtime resolution tries `sharpdeps.dotnetPath`, the .NET Install Tool, `PATH`, then private runtime acquisition.
+Use **Quick** to inspect projects, namespaces, and C# type declarations. It reads project XML and C# syntax without MSBuild evaluation or symbol binding, so conditional references and unused imports may appear. Where a base-list name has one matching declaration, such as within the same project and namespace, it can appear as a syntax type reference. This does not prove callers or resolved inheritance. Quick needs the .NET 11 runtime; it does not require an SDK or package restore. Runtime resolution tries `sharpdeps.dotnetPath`, the .NET Install Tool, `PATH`, then private runtime acquisition.
 
 Use **Semantic** to investigate C# callers and resolved code references:
 
-1. Install an SDK compatible with the target and its `global.json`, and make a .NET 10 runtime available.
-2. Restore the target's packages yourself, for example with `dotnet restore path/to/YourSolution.sln` in a terminal.
+1. Make the .NET 11 runtime and the target's SDK available to the same `dotnet` executable. Run `dotnet --version` from the target's directory to check the SDK selected by its `global.json`. For `.slnf`, check from the parent solution's directory instead.
+2. Restore the target's packages yourself. For example, run `dotnet restore YourSolution.sln` from the solution directory. For a filter, you can restore the parent solution.
 3. Select **Semantic** at the top. If needed, use **Profile** to set Configuration and Platform.
 4. Choose **Analyze**. After loading, the **Analysis** tab offers per-project target-framework choices. **Automatic** keeps evaluated variants separate. Changing a framework or profile requires another analysis; conflicting framework choices are reported as errors.
 
-SharpDeps does not download an SDK or restore packages automatically. It requires workspace trust because Semantic evaluates project build logic and source generators. Quick provides inferred relationships; Semantic may still report incomplete results when projects or references cannot be loaded. Read the Analysis tab's coverage and limitations before drawing conclusions.
+SharpDeps does not download an SDK or restore packages automatically. It requires workspace trust because Semantic evaluates project build logic and source generators. Semantic supports `net10.0` and `net11.0` C# projects, including solutions that contain both. For example, a target pinned to SDK 10 can still use that SDK while SharpDeps runs on Runtime 11. If SDK 11 evaluates a `net10.0` project, ensure its .NET 10 reference packs are available through restore. Read the Analysis tab's coverage and limitations before drawing conclusions.
+
+Quick and Semantic recognize C# 15 named unions as a type kind. Semantic can link a union to its case types and resolve reads and writes of C# 15 extension indexers to the indexer declaration. Use the Semantic evidence to check the source locations.
 
 ## Inspect types and source with Quick
 
@@ -42,13 +44,17 @@ SharpDeps does not download an SDK or restore packages automatically. It require
 
 If a type is missing, check the target, search conditions, and Analysis limitations. Quick does not resolve every type reference. Use Semantic for method callers, or savedIndex below for stored member/document graphs.
 
+## Re-analyze report v2 after upgrading
+
+The 0.6.0 extension uses report v3 for Quick and Semantic and does not load report v2. Reopen the original solution, solution filter or project, select the intended mode and profile, and choose **Analyze**. For Semantic, restore the target first. Do not rename the old report or edit its schema number. This change does not convert or invalidate a SQLite saved index.
+
 ## Read a saved index
 
-Set `sharpdeps.resultProvider` to `savedIndex` to read the workspace's `.sharpdeps/index.sqlite` with the bundled QueryHost. The extension currently uses that default path; it has no custom index-path setting. This is separate from choosing Quick or Semantic. Reading requires an existing .NET 10 runtime; this path does not acquire one automatically. With multiple variants, set `sharpdeps.savedIndexVariant` to the exact `hvar_` ID to display. A blank value selects a variant only when exactly one exists; variants are never merged implicitly.
+Set `sharpdeps.resultProvider` to `savedIndex` to read the workspace's `.sharpdeps/index.sqlite` with the bundled QueryHost. The extension currently uses that default path; it has no custom index-path setting. This is separate from choosing Quick or Semantic. Reading requires an existing .NET 11 runtime; this path does not acquire one automatically. With multiple variants, set `sharpdeps.savedIndexVariant` to the exact `hvar_` ID to display. A blank value selects a variant only when exactly one exists; variants are never merged implicitly.
 
-The 0.5.1 VSIX bundles a reader for SQLite index schemas 1/2/3. The published 0.2.1 extension reads only schema 1. Upgrading the NuGet CLI or changing `sharpdeps.savedIndexCliPath` does not replace the extension's bundled reader: update the VSIX as well before using schema-2/3 indexes. The 0.5.1 tools create schema-3 indexes and do not convert old indexes in place. See [CLI/MCP upgrade instructions](mcp.md#upgrade-from-030) for compatibility and offline backup requirements. Their separate-path examples are for CLI/MCP; to try a new default index in VS Code while preserving an older workspace and index, use a separate source checkout and create its default index.
+The 0.6.0 VSIX bundles a reader for SQLite index schemas 1/2/3 and can still read a 0.5.1 index. The 0.6.0 tools create schema-3 indexes and do not convert older schemas in place. The old 0.2.1 extension reads only schema 1. Updating the NuGet CLI or changing `sharpdeps.savedIndexCliPath` does not replace the bundled reader. See [CLI/MCP upgrade instructions](mcp.md#upgrade-from-051) for compatible packages, backup and reindexing. Their separate-path examples are for CLI/MCP; to try a new default index in VS Code while preserving an older workspace and index, use a separate source checkout and create its default index.
 
-**Refresh** rereads stored results. To create or update an index, set `sharpdeps.savedIndexCliPath` to the absolute path of a compatible `SharpDeps.Cli.dll`, then explicitly run **SharpDeps: Update Saved Index** in a trusted workspace. This external CLI supplies explicit writes and owner-status observation; the bundled QueryHost still supplies reads. Updating requires the target SDK and restored dependencies. Running the CLI DLL directly and querying stored results require a .NET 10 runtime; local tool installation/restore, `dotnet tool run`, and `dnx` require an SDK. See the [CLI/MCP guide](mcp.md) for supported capabilities and the [CLI contract](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/cli-skill-v1.ja.md) for trust and source requirements.
+**Refresh** rereads stored results. To create or update an index, set `sharpdeps.savedIndexCliPath` to the absolute path of a compatible `SharpDeps.Cli.dll`, then explicitly run **SharpDeps: Update Saved Index** in a trusted workspace. This external CLI supplies explicit writes and owner-status observation; the bundled QueryHost still supplies reads. Updating requires the target SDK and restored dependencies. Running the 0.6.0 CLI DLL directly and querying stored results require the .NET 11 runtime. Use the .NET 11 SDK for local tool installation/restore, `dotnet tool run`, or `dnx`. See the [CLI/MCP guide](mcp.md) for supported capabilities and the [CLI contract](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/cli-skill-v1.ja.md) for trust and source requirements.
 
 `sharpdeps.savedIndexAutoRefresh` defaults to `false`. To enable it, use savedIndex in one trusted workspace folder, configure the same compatible CLI, and explicitly start its watch with a chosen target. Replace the paths in this PowerShell example with your prepared paths. This starts analysis and index writes.
 
@@ -56,7 +62,7 @@ The 0.5.1 VSIX bundles a reader for SQLite index schemas 1/2/3. The published 0.
 dotnet 'D:\tools\SharpDeps.Cli.dll' serve --root 'D:\work\repo' --target 'D:\work\repo\App.sln' --trusted --watch
 ```
 
-The extension adopts committed generations from the existing owner; it does not start watch or analysis. If watch stops or reading fails, it retains the last view as stale. Unsaved edits are not indexed. `Partial` means coverage is incomplete; `unverified` means correspondence with current inputs and configuration has not been verified. Automatic adoption or a running owner does not turn those states into `Complete` or a freshness guarantee. See [watch scope and limitations](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/saved-input-watch-v1.ja.md).
+The extension adopts committed generations from the existing owner; it does not start watch or analysis. If watch stops or reading fails, it retains the last view as stale. Unsaved edits are not indexed. `Partial` means coverage is incomplete; `unverified` means correspondence with current inputs and configuration has not been verified. A saved index limited to selected projects or a `.slnf` remains `unverified`, even when its selected projects loaded successfully. Automatic adoption or a running owner does not make it fresh. See [watch scope and limitations](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/saved-input-watch-v1.ja.md).
 
 ## Find and narrow dependencies
 
@@ -171,3 +177,21 @@ Search and view shortcuts apply when you are not typing into an input; zoom shor
 | A new saved index cannot be opened                       | Check the installed extension version, schema, runtime, and exact variant. The 0.2.1 VSIX cannot read schema 2/3; upgrading only the external CLI does not update its reader.                                                                                                                                                                                          |
 | Index/update reports `INDEX_SCHEMA_MIGRATION_REQUIRED`   | Retain the old index and rebuild into a new index with compatible tools. No automatic schema conversion occurs. The extension reads only the default index path; use a separate source checkout to try a new default index without replacing the old one.                                                                                                              |
 | CLI index/update reports `CLI_MARKDOWN_FACTS_INCOMPLETE` | Markdown facts contain invalid, truncated, or unsupported source structure. No new generation is published; a previous snapshot remains available and may be stale. Review the input and parser limits. Supported opaque/decoded-mapping Partial facts with complete raw structure can be indexed while retaining Partial coverage. Markdown is not silently excluded. |
+
+### Windows: automatic .NET 11 runtime installation fails
+
+On Windows without the .NET 11 runtime, the .NET Install Tool can fail with `Cannot connect to C: resolve failed` if Git for Windows provides the first `tar.exe` on `PATH`. The tool downloads .NET 11 as a tar archive on Windows, and Git's GNU tar treats `C:` as a remote host. See [dotnet/install-scripts#750](https://github.com/dotnet/install-scripts/issues/750).
+
+Use either workaround:
+
+- Install the [.NET 11 runtime](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) manually, then add `dotnetAcquisitionExtension.existingDotnetPath` to your VS Code user `settings.json`. Replace the example path if you installed .NET elsewhere. See the [.NET Install Tool troubleshooting guide](https://github.com/dotnet/vscode-dotnet-runtime/blob/main/Documentation/troubleshooting-runtime.md#manually-installing-net).
+
+  ```json
+  {
+    "dotnetAcquisitionExtension.existingDotnetPath": [
+      { "extensionId": "htkym.sharpdeps", "path": "C:\\Program Files\\dotnet\\dotnet.exe" }
+    ]
+  }
+  ```
+
+- Put `C:\Windows\System32` before Git's `usr\bin` directory on `PATH`, then restart VS Code.

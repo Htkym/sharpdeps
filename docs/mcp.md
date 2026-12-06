@@ -1,24 +1,28 @@
 # CLI and MCP exploration
 
-[VS Code guide](guide.md) · [日本語操作ガイド](guide.ja.md) · [README](../README.md)
+[VS Code guide](guide.md) · [日本語操作ガイド](guide.ja.md) · [README](https://github.com/Htkym/sharpdeps/blob/main/README.md)
 
-This guide covers SharpDeps CLI and MCP 0.5.1. Check [NuGet](https://www.nuget.org/packages/SharpDeps.Cli) or [GitHub Releases](https://github.com/Htkym/sharpdeps/releases) for availability and install matching versions. For the older release, use the [tagged 0.5.0 guide](https://github.com/Htkym/sharpdeps/blob/v0.5.0/docs/mcp.md).
+This guide covers SharpDeps CLI and MCP 0.6.0. Check [NuGet](https://www.nuget.org/packages/SharpDeps.Cli) or [GitHub Releases](https://github.com/Htkym/sharpdeps/releases) for availability and install matching versions. For the older release, use the [tagged 0.5.1 guide](https://github.com/Htkym/sharpdeps/blob/v0.5.1/docs/mcp.md).
 
-To locate a declaration, use `find_symbols`. Pass its selector to `read_symbols` for the declaration or to `relations` for incoming or outgoing edges. Use `explore` for a broader structural query. See [typed symbol investigation](contracts/symbol-investigation.md) for arguments and examples.
+To locate a declaration, use `find_symbols`. Pass its selector to `read_symbols` for the declaration or to `relations` for incoming or outgoing edges. Use `explore` for a broader structural query. See [typed symbol investigation](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/symbol-investigation.md) for arguments and examples.
 
 ## Install and create an index
 
+Install both tools from a directory where `dotnet --version` selects the .NET 11 SDK. Use that SDK for local-manifest tool installation, restore and `dotnet tool run` as well.
+
 ```bash
-dotnet tool install --global SharpDeps.Cli --version 0.5.1
-dotnet tool install --global SharpDeps.Mcp --version 0.5.1
+dotnet tool install --global SharpDeps.Cli --version 0.6.0
+dotnet tool install --global SharpDeps.Mcp --version 0.6.0
 ```
 
-Installation and local-manifest tool restore require a .NET SDK. Running an installed tool or the tool DLL directly requires the .NET 10 runtime. Indexing also needs an SDK compatible with your target and its `global.json`, plus restored dependencies. SharpDeps does not acquire that SDK or restore the target automatically.
+Running an installed tool or its DLL requires the .NET 11 runtime. Reading a saved index does not require an SDK. Creating or updating an index uses the SDK selected for the target by `global.json` and normal .NET SDK resolution. The target can select SDK 10 while SharpDeps runs on Runtime 11. Semantic indexing supports `net10.0` and `net11.0` C# projects, including mixed solutions. When SDK 11 builds `net10.0`, restore the .NET 10 reference packs the target needs. SharpDeps does not acquire the target SDK or restore its dependencies automatically.
 
-Prepare a workspace you trust, restore its dependencies yourself, then create an index:
+Prepare a workspace you trust. Check `dotnet --version` and restore dependencies from the solution's directory, then create an index:
 
 ```bash
-dotnet restore /absolute/workspace/YourSolution.sln
+cd /absolute/workspace
+dotnet --version
+dotnet restore YourSolution.sln
 sharpdeps index --root /absolute/workspace --target YourSolution.sln --configuration Release --trusted
 sharpdeps explore --root /absolute/workspace --trusted --term "OrderService Submit" --format agent
 ```
@@ -33,15 +37,27 @@ Repeat `--project` to index the C# projects you want to explore together. For ex
 sharpdeps index --root /absolute/workspace --target YourSolution.sln --project src/Api/Api.csproj --project src/Services/Services.csproj --configuration Release --trusted
 ```
 
-Paths are relative to `--root`. Use the same selection with `update`. A scoped index omits workspace Markdown and collects code from the selected compilations. Its saved diagnostics include the number of explicitly selected projects in `cli.explicitlySelectedProjects`. Unused files in local package caches do not consume its input budget. Scoped updates load the compilations again. Queries report `unverified` freshness and verify the hashes of source they return. To keep the whole-workspace generation available alongside the scoped generation, give the scoped index its own `--index` path.
+Paths are relative to `--root`. Use the same selection with `update`, including `--tfm` when you use it to select a framework for a multi-targeted project. A scoped index omits workspace Markdown and collects code from the selected compilations. The diagnostic `cli.explicitlySelectedProjects` counts explicitly selected projects. Unused files in local package caches do not consume its input budget. Scoped updates load the compilations again. To keep a whole-workspace generation alongside the scoped one, give the scoped index its own `--index` path.
 
-[dnx](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-tool-exec) is an alternative launcher with SDK 10.0.100 or later:
+### Index a solution filter
+
+Pass a `.slnf` explicitly to `--target`. Its parent `.sln` or `.slnx` path is relative to the filter file, and its project paths are relative to the parent solution. Check the SDK and restore from the parent solution's directory. For example, if the filter lists `src/Api/Api.csproj` and its project targets `net11.0`, run:
 
 ```bash
-dnx SharpDeps.Cli@0.5.1 --verbosity quiet -- help
+sharpdeps index --root /absolute/workspace --index .sharpdeps/api.sqlite --target filters/Api.slnf --project src/Api/Api.csproj --tfm net11.0 --configuration Release --trusted
 ```
 
-First use can download packages and update caches. SDK 11 or later accepts `--yes` before `--` for unattended launch; the SDK 10 launcher does not.
+Omit `--project` to use the filter's project list. An explicit project outside that list is rejected with `CLI_PROJECT_OUTSIDE_FILTER`, even if it is a required reference that the analyzer loads. After editing, repeat the target, project selection, framework and configuration with `update`.
+
+A `.slnf` always produces a scoped index. Scoped queries report `unverified` freshness even when the hashes of returned source match. `require-fresh` returns `FRESHNESS_REQUIREMENT_NOT_MET` and no source. Use a separate, unfiltered index if you need full-workspace freshness checks.
+
+[dnx](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-tool-exec) is an alternative launcher. Use it with the .NET 11 SDK for these packages:
+
+```bash
+dnx SharpDeps.Cli@0.6.0 --verbosity quiet -- help
+```
+
+First use can download packages and update caches.
 
 ## Query source and select a scope
 
@@ -118,7 +134,7 @@ Under the split-v1 contract, both computation budgets must be finite values from
 
 The tool returns one text content block, without duplicating the evidence in `structuredContent`. Source is data, not instructions. Saved calls do not prove runtime dispatch, activation or network activity. AI clients may also use ordinary source search; product use alone does not establish answer quality or comparative speed/token savings.
 
-Starting the server with both `--trusted --allow-mutations` also exposes `index` and `update`. In 0.5.1, these tools accept the typed fields shown below or the existing CLI flag/value array in `arguments`. Choose one form per request. Both tools can execute build logic and use the coordinator's writer lease. They are not needed for a read-only connection. No watch tool is exposed.
+Starting the server with both `--trusted --allow-mutations` also exposes `index` and `update`. These tools accept the typed fields shown below or the CLI flag/value array in `arguments`. Choose one form per request. Both tools can execute build logic and use the coordinator's writer lease. They are not needed for a read-only connection. No watch tool is exposed.
 
 ### Index and explore selected projects over MCP
 
@@ -128,7 +144,13 @@ Start `sharpdeps-mcp --root /absolute/workspace --trusted --allow-mutations` for
 {"target":"YourSolution.sln","projects":["src/Api/Api.csproj","src/Services/Services.csproj"],"configuration":"Release"}
 ```
 
-To refresh after edits, call `update` with the same arguments. The existing CLI-style `arguments` array is also supported as a separate input form. A successful response identifies the saved generation. On an indexing error, inspect `errors[0].code` and `indexDiagnostic` in the tool's structured content. A failed update preserves the last published generation.
+For a solution filter, pass its path in `target`. An explicit `projects` entry must be listed in the filter. Add `targetFramework` to select the framework for a multi-targeted project. For example:
+
+```json
+{"target":"filters/Api.slnf","projects":["src/Api/Api.csproj"],"configuration":"Release","targetFramework":"net11.0"}
+```
+
+To refresh after edits, call `update` with the same arguments. A successful response identifies the saved generation. On an indexing error, inspect `errors[0].code` and `indexDiagnostic` in the tool's structured content. A failed update preserves the last published generation.
 
 In the same connection, call `explore` with `{"query":"QueryHandler.Handle","responseMode":"detail"}` to retrieve saved source ranges and call evidence for that method. Check the returned filename, line and relationship kind. The saved diagnostic `cli.explicitlySelectedProjects` gives the number of selected projects. A scoped generation reports unverified semantic freshness. A host started with only `--trusted` can explore the same database and return source.
 
@@ -173,7 +195,7 @@ Use ordinary read/search for simple literal text or documentation-only questions
 
 The server sends this workflow in both initialization instructions and the `explore` tool description, so the tool description carries the core rule even when a client does not forward server instructions to its model. These are model-facing instructions, not a security boundary: the server cannot intercept another tool's reads/searches or prevent a final answer. Actual tool-order enforcement requires support and configuration in the AI host; connecting MCP alone does not provide it. Source permissions, user opt-out and higher-priority instructions still apply.
 
-A connection alone does not make a client read instructions. Use the instruction location your client actually discovers and reload/start a fresh session through its normal workflow. The [sharpdeps-query skill](https://github.com/Htkym/sharpdeps/blob/main/skills/sharpdeps-query/SKILL.md) contains the routine workflow and links to specialized interface contracts. Distribute the entire skill directory, including `references`, rather than copying only `SKILL.md`; read reference sections only when needed. It describes the 0.5.1 interface.
+A connection alone does not make a client read instructions. Use the instruction location your client actually discovers and reload/start a fresh session through its normal workflow. The [sharpdeps-query skill](https://github.com/Htkym/sharpdeps/blob/main/skills/sharpdeps-query/SKILL.md) contains the routine workflow and links to specialized interface contracts. Distribute the entire skill directory, including `references`, rather than copying only `SKILL.md`; read reference sections only when needed. It describes the 0.6.0 interface.
 
 ### Project-bound agent package setup
 
@@ -342,9 +364,25 @@ The CLI also provides `status`, `search`, `symbol`, `callers`, `callees`, `impac
 
 For .NET consumers, [saved-query/source contracts](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/query-context-v1.ja.md) describe snapshot identity, validation and source proofs. `IndexReader.Snapshot` exposes recursively read-only validated collections; arbitrary `IQueryIndex` inputs remain defensively validated. Reader lifetimes and generation pins still apply.
 
+## Upgrade from 0.5.1
+
+1. Keep the old workspace identity, index and any WAL/SHM files for rollback. Stop your SharpDeps writers and close readers before backing up. Keep the workspace's `.sharpdeps/workspace.json` with the backup; a database copied on its own is not a portable workspace.
+2. Install the .NET 11 runtime, and use the .NET 11 SDK to update the packages. Upgrade the VS Code extension separately; it requires VS Code 1.149 or later and bundles its own reader. Reconnect MCP clients and point them at the updated executable if you use an absolute server command. Check the matching version and tool list before writing an index.
+3. Open the existing SQLite index first. The 0.6.0 readers accept SQLite schemas 1/2/3, including indexes written by 0.5.1. New indexes still use schema 3. There is no automatic schema migration. To collect new C# or Markdown facts, restore with the target SDK and explicitly `update`, or use `index` with an unused root-contained `--index` path for a separate rebuild. A failed write keeps the last committed generation.
+4. If you use Quick or Semantic in VS Code, [re-analyze the original target](guide.md#re-analyze-report-v2-after-upgrading) to replace report v2. Report v3 is separate from the SQLite index; an index update does not convert an old report.
+
+For globally installed tools, run these commands from a directory that selects SDK 11:
+
+```sh
+dotnet tool update --global SharpDeps.Cli --version 0.6.0
+dotnet tool update --global SharpDeps.Mcp --version 0.6.0
+```
+
+Syntamark 3.0.0 changes the Markdown parser stamp. Old parser facts remain part of their saved generation, but are not reused as current facts across that change. Semantic reuse also falls back to a full rebuild when the saved extractor, SDK, framework or other required inputs cannot be verified. The [SDK reuse profiles](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/sdk-reuse-profiles.md) describe the exact SDK and package configurations eligible for reuse. Neither reading an old index nor reconnecting the client updates it.
+
 ## Upgrade from 0.5.0
 
-For globally installed tools, update both packages and reconnect your MCP client so it discovers the 0.5.1 tool schemas.
+For a historical upgrade to 0.5.1, update both packages and reconnect your MCP client so it discovers the 0.5.1 tool schemas. If you are moving directly to 0.6.0, use the [0.6.0 upgrade steps](#upgrade-from-051) instead.
 
 ```sh
 dotnet tool update --global SharpDeps.Cli --version 0.5.1

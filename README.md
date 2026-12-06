@@ -14,12 +14,13 @@ Use a method name from your own solution. For the example above, the assistant c
 
 ### Connect the MCP server
 
-You can use the MCP server directly from an assistant such as Codex, Claude Code or GitHub Copilot. You need the .NET 10 runtime to run the server and a .NET SDK to install it. To index a solution, use an SDK compatible with that solution and restore its dependencies. Run these commands in the solution directory, replacing `Shop.sln` with your solution's filename.
+You can use the MCP server directly from an assistant such as Codex, Claude Code or GitHub Copilot. SharpDeps 0.6.0 runs on the .NET 11 runtime. Use the .NET 11 SDK to install the tool from a directory that selects that SDK.
 
 ```sh
-dotnet tool install --global SharpDeps.Mcp
-dotnet restore Shop.sln
+dotnet tool install --global SharpDeps.Mcp --version 0.6.0
 ```
+
+Then, in your solution directory, run `dotnet restore Shop.sln`, replacing `Shop.sln` with your solution's filename. Indexing supports .NET 10 and .NET 11 C# projects. It uses the SDK selected for the target, which can be SDK 10 even when the server runs on Runtime 11. Querying an existing index does not require the target SDK.
 
 Add `sharpdeps-mcp` as a stdio server in your assistant's MCP settings. The example below is for clients that use `mcpServers`.
 
@@ -40,11 +41,11 @@ Reconnect the client and ask it to index `Shop.sln` in Release with SharpDeps. O
 
 If you prefer to create the index yourself, use the CLI and omit `--allow-mutations` from the MCP settings. Your assistant can then query the saved index in read-only mode. [SharpDeps CLI on NuGet](https://www.nuget.org/packages/SharpDeps.Cli) · [CLI and MCP guide](docs/mcp.md)
 
-`Partial` means that a missing call may be outside the indexed scope. With `unverified` freshness, SharpDeps could not confirm that all inputs still match the index. Before quoting a workspace file, the server checks its contents against the saved hash.
+`Partial` means that a missing call may be outside the indexed scope. Indexes limited by a project selection or a `.slnf` solution filter report `unverified` freshness. Before quoting a workspace file, the server checks its contents against the saved hash. For an existing installation, see [Upgrade from 0.5.1](docs/mcp.md#upgrade-from-051).
 
 ## Explore the dependency map in VS Code
 
-Install [SharpDeps from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) in VS Code 1.90 or later. The extension works independently of the MCP server.
+Install [SharpDeps from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) in VS Code 1.149 or later. The extension works independently of the MCP server.
 
 1. Open a solution folder you trust. In Explorer, right-click a `.sln`, `.slnx`, `.slnf` or `.csproj` file and choose **SharpDeps: Show Dependency Map**.
 2. Use **Quick** for an overview of project references. To inspect C# calls and type references, restore the solution, select **Semantic**, then choose **Analyze**.
@@ -52,6 +53,6 @@ Install [SharpDeps from the Visual Studio Marketplace](https://marketplace.visua
 
 ![The OrderStore to Order dependency selected in VS Code, with the reference in OrderStore.cs visible in Details](images/evidence-en.png)
 
-Use **Copy for agent** to put the selected context on the clipboard when you want to discuss it with your assistant. Quick mode needs the .NET 10 runtime, which the extension can obtain for you. Semantic mode also needs the solution's SDK and restored dependencies. [VS Code guide](docs/guide.md)
+Use **Copy for agent** to put the selected context on the clipboard when you want to discuss it with your assistant. Quick mode needs the .NET 11 runtime, which the extension can obtain for you. Semantic mode also needs the solution's SDK and restored dependencies. After upgrading, choose **Analyze** on the original target to replace an old report v2 with report v3. [VS Code guide](docs/guide.md)
 
 [MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)

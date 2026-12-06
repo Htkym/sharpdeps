@@ -1,5 +1,19 @@
 # Change Log
 
+## 0.6.0
+
+### English
+
+- Run SharpDeps on the .NET 11 runtime and use VS Code 1.149 or later for the extension. Semantic analysis supports .NET 10 and .NET 11 C# projects, including mixed solutions, and uses the SDK selected for the target. Quick and saved-index queries do not need the target SDK.
+- Select `.slnf` solution filters explicitly in VS Code or pass them to CLI/MCP indexing and updates. The filter limits which projects can be selected; their required references are still loaded. Filtered indexes report `unverified` freshness, and `require-fresh` cannot certify them.
+- Recognize C# 15 named unions in Quick and Semantic. Semantic records union case dependencies and links extension indexer reads and writes to their declarations. Quick and Semantic emit report v3 with streamed UTF-8 JSON Lines for declaration and relation evidence. Re-analyze the original target to replace report v2.
+- Keep SQLite index schema compatibility. Existing 0.5.1 indexes remain readable; update or rebuild to collect the new facts. Incremental updates reuse analysis only when input and toolchain checks pass, and otherwise re-analyze. Failed updates retain the previous generation.
+- Update Markdown analysis to Syntamark 3.0.0 and the stdio server to MCP SDK 2.4.0. Improve saved-index validation, cursor verification and search tokenization for names containing supplementary Unicode letters. See the [upgrade guide](docs/mcp.md#upgrade-from-051) before updating the tools and extension.
+
+### Known issues
+
+- On Windows without the .NET 11 runtime, the .NET Install Tool can fail with `Cannot connect to C: resolve failed` if Git for Windows tar comes before System32 tar on `PATH`. [Install the runtime manually or change the `PATH` order](docs/guide.md#windows-automatic-net-11-runtime-installation-fails).
+
 ## 0.5.1
 
 - Index the C# projects you want to investigate in a large solution. Repeat `--project` in the CLI, or pass `target`, `projects` and `configuration` to the MCP `index` and `update` tools. Select both ends of a cross-project call to see its source locations. The existing MCP `arguments` array is also supported.
@@ -11,7 +25,7 @@
 
 - Add explicit project-bound agent package export/removal for portable Codex/Copilot packages, Claude Code and OpenCode V2. Routing-only is the default; MCP bundling and source trust are separate choices. Activation remains host-specific and explicit, existing profiles are not edited, and removal preserves an adjacent backup of unchanged owned files. Experimental request-context reuse is never enabled by export.
 - Add bounded kind and saved-location hints to ambiguous non-Overview agent candidates without changing ranking or selecting a root. Saved spans are not current-source proof or line numbers. If the hints exceed the existing output budget, restore the previous rows before dropping existing information.
-- Record limited natural-task observations and a two-task, four-session follow-up in the [evidence notes](https://github.com/Htkym/sharpdeps/blob/v0.5.0/eng/host-neutral-evidence/README.md). The follow-up retained both answers' fixed-rubric quality with lower observed aggregate tokens and estimated cost; one trial per condition does not establish causality or general savings. Experimental request-context reuse remains opt-in and was disabled in this follow-up.
+- Record limited natural-task observations and a two-task, four-session follow-up in the [evidence notes](https://github.com/Htkym/sharpdeps/blob/v0.5.0/eng/host-neutral-evidence/candidate-location-real-ai.json). The follow-up retained both answers' fixed-rubric quality with lower observed aggregate tokens and estimated cost; one trial per condition does not establish causality or general savings. Experimental request-context reuse remains opt-in and was disabled in this follow-up.
 - Add an experimental, explicitly enabled `prompt-context` CLI entry for bounded source evidence before model exploration. It uses a fixed trusted workspace and existing index, preserves coverage/freshness limits, skips unsupported or failed requests, and never installs hooks or blocks read/search. The documented Claude-style context format is not a universal host hook contract. Later retrieval may duplicate this context and increase tokens; token savings are unverified.
 - Separate exploration preparation and query budgets across CLI, MCP and the Query API. Preparation defaults to 30,000 ms and query-only time to 1,000 ms; both accept 10–30,000 ms and reject zero. Timeouts and caller cancellation return no source. Cancellation is cooperative, and process startup and transport are outside these computation limits.
 - Discover unscoped names and paths in separate project/variant groups under one saved snapshot. Use `--scope-policy unique` or MCP `scopePolicy: "unique"` for the previous unscoped selection behavior. Explicit scopes and the typed Query API retain unique selection by default.

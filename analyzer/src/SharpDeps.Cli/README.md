@@ -4,15 +4,16 @@ Search C# symbols and trace .NET dependencies from your terminal. SharpDeps save
 
 ## Index a solution
 
-Install the tool with a .NET SDK. Running the tool requires the .NET 10 runtime. Indexing also requires an SDK compatible with your solution and its restored dependencies.
+Install 0.6.0 from a directory that selects the .NET 11 SDK. Running the tool requires the .NET 11 runtime. Indexing .NET 10 or .NET 11 projects also requires the SDK selected for the target and its restored dependencies. The target can select SDK 10 even though the CLI runs on Runtime 11.
 
 ```sh
-dotnet tool install --global SharpDeps.Cli
-dotnet restore /absolute/path/to/Shop/Shop.sln
+dotnet tool install --global SharpDeps.Cli --version 0.6.0
+cd /absolute/path/to/Shop
+dotnet restore Shop.sln
 sharpdeps index --root /absolute/path/to/Shop --target Shop.sln --configuration Release --trusted
 ```
 
-Replace the path and solution name with your own. Index workspaces you trust because indexing can run build logic and source generators. The default index is `.sharpdeps/index.sqlite` inside the workspace.
+Replace the path and solution name with your own. Index workspaces you trust because indexing can run build logic and source generators. The default index is `.sharpdeps/index.sqlite` inside the workspace. Use `--target` with a `.slnf` to index a solution filter, and use `--tfm` to choose a target framework for a multi-targeted project. A filtered index has `unverified` freshness and cannot satisfy `require-fresh`.
 
 ## Find a declaration and its callers
 
@@ -36,5 +37,7 @@ After changing code, refresh the index with the same target and configuration:
 ```sh
 sharpdeps update --root /absolute/path/to/Shop --target Shop.sln --configuration Release --trusted
 ```
+
+The 0.6.0 reader can query an existing 0.5.1 SQLite index without the target SDK. Update or rebuild with the target SDK to collect new analysis facts, such as C# 15 union cases and extension indexer references. For rollback, keep a separate copy of the old workspace and index before writing with the new tool.
 
 [CLI and MCP guide](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md) · [Dependency map for VS Code](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps)
