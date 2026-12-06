@@ -67,7 +67,7 @@ jobs:
         shell: bash
         run: |
           verifier=eng/verification/matrix/Invoke-HostedIntegrated060.ps1
-          printf '%s  %s\n' 7900f60defee5c1e4f463114d221235d19e0c36b2146d0bf4badbcd22183b8cc "$verifier" | sha256sum --check --strict
+          printf '%s  %s\n' 36a6ca33317d19b86b7fae90621409aa5c58de61b888e5dc008afd434eded050 "$verifier" | sha256sum --check --strict
           pwsh -NoProfile -File "$verifier" -Phase "$SD060_PHASE"
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -124,12 +124,12 @@ jobs:
             ${{ runner.temp }}/sd060-matrix-linux/normal-trx/
           if-no-files-found: error
 
-  sd060-matrix-linux-full:
+  sd060-matrix-linux-web:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: sd060-matrix-linux-package
     env:
-      SD060_PHASE: Full
+      SD060_PHASE: Web
       SD060_PACKAGE_RECEIPT: ${{ needs.sd060-matrix-linux-package.outputs.receipt }}
     outputs:
       receipt: ${{ steps.verify.outputs.sha256 }}
@@ -146,6 +146,34 @@ jobs:
           path: ${{ runner.temp }}/sd060-matrix-linux
       - name: Install browser
         run: npx --yes --package=@playwright/test@1.65.2 playwright install --with-deps chromium
+      - *run-shard
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sd060-matrix-linux-web-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/sd060-matrix-linux/web-shard.json
+            ${{ runner.temp }}/sd060-matrix-linux/browser.json
+            ${{ runner.temp }}/sd060-matrix-linux/sd-027-e2e.json
+            ${{ runner.temp }}/sd060-matrix-linux/sd-027-e2e-vsix.json
+            ${{ runner.temp }}/sd060-matrix-linux/sd-030-saved-source.json
+          if-no-files-found: error
+
+  sd060-matrix-linux-full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: sd060-matrix-linux-package
+    env:
+      SD060_PHASE: Full
+      SD060_PACKAGE_RECEIPT: ${{ needs.sd060-matrix-linux-package.outputs.receipt }}
+    outputs:
+      receipt: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - *checkout
+      - *setup-node
+      - *setup-npm
+      - *setup-dotnet
+      - *setup-harness
+      - *download-package
       - *run-shard
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -166,12 +194,14 @@ jobs:
       - sd060-matrix-linux-package
       - sd060-matrix-linux-ordinary
       - sd060-matrix-linux-ordinary-cli
+      - sd060-matrix-linux-web
       - sd060-matrix-linux-full
     env:
       SD060_PHASE: Verify
       SD060_PACKAGE_RECEIPT: ${{ needs.sd060-matrix-linux-package.outputs.receipt }}
       SD060_ORDINARY_RECEIPT: ${{ needs.sd060-matrix-linux-ordinary.outputs.receipt }}
       SD060_ORDINARY_CLI_RECEIPT: ${{ needs.sd060-matrix-linux-ordinary-cli.outputs.receipt }}
+      SD060_WEB_RECEIPT: ${{ needs.sd060-matrix-linux-web.outputs.receipt }}
       SD060_FULL_RECEIPT: ${{ needs.sd060-matrix-linux-full.outputs.receipt }}
     steps:
       - *checkout
@@ -183,6 +213,10 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           name: sd060-matrix-linux-ordinary-cli-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sd060-matrix-linux
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: sd060-matrix-linux-web-${{ github.run_attempt }}
           path: ${{ runner.temp }}/sd060-matrix-linux
       - uses: actions/download-artifact@v8.0.2
         with:

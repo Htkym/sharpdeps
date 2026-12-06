@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidateSet('Stage', 'Plan', 'Package', 'Ordinary', 'OrdinaryCli', 'Full', 'Verify')][string]$Phase)
+param([Parameter(Mandatory)][ValidateSet('Stage', 'Plan', 'Package', 'Ordinary', 'OrdinaryCli', 'Web', 'Full', 'Verify')][string]$Phase)
 
 $ErrorActionPreference = 'Stop'
 $source = Join-Path $PSScriptRoot 'checkers'
@@ -48,7 +48,8 @@ function Select-CheckerSection([string]$First, [string]$Until) {
 $entryPoint = '$candidate = (Invoke-Checked git'
 $firstPackage = 'Invoke-Checked $npm @(''ci'')'
 $firstOrdinary = 'foreach ($fixture in @('
-$firstFull = '$feedConfig ='
+$firstWeb = 'Invoke-Checked $npm @(''test'')'
+$firstScenarios = '$fixtureReceipt ='
 $sections = [ordered]@{
     Common = (Select-CheckerSection '$ErrorActionPreference = ' $entryPoint) +
         (Select-CheckerSection $entryPoint 'if ($Mode -eq ''Reconcile'')') +
@@ -56,8 +57,8 @@ $sections = [ordered]@{
     Toolchain = Select-CheckerSection '$runner = Invoke-Checked dotnet' $firstPackage
     Package = Select-CheckerSection $firstPackage $firstOrdinary
     FixturePreparation = Select-CheckerSection $firstOrdinary '$trxDirectory ='
-    OrdinaryNpm = Select-CheckerSection 'Invoke-Checked $npm @(''test'')' $firstFull
-    Full = Select-CheckerSection $firstFull '$fixture = Read-Json $fixtureReceipt'
+    Web = Select-CheckerSection $firstWeb $firstScenarios
+    Scenarios = Select-CheckerSection $firstScenarios '$fixture = Read-Json $fixtureReceipt'
     FixtureValidation = Select-CheckerSection '$fixture = Read-Json $fixtureReceipt' 'if ((Get-Digest (Join-Path $artifacts'
     Summary = Select-CheckerSection '$result = [ordered]@{' ''
 }
@@ -78,15 +79,15 @@ if ($projects.OrdinaryCli.Count -ne 1 -or $projects.Ordinary.Count -eq 0) { thro
 
 if ($Phase -eq 'Plan') {
     . ([scriptblock]::Create((Select-CheckerSection 'function Get-ScenarioIds(' 'function Assert-Counts(')))
-    if (($sections.Package + $sections.FixturePreparation + $sections.OrdinaryNpm) -match 'verify-060-matrix\.ps1' -or
-        [regex]::Matches($sections.Full, 'verify-060-matrix\.ps1').Count -ne 1 -or
+    if (($sections.Package + $sections.FixturePreparation + $sections.Web) -match 'verify-060-matrix\.ps1' -or
+        [regex]::Matches($sections.Scenarios, 'verify-060-matrix\.ps1').Count -ne 1 -or
         -not $sections.Common.Contains('$scope = if ($IsMacOS) { ''Smoke'' } else { ''Full'' }')) {
         throw 'The hosted shard plan must run the full driver exactly once.'
     }
     [ordered]@{
-        scenarios = [ordered]@{ Package = @(); Ordinary = @(); OrdinaryCli = @(); Full = @(Get-ScenarioIds 'Linux'); Verify = @() }
+        scenarios = [ordered]@{ Package = @(); Ordinary = @(); OrdinaryCli = @(); Web = @(); Full = @(Get-ScenarioIds 'Linux'); Verify = @() }
         ordinaryProjects = $projects
-        npmTestsPhase = 'Full'
+        npmTestsPhase = 'Web'
     } | ConvertTo-Json -Depth 4
     return
 }
@@ -102,7 +103,8 @@ if ($Phase -eq 'Stage') { return }
 
 $jobs = @{
     Package = 'sd060-matrix-linux-package'; Ordinary = 'sd060-matrix-linux-ordinary'
-    OrdinaryCli = 'sd060-matrix-linux-ordinary-cli'; Full = 'sd060-matrix-linux-full'; Verify = 'sd060-matrix-linux'
+    OrdinaryCli = 'sd060-matrix-linux-ordinary-cli'; Web = 'sd060-matrix-linux-web'
+    Full = 'sd060-matrix-linux-full'; Verify = 'sd060-matrix-linux'
 }
 if (-not $IsLinux -or $env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_JOB -cne $jobs[$Phase]) {
     throw 'A hosted matrix shard must run in its assigned Linux job.'
@@ -220,46 +222,60 @@ if ($mcpIdentity.sha256 -cne $hashes.mcp -or $mcpIdentity.candidate -cne $candid
     throw 'Packaged MCP stdio exercised a different archive or commit.'
 }
 
-$fullFiles = [ordered]@{
+$webFiles = [ordered]@{
     browser = 'browser.json'; vscodeE2E = 'sd-027-e2e.json'; installedVsixE2E = 'sd-027-e2e-vsix.json'
     savedSourceE2E = 'sd-030-saved-source.json'
 }
 $fixtureReceipt = Join-Path $evidence 'candidate-scenarios.json'
-if ($Phase -eq 'Full') {
+if ($Phase -in @('Web', 'Full')) {
     Invoke-Checked $npm @('ci')
-    Copy-Item -LiteralPath $vsix -Destination $archives.vsix
-    $dev = Join-Path $env:RUNNER_TEMP 'sd060-development-extension'
-    Invoke-Checked unzip @('-q', $vsix, 'extension/analyzer/bin/*', 'extension/out/extension.js',
-        'extension/media/app/entry.js', 'extension/media/workers/elkLayout.worker.js', '-d', $dev)
-    Copy-Item -LiteralPath "$dev/extension/analyzer/bin" -Destination 'analyzer/bin' -Recurse
-    Copy-Item -LiteralPath "$dev/extension/out" -Destination 'out' -Recurse
-    Copy-Item -LiteralPath "$dev/extension/media/app/entry.js" -Destination 'media/app/entry.js'
-    Copy-Item -LiteralPath "$dev/extension/media/workers/elkLayout.worker.js" -Destination 'media/workers/elkLayout.worker.js'
-    Assert-Clean
-    . $program.FixturePreparation
-    . $program.OrdinaryNpm
-    . $program.Full
-    . $program.FixtureValidation
-    foreach ($report in $fullFiles.Values | Where-Object { $_ -cne 'browser.json' }) {
-        Copy-Item -LiteralPath (Join-Path '.local/verification' $report) -Destination $evidence
+    $data = [ordered]@{ packageReceipt = $env:SD060_PACKAGE_RECEIPT }
+    if ($Phase -eq 'Web') {
+        Copy-Item -LiteralPath $vsix -Destination $archives.vsix
+        $dev = Join-Path $env:RUNNER_TEMP 'sd060-development-extension'
+        Invoke-Checked unzip @('-q', $vsix, 'extension/analyzer/bin/*', 'extension/out/extension.js',
+            'extension/media/app/entry.js', 'extension/media/workers/elkLayout.worker.js', '-d', $dev)
+        Copy-Item -LiteralPath "$dev/extension/analyzer/bin" -Destination 'analyzer/bin' -Recurse
+        Copy-Item -LiteralPath "$dev/extension/out" -Destination 'out' -Recurse
+        Copy-Item -LiteralPath "$dev/extension/media/app/entry.js" -Destination 'media/app/entry.js'
+        Copy-Item -LiteralPath "$dev/extension/media/workers/elkLayout.worker.js" -Destination 'media/workers/elkLayout.worker.js'
+        Assert-Clean
+        . $program.FixturePreparation
+        . $program.Web
+        $data.npmTests = 'pass'
+        $data.observations = [ordered]@{}
+        foreach ($key in $webFiles.Keys) {
+            $report = $webFiles[$key]
+            if ($key -cne 'browser') {
+                Copy-Item -LiteralPath (Join-Path '.local/verification' $report) -Destination $evidence
+            }
+            $data.observations[$key] = $observations[$key]
+        }
+    } else {
+        . $program.Scenarios
+        . $program.FixtureValidation
+        $data.fixtureReceipt = Get-Digest $fixtureReceipt
+        $data.fullTrx = New-FullTrxInventory $fixture
     }
     foreach ($id in $archives.Keys) {
-        if ((Get-Digest (Join-Path $artifacts $archives[$id])) -cne $hashes[$id]) { throw "$id changed during Full." }
+        if ((Get-Digest (Join-Path $artifacts $archives[$id])) -cne $hashes[$id]) { throw "$id changed during $Phase." }
     }
-    Write-Shard 'full' ([ordered]@{ packageReceipt = $env:SD060_PACKAGE_RECEIPT
-            fixtureReceipt = Get-Digest $fixtureReceipt; observations = $observations; npmTests = 'pass'
-            fullTrx = New-FullTrxInventory $fixture })
+    Write-Shard ($Phase.ToLowerInvariant()) $data
     return
 }
 
-$full = Read-Shard (Join-Path $evidence 'full-shard.json') $env:SD060_FULL_RECEIPT 'Full'
-if ($full.packageReceipt -cne $env:SD060_PACKAGE_RECEIPT -or $full.npmTests -cne 'pass' -or
-    (Get-Digest $fixtureReceipt) -cne $full.fixtureReceipt) {
-    throw 'Full shard did not test this package or its scenario evidence changed.'
+$web = Read-Shard (Join-Path $evidence 'web-shard.json') $env:SD060_WEB_RECEIPT 'Web'
+if ($web.packageReceipt -cne $env:SD060_PACKAGE_RECEIPT -or $web.npmTests -cne 'pass') {
+    throw 'Web shard did not pass with this package receipt.'
 }
-foreach ($key in $fullFiles.Keys) {
-    $observations[$key] = Get-Digest (Join-Path $evidence $fullFiles[$key])
-    if ($observations[$key] -cne $full.observations[$key]) { throw "Transferred Full $key differs from the tested evidence." }
+foreach ($key in $webFiles.Keys) {
+    $observations[$key] = Get-Digest (Join-Path $evidence $webFiles[$key])
+    if ($observations[$key] -cne $web.observations[$key]) { throw "Transferred Web $key differs from the tested evidence." }
+}
+
+$full = Read-Shard (Join-Path $evidence 'full-shard.json') $env:SD060_FULL_RECEIPT 'Full'
+if ($full.packageReceipt -cne $env:SD060_PACKAGE_RECEIPT -or (Get-Digest $fixtureReceipt) -cne $full.fixtureReceipt) {
+    throw 'Full shard did not test this package or its scenario evidence changed.'
 }
 . $program.FixtureValidation
 if (Compare-Object -ReferenceObject @(Get-ScenarioIds 'Linux') -DifferenceObject @($fixture.scenarios.Keys) -CaseSensitive) {
