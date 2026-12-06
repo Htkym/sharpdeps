@@ -138,7 +138,13 @@ function Write-Shard([string]$Kind, [System.Collections.IDictionary]$Data) {
 function Get-FullTrxFiles {
     $files = [ordered]@{}
     foreach ($directory in (Get-ChildItem -LiteralPath $evidence -Filter 'matrix-work-*' -Directory -Force)) {
+        if ($directory.LinkType -or $directory.UnixMode -cnotlike 'd*') {
+            throw "Full TRX work directory must be a non-linked directory: $($directory.Name)"
+        }
         foreach ($file in (Get-ChildItem -LiteralPath $directory.FullName -Filter '*.trx' -File -Force)) {
+            if ($file.LinkType -or $file.UnixMode -cnotlike '-*') {
+                throw "Full TRX must be a regular non-linked file: $($directory.Name)/$($file.Name)"
+            }
             $files.Add("$($directory.Name)/$($file.Name)", $file)
         }
     }

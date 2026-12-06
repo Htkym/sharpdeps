@@ -67,7 +67,7 @@ jobs:
         shell: bash
         run: |
           verifier=eng/verification/matrix/Invoke-HostedIntegrated060.ps1
-          printf '%s  %s\n' ef4d4d620d958663c69ee2594d07bd9242d28fd18f8c2af5e148ac0d4ea5de5a "$verifier" | sha256sum --check --strict
+          printf '%s  %s\n' 7900f60defee5c1e4f463114d221235d19e0c36b2146d0bf4badbcd22183b8cc "$verifier" | sha256sum --check --strict
           pwsh -NoProfile -File "$verifier" -Phase "$SD060_PHASE"
       - uses: actions/upload-artifact@v7.0.2
         with:
