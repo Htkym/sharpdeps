@@ -608,6 +608,13 @@ public sealed partial class CliTests
             });
         });
         var emptyOwner = await Run(observationArguments);
+        while (emptyOwner.Exit == 0 && emptyOwner.Json.Contains(
+            "Owner observation state=unavailable generation=unknown pin=unknown revision=unknown desired=unknown;", StringComparison.Ordinal))
+        {
+            Assert.DoesNotContain(originalText.TrimEnd('\r', '\n'), emptyOwner.Json);
+            await Task.Delay(25, deadline.Token);
+            emptyOwner = await Run(observationArguments);
+        }
         Assert.Equal(0, emptyOwner.Exit);
         Assert.Contains("Owner observation state=idle generation=unknown pin=unknown revision=0 desired=0;", emptyOwner.Json);
         Assert.DoesNotContain(originalText.TrimEnd('\r', '\n'), emptyOwner.Json);
