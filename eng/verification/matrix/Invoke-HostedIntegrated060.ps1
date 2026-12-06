@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidateSet('Stage', 'Plan', 'Package', 'Ordinary', 'OrdinaryCli', 'Verify')][string]$Phase)
+param([Parameter(Mandatory)][ValidateSet('Stage', 'Plan', 'Package', 'Ordinary', 'OrdinaryCli', 'Full', 'Verify')][string]$Phase)
 
 $ErrorActionPreference = 'Stop'
 $source = Join-Path $PSScriptRoot 'checkers'
@@ -52,11 +52,14 @@ $firstFull = '$feedConfig ='
 $sections = [ordered]@{
     Common = (Select-CheckerSection '$ErrorActionPreference = ' $entryPoint) +
         (Select-CheckerSection $entryPoint 'if ($Mode -eq ''Reconcile'')') +
-        (Select-CheckerSection '$platform = if ($IsWindows)' $firstPackage)
+        (Select-CheckerSection '$platform = if ($IsWindows)' '$runner = Invoke-Checked dotnet')
+    Toolchain = Select-CheckerSection '$runner = Invoke-Checked dotnet' $firstPackage
     Package = Select-CheckerSection $firstPackage $firstOrdinary
     FixturePreparation = Select-CheckerSection $firstOrdinary '$trxDirectory ='
     OrdinaryNpm = Select-CheckerSection 'Invoke-Checked $npm @(''test'')' $firstFull
-    Verify = Select-CheckerSection $firstFull
+    Full = Select-CheckerSection $firstFull '$fixture = Read-Json $fixtureReceipt'
+    FixtureValidation = Select-CheckerSection '$fixture = Read-Json $fixtureReceipt' 'if ((Get-Digest (Join-Path $artifacts'
+    Summary = Select-CheckerSection '$result = [ordered]@{' ''
 }
 $program = @{}
 foreach ($key in $sections.Keys) { $program[$key] = [scriptblock]::Create($sections[$key]) }
@@ -76,13 +79,14 @@ if ($projects.OrdinaryCli.Count -ne 1 -or $projects.Ordinary.Count -eq 0) { thro
 if ($Phase -eq 'Plan') {
     . ([scriptblock]::Create((Select-CheckerSection 'function Get-ScenarioIds(' 'function Assert-Counts(')))
     if (($sections.Package + $sections.FixturePreparation + $sections.OrdinaryNpm) -match 'verify-060-matrix\.ps1' -or
-        [regex]::Matches($sections.Verify, 'verify-060-matrix\.ps1').Count -ne 1 -or
+        [regex]::Matches($sections.Full, 'verify-060-matrix\.ps1').Count -ne 1 -or
         -not $sections.Common.Contains('$scope = if ($IsMacOS) { ''Smoke'' } else { ''Full'' }')) {
         throw 'The hosted shard plan must run the full driver exactly once.'
     }
     [ordered]@{
-        scenarios = [ordered]@{ Package = @(); Ordinary = @(); OrdinaryCli = @(); Verify = @(Get-ScenarioIds 'Linux') }
+        scenarios = [ordered]@{ Package = @(); Ordinary = @(); OrdinaryCli = @(); Full = @(Get-ScenarioIds 'Linux'); Verify = @() }
         ordinaryProjects = $projects
+        npmTestsPhase = 'Full'
     } | ConvertTo-Json -Depth 4
     return
 }
@@ -98,12 +102,13 @@ if ($Phase -eq 'Stage') { return }
 
 $jobs = @{
     Package = 'sd060-matrix-linux-package'; Ordinary = 'sd060-matrix-linux-ordinary'
-    OrdinaryCli = 'sd060-matrix-linux-ordinary-cli'; Verify = 'sd060-matrix-linux'
+    OrdinaryCli = 'sd060-matrix-linux-ordinary-cli'; Full = 'sd060-matrix-linux-full'; Verify = 'sd060-matrix-linux'
 }
 if (-not $IsLinux -or $env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_JOB -cne $jobs[$Phase]) {
     throw 'A hosted matrix shard must run in its assigned Linux job.'
 }
 . $program.Common
+if ($Phase -ne 'Verify') { . $program.Toolchain }
 
 function Read-Shard([string]$Path, [string]$ExpectedDigest, [string]$Kind) {
     if ($ExpectedDigest -cnotmatch '^[a-f0-9]{64}$' -or (Get-Digest $Path) -cne $ExpectedDigest) {
@@ -115,8 +120,8 @@ function Read-Shard([string]$Path, [string]$ExpectedDigest, [string]$Kind) {
         $shard.ci.attempt -cne $ci.attempt -or $shard.ci.job -cne $jobs[$Kind]) {
         throw "$Kind shard receipt belongs to a different candidate, run, attempt or job. Rerun all jobs."
     }
-    foreach ($tool in $versions.Keys) {
-        if ($shard.versions[$tool] -cne $versions[$tool]) { throw "$Kind shard used a different $tool." }
+    foreach ($tool in ([ordered]@{ buildSdk = '11.0.100'; node = 'v26.14.0'; npm = '12.2.3' }).GetEnumerator()) {
+        if ($shard.versions[$tool.Key] -cne $tool.Value) { throw "$Kind shard used a different $($tool.Key)." }
     }
     $shard
 }
@@ -136,7 +141,21 @@ if ($Phase -eq 'Package') {
     return
 }
 
+$trxDirectory = Join-Path $evidence 'normal-trx'
+if ($Phase -in @('Ordinary', 'OrdinaryCli')) {
+    . $program.FixturePreparation
+    [void](New-Item -ItemType Directory -Path $trxDirectory)
+    foreach ($project in $projects[$Phase]) {
+        $file = [IO.Path]::GetFileNameWithoutExtension($project) + '.trx'
+        Invoke-DotnetVerification 'test' @($project, '-c', 'Release', '--logger', "trx;LogFileName=$file", '--results-directory', $trxDirectory)
+    }
+    $normalCounts = Get-TrxCounts $trxDirectory
+    Write-Shard ($Phase.ToLowerInvariant()) ([ordered]@{ normalCounts = $normalCounts })
+    return
+}
+
 $package = Read-Shard (Join-Path $evidence 'package-shard.json') $env:SD060_PACKAGE_RECEIPT 'Package'
+$versions = $package.versions
 $artifacts = Join-Path $evidence 'packages'
 $archives = [ordered]@{ vsix = 'sharpdeps-check.vsix'; cli = 'SharpDeps.Cli.0.6.0.nupkg'; mcp = 'SharpDeps.Mcp.0.6.0.nupkg' }
 $hashes = [ordered]@{}
@@ -159,29 +178,49 @@ if ($mcpIdentity.sha256 -cne $hashes.mcp -or $mcpIdentity.candidate -cne $candid
     throw 'Packaged MCP stdio exercised a different archive or commit.'
 }
 
-Invoke-Checked $npm @('ci')
-Copy-Item -LiteralPath $vsix -Destination $archives.vsix
-$dev = Join-Path $env:RUNNER_TEMP 'sd060-development-extension'
-Invoke-Checked unzip @('-q', $vsix, 'extension/analyzer/bin/*', 'extension/out/extension.js',
-    'extension/media/app/entry.js', 'extension/media/workers/elkLayout.worker.js', '-d', $dev)
-Copy-Item -LiteralPath "$dev/extension/analyzer/bin" -Destination 'analyzer/bin' -Recurse
-Copy-Item -LiteralPath "$dev/extension/out" -Destination 'out' -Recurse
-Copy-Item -LiteralPath "$dev/extension/media/app/entry.js" -Destination 'media/app/entry.js'
-Copy-Item -LiteralPath "$dev/extension/media/workers/elkLayout.worker.js" -Destination 'media/workers/elkLayout.worker.js'
-Assert-Clean
-
-$trxDirectory = Join-Path $evidence 'normal-trx'
-. $program.FixturePreparation
-if ($Phase -in @('Ordinary', 'OrdinaryCli')) {
-    [void](New-Item -ItemType Directory -Path $trxDirectory)
-    foreach ($project in $projects[$Phase]) {
-        $file = [IO.Path]::GetFileNameWithoutExtension($project) + '.trx'
-        Invoke-DotnetVerification 'test' @($project, '-c', 'Release', '--logger', "trx;LogFileName=$file", '--results-directory', $trxDirectory)
+$fullFiles = [ordered]@{
+    browser = 'browser.json'; vscodeE2E = 'sd-027-e2e.json'; installedVsixE2E = 'sd-027-e2e-vsix.json'
+    savedSourceE2E = 'sd-030-saved-source.json'
+}
+$fixtureReceipt = Join-Path $evidence 'candidate-scenarios.json'
+if ($Phase -eq 'Full') {
+    Invoke-Checked $npm @('ci')
+    Copy-Item -LiteralPath $vsix -Destination $archives.vsix
+    $dev = Join-Path $env:RUNNER_TEMP 'sd060-development-extension'
+    Invoke-Checked unzip @('-q', $vsix, 'extension/analyzer/bin/*', 'extension/out/extension.js',
+        'extension/media/app/entry.js', 'extension/media/workers/elkLayout.worker.js', '-d', $dev)
+    Copy-Item -LiteralPath "$dev/extension/analyzer/bin" -Destination 'analyzer/bin' -Recurse
+    Copy-Item -LiteralPath "$dev/extension/out" -Destination 'out' -Recurse
+    Copy-Item -LiteralPath "$dev/extension/media/app/entry.js" -Destination 'media/app/entry.js'
+    Copy-Item -LiteralPath "$dev/extension/media/workers/elkLayout.worker.js" -Destination 'media/workers/elkLayout.worker.js'
+    Assert-Clean
+    . $program.FixturePreparation
+    . $program.OrdinaryNpm
+    . $program.Full
+    . $program.FixtureValidation
+    foreach ($report in $fullFiles.Values | Where-Object { $_ -cne 'browser.json' }) {
+        Copy-Item -LiteralPath (Join-Path '.local/verification' $report) -Destination $evidence
     }
-    $normalCounts = Get-TrxCounts $trxDirectory
-    if ($Phase -eq 'Ordinary') { . $program.OrdinaryNpm }
-    Write-Shard ($Phase.ToLowerInvariant()) ([ordered]@{ packageReceipt = $env:SD060_PACKAGE_RECEIPT; normalCounts = $normalCounts })
+    foreach ($id in $archives.Keys) {
+        if ((Get-Digest (Join-Path $artifacts $archives[$id])) -cne $hashes[$id]) { throw "$id changed during Full." }
+    }
+    Write-Shard 'full' ([ordered]@{ packageReceipt = $env:SD060_PACKAGE_RECEIPT
+            fixtureReceipt = Get-Digest $fixtureReceipt; observations = $observations; npmTests = 'pass' })
     return
+}
+
+$full = Read-Shard (Join-Path $evidence 'full-shard.json') $env:SD060_FULL_RECEIPT 'Full'
+if ($full.packageReceipt -cne $env:SD060_PACKAGE_RECEIPT -or $full.npmTests -cne 'pass' -or
+    (Get-Digest $fixtureReceipt) -cne $full.fixtureReceipt) {
+    throw 'Full shard did not test this package or its scenario evidence changed.'
+}
+foreach ($key in $fullFiles.Keys) {
+    $observations[$key] = Get-Digest (Join-Path $evidence $fullFiles[$key])
+    if ($observations[$key] -cne $full.observations[$key]) { throw "Transferred Full $key differs from the tested evidence." }
+}
+. $program.FixtureValidation
+if (Compare-Object -ReferenceObject @(Get-ScenarioIds 'Linux') -DifferenceObject @($fixture.scenarios.Keys) -CaseSensitive) {
+    throw 'Full Linux scenario coverage differs from the pinned ID set.'
 }
 
 $normalCounts = Get-TrxCounts $trxDirectory
@@ -190,7 +229,6 @@ $checkedFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ord
 foreach ($kind in @('Ordinary', 'OrdinaryCli')) {
     $digest = if ($kind -eq 'Ordinary') { $env:SD060_ORDINARY_RECEIPT } else { $env:SD060_ORDINARY_CLI_RECEIPT }
     $shard = Read-Shard (Join-Path $evidence ($kind.ToLowerInvariant() + '-shard.json')) $digest $kind
-    if ($shard.packageReceipt -cne $env:SD060_PACKAGE_RECEIPT) { throw 'Ordinary shard used a different package receipt.' }
     Assert-Counts $shard.normalCounts $false
     $files = @($projects[$kind] | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.trx' })
     if (Compare-Object -ReferenceObject $files -DifferenceObject @($shard.normalCounts.files.Keys) -CaseSensitive) {
@@ -207,11 +245,5 @@ if ($normalCounts.files.Count -ne $checkedFiles.Count) { throw 'Unexpected ordin
 foreach ($key in $combined.Keys) {
     if ($normalCounts[$key] -ne $combined[$key]) { throw 'Transferred ordinary test counts differ.' }
 }
-. $program.Verify
-if (Compare-Object -ReferenceObject @(Get-ScenarioIds 'Linux') -DifferenceObject @($fixture.scenarios.Keys) -CaseSensitive) {
-    Remove-Item -LiteralPath $receipt
-    throw 'Full Linux scenario coverage differs from the pinned ID set.'
-}
-foreach ($report in @('sd-027-e2e.json', 'sd-027-e2e-vsix.json', 'sd-030-saved-source.json')) {
-    Copy-Item -LiteralPath (Join-Path '.local/verification' $report) -Destination $evidence
-}
+Assert-Clean
+. $program.Summary
