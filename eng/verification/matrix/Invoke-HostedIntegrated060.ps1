@@ -135,6 +135,42 @@ function Write-Shard([string]$Kind, [System.Collections.IDictionary]$Data) {
     "sha256=$(Get-Digest $path)" >> $env:GITHUB_OUTPUT
 }
 
+function Get-FullTrxFiles {
+    $files = [ordered]@{}
+    foreach ($directory in (Get-ChildItem -LiteralPath $evidence -Filter 'matrix-work-*' -Directory -Force)) {
+        foreach ($file in (Get-ChildItem -LiteralPath $directory.FullName -Filter '*.trx' -File -Force)) {
+            $files.Add("$($directory.Name)/$($file.Name)", $file)
+        }
+    }
+    $files
+}
+
+function New-FullTrxInventory($Fixture) {
+    $expected = [ordered]@{}
+    foreach ($id in @('reuse-equivalence', 'reuse-generation-fallback', 'reuse-file-proof', 'controlled-sdk10', 'controlled-sdk11')) {
+        $expected["$id.trx"] = (Read-Json (Join-Path $evidence $Fixture.scenarios[$id].evidence)).observations.rawTrx
+    }
+    $markdown = (Read-Json (Join-Path $evidence $Fixture.scenarios['markdown-normal-session'].evidence)).observations
+    $expected['markdown-normal.trx'] = $markdown.normal.rawTrx
+    $expected['markdown-session.trx'] = $markdown.session.rawTrx
+
+    $files = Get-FullTrxFiles
+    if ((Compare-Object -ReferenceObject @($expected.Keys) -DifferenceObject @($files.Values.Name) -CaseSensitive) -or
+        @($files.Values.DirectoryName | Sort-Object -CaseSensitive -Unique).Count -ne 1) {
+        throw 'Full produced an incomplete or unexpected set of loose TRX files.'
+    }
+    $inventory = [ordered]@{}
+    foreach ($path in $files.Keys) {
+        $file = $files[$path]
+        [xml]$trx = Get-Content -LiteralPath $file.FullName -Raw
+        if ($trx.OuterXml -cne $expected[$file.Name]) {
+            throw "Full loose TRX differs from the embedded scenario result: $path"
+        }
+        $inventory[$path] = Get-Digest $file.FullName
+    }
+    $inventory
+}
+
 if ($Phase -eq 'Package') {
     . $program.Package
     Write-Shard 'package' ([ordered]@{ artifacts = $hashes; observations = $observations })
@@ -205,7 +241,8 @@ if ($Phase -eq 'Full') {
         if ((Get-Digest (Join-Path $artifacts $archives[$id])) -cne $hashes[$id]) { throw "$id changed during Full." }
     }
     Write-Shard 'full' ([ordered]@{ packageReceipt = $env:SD060_PACKAGE_RECEIPT
-            fixtureReceipt = Get-Digest $fixtureReceipt; observations = $observations; npmTests = 'pass' })
+            fixtureReceipt = Get-Digest $fixtureReceipt; observations = $observations; npmTests = 'pass'
+            fullTrx = New-FullTrxInventory $fixture })
     return
 }
 
@@ -221,6 +258,17 @@ foreach ($key in $fullFiles.Keys) {
 . $program.FixtureValidation
 if (Compare-Object -ReferenceObject @(Get-ScenarioIds 'Linux') -DifferenceObject @($fixture.scenarios.Keys) -CaseSensitive) {
     throw 'Full Linux scenario coverage differs from the pinned ID set.'
+}
+
+$fullTrx = Get-FullTrxFiles
+if ($full.fullTrx -isnot [System.Collections.IDictionary] -or -not $full.fullTrx.Count -or
+    (Compare-Object -ReferenceObject @($full.fullTrx.Keys) -DifferenceObject @($fullTrx.Keys) -CaseSensitive)) {
+    throw 'Transferred Full loose TRX file set differs from the producer receipt.'
+}
+foreach ($path in $fullTrx.Keys) {
+    if ((Get-Digest $fullTrx[$path].FullName) -cne $full.fullTrx[$path]) {
+        throw "Transferred Full loose TRX bytes differ from the producer receipt: $path"
+    }
 }
 
 $normalCounts = Get-TrxCounts $trxDirectory
