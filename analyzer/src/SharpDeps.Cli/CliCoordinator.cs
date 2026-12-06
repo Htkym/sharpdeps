@@ -77,12 +77,14 @@ internal sealed class CliCoordinator : IAsyncDisposable
             committed, watchError);
     }
 
-    internal void StartWatch(CoordinatorUpdate selection, TimeSpan resyncPeriod)
+    internal void StartWatch(CoordinatorUpdate selection, TimeSpan resyncPeriod, bool nativeNotifications = true)
     {
         lock (gate)
         {
             if (!accepting || stopping || watch is not null) throw new CliFailure("COORDINATOR_BUSY", 6);
             watch = new(this, selection, resyncPeriod);
+            if (!nativeNotifications)
+                watch.SetNotificationsEnabled(false);
             desiredRevision = checked(desiredRevision + 1);
             state = "dirty";
             watch.Start();

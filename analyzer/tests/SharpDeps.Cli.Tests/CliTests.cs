@@ -1525,9 +1525,9 @@ public sealed partial class CliTests
             "--trusted", "--target", "App.csproj"]), fixture.Root, fixture.IndexPath, fixture.Uuid);
         if (measured)
             update = update with { Options = update.Options with { MetricsDirectory = directory } };
-        owner.StartWatch(update, TimeSpan.FromSeconds(30));
+        owner.StartWatch(update, TimeSpan.FromSeconds(30), nativeNotifications: false);
         await entered.Task.WaitAsync(deadline.Token);
-        owner.Watch!.SetNotificationsEnabled(false);
+        Assert.False(owner.Watch!.NativeAvailable);
         File.WriteAllText(markdown, "# Changed without notification\n");
         release.TrySetResult();
         await WaitUntilAsync(() => owner.Status("guard").ErrorCode == "WATCH_INPUT_CHANGED", deadline.Token);
@@ -1540,8 +1540,9 @@ public sealed partial class CliTests
         await owner.StopWatchAsync();
         entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        owner.StartWatch(update, TimeSpan.FromSeconds(30));
+        owner.StartWatch(update, TimeSpan.FromSeconds(30), nativeNotifications: false);
         await entered.Task.WaitAsync(deadline.Token);
+        Assert.False(owner.Watch!.NativeAvailable);
         await owner.StopWatchAsync(); // cancels only the watch waiter, invalidating its eventual publication
         release.TrySetResult();
         await owner.DrainAsync();
