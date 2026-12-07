@@ -94,6 +94,10 @@ public sealed class IndexStoreTests
         writer.Commit(IndexStage.Create(snapshot with { Graph = snapshot.Graph with { Nodes = [..snapshot.Graph.Nodes, type] } }), token);
         using var reader = fixture.Reader();
         JsonElement At(object input) => reader.QueryGraph("lookup", JsonSerializer.SerializeToElement(input), fixture.Root, false, token).GetProperty("at");
+        var catalog = Assert.IsType<IndexReader.ExactNameCatalog>(reader.BuildExactNameCatalog(token));
+        Assert.False(catalog.TryQueryExactNames(JsonSerializer.SerializeToElement(new {query="Before"}),out _,token));
+        Assert.False(catalog.TryQueryExactNames(JsonSerializer.SerializeToElement(new {query="Before",kind="Type"}),out _,token));
+        Assert.True(catalog.TryQueryExactNames(JsonSerializer.SerializeToElement(new {query="Before",kind="Member"}),out _,token));
         var ambiguous = At(new {query = "Before"});
         Assert.Equal(new[] { "App.Before", "Other.Before" },
             ambiguous.GetProperty("matches").EnumerateArray().Select(m => m.GetProperty("name").GetString()));
@@ -104,6 +108,76 @@ public sealed class IndexStoreTests
         Assert.Equal(JsonValueKind.Null, unlocated.GetProperty("path").ValueKind);
         Assert.Equal(JsonValueKind.Null, unlocated.GetProperty("line").ValueKind);
         Assert.Equal("src/App.cs:1", At(new {query = "Before", kind = "Member"}).GetString());
+    }
+
+    [Theory]
+    [InlineData("Unicodeß😀")]
+    [InlineData("Before")]
+    public void PersistedLookupMatchesSqlWithUnicodeAndFallsBackForUnsupportedQueries(string name)
+    {
+        using var fixture = new StoreFixture();
+        var token = TestContext.Current.CancellationToken;
+        using var writer = fixture.Writer();
+        writer.Commit(IndexStage.Create(fixture.Snapshot(1,name)), token);
+        using var reader = fixture.Reader();
+        var catalog = Assert.IsType<IndexReader.ExactNameCatalog>(reader.BuildExactNameCatalog(token));
+        foreach (var request in new[] { JsonSerializer.SerializeToElement(new {query=name}),
+            JsonSerializer.SerializeToElement(new {queries=new[] { "App."+name, name, name },kind="Member",maxResults=1}) })
+        {
+            Assert.True(catalog.TryQueryExactNames(request,out var result,token));
+            Assert.Equal(reader.QueryGraph("lookup",request,fixture.Root,false,token).GetRawText(),result.GetRawText());
+        }
+        foreach (var json in new[] { "{}", "{\"query\":\"missing\"}", "{\"query\":\"readme.md\"}", "{\"query\":\"Before\",\"maxMilliseconds\":0}",
+            "{\"query\":\"Before\",\"kind\":\"Type\"}", "{\"query\":\"Before\",\"query\":\"Before\"}", "{\"query\":\"Before\",\"unknown\":true}" })
+            Assert.False(catalog.TryQueryExactNames(JsonElement.Parse(json),out _,token));
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        Assert.Throws<OperationCanceledException>(() => catalog.TryQueryExactNames(JsonElement.Parse("{}"),out _,stop.Token));
+        Assert.Throws<OperationCanceledException>(() => reader.BuildExactNameCatalog(stop.Token));
+    }
+
+    [Fact]
+    public void CatalogDefersDistinctPartialDeclarationLinesToSql()
+    {
+        const string code = "namespace App;\npartial class Before { }\npartial class Before { }";
+        using var fixture = new StoreFixture(code:code);
+        var token = TestContext.Current.CancellationToken;
+        var snapshot = fixture.Snapshot(1,"Before");
+        var occurrence = snapshot.Graph.SymbolOccurrences.Single();
+        var declarations = new[] { code.IndexOf("partial",StringComparison.Ordinal), code.LastIndexOf("partial",StringComparison.Ordinal) }
+            .Select(offset => fixture.CodeLocation with { RawSpan = new(offset,7) }).ToArray();
+        using var writer = fixture.Writer();
+        writer.Commit(IndexStage.Create(snapshot with { Graph = snapshot.Graph with
+            { SymbolOccurrences = [occurrence with { Location = declarations[0], Declarations = declarations }] } }),token);
+        using var reader = fixture.Reader();
+        var input = JsonSerializer.SerializeToElement(new { query = "Before" });
+        var catalog = Assert.IsType<IndexReader.ExactNameCatalog>(reader.BuildExactNameCatalog(token));
+        Assert.False(catalog.TryQueryExactNames(input,out _,token));
+        var matches = reader.QueryGraph("lookup",input,fixture.Root,false,token).GetProperty("at").GetProperty("matches");
+        Assert.Equal(new[]{2,3}, matches.EnumerateArray().Select(r => r.GetProperty("line").GetInt32()));
+    }
+
+    [Theory]
+    [InlineData("DROP TABLE graph_exact_catalog")]
+    [InlineData("UPDATE graph_exact_catalog SET hash=zeroblob(32)")]
+    [InlineData("UPDATE graph_exact_catalog SET hash=printf('%032d',1)")]
+    [InlineData("UPDATE graph_exact_catalog SET payload='invalid blob data'")]
+    [InlineData("UPDATE graph_locations SET start_line=2 WHERE logical_id IN (SELECT id FROM graph_symbols WHERE kind='Member')")]
+    [InlineData("UPDATE graph_symbols SET full_name='After' WHERE kind='Member'")]
+    [InlineData("INSERT INTO graph_locations SELECT * FROM graph_locations LIMIT 1")]
+    [InlineData("DELETE FROM graph_symbols WHERE kind='Member'")]
+    public void MissingCorruptOrInvalidatedCatalogFallsBackToSql(string change)
+    {
+        using var fixture = new StoreFixture();
+        var token = TestContext.Current.CancellationToken;
+        using var writer = fixture.Writer();
+        writer.Commit(IndexStage.Create(fixture.Snapshot(1,"Before")), token);
+        using (var pinned = fixture.Reader()) Assert.NotNull(pinned.BuildExactNameCatalog(token));
+        using (var connection = IndexDatabase.Open(fixture.IndexPath,false)) IndexDatabase.Execute(connection,null,change);
+        using var reader = fixture.Reader();
+        Assert.Null(reader.BuildExactNameCatalog(token));
+        var response = reader.QueryGraph("lookup",JsonSerializer.SerializeToElement(new { query="Before" }),fixture.Root,false,token);
+        Assert.Equal(1,response.GetProperty("generation").GetInt64());
     }
 
     [Fact]

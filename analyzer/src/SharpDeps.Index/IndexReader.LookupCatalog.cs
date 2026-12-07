@@ -79,7 +79,8 @@ public sealed partial class IndexReader
         if (IndexDatabase.Scalar(connection, transaction, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='graph_exact_catalog'") is null)
             return null;
         using var command = IndexDatabase.Command(connection, transaction, """
-            SELECT payload,hash FROM graph_exact_catalog WHERE generation=$g AND length(payload) BETWEEN 8 AND $max AND length(hash)=32
+            SELECT payload,hash FROM graph_exact_catalog WHERE generation=$g AND typeof(payload)='blob' AND typeof(hash)='blob'
+                AND length(payload) BETWEEN 8 AND $max AND length(hash)=32
             """, ("$g",header.Generation), ("$max",MaximumCatalogBytes));
         using var rows = command.ExecuteReader();
         if (!rows.Read()) return null;
@@ -94,80 +95,78 @@ public sealed partial class IndexReader
     internal static void SaveExactNameCatalog(SqliteConnection connection, SqliteTransaction transaction, long generation, CancellationToken token)
     {
         IndexDatabase.Execute(connection, transaction, """
-            CREATE TABLE IF NOT EXISTS graph_exact_catalog(generation INTEGER PRIMARY KEY,payload BLOB NOT NULL,hash BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS graph_exact_catalog(generation INTEGER PRIMARY KEY REFERENCES generations(generation) ON DELETE CASCADE,payload BLOB NOT NULL,hash BLOB NOT NULL);
             """);
         foreach (var table in new[] { "graph_symbols", "graph_locations" })
         {
-            foreach (var (change, rows) in new[] { ("INSERT","NEW.generation"), ("DELETE","OLD.generation"), ("UPDATE","OLD.generation,NEW.generation") })
+            foreach (var (change, generations) in new[] { ("INSERT","NEW.generation"), ("DELETE","OLD.generation"), ("UPDATE","OLD.generation,NEW.generation") })
                 IndexDatabase.Execute(connection, transaction, $"""
                     CREATE TRIGGER IF NOT EXISTS {table}_catalog_{change} AFTER {change} ON {table}
-                    BEGIN DELETE FROM graph_exact_catalog WHERE generation IN ({rows}); END;
+                    BEGIN DELETE FROM graph_exact_catalog WHERE generation IN ({generations}); END;
                     """);
         }
         const int maximumRows = 160000;
         const long maximumCharge = 64L << 20;
+        using var command = IndexDatabase.Command(connection, transaction, """
+            SELECT CASE WHEN length(s.id)<=128 THEN s.id END,
+                   CASE WHEN length(s.name)<=1024 THEN s.name END,
+                   CASE WHEN length(s.full_name)<=1024 THEN s.full_name END,
+                   s.kind='Type', CASE WHEN length(l.path)<=4096 THEN l.path END,l.start_line
+            FROM graph_symbols s LEFT JOIN graph_locations l ON l.generation=s.generation AND l.logical_id=s.id
+            WHERE s.generation=$g AND s.kind IN ('Type','Member') ORDER BY s.id LIMIT $cap
+            """, ("$g", generation), ("$cap", maximumRows+1));
+        using var rows = command.ExecuteReader();
+        var names = new Dictionary<string,ExactNameCatalog.Binding>(StringComparer.Ordinal);
+        string? id = null, name = null, fullName = null, path = null;
+        var type = false;
+        var line = 0;
+        var unique = false;
+        long charge = 0;
+        var count = 0;
+        while (rows.Read())
         {
-            using var command = IndexDatabase.Command(connection, transaction, """
-                SELECT CASE WHEN length(s.id)<=128 THEN s.id END,
-                       CASE WHEN length(s.name)<=1024 THEN s.name END,
-                       CASE WHEN length(s.full_name)<=1024 THEN s.full_name END,
-                       s.kind='Type', CASE WHEN length(l.path)<=4096 THEN l.path END,l.start_line
-                FROM graph_symbols s LEFT JOIN graph_locations l ON l.generation=s.generation AND l.logical_id=s.id
-                WHERE s.generation=$g AND s.kind IN ('Type','Member') ORDER BY s.id LIMIT $cap
-                """, ("$g", generation), ("$cap", maximumRows+1));
-            using var rows = command.ExecuteReader();
-            var names = new Dictionary<string,ExactNameCatalog.Binding>(StringComparer.Ordinal);
-            string? id = null, name = null, fullName = null, path = null;
-            var type = false;
-            var line = 0;
-            var unique = false;
-            long charge = 0;
-            var count = 0;
-            while (rows.Read())
+            token.ThrowIfCancellationRequested();
+            if (++count > maximumRows || rows.IsDBNull(0)) return;
+            var nextId = rows.GetString(0);
+            var nextPath = rows.IsDBNull(4) ? null : rows.GetString(4);
+            var nextLine = rows.IsDBNull(5) ? 0 : rows.GetInt32(5);
+            if (id == nextId)
             {
-                token.ThrowIfCancellationRequested();
-                if (++count > maximumRows || rows.IsDBNull(0)) return;
-                var nextId = rows.GetString(0);
-                var nextPath = rows.IsDBNull(4) ? null : rows.GetString(4);
-                var nextLine = rows.IsDBNull(5) ? 0 : rows.GetInt32(5);
-                if (id == nextId)
-                {
-                    unique &= path == nextPath && line == nextLine;
-                    continue;
-                }
-                AddSymbol();
-                if (charge > maximumCharge) return;
-                id = nextId;
-                name = rows.IsDBNull(1) ? null : rows.GetString(1);
-                fullName = rows.IsDBNull(2) ? null : rows.GetString(2);
-                type = rows.GetBoolean(3);
-                path = nextPath;
-                line = nextLine;
-                unique = path is not null && line > 0;
+                unique &= path == nextPath && line == nextLine;
+                continue;
             }
             AddSymbol();
-            token.ThrowIfCancellationRequested();
             if (charge > maximumCharge) return;
-            var payload = ExactNameCatalog.Encode(names, token);
-            if (payload is not null)
-                IndexDatabase.Execute(connection, transaction, "INSERT INTO graph_exact_catalog VALUES($g,$payload,$hash)",
-                    ("$g",generation), ("$payload",payload), ("$hash",SHA256.HashData(payload)));
+            id = nextId;
+            name = rows.IsDBNull(1) ? null : rows.GetString(1);
+            fullName = rows.IsDBNull(2) ? null : rows.GetString(2);
+            type = rows.GetBoolean(3);
+            path = nextPath;
+            line = nextLine;
+            unique = path is not null && line > 0;
+        }
+        AddSymbol();
+        token.ThrowIfCancellationRequested();
+        if (charge > maximumCharge) return;
+        var payload = ExactNameCatalog.Encode(names, token);
+        if (payload is not null)
+            IndexDatabase.Execute(connection, transaction, "INSERT INTO graph_exact_catalog VALUES($g,$payload,$hash)",
+                ("$g",generation), ("$payload",payload), ("$hash",SHA256.HashData(payload)));
 
-            void AddSymbol()
+        void AddSymbol()
+        {
+            if (id is null) return;
+            var coordinate = unique ? FormatCoordinate(path!, line) : "";
+            charge += 32 + coordinate.Length * 2;
+            AddName(name);
+            if (name != fullName) AddName(fullName);
+
+            void AddName(string? key)
             {
-                if (id is null) return;
-                var coordinate = unique ? FormatCoordinate(path!, line) : "";
-                charge += 32 + coordinate.Length * 2;
-                AddName(name);
-                if (name != fullName) AddName(fullName);
-
-                void AddName(string? key)
-                {
-                    if (key is null || key.Length > 1024) return;
-                    if (!names.TryGetValue(key, out var binding)) charge += 144 + key.Length * 2;
-                    names[key] = type ? binding with { Type = binding.Type is null ? coordinate : "" }
-                        : binding with { Member = binding.Member is null ? coordinate : "" };
-                }
+                if (key is null || key.Length > 1024) return;
+                if (!names.TryGetValue(key, out var binding)) charge += 144 + key.Length * 2;
+                names[key] = type ? binding with { Type = binding.Type is null ? coordinate : "" }
+                    : binding with { Member = binding.Member is null ? coordinate : "" };
             }
         }
     }
