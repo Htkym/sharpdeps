@@ -15,10 +15,8 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
     public static CliWorkspaceState Open(string root, bool create)
     {
         var path = CliPaths.InRoot(root, ".sharpdeps/workspace.json");
-        CliPaths.RejectLinks(path);
-        if (!File.Exists(path))
+        if (create && !File.Exists(path))
         {
-            if (!create) throw new CliFailure("WORKSPACE_STATE_MISSING", 3);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             CliPaths.RejectLinks(path);
             var state = new CliWorkspaceState(1, Guid.NewGuid(), Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
@@ -36,9 +34,9 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
                 catch (IOException) when (File.Exists(path)) { } // A concurrent first owner won; use its identity.
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            CliPaths.RejectLinks(path);
         }
-        CliPaths.RejectLinks(path);
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var input = OpenStateFile(path);
         if (input.Length is < 1 or > 4096) throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
         CliWorkspaceState? saved;
         try { saved = JsonSerializer.Deserialize(input, WorkspaceStateJson.Default.CliWorkspaceState); }
@@ -50,6 +48,13 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
         { throw new CliFailure("WORKSPACE_STATE_INVALID", 6); }
         return saved;
     }
+    private static FileStream OpenStateFile(string path)
+    {
+        try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read); }
+        catch (FileNotFoundException) { throw new CliFailure("WORKSPACE_STATE_MISSING", 3); }
+        catch (DirectoryNotFoundException) { throw new CliFailure("WORKSPACE_STATE_MISSING", 3); }
+    }
+
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]

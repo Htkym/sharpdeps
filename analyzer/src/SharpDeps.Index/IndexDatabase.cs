@@ -44,11 +44,15 @@ internal static class IndexDatabase
     }
     internal static void CheckSidecars(string path, bool readOnly)
     {
-        IndexPaths.RejectLinks(path + "-wal");
-        IndexPaths.RejectLinks(path + "-shm");
-        if (readOnly && (!File.Exists(path + "-wal") || !File.Exists(path + "-shm")))
+        IndexPaths.RejectLinks(Path.GetDirectoryName(path)!);
+        var wal = IndexPaths.ExistingAttributes(path + "-wal");
+        var shm = IndexPaths.ExistingAttributes(path + "-shm");
+        if (readOnly && (!IsFile(wal) || !IsFile(shm)))
             throw new IndexStoreException("INDEX_RECOVERY_REQUIRED", "A trusted writer must prepare existing WAL sidecars before a saved read.");
     }
+    private static bool IsFile(FileAttributes? attributes) =>
+        attributes is { } value && (value & FileAttributes.Directory) == 0;
+
     [DllImport("e_sqlite3", CallingConvention=CallingConvention.Cdecl)]
     private static extern int sqlite3_file_control(IntPtr database,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string databaseName, int operation, ref int value);

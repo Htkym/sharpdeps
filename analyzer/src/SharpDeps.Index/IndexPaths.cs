@@ -18,9 +18,20 @@ internal static class IndexPaths
     {
         for (var entry = path; !string.IsNullOrEmpty(entry); entry = Path.GetDirectoryName(entry))
         {
-            if ((File.Exists(entry) || Directory.Exists(entry)) && (File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
-                throw new IndexStoreException("INDEX_INVALID_PATH", "Symbolic links and reparse points are not accepted by this storage owner.");
+            ExistingAttributes(entry);
         }
+    }
+    internal static FileAttributes? ExistingAttributes(string path)
+    {
+        try
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IndexStoreException("INDEX_INVALID_PATH", "Symbolic links and reparse points are not accepted by this storage owner.");
+            return attributes;
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
     }
     public static void VerifyInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
         IReadOnlyDictionary<string, string>? storedBodies = null, Action<string,string>? recordText = null)

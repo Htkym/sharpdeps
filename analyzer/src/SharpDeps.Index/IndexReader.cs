@@ -14,14 +14,18 @@ public sealed partial class IndexReader : IDisposable
     private readonly SqliteTransaction transaction;
     private readonly HarnessGraphEnvelope header;
     private readonly int schemaVersion;
-    private readonly bool utf8Rows;
-    private readonly bool singleGeneration;
+    private bool? utf8Rows;
+    private bool? singleGeneration;
+    private bool Utf8Rows => utf8Rows ??= string.Equals((string?)IndexDatabase.Scalar(connection, transaction,
+        "PRAGMA encoding;"), "UTF-8", StringComparison.OrdinalIgnoreCase);
+    private bool SingleGeneration => singleGeneration ??= Convert.ToInt64(IndexDatabase.Scalar(connection, transaction,
+        "SELECT NOT EXISTS(SELECT 1 FROM generations WHERE generation<>$g)", ("$g", header.Generation))) != 0;
     private readonly bool ownsConnection;
     private IndexSnapshot? cachedSnapshot;
     private bool disposed;
     private Action? onDisposed;
-    private IndexReader(SqliteConnection connection,SqliteTransaction transaction,HarnessGraphEnvelope header,string hash,int schemaVersion,string indexPath,bool utf8Rows,bool singleGeneration,bool ownsConnection)
-    { this.connection=connection;this.transaction=transaction;this.header=header;ManifestHash=hash;this.schemaVersion=schemaVersion;IndexPath=indexPath;this.utf8Rows=utf8Rows;this.singleGeneration=singleGeneration;this.ownsConnection=ownsConnection; }
+    private IndexReader(SqliteConnection connection,SqliteTransaction transaction,HarnessGraphEnvelope header,string hash,int schemaVersion,string indexPath,bool ownsConnection)
+    { this.connection=connection;this.transaction=transaction;this.header=header;ManifestHash=hash;this.schemaVersion=schemaVersion;IndexPath=indexPath;this.ownsConnection=ownsConnection; }
     public (string Workspace, string Snapshot, long Generation, HarnessCoverage Coverage, string[] Variants, int Count) ReadSummary()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -114,8 +118,6 @@ public sealed partial class IndexReader : IDisposable
             token.ThrowIfCancellationRequested();
             transaction=connection.BeginTransaction(deferred:true);
             var schemaVersion=IndexDatabase.CheckMetadata(connection,transaction,workspace);
-            // CAST(TEXT AS BLOB) follows the database encoding; retain the string path for UTF-16 databases.
-            var utf8Rows=string.Equals((string?)IndexDatabase.Scalar(connection,transaction,"PRAGMA encoding;"),"UTF-8",StringComparison.OrdinalIgnoreCase);
             token.ThrowIfCancellationRequested();
             using var command=IndexDatabase.Command(connection,transaction,"""
                 SELECT g.generation,g.snapshot_id,g.manifest_hash,g.graph_json
@@ -130,10 +132,8 @@ public sealed partial class IndexReader : IDisposable
             if(header.Generation!=row.GetInt64(0)||header.SnapshotId!=row.GetString(1)||header.WorkspaceId!=workspace)
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Saved generation metadata disagrees with the graph.");
             var manifestHash=row.GetString(2);row.Close();
-            var singleGeneration=Convert.ToInt64(IndexDatabase.Scalar(connection,transaction,
-                "SELECT NOT EXISTS(SELECT 1 FROM generations WHERE generation<>$g)",("$g",header.Generation)))!=0;
             token.ThrowIfCancellationRequested();
-            return new IndexReader(connection,transaction,header,manifestHash,schemaVersion,path,utf8Rows,singleGeneration,ownsConnection);
+            return new IndexReader(connection,transaction,header,manifestHash,schemaVersion,path,ownsConnection);
         }
         catch(SqliteException error) when(token.IsCancellationRequested && error.SqliteErrorCode==SQLitePCL.raw.SQLITE_INTERRUPT)
         {transaction?.Dispose();throw new OperationCanceledException("Saved index read was cancelled.",error,token);}
@@ -248,10 +248,10 @@ public sealed partial class IndexReader : IDisposable
     {
         using var metricsScope = PhaseMetrics.Measure("reader.rows-" + table.Replace('_', '-'));
         token.ThrowIfCancellationRequested();
-        if(utf8Rows)return ReadUtf8Batches<T>(table,token);
+        if(Utf8Rows)return ReadUtf8Batches<T>(table,token);
         var result=new List<T>();
         var typeInfo=IndexReadJsonContext.Default.Options.GetTypeInfo<T>();
-        using var command=IndexDatabase.Command(connection,transaction,$"SELECT json FROM {table}{(singleGeneration ? " NOT INDEXED" : "")} WHERE generation=$g ORDER BY rowid",("$g",header.Generation));
+        using var command=IndexDatabase.Command(connection,transaction,$"SELECT json FROM {table}{(SingleGeneration ? " NOT INDEXED" : "")} WHERE generation=$g ORDER BY rowid",("$g",header.Generation));
         using var rows=command.ExecuteReader();
         while(ReadRow(rows,token))
         {
@@ -269,7 +269,7 @@ public sealed partial class IndexReader : IDisposable
         var result = new List<T>();
         var typeInfo = IndexReadJsonContext.Default.Options.GetTypeInfo<T>();
         using var command = IndexDatabase.Command(connection, transaction,
-            $"SELECT CAST(json AS BLOB) FROM {table}{(singleGeneration ? " NOT INDEXED" : "")} WHERE generation=$g ORDER BY rowid", ("$g", header.Generation));
+            $"SELECT CAST(json AS BLOB) FROM {table}{(SingleGeneration ? " NOT INDEXED" : "")} WHERE generation=$g ORDER BY rowid", ("$g", header.Generation));
         using var rows = command.ExecuteReader();
         var exhausted = false;
         List<byte[]> Fetch()
