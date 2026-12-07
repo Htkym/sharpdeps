@@ -38,6 +38,7 @@ public sealed partial class IndexReader : IDisposable
         return (header.WorkspaceId, header.SnapshotId, header.Generation, header.Coverage, variants.ToArray(), count);
     }
 
+    internal IReadOnlyList<HarnessGraphDiagnostic> Diagnostics => header.Diagnostics ?? [];
     public string ManifestHash { get; }
     public string IndexPath { get; }
     public int SchemaVersion => schemaVersion;

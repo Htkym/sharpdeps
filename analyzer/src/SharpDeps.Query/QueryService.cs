@@ -53,9 +53,16 @@ public sealed class QueryService
         var summary = reader.ReadSummary();
         var snapshot = new QuerySnapshot(summary.Workspace, summary.Snapshot, summary.Generation, summary.Variants,
             summary.Count, "unverified", null, summary.Coverage, [], 0, ["input hashes, inventory and configuration not checked"], 1);
+        var reasons = new SortedSet<string>(StringComparer.Ordinal);
+        if (summary.Count > summary.Variants.Length) reasons.Add("VARIANT_METADATA_LIMIT");
+        if (reader.Diagnostics.Count > 16) reasons.Add("DIAGNOSTIC_LIMIT");
         return MeasureEnvelope(new("1", requestId, snapshot, [], [], [], new(new(), 0, 0, 0, 0, 0),
-            false, [], null, [], []));
+            reasons.Count > 0, reasons.ToArray(), null, GraphIssues(reader.Diagnostics), []));
     }
+
+    private static QueryIssue[] GraphIssues(IReadOnlyList<HarnessGraphDiagnostic> diagnostics) =>
+        diagnostics.Take(16).Select(diagnostic => new QueryIssue(diagnostic.Code.Length <= 64 ? diagnostic.Code : "GRAPH_DIAGNOSTIC",
+            "Saved graph diagnostic count: " + diagnostic.Count)).ToArray();
 
     private static QueryReply MeasureEnvelope(QueryEnvelope envelope)
     {
@@ -594,8 +601,7 @@ public sealed class QueryService
         if (snapshot.VariantCount > snapshot.VariantIds.Count) work.Reasons.Add("VARIANT_METADATA_LIMIT");
         if (snapshot.DirtyPathCount > snapshot.DirtyPaths.Count || snapshot.UnverifiedCount > snapshot.Unverified.Count)
             work.Reasons.Add("FRESHNESS_METADATA_LIMIT");
-        foreach (var diagnostic in (saved.Graph.Diagnostics ?? []).Take(16))
-            work.Diagnostics.Add(new(diagnostic.Code.Length <= 64 ? diagnostic.Code : "GRAPH_DIAGNOSTIC", "Saved graph diagnostic count: " + diagnostic.Count));
+        work.Diagnostics.AddRange(GraphIssues(saved.Graph.Diagnostics ?? []));
         if ((saved.Graph.Diagnostics?.Count ?? 0) > 16 || work.Diagnostics.Count > 16)
             work.Reasons.Add("DIAGNOSTIC_LIMIT");
         var budget = work.Request.Budget!;
