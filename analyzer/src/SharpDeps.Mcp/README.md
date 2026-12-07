@@ -4,7 +4,7 @@ Give your AI coding assistant a local Model Context Protocol (MCP) server for ex
 
 ## Connect your assistant
 
-Install 0.6.0 from a directory that selects the .NET 11 SDK. You need the .NET 11 runtime to run the server. If you also use `SharpDeps.Cli`, upgrade it to the same release and reconnect your MCP client.
+Install 0.6.0 from a directory that selects the .NET 11 SDK. On Windows x64, `dotnet tool install` selects the Native AOT package (`SharpDeps.Mcp.win-x64`) for read queries; enabling `--allow-mutations` uses the bundled managed helper with the .NET 11 runtime on `PATH`. Other platforms use the portable CoreCLR package (`SharpDeps.Mcp.any`), which requires the .NET 11 runtime. If you also use `SharpDeps.Cli`, upgrade it to the same release and reconnect your MCP client.
 
 ```sh
 dotnet tool install --global SharpDeps.Mcp --version 0.6.0
@@ -25,7 +25,7 @@ Add `sharpdeps-mcp` as a stdio server in your assistant's MCP settings. For clie
 }
 ```
 
-Use this configuration for a workspace you trust. `--trusted` permits the assistant to read source. Adding `--allow-mutations` lets it create and update the index, which can execute the project's build logic and source generators. For read-only exploration of an existing index, omit `--allow-mutations`. You can also create the index from a terminal with the [SharpDeps CLI](https://www.nuget.org/packages/SharpDeps.Cli).
+Use this configuration for a workspace you trust. `--trusted` permits the assistant to read source. Adding `--allow-mutations` lets it create and update the index, which can execute the project's build logic and source generators. For read-only exploration of an existing index, omit `--allow-mutations`. On Windows x64, `dotnet tool install` registers `sharpdeps-mcp.cmd` for the Native AOT executable; if your MCP client launches commands without a shell, set `command` to `sharpdeps-mcp.cmd` or the full path to `sharpdeps-mcp.exe`. You can also create the index from a terminal with the [SharpDeps CLI](https://www.nuget.org/packages/SharpDeps.Cli).
 
 ## Ask about your code
 

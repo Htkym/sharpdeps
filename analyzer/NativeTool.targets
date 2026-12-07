@@ -2,12 +2,27 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <PublishAot>true</PublishAot>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/Htkym/sharpdeps</PackageProjectUrl>
     <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != 'any'">
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <PackageId>$(ToolPackageId)</PackageId>
+    <Authors>$(ToolPackageId)</Authors>
+    <ToolPackageRuntimeIdentifiers>win-x64;any</ToolPackageRuntimeIdentifiers>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../SharpDeps.Query/SharpDeps.Query.csproj" />
     <ProjectReference Include="$(ManagedToolProject)" Aliases="ManagedFallback" Private="false" ExcludeAssets="all" />
     <Compile Include="../SharpDeps.Cli/CliArguments.cs;../SharpDeps.Cli/CliGraphQuery.cs;../SharpDeps.Cli/CliPaths.cs" />
+    <None Include="../../../resources/icon.png" Pack="true" PackagePath="/" />
   </ItemGroup>
   <Target Name="PublishManagedTool" AfterTargets="Publish">
     <PropertyGroup>
@@ -15,6 +30,6 @@
     </PropertyGroup>
     <MSBuild Projects="$(ManagedToolProject)" Targets="Publish"
              RemoveProperties="PublishSingleFile;PublishReadyToRun;PublishProfile;PublishTrimmed;UseAppHost"
-             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=false;PublishAot=false;PublishDir=$(ManagedToolDirectory)/" />
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=false;PublishAot=false;DebugType=$(DebugType);DebugSymbols=$(DebugSymbols);PublishDir=$(ManagedToolDirectory)/" />
   </Target>
 </Project>
