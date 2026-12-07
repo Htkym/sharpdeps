@@ -114,7 +114,7 @@ public sealed partial class IndexReader
             return Rows("""
                 WITH named(id) AS (
                     SELECT id FROM graph_symbols WHERE generation=$g AND name=$name AND name=$name COLLATE BINARY
-                    UNION SELECT id FROM graph_symbols WHERE generation=$g AND full_name=$name AND full_name=$name COLLATE BINARY)
+                    UNION ALL SELECT id FROM graph_symbols WHERE generation=$g AND full_name=$name AND full_name=$name COLLATE BINARY)
                 SELECT DISTINCT s.id,s.kind,s.full_name,l.path,l.start_line FROM named
                 JOIN graph_symbols s ON s.generation=$g AND s.id=named.id AND s.kind IN ('Type','Member')
                 LEFT JOIN graph_locations l ON l.generation=$g AND l.logical_id=s.id
