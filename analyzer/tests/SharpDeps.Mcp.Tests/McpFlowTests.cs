@@ -145,6 +145,92 @@ public sealed class McpFlowTests(ITestOutputHelper output)
         Assert.Contains("App.cs:777", await Lookup(warmHost, "Lookup9"));
     }
 
+    public static bool WindowsFileGuards => OperatingSystem.IsWindows();
+
+    [Fact(Skip = "Windows file-oplock regression", SkipUnless = nameof(WindowsFileGuards))]
+    public void SparseLargeIndexAdmitsNovelNamesAndVerifiesRepeatedSqlAgainstTheOrdinaryReader()
+    {
+        using var fixture = new Fixture(httpGetLiterals: Enumerable.Range(0, 12).Select(i => "route" + i).ToArray());
+        using (var file = File.Open(fixture.IndexPath, FileMode.Open, FileAccess.Write, FileShare.None))
+        {
+            Assert.True(SetSparse(file.SafeFileHandle, 0x900c4, 0, 0, 0, 0, out _, 0));
+            file.SetLength((1L << 30) + 65536);
+        }
+        var token = TestContext.Current.CancellationToken;
+        using var host = new WarmGraphQuery();
+        var reads = 0;
+        JsonElement Query(string operation, object args)
+        {
+            var input = JsonSerializer.SerializeToElement(args);
+            return host.Query(fixture.IndexPath, fixture.Root, operation, input, () =>
+            {
+                reads++;
+                using var reader = IndexReader.Open(fixture.IndexPath, fixture.Workspace, token);
+                return reader.QueryGraph(operation, input, fixture.Root, trusted: false, token);
+            }, token);
+        }
+        Query("lookup", new { query = "Missing0" });
+        Query("lookup", new { queries = new[] { "Lookup0", "Missing1" } });
+        Query("lookup", new { query = "Missing2" });
+        Query("lookup", new { query = "Lookup1", kind = "Member" });
+        var afterCalibration = reads;
+        var novel = Query("lookup", new { query = "Lookup2", kind = "Member" });
+        Assert.Contains("App.cs:", novel.GetProperty("at").GetString());
+        Assert.Equal(afterCalibration, reads);
+
+        var term = new { query = "Service", maxResultsPerQuery = 1 };
+        var canonical = Query("find_symbols", term);
+        var afterFirst = reads;
+        Assert.True(JsonElement.DeepEquals(canonical, Query("find_symbols", term)));
+        Assert.True(JsonElement.DeepEquals(canonical, Query("find_symbols", term)));
+        Assert.Equal(afterFirst, reads);
+
+        var shm = fixture.IndexPath + "-shm";
+        var original = File.ReadAllBytes(shm);
+        using (var edit = File.Open(shm, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+        {
+            edit.Position = 12;
+            edit.WriteByte(0);
+        }
+        try
+        {
+            Query("find_symbols", term);
+            Assert.True(reads > afterFirst);
+        }
+        finally { File.WriteAllBytes(shm, original); }
+
+        var updateQuery = new { query = "Service", maxResultsPerQuery = 2 };
+        Query("find_symbols", updateQuery);
+        var replaced = fixture.IndexPath + ".replacement";
+        File.WriteAllText(replaced, "replacement");
+        using var writer = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            { DataSource = fixture.IndexPath, Pooling = false }.ToString());
+        bool committed = false, replaceWasBlocked = false;
+        host.DuringGuardedRead = () =>
+        {
+            host.DuringGuardedRead = null;
+            try { File.Move(replaced, fixture.IndexPath, overwrite: true); }
+            catch (IOException) { replaceWasBlocked = true; }
+            catch (UnauthorizedAccessException) { replaceWasBlocked = true; }
+            writer.Open();
+            using var edit = writer.CreateCommand();
+            edit.CommandText = "PRAGMA wal_autocheckpoint=0; UPDATE graph_symbols SET name='ChangedWhileReading' WHERE id=$id";
+            edit.Parameters.AddWithValue("$id", fixture.Symbol);
+            edit.ExecuteNonQuery();
+            committed = true;
+        };
+        var refreshed = Query("find_symbols", updateQuery);
+        Assert.True(committed);
+        Assert.True(replaceWasBlocked);
+        Assert.Contains("ChangedWhileReading", refreshed.GetRawText());
+        writer.Close();
+        File.Move(replaced, fixture.IndexPath, overwrite: true);
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
+    private static extern bool SetSparse(Microsoft.Win32.SafeHandles.SafeFileHandle file, uint code, nint input,
+        int inputBytes, nint output, int outputBytes, out int returned, nint overlapped);
+
     [Fact]
     public async Task IdleReplacementCanRaceWarmHostShutdown()
     {

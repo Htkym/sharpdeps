@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
-using Microsoft.Data.Sqlite;
 using SharpDeps.Cli;
 using SharpDeps.Index;
 
@@ -20,18 +19,23 @@ internal sealed class WarmGraphQuery : IDisposable
     private const int FileAttributeTagInfo = 9;
     private const int WalIndexBlockSize = 32768;
 
+    internal Action? DuringGuardedRead { get; set; }
     private readonly object gate = new();
-    private readonly Dictionary<(string Operation, string Input), JsonElement> entries = [];
+    private sealed record Answer(JsonElement Json, long? Epoch, int Size);
+    private readonly Dictionary<(string Operation, string Input), Answer> entries = [];
+    private long epoch;
     private Guard? main, wal, shm;
     private byte[]? workspace;
     private int retainedChars;
     private int requested;
     private bool lookedUpName;
     private bool catalogAttempted;
+    private bool retriedCatalog;
+    private int deferCatalog;
     private IndexReader.ExactNameCatalog? catalog;
 
     internal JsonElement Query(string path, string root, string operation, JsonElement input,
-        CliApplication.SavedGraphRead read, CancellationToken token)
+        Func<JsonElement> read, CancellationToken token)
     {
         if (Interlocked.Exchange(ref requested, 1) == 0 || !Monitor.TryEnter(gate)) return read();
         try
@@ -51,53 +55,96 @@ internal sealed class WarmGraphQuery : IDisposable
                 shm = Guard.TryCreate(files.Shm);
             }
             if (!Valid()) { Clear(); return read(); }
-            if (entries.TryGetValue(key, out var saved)) return saved;
+            entries.TryGetValue(key, out var saved);
+            if (saved?.Epoch == epoch) return saved.Json;
 
             var wantsNames = operation == "lookup" && IsNameLookup(input);
             if (wantsNames && catalog is not null && catalog.TryQueryExactNames(input, out var coordinate, token))
                 return coordinate;
+            if (saved is not null)
+            {
+                // Recompute only a previously requested ordinary SQL answer under the newly guarded checkpoint.
+                var checkedAnswer = Guarded(reader => (JsonElement?)reader.QueryGraph(operation, input, root, false, token), token);
+                if (checkedAnswer is { } current && JsonElement.DeepEquals(current, saved.Json))
+                {
+                    entries[key] = saved with { Epoch = epoch };
+                    return current;
+                }
+            }
 
-            var loadCatalog = wantsNames && lookedUpName && !catalogAttempted &&
+            if (wantsNames && deferCatalog > 0) deferCatalog--;
+            var loadCatalog = wantsNames && lookedUpName && !catalogAttempted && deferCatalog == 0 &&
                 (!input.TryGetProperty("maxMilliseconds", out var budget) || budget.GetInt32() >= 1000);
             lookedUpName |= wantsNames;
-            IndexReader.ExactNameCatalog? loaded = null;
             var before = files.Shm.CheckpointedWalIndex();
             JsonElement result;
-            try { result = read(loadCatalog ? LoadCatalog : null); }
+            try { result = read(); }
             catch { Clear(); throw; }
+
+            // SQLite byte-range locks can break the main-file oplock when its locking page lies within the database.
+            var cacheResult = main!.Intact;
+            if (!cacheResult)
+            {
+                main.Dispose();
+                main = Guard.TryCreate(files.Main);
+                epoch++;
+                if (catalog is not null) catalogAttempted = false;
+                catalog = null;
+            }
             shm!.Dispose();
             shm = Guard.TryCreate(files.Shm);
             if (!Valid() || before is null || !before.AsSpan().SequenceEqual(files.Shm.CheckpointedWalIndex()))
             { Clear(); return result; }
 
-            if (loadCatalog)
+            if (loadCatalog && HasUniqueCoordinates(result))
             {
-                catalog = loaded;
-                catalogAttempted = true;
+                using var allowance = CancellationTokenSource.CreateLinkedTokenSource(token);
+                allowance.CancelAfter(TimeSpan.FromMilliseconds(75));
+                var loaded = Guarded(reader => reader.BuildExactNameCatalog(allowance.Token), allowance.Token);
+                if (!Valid()) { Clear(); return result; }
+                catalogAttempted = loaded is not null || !allowance.IsCancellationRequested || retriedCatalog;
+                if (!catalogAttempted) { retriedCatalog = true; deferCatalog = 8; }
+                if (loaded is not null && loaded.TryQueryExactNames(input, out var check, token) && JsonElement.DeepEquals(check, result))
+                    catalog = loaded;
             }
             var size = key.Item1.Length + key.Item2.Length + result.GetRawText().Length;
             const int maximumChars = 256 * 1024;
             if (size <= maximumChars / 4)
             {
+                if (entries.Remove(key, out var previous)) retainedChars -= previous.Size;
                 if (entries.Count >= 64 || retainedChars + size > maximumChars) { entries.Clear(); retainedChars = 0; }
-                entries.Add(key, result);
+                entries.Add(key, new(result, cacheResult ? epoch : null, size));
                 retainedChars += size;
             }
             return result;
 
-            void LoadCatalog(IndexReader reader)
+            T? Guarded<T>(Func<IndexReader, T?> query, CancellationToken limit)
             {
-                using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
-                budget.CancelAfter(TimeSpan.FromMilliseconds(50));
-                try { loaded = reader.BuildExactNameCatalog(budget.Token); }
-                catch (Exception error) when (error is OperationCanceledException or SqliteException or IndexStoreException or IOException)
+                if (!Valid() || !files.Main.WalMode() || files.Shm.CheckpointedWalIndex() is null || File.Exists(path + "-journal"))
+                    return default;
+                try
+                {
+                    var uuid = CliWorkspaceState.Open(root, create: false).WorkspaceUuid;
+                    var value = IndexReader.ReadGuardedCheckpointed(path, uuid, reader =>
+                    {
+                        DuringGuardedRead?.Invoke();
+                        return query(reader);
+                    }, limit);
+                    return Valid() && !File.Exists(path + "-journal") ? value : default;
+                }
+                catch (Exception error) when (error is not OutOfMemoryException)
                 {
                     token.ThrowIfCancellationRequested();
+                    return default;
                 }
             }
         }
         finally { Monitor.Exit(gate); }
     }
+
+    private static bool HasUniqueCoordinates(JsonElement answer) => answer.TryGetProperty("at", out var at) &&
+        (at.ValueKind == JsonValueKind.String || at.ValueKind == JsonValueKind.Array &&
+            at.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String));
 
     private static bool IsNameLookup(JsonElement input)
     {
@@ -113,12 +160,15 @@ internal sealed class WarmGraphQuery : IDisposable
         catalog = null;
         catalogAttempted = false;
         lookedUpName = false;
+        retriedCatalog = false;
+        deferCatalog = 0;
         workspace = null;
         main?.Dispose(); main = null;
         wal?.Dispose(); wal = null;
         shm?.Dispose(); shm = null;
         entries.Clear();
         retainedChars = 0;
+        epoch = 0;
     }
 
     public void Dispose() { lock (gate) Clear(); }
@@ -179,6 +229,13 @@ internal sealed class WarmGraphQuery : IDisposable
                 return RandomAccess.Read(Handle, bytes, 0) == bytes.Length ? bytes : null;
             }
             catch (IOException) { return null; }
+        }
+
+        internal bool WalMode()
+        {
+            Span<byte> format = stackalloc byte[2];
+            try { return RandomAccess.Read(Handle, format, 18) == 2 && format[0] == 2 && format[1] == 2; }
+            catch (IOException) { return false; }
         }
 
         internal byte[]? CheckpointedWalIndex()

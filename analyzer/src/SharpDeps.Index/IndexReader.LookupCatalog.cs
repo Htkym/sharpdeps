@@ -71,6 +71,20 @@ public sealed partial class IndexReader
 
     private const int MaximumCatalogBytes = 24 << 20;
 
+    internal static T ReadGuardedCheckpointed<T>(string path, Guid workspaceUuid, Func<IndexReader, T> read, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        IndexDatabase.InspectHeader(path);
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = new Uri(path).AbsoluteUri + "?immutable=1", Mode = SqliteOpenMode.ReadOnly,
+            Cache = SqliteCacheMode.Private, Pooling = false
+        }.ToString());
+        db.Open();
+        using var reader = Begin(db, path, workspaceUuid, ownsConnection: false, token);
+        return read(reader);
+    }
+
     internal ExactNameCatalog? BuildExactNameCatalog(CancellationToken token)
     {
         ObjectDisposedException.ThrowIf(disposed, this);

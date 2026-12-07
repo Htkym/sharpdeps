@@ -50,8 +50,7 @@ public static partial class CliApplication
         GraphQuery(options.Command.Replace('-', '_'), options.GraphRequest(), options.Require("root"),
             options.Get("index") ?? ".sharpdeps/index.sqlite", options.Has("trusted"), token);
 
-    internal delegate JsonElement SavedGraphRead(Action<IndexReader>? observe = null);
-    internal delegate JsonElement SavedGraphReplay(string path, string root, SavedGraphRead read, CancellationToken token);
+    internal delegate JsonElement SavedGraphReplay(string path, string root, Func<JsonElement> read, CancellationToken token);
 
     private const string RebuildIndexMessage = "Rebuild with sharpdeps index and a new --index path to retain the old index.";
 
@@ -69,13 +68,11 @@ public static partial class CliApplication
             deadline.CancelAfter(milliseconds);
             (root, var path) = CliPaths.ResolveIndex(root, index);
             var result = replay is null ? Read() : replay(path, root, Read, deadline.Token);
-            JsonElement Read(Action<IndexReader>? observe = null)
+            JsonElement Read()
             {
                 var state = CliWorkspaceState.Open(root, create: false);
                 using var reader = IndexReader.Open(path, state.WorkspaceUuid, deadline.Token);
-                var json = reader.QueryGraph(operation, input, root, trusted, deadline.Token);
-                observe?.Invoke(reader);
-                return json;
+                return reader.QueryGraph(operation, input, root, trusted, deadline.Token);
             }
             deadline.Token.ThrowIfCancellationRequested();
             var issues = operation == "check_docs" && new[] { "unresolvedSymbols", "brokenLinks", "unlinkedPublicTypes" }
