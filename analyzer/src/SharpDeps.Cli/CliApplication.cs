@@ -30,7 +30,7 @@ public static partial class CliApplication
                     watch = "serve --trusted --watch --target root-contained.csproj|.sln|.slnx|.slnf [--watch-resync-seconds 30]",
                     installation = "install|uninstall --client copilot-cli --root absolute-directory --config-file absolute-new-file --instructions-file absolute-new-file [--dry-run]; install also requires --mcp-command absolute-existing-file; existing files must be the exact unchanged owned pair; uninstall retains adjacent backups",
                     agentPackage = "agent-export --client portable|claude-code|opencode-v2 --root ABS --output-dir ABS_CHILD [--mcp-command COMMAND --index ROOT_CONTAINED --trusted] [--dry-run]; portable requires a bare executable resolved by host PATH (no fixed absolute identity); claude-code/opencode-v2 require ABS_FILE. No implicit basename conversion. routing-only by default, no host/profile activation. agent-remove --root ABS --output-dir ABS_CHILD [--dry-run] verifies unchanged ownership and retains an adjacent backup. Global apply is not supported.",
-                    promptContext = "Opt-in Claude UserPromptSubmit: prompt-context --root ABS --index root-contained.sqlite --trusted [--disabled]; bounded stdin JSON {prompt,cwd}; conservative structural names/paths only; no setup, updates or retries. Default split budgets 30000/1000 ms; input read timeout 2 seconds; whole hook JSON output at most 16384 UTF-8 bytes. Missing/error/opt-out produces no context; stderr status contains no prompt or source. Configure host timeout separately (for example 40 seconds).",
+                    promptContext = "Opt-in Claude UserPromptSubmit: prompt-context --root ABS --index root-contained.sqlite --trusted [--disabled]; bounded stdin JSON {prompt,cwd}; conservative structural names/paths only; no setup, updates or retries. Default query deadline 2000 ms; input read timeout 2 seconds; whole hook JSON output at most 16384 UTF-8 bytes. Missing/error/opt-out produces no context; stderr status contains no prompt or source.",
                     helpContract = "docs/contracts/cli-skill-v1.ja.md", package = $"SharpDeps.Cli@{typeof(CliApplication).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0]}" });
             if (options.Command == "doctor")
                 return await Reply(stdout, options, new { runtime = RuntimeInformation.FrameworkDescription, sdkProbe = "not-run",
@@ -63,7 +63,7 @@ public static partial class CliApplication
                 await stdout.WriteLineAsync(result.Json.GetRawText());
                 return result.ExitCode;
             }
-            var request = options.Command is "index" or "update" or "serve" or "coordinator-status" ? null : options.QueryRequest();
+            var request = options.Command == "status" ? options.StatusRequest() : null;
             if (options.Command is "index" or "update" or "serve" && !options.Has("trusted")) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
             var root = CliPaths.Root(options.Require("root"));
             var indexPath = CliPaths.InRoot(root, options.Get("index") ?? ".sharpdeps/index.sqlite");
@@ -103,106 +103,6 @@ public static partial class CliApplication
         }
     }
 
-    /// <summary>Executes split-v1 exploration with finite preparation, query and total deadlines.</summary>
-    public static Task<(string Text, int ExitCode)> ExploreAsync(string root, string index, bool trusted,
-        ExploreRequest request, string requestId = "cli", CancellationToken token = default)
-        => ExploreWithMetricsAsync(root, index, trusted, request, null, requestId, token);
-
-    internal static Task<(string Text, int ExitCode)> ExploreWithMetricsAsync(string root, string index, bool trusted,
-        ExploreRequest request, string? metricsDirectory, string requestId = "cli", CancellationToken token = default,
-        TimeProvider? timeProvider = null)
-        => ExploreWithMetricsCoreAsync(root, index, trusted, request, metricsDirectory, requestId, token, reusePreparation: true, timeProvider: timeProvider);
-
-    internal static Task<(string Text, int ExitCode)> ExploreWithHostAsync(string root, string index, bool trusted,
-        ExploreRequest request, string? metricsDirectory, PreparedExplorationHost preparationHost,
-        string requestId = "cli", CancellationToken token = default)
-        => ExploreWithMetricsCoreAsync(root, index, trusted, request, metricsDirectory, requestId, token,
-            reusePreparation: false, preparationHost: preparationHost);
-
-    private static async Task<(string Text, int ExitCode)> ExploreWithMetricsCoreAsync(string root, string index, bool trusted,
-        ExploreRequest request, string? metricsDirectory, string requestId, CancellationToken token, bool reusePreparation,
-        TimeProvider? timeProvider = null, PreparedExplorationHost? preparationHost = null)
-    {
-        PhaseMetrics.Run? metrics = null;
-        ExplorationExecutionBudget? execution = null;
-        using var hostedCancellation = preparationHost is null ? null
-            : CancellationTokenSource.CreateLinkedTokenSource(token, preparationHost.LifetimeToken);
-        var hostParsed = false;
-        try
-        {
-            CliArguments.ValidateValue(root);
-            CliArguments.ValidateValue(index);
-            CliArguments.ValidateValue(requestId);
-            CliArguments.ValidateRequestId(requestId);
-            hostParsed = true;
-            token.ThrowIfCancellationRequested();
-            request = ExploreRequestFactory.Validate(request);
-            execution = new(request, hostedCancellation?.Token ?? token, timeProvider: timeProvider);
-            execution.Check();
-            root = CliPaths.Root(root);
-            metrics = PhaseMetrics.TryStart(metricsDirectory, "explore", root);
-            index = CliPaths.InRoot(root, index);
-            foreach (var sidecar in new[] { index + "-wal", index + "-shm", index + ".writer.lock" }) CliPaths.RejectLinks(sidecar);
-            if (!File.Exists(index)) throw new CliFailure("INDEX_MISSING", 3);
-            var state = CliWorkspaceState.Open(root, create: false);
-            execution.Check();
-            using var hosted = preparationHost is null ? null
-                : await preparationHost.AcquireAsync(root, index, state.WorkspaceUuid, metricsDirectory, execution.Token).ConfigureAwait(false);
-            using var freshReader = hosted is null ? IndexReader.Open(index, state.WorkspaceUuid, execution.Token) : null;
-            var reader = hosted?.Reader ?? freshReader!;
-            // A one-shot CLI cannot reuse a cross-reader cache after process exit.
-            var pinned = hosted is not null ? hosted.Pin(execution.Token)
-                : reusePreparation ? new PinnedQueryIndex(reader, execution.Token, root)
-                : new PinnedQueryIndex(reader, execution.Token);
-            var sourceWorkspace = trusted ? new QueryWorkspace(root,
-                ownerToken => VerifyQueryOwner(root, index, state.WorkspaceUuid, pinned.Snapshot, ownerToken)) : null;
-            var service = new ExplorationService(pinned, sourceWorkspace, trusted)
-            {
-                OwnerStatusProvider = request.ObserveOwner
-                    ? ownerToken => ObserveQueryOwner(root, index, state.WorkspaceUuid, ownerToken) : null
-            };
-            var prepared = service.PrepareSnapshot(request, execution.Token);
-            execution.StartQuery();
-            var explored = service.ExecutePrepared(request, prepared, execution);
-            // Ending the SQL pin and checking its reusable marker are response finalization too.
-            hosted?.Dispose();
-            freshReader?.Dispose();
-            execution.CallerToken.ThrowIfCancellationRequested();
-            if (explored.Succeeded) execution.Check();
-            var exit = explored.Succeeded ? 0 : explored.Errors.Count == 0 ? 4 : ExitFor(explored.Errors[0].Code);
-            if (exit == 0)
-                metrics?.Complete();
-            else
-                metrics?.Fail(explored.Errors.Any(error => error.Code == "CANCELLED"));
-            return (explored.Text, exit);
-        }
-        catch (Exception error)
-        {
-            var cancellationCode = execution is not null
-                && (error is OperationCanceledException || execution.CallerToken.IsCancellationRequested) ? execution.Code : null;
-            var failure = cancellationCode is not null
-                ? (Code: cancellationCode, ExitCode: cancellationCode == "CANCELLED" ? 130 : 4)
-                : Failure(error);
-            metrics?.Fail(failure.Code == "CANCELLED");
-            var recovery = failure.Code switch
-            {
-                "PREPARATION_TIMEOUT" => $"The configured {request.PrepareMaxMilliseconds} ms preparation deadline expired during saved-index and standard exploration preparation. No source evidence was returned. Full snapshot validation remains required; do not increase a frozen evaluation budget or retry without authorization.",
-                "QUERY_TIMEOUT" => $"The configured {request.Budget!.MaxMilliseconds} ms query deadline expired during exploration. No source evidence was returned. Preparation used its separate finite budget. Narrow the query within the agreed budget.",
-                "REQUEST_TIMEOUT" => $"The configured {execution!.TotalMilliseconds} ms total request deadline expired. No source evidence was returned. Preparation, exploration and response finalization share this total upper bound.",
-                "INDEX_PREPARATION_BUSY" => "Prepared-index capacity is occupied by active requests. No source evidence was returned. Wait for the active requests to finish; retry only when authorized within the agreed budget.",
-                "INDEX_MISSING" or "WORKSPACE_STATE_MISSING" => $"No usable saved index at '{index}' for selected root '{root}'. Use source read/search for this investigation. Select an existing --root/--index, or create an index with an explicitly authorized trusted index command.",
-                "INDEX_NO_SNAPSHOT" => "No committed generation exists. Use source read/search for this investigation. An explicitly authorized trusted index can publish the first generation.",
-                _ => null
-            };
-            return (ErrorText(hostParsed ? "explore" : "unknown", hostParsed ? requestId : "cli", failure.Code, recovery), failure.ExitCode);
-        }
-        finally
-        {
-            execution?.Dispose();
-            metrics?.Dispose();
-        }
-    }
-
     private static (string Code, int ExitCode) Failure(Exception error) => error switch
     {
         CliFailure failure => (failure.Code, failure.ExitCode),
@@ -236,32 +136,6 @@ public static partial class CliApplication
         { throw new QuerySourceException("QUERY_PROOF_UNAVAILABLE"); }
     }
 
-    private static ExploreOwnerObservation ObserveQueryOwner(string root, string indexPath, Guid uuid,
-        CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromMilliseconds(200));
-        try
-        {
-            var owner = CoordinatorProtocol.Discover(root, indexPath, uuid);
-            timeout.Token.ThrowIfCancellationRequested();
-            if (owner is null) return new("absent");
-            var reply = CoordinatorProtocol.TrySendAsync(owner, new(CoordinatorProtocol.Version, owner.Instance, uuid,
-                "owner-status", "status", root, indexPath, false, []), timeout.Token).GetAwaiter().GetResult();
-            timeout.Token.ThrowIfCancellationRequested();
-            if (reply is null || reply.ErrorCode is not null) return new("unavailable");
-            return new(reply.State, reply.Result?.WorkspaceId, reply.Result?.SnapshotId, reply.Result?.Generation,
-                reply.Revision, reply.DesiredRevision);
-        }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return new("unavailable"); }
-        catch (Exception error) when (error is CliFailure or IOException or UnauthorizedAccessException or JsonException or ArgumentException)
-        { return new("unavailable"); }
-        finally { token.ThrowIfCancellationRequested(); }
-    }
-
-    // Keep target SDK/MSBuild activation out of the saved-only command path.
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task<int> IndexAsync(CliArguments options, string root, string indexPath,
         TextWriter stdout, TextWriter stderr, CancellationToken token)
     {
