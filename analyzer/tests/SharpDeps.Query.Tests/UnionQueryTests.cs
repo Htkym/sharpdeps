@@ -51,25 +51,24 @@ public sealed class UnionQueryTests
             using (var writer = IndexWriter.Open(root.FullName, indexPath, workspace, isTrusted: true))
                 writer.Commit(IndexStage.Create(snapshot), token);
             using var reader = IndexReader.Open(indexPath, workspace, token);
-            var service = new ExplorationService(new PinnedQueryIndex(reader, token));
-            var find = service.ExecuteSymbols(new(SymbolQueryOperation.FindSymbols, Query: "Result"), token);
-            Assert.True(find.Succeeded, find.Json);
-            var union = Assert.Single(find.Envelope.Items, item => item.Name == "ReportFixture.Result");
-            var savedDeclaration = Assert.Single(union.Declarations);
-            var start = source.IndexOf(declaration, StringComparison.Ordinal);
-            Assert.Equal("Cases.cs", savedDeclaration.Path);
-            Assert.Equal((start, declaration.Length), (savedDeclaration.Span.Start, savedDeclaration.Span.Length));
-            var links = service.ExecuteSymbols(new(SymbolQueryOperation.Relations, Selectors: [union.Selector],
-                ProjectId: union.ProjectId, VariantId: union.VariantId), token);
-            Assert.True(links.Succeeded, links.Json);
-            var relations = Assert.Single(links.Envelope.Items).Relations;
-            foreach (var name in new[] { "Ok", "Error" })
+            var find = reader.QueryGraph("find_symbols",System.Text.Json.JsonSerializer.SerializeToElement(new {query="Result"}),root.FullName,false,token);
+            var union = Assert.Single(find.GetProperty("results")[0].GetProperty("matches").EnumerateArray(),
+                item=>item.GetProperty("fullName").GetString()=="ReportFixture.Result");
+            var location = Assert.Single(union.GetProperty("locations").EnumerateArray());
+            Assert.Equal("Cases.cs",location.GetProperty("path").GetString());
+            Assert.Equal(source.IndexOf(declaration,StringComparison.Ordinal),location.GetProperty("start").GetInt32());
+            Assert.Equal(declaration.Length,location.GetProperty("length").GetInt32());
+            var links = reader.QueryGraph("relations",System.Text.Json.JsonSerializer.SerializeToElement(new {
+                ids=new[]{union.GetProperty("id").GetString()},edgeKinds=new[]{"signature"}}),root.FullName,false,token);
+            foreach (var name in new[] {"Ok","Error"})
             {
-                var relation = Assert.Single(relations, link => link.TargetName == $"ReportFixture.{name}" && link.Kind == "signature");
-                Assert.Equal("ReportFixture.Result", relation.SourceName);
-                Assert.Equal(savedDeclaration.SourceId, relation.Evidence!.SourceId);
-                var span = Assert.IsType<HarnessRawSpan>(relation.Evidence.RawSpan);
-                Assert.Equal((source.IndexOf(name, start, StringComparison.Ordinal), name.Length), (span.Start, span.Length));
+                var target = Assert.Single(graph.Nodes,n=>n.Name=="ReportFixture."+name);
+                var link = Assert.Single(links.GetProperty("results")[0].GetProperty("relations").EnumerateArray(),
+                    item=>item.GetProperty("targetId").GetString()==target.Id);
+                Assert.Equal("Cases.cs",link.GetProperty("path").GetString());
+                var edge = Assert.Single(graph.Edges,e=>e.Id==link.GetProperty("id").GetString());
+                var span = edge.Evidence!.RawSpan!.Value;
+                Assert.Equal(name,source.Substring(span.Start,span.Length));
             }
         }
         finally

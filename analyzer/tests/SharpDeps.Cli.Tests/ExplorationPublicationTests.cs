@@ -3,6 +3,7 @@ namespace SharpDeps.Cli.Tests;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Index;
 using SharpDeps.Query;
@@ -40,9 +41,8 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         Assert.Equal(bytes, new QueryWorkspace(fixture.Root).Read(file));
         var count = Member(snapshot, "count");
         Assert.Contains(reader.Search("count"), hit => hit.NodeId == count);
-        var explored = fixture.Engine(reader).Execute(new(count, Budget: Budget));
-        Assert.True(explored.Succeeded);
-        Assert.Equal(Fixture.OriginalField, Assert.Single(explored.Units, unit => unit.SymbolIds.Contains(count)).Text);
+        var declarations = fixture.Read(reader,count);
+        Assert.Equal(Fixture.OriginalField,Assert.Single(declarations.EnumerateArray()).GetProperty("text").GetString());
         var query = new QueryService(new PinnedQueryIndex(reader), new QueryWorkspace(fixture.Root), true);
         var context = query.Execute(new("encoded", QueryKind.Context, NodeId: count, Budget: Budget)).Envelope;
         Assert.DoesNotContain(context.Errors, error => error.Code == "INVALID_SOURCE_ENCODING");
@@ -199,17 +199,6 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         Assert.True(span.Start >= edge.Evidence.RawSpan.Value.End);
         Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(fixture.SourcePath))).ToLowerInvariant(),
             edge.Evidence.ContentHash);
-        foreach (var format in new[] { ExploreFormat.Audit, ExploreFormat.Agent })
-        {
-            var reply = fixture.Engine(reader).Execute(new(edge.SourceOccurrenceId!, Format: format, Budget: Budget));
-            Assert.True(reply.Succeeded);
-            Assert.Contains("declared-http-get=Saved", reply.Text);
-            Assert.Contains("declaration fragment", reply.Text);
-            var literal = fixture.Engine(reader).Execute(new("items/{id}", Format: format, Budget: Budget)
-                { QueryKind = ExploreQueryKind.HttpGetLiteral });
-            Assert.True(literal.Succeeded);
-            Assert.Contains("HttpGet match selector=" + edge.SourceOccurrenceId, literal.Text);
-        }
         var callers = new QueryService(new PinnedQueryIndex(reader)).Execute(new("callers", QueryKind.Callers,
             NodeId: edge.SourceNodeId, Scope: new(VariantIds: [edge.VariantId!]), Budget: Budget));
         Assert.DoesNotContain(callers.Envelope.Items, item => item.Edge?.Id == edge.Id);
@@ -248,14 +237,6 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         var bytes = File.ReadAllBytes(Path.Combine(fixture.Root, source.RelativePath));
         Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), edge.Evidence!.ContentHash);
         Assert.Equal("items.Convert(\"saved\")", Fixture.Utf8.GetString(bytes).Substring(edge.Evidence.RawSpan!.Value.Start, edge.Evidence.RawSpan.Value.Length));
-        foreach (var format in new[] { ExploreFormat.Audit, ExploreFormat.Agent })
-        {
-            var reply = fixture.Engine(reader).Execute(new(edge.SourceOccurrenceId!, Format: format, Budget: Budget));
-            Assert.True(reply.Succeeded);
-            Assert.Contains("extension-binding=Saved", reply.Text);
-            Assert.Contains("compile-time labels only", reply.Text);
-            Assert.Contains("List<int>", reply.Text.Replace("\\u003C", "<", StringComparison.Ordinal).Replace("\\u003E", ">", StringComparison.Ordinal));
-        }
         var callees = new QueryService(new PinnedQueryIndex(reader)).Execute(new("callees", QueryKind.Callees,
             NodeId: edge.SourceNodeId, Scope: new(VariantIds: [edge.VariantId!]), Budget: Budget));
         Assert.Contains(callees.Envelope.Items, item => item.Edge?.Id == edge.Id && item.Edge.ExtensionBinding == edge.ExtensionBinding);
@@ -302,14 +283,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
                 NodeId: edge.TargetNodeId, Scope: new(VariantIds: [edge.VariantId!]), Budget: Budget));
             Assert.DoesNotContain(callers.Envelope.Items, item => item.Edge?.Producer == "roslyn-di-registration");
         }
-        foreach (var format in new[] { ExploreFormat.Audit, ExploreFormat.Agent })
-        {
-            var reply = fixture.Engine(reader).Execute(new(roles[0].SourceOccurrenceId!, Format: format, Budget: Budget));
-            Assert.True(reply.Succeeded);
-            Assert.Contains("registers_scoped_service", reply.Text);
-            Assert.Contains("registers_scoped_implementation", reply.Text);
-            Assert.All(reply.Units, unit => Assert.Contains(roles[0].SourceNodeId, unit.SymbolIds));
-        }
+
     }
 
     [Fact]
@@ -364,17 +338,12 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             Scope: scope, Budget: Budget));
         Assert.DoesNotContain(callers.Envelope.Items, item => item.Edge?.Kind is "overrides" or "implements_explicitly");
 
-        var reply = fixture.Engine(reader).Execute(new(overridden.SourceOccurrenceId!, Budget: Budget));
-        Assert.True(reply.Succeeded);
-        Assert.Contains("overrides", reply.Text);
-        Assert.All(reply.Units, unit => Assert.Contains(overridden.SourceNodeId, unit.SymbolIds));
-        Assert.NotEmpty(reply.Units);
         var output = new StringWriter();
-        var exit = await CliApplication.RunAsync(["explore", "--root", fixture.Root, "--trusted",
-            "--term", overridden.SourceOccurrenceId!, "--format", "audit", "--max-milliseconds", "10000",
-            "--max-chars", "100000", "--max-bytes", "400000"], output, TextWriter.Null, deadline.Token);
-        Assert.Equal(0, exit);
-        Assert.Equal(reply.Text.TrimEnd('\r', '\n'), output.ToString().TrimEnd('\r', '\n'));
+        var exit = await CliApplication.RunAsync(["relations", "--root", fixture.Root, "--ids", overridden.SourceOccurrenceId!,
+            "--edge-kind","overrides"],output,TextWriter.Null,deadline.Token);
+        Assert.Equal(0,exit);
+        Assert.Contains("overrides",output.ToString());
+
     }
 
     [Fact]
@@ -391,19 +360,13 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         var count = Member(original, "count");
         var changed = Member(original, "Changed");
         var retired = Member(original, "Retired");
-        var originalEngine = fixture.Engine(originalPin);
-        AssertRange(originalEngine.Execute(new(count, Budget: Budget)), count, Fixture.OriginalField, Fixture.OriginalPath);
-        AssertRange(originalEngine.Execute(new(changed, Budget: Budget)), changed, Fixture.OriginalEvent, Fixture.OriginalPath);
+        AssertRange(originalPin, count, Fixture.OriginalField, Fixture.OriginalPath);
+        AssertRange(originalPin, changed, Fixture.OriginalEvent, Fixture.OriginalPath);
 
         Assert.DoesNotContain(original.Graph.Nodes.Where(node => node.Kind is HarnessNodeKind.Type or HarnessNodeKind.Member),
             node => node.Name.Contains(Fixture.SearchTerm, StringComparison.OrdinalIgnoreCase)
                 || (node.Signature?.Contains(Fixture.SearchTerm, StringComparison.OrdinalIgnoreCase) ?? false));
         Assert.Contains(originalPin.Search(Fixture.SearchTerm), hit => hit.NodeId == count);
-        var searched = originalEngine.Execute(new(Fixture.SearchTerm, Budget: Budget));
-        Assert.True(searched.Succeeded);
-        Assert.Contains(searched.Units, unit => unit.Path == Fixture.OriginalPath);
-        AssertVerifiedRanges(searched);
-
         fixture.Write(Fixture.EditedField, Fixture.EditedEvent, "Updated");
         var edited = await Publish(initial);
         using var editedPin = fixture.Open();
@@ -411,10 +374,8 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         Assert.Equal(count, Member(editedSnapshot, "count"));
         Assert.DoesNotContain(editedSnapshot.Graph.Nodes, node => node.Id == changed || node.Id == retired);
         var updated = Member(editedSnapshot, "Updated");
-        var editedEngine = fixture.Engine(editedPin);
-        AssertRange(editedEngine.Execute(new(count, Budget: Budget)), count, Fixture.EditedField, Fixture.OriginalPath);
-        AssertRange(editedEngine.Execute(new(updated, Budget: Budget)), updated, Fixture.EditedEvent, Fixture.OriginalPath);
-        Assert.DoesNotContain(originalEngine.Execute(new(count, Budget: Budget)).Units, unit => unit.Path == Fixture.OriginalPath);
+        AssertRange(editedPin, count, Fixture.EditedField, Fixture.OriginalPath);
+        AssertRange(editedPin, updated, Fixture.EditedEvent, Fixture.OriginalPath);
 
         File.Move(fixture.SourcePath, Path.Combine(fixture.Root, Fixture.RenamedPath));
         var renamed = await Publish(edited);
@@ -422,11 +383,10 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         var renamedSnapshot = renamedPin.Snapshot();
         Assert.DoesNotContain(renamedSnapshot.Files, file => !file.Deleted && file.RelativePath == Fixture.OriginalPath);
         Assert.Equal(count, Member(renamedSnapshot, "count"));
-        var renamedEngine = fixture.Engine(renamedPin);
-        AssertRange(renamedEngine.Execute(new(count, Budget: Budget)), count, Fixture.EditedField, Fixture.RenamedPath);
-        AssertRange(renamedEngine.Execute(new(updated, Budget: Budget)), updated, Fixture.EditedEvent, Fixture.RenamedPath);
+        AssertRange(renamedPin, count, Fixture.EditedField, Fixture.RenamedPath);
+        AssertRange(renamedPin, updated, Fixture.EditedEvent, Fixture.RenamedPath);
         Assert.DoesNotContain(renamedPin.Search(Fixture.SearchTerm), hit => hit.NodeId == count || hit.NodeId == updated);
-        Assert.DoesNotContain(editedEngine.Execute(new(count, Budget: Budget)).Units, unit => unit.Path == Fixture.OriginalPath);
+        Assert.ThrowsAny<Exception>(()=>fixture.Read(editedPin,count));
 
         File.Delete(Path.Combine(fixture.Root, Fixture.RenamedPath));
         var deleted = await Publish(renamed);
@@ -434,10 +394,8 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         Assert.DoesNotContain(deletedPin.Snapshot().Files, file => !file.Deleted
             && file.RelativePath is Fixture.OriginalPath or Fixture.RenamedPath);
         Assert.DoesNotContain(deletedPin.Snapshot().Graph.Nodes, node => node.Id == count || node.Id == updated);
-        var missing = fixture.Engine(deletedPin).Execute(new(count, Budget: Budget));
-        Assert.Empty(missing.Units);
-        Assert.Contains(missing.Errors, error => error.Code == "SYMBOL_NOT_FOUND");
-        Assert.DoesNotContain(renamedEngine.Execute(new(count, Budget: Budget)).Units, unit => unit.Path == Fixture.RenamedPath);
+        Assert.Empty(fixture.Read(deletedPin,count).EnumerateArray());
+        Assert.ThrowsAny<Exception>(()=>fixture.Read(renamedPin,count));
         Assert.Equal(1, originalPin.Snapshot().Graph.Generation);
         Assert.Equal(2, editedPin.Snapshot().Graph.Generation);
         Assert.Equal(3, renamedPin.Snapshot().Graph.Generation);
@@ -452,24 +410,11 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             return build.Snapshot;
         }
 
-        void AssertRange(ExploreReply reply, string id, string expected, string path)
+        void AssertRange(IndexReader reader,string id,string expected,string path)
         {
-            Assert.True(reply.Succeeded);
-            var unit = Assert.Single(reply.Units, unit => unit.SymbolIds.Contains(id));
-            Assert.Equal(path, unit.Path);
-            Assert.Equal(expected, unit.Text);
-            Assert.True(unit.CompleteSavedRange);
-            AssertVerifiedRanges(reply);
-        }
-
-        void AssertVerifiedRanges(ExploreReply reply)
-        {
-            Assert.All(reply.Units, unit =>
-            {
-                var bytes = File.ReadAllBytes(Path.Combine(fixture.Root, unit.Path));
-                Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), unit.ContentHash);
-                Assert.Equal(Fixture.Utf8.GetString(bytes).Substring(unit.Span.Start, unit.Span.Length), unit.Text);
-            });
+            var declaration = Assert.Single(fixture.Read(reader,id).EnumerateArray());
+            Assert.Equal(expected,declaration.GetProperty("text").GetString());
+            Assert.Equal(path,declaration.GetProperty("location").GetProperty("path").GetString());
         }
     }
 
@@ -510,7 +455,9 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
                 + field + "\r\n" + declaredEvent + "\r\npublic void Raise() => " + eventName + "?.Invoke();\r\n}\r\n", Utf8);
 
         public IndexReader Open() => IndexReader.Open(Options.IndexPath, Options.WorkspaceUuid);
-        public ExplorationService Engine(IndexReader reader) => new(new PinnedQueryIndex(reader), new QueryWorkspace(Root), true);
+        public JsonElement Read(IndexReader reader,string id) => reader.QueryGraph("read_symbols",
+            JsonSerializer.SerializeToElement(new { ids=new[]{id} }),Root,true,TestContext.Current.CancellationToken)
+            .GetProperty("results")[0].GetProperty("declarations");
 
         public async Task Restore(CancellationToken token)
         {

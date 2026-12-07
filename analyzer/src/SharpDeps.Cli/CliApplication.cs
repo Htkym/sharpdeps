@@ -78,7 +78,7 @@ public static partial class CliApplication
             var queryToken = token;
             queryToken.ThrowIfCancellationRequested();
             using var reader = IndexReader.Open(indexPath, state.WorkspaceUuid, queryToken);
-            var pinned = new PinnedQueryIndex(reader, queryToken, root);
+            var pinned = new PinnedQueryIndex(reader, queryToken);
             var sourceWorkspace = options.Has("trusted") ? new QueryWorkspace(root,
                 ownerToken => VerifyQueryOwner(root, indexPath, state.WorkspaceUuid, pinned.Snapshot, ownerToken)) : null;
             var service = new QueryService(pinned, sourceWorkspace, options.Has("trusted"), Convert.FromBase64String(state.CursorKey));

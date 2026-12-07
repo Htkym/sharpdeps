@@ -64,7 +64,7 @@ public sealed class CliAgentPackageTests
         Assert.Equal("---", lines[3]);
         Assert.StartsWith("description: ", lines[2]);
         var description = lines[2]["description: ".Length..];
-        Assert.StartsWith("Prefer typed/source evidence", description);
+        Assert.StartsWith("Find and read declarations", description);
         // YAML plain scalars must not introduce a nested mapping or comment.
         Assert.DoesNotContain(": ", description);
         Assert.DoesNotContain(" #", description);
@@ -318,7 +318,7 @@ public sealed class CliAgentPackageTests
         var current = CliAgentPackage.Run(f.Options(client));
         Assert.Equal("exported", current.Status);
         Assert.Equal("routing-v6", (string?)JsonNode.Parse(current.Files["sharpdeps-package.json"])!["registration"]!["guidanceVersion"]);
-        Assert.Contains("including across files", current.Files["routing.md"]);
+        Assert.Contains("cross-project C# declarations", current.Files["routing.md"]);
         Assert.All(previous, item => Assert.Equal(item.Value, File.ReadAllText(Path.Combine(backup, item.Key))));
     }
 
@@ -377,7 +377,7 @@ public sealed class CliAgentPackageTests
         var current = CliAgentPackage.Run(f.Options(client));
         Assert.Equal("exported", current.Status);
         Assert.Equal("routing-v6", (string?)JsonNode.Parse(current.Files["sharpdeps-package.json"])!["registration"]!["guidanceVersion"]);
-        Assert.Contains("including across files", current.Files["routing.md"]);
+        Assert.Contains("cross-project C# declarations", current.Files["routing.md"]);
         Assert.All(previous, item => Assert.Equal(item.Value, File.ReadAllText(Path.Combine(backup, item.Key))));
     }
 
@@ -436,7 +436,7 @@ public sealed class CliAgentPackageTests
         var current = CliAgentPackage.Run(f.Options(client));
         Assert.Equal("exported", current.Status);
         Assert.Equal("routing-v6", (string?)JsonNode.Parse(current.Files["sharpdeps-package.json"])!["registration"]!["guidanceVersion"]);
-        Assert.Contains("including across files", current.Files["routing.md"]);
+        Assert.Contains("cross-project C# declarations", current.Files["routing.md"]);
         Assert.All(previous, item => Assert.Equal(item.Value, File.ReadAllText(Path.Combine(backup, item.Key))));
     }
 
@@ -495,7 +495,7 @@ public sealed class CliAgentPackageTests
         var current = CliAgentPackage.Run(f.Options(client));
         Assert.Equal("exported", current.Status);
         Assert.Equal("routing-v6", (string?)JsonNode.Parse(current.Files["sharpdeps-package.json"])!["registration"]!["guidanceVersion"]);
-        Assert.Contains("including across files", current.Files["routing.md"]);
+        Assert.Contains("cross-project C# declarations", current.Files["routing.md"]);
         Assert.All(previous, item => Assert.Equal(item.Value, File.ReadAllText(Path.Combine(backup, item.Key))));
     }
 

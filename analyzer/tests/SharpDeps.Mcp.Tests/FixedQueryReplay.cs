@@ -319,7 +319,7 @@ internal static class FixedQueryReplay
                 var cliUnits = equivalent ? units : ParseUnits(cliText, snapshot, input.Root, caseDirectory, "cli-");
                 var receiptPath = Path.Combine(caseDirectory, "receipt.json");
                 var queryMilliseconds = item.MaxMilliseconds ?? new QueryBudget().MaxMilliseconds;
-                var preparationMilliseconds = item.PrepareMaxMilliseconds ?? new ExploreRequest(item.Query).PrepareMaxMilliseconds;
+                var preparationMilliseconds = item.PrepareMaxMilliseconds ?? 30000;
                 var cliTimeoutCode = TimeoutCode(cliText);
                 var mcpTimeoutCode = mcpText is null ? null : TimeoutCode(mcpText);
                 WriteJson(receiptPath, new

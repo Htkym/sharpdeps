@@ -194,7 +194,7 @@ public sealed class Sdk11IncrementalAcceptanceTests(ITestOutputHelper output)
     public sealed class LegacyIndex
     {
         [Fact]
-        public async Task Reads051ThenUpdates()
+        public async Task RequiresRebuildFor051Index()
         {
             using var fixture = new Fixture("10.0.404", "net10.0", writeProjects: false);
             var legacy = Path.Combine(RepositoryRoot(), "tests", "fixtures", "incremental-sdk11");
@@ -208,29 +208,12 @@ public sealed class Sdk11IncrementalAcceptanceTests(ITestOutputHelper output)
             fixture.Write(".sharpdeps/workspace.json", JsonSerializer.Serialize(
                 new CliWorkspaceState(1, uuid, Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))), QueryJson.Options));
 
-            var previous = await Find("LegacyService");
-            Assert.NotNull(previous.Snapshot);
-            Assert.Equal(1, previous.Snapshot.Generation);
-            Assert.Contains(previous.Items, item => item.Name == "LegacyService");
-
-            fixture.Write("Legacy.cs", "public class UpdatedService { public int Value => 2; }");
+            var result = CliApplication.GraphQuery("find_symbols",JsonSerializer.SerializeToElement(new { query="LegacyService" }),
+                fixture.Root,fixture.Options.IndexPath,false,fixture.Token);
+            Assert.Equal("INDEX_SCHEMA_UPGRADE_REQUIRED",result.Json.GetProperty("errors")[0].GetProperty("code").GetString());
             await fixture.Restore("Legacy.csproj");
-            using var update = JsonDocument.Parse(await RunCli("update", "--target", "Legacy.csproj", "--trusted", "--timeout-seconds", "0"));
-            var generation = previous.Snapshot.Generation + 1;
-            Assert.Equal(generation, update.RootElement.GetProperty("result").GetProperty("generation").GetInt64());
-            var current = await Find("UpdatedService");
-            Assert.NotNull(current.Snapshot);
-            Assert.Equal(generation, current.Snapshot.Generation);
-            Assert.Contains(current.Items, item => item.Name == "UpdatedService");
-            Assert.DoesNotContain((await Find("LegacyService")).Items, item => item.Name == "LegacyService");
-
-            async Task<SymbolQueryEnvelope> Find(string term)
-            {
-                var result = JsonSerializer.Deserialize<SymbolQueryEnvelope>(
-                    await RunCli("find-symbols", "--term", term, "--max-milliseconds", "30000"), QueryJson.Options);
-                return Assert.IsType<SymbolQueryEnvelope>(result);
-            }
-
+            using var rebuilt = JsonDocument.Parse(await RunCli("index","--index",".sharpdeps/v4.sqlite","--target","Legacy.csproj","--trusted"));
+            Assert.Equal(1,rebuilt.RootElement.GetProperty("result").GetProperty("generation").GetInt64());
             async Task<string> RunCli(string command, params string[] args)
             {
                 var result = Path.Combine(fixture.Root, ".sharpdeps", "cli-result.json");

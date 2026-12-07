@@ -77,8 +77,8 @@ public sealed class CliInstallationTests(ITestOutputHelper output)
         var ownedBody = version switch { 0 => legacyBody, 1 => previousBody, 2 => routingBody, 3 => budgetBody, 4 => splitBudgetBody, 5 => mandatoryBody, 6 => optionalBody, 7 => evidenceRoutingBody, 8 => typedRoutingBody, 9 => fourToolBody, _ => routingV4Body };
         CliAgentInstallation.Run(fixture.Options());
         var current = File.ReadAllText(fixture.InstructionsFile, Utf8);
-        Assert.Contains("evidence already in context", current, StringComparison.Ordinal);
-        Assert.Contains("""{"query":"Service","prepareMaxMilliseconds":30000,"maxMilliseconds":1000}""", current, StringComparison.Ordinal);
+        Assert.Contains("check_docs", current, StringComparison.Ordinal);
+        Assert.DoesNotContain("prepareMaxMilliseconds", current, StringComparison.Ordinal);
         var receipt = JsonNode.Parse(current[prefix.Length..current.IndexOf(" -->\n", StringComparison.Ordinal)])!;
         receipt["fingerprint"] = "";
         var legacyConfig = JsonNode.Parse(File.ReadAllText(fixture.ConfigFile, Utf8))!;
