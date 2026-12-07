@@ -35,7 +35,9 @@ public sealed partial class McpQueryAdapter
             ["maxItems"] = count, ["items"] = Text(size) };
         static JsonElement Schema(JsonObject properties, string? required = null)
         {
-            properties["maxMilliseconds"] = Integer(30000);
+            var deadline = Integer(30000);
+            deadline["default"] = 2000;
+            properties["maxMilliseconds"] = deadline;
             var schema = new JsonObject { ["type"] = "object", ["properties"] = properties, ["additionalProperties"] = false };
             if (required is not null) schema["required"] = new JsonArray(required);
             return JsonSerializer.SerializeToElement(schema);

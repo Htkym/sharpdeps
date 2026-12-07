@@ -295,6 +295,7 @@ public static partial class CliApplication
         var message = recovery ?? (code switch
         {
             "INDEX_OPEN_FAILED" => "SQLite could not open the saved index or a required file. Check for missing or invalid index/WAL/SHM and runtime temporary paths within existing permissions. Only when paths are valid and evidence indicates a sandbox restriction, request the client's normal scoped permission review for an authorized operation within retry limits. Otherwise report the path/access blocker or use permitted source search. No source evidence was returned.",
+            "INDEX_SCHEMA_UPGRADE_REQUIRED" => RebuildIndexMessage,
             "CLI_MARKDOWN_FACTS_INCOMPLETE" => "Markdown facts contain invalid, truncated, or unsupported source structure; no new generation was published. Review the Markdown input and parser limits before retrying.",
             _ => "See CLI contract for the recovery action."
         });

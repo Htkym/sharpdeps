@@ -32,6 +32,8 @@ internal sealed partial class CliArguments
 
 public static partial class CliApplication
 {
+    private const string RebuildIndexMessage = "Rebuild with sharpdeps index and a new --index path to retain the old index.";
+
     internal static (JsonElement Json, int ExitCode) GraphQuery(string operation, JsonElement input,
         string root, string index, bool trusted, CancellationToken token)
     {
@@ -57,7 +59,10 @@ public static partial class CliApplication
         {
             var (code, exit) = error is OperationCanceledException && !token.IsCancellationRequested
                 ? ("QUERY_TIMEOUT", 4) : Failure(error);
-            return (JsonSerializer.SerializeToElement(new { errors = new[] { new { code } } }), exit);
+            var result = code == "INDEX_SCHEMA_UPGRADE_REQUIRED"
+                ? JsonSerializer.SerializeToElement(new { errors = new[] { new { code, message = RebuildIndexMessage } } })
+                : JsonSerializer.SerializeToElement(new { errors = new[] { new { code } } });
+            return (result, exit);
         }
     }
 }

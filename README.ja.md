@@ -10,14 +10,14 @@ SharpDeps は C# のコード検索と依存関係の調査に使えるローカ
 
 > SharpDeps で `OrderStore.Save` を調べてください。このメソッドは何を呼び出していますか。呼び出し箇所のファイル名と行番号を示して、呼び出し先のメソッドの宣言も見せてください。
 
-この例では、`find_symbols` で `OrderStore.Save` を検索し、返された ID を `relations` に渡します。呼び出し元は `direction` に `incoming` を指定して調べます。
+この例では、`find_symbols` で `OrderStore.Save` を検索し、返された ID を `relations` に渡します。呼び出し先は `direction` に `outgoing` を指定して調べます。
 
 ### MCP サーバーを接続する
 
-Codex、Claude Code、GitHub Copilot などの AI アシスタントから MCP サーバーを直接利用できます。SharpDeps 0.6.0 は .NET 11 ランタイムで動作します。.NET 11 SDK が選ばれるディレクトリからツールをインストールしてください。
+Schema 4 を使うには、このブランチのサーバーを .NET 11 SDK でビルドします。公開済みパッケージを利用する場合は、[0.6.0 の操作ガイド](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.ja.md) を参照してください。
 
 ```sh
-dotnet tool install --global SharpDeps.Mcp --version 0.6.0
+dotnet build analyzer/src/SharpDeps.Mcp -c Release
 ```
 
 次にソリューションのディレクトリで `dotnet restore Shop.sln` を実行します（`Shop.sln` は実際のソリューションファイル名に置き換えてください）。索引作成は .NET 10 と .NET 11 の C# プロジェクトに対応しています。解析には対象で選択される SDK を使うため、サーバーが .NET 11 ランタイムで動いていても SDK 10 を使えます。作成済みの索引を照会するだけなら、対象 SDK は不要です。
@@ -28,8 +28,8 @@ AI アシスタントの MCP 設定に `sharpdeps-mcp` を stdio サーバーと
 {
   "mcpServers": {
     "sharpdeps": {
-      "command": "sharpdeps-mcp",
-      "args": ["--root", "/absolute/path/to/Shop", "--trusted", "--allow-mutations"]
+      "command": "dotnet",
+      "args": ["/absolute/path/to/sharpdeps/analyzer/src/SharpDeps.Mcp/bin/Release/net11.0/SharpDeps.Mcp.dll", "--root", "/absolute/path/to/Shop", "--trusted", "--allow-mutations"]
     }
   }
 }

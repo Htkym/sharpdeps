@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('validation', 'lexical')][string] $Session,
+    [Parameter(Mandatory)][ValidateSet('validation')][string] $Session,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string] $Baseline,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string] $Candidate,
     [Parameter(Mandatory)][string] $Output
@@ -42,7 +42,7 @@ if ((Run git @('rev-parse', 'HEAD')) -cne $Candidate -or (Run git @('status', '-
     (Run git @('rev-parse', "$Candidate^")) -cne $Baseline) { throw 'Expected the clean candidate and its exact parent.' }
 $sdk = Run dotnet @('--version')
 if ($sdk -cne '11.0.100') { throw "Unexpected SDK: $sdk" }
-$variants = if ($Session -eq 'validation') { @('before','candidate') } else { @('before','candidate','full-rune') }
+$variants = @('before','candidate')
 $executables = @{}
 foreach ($variant in $variants) {
     $revision = if ($variant -eq 'before') { $Baseline } else { $Candidate }
@@ -58,13 +58,7 @@ foreach ($variant in $variants) {
         foreach ($file in 'Program.cs','TextReplay.csproj') {
             Copy-Item -LiteralPath "$driver/$file" -Destination "$dest/$driver/$file" -Force
         }
-        if ($variant -eq 'full-rune') {
-            $file = Join-Path $dest 'analyzer/src/SharpDeps.Query/ExplorationSnapshotCache.cs'
-            $source = Get-Content -Raw -LiteralPath $file
-            $guard = 'char.IsHighSurrogate(text[index]) && Rune.TryGetRuneAt(text, index, out var rune)'
-            if ([regex]::Matches($source, [regex]::Escape($guard)).Count -ne 1) { throw 'Expected one hybrid guard.' }
-            [IO.File]::WriteAllText($file, $source.Replace($guard, 'Rune.TryGetRuneAt(text, index, out var rune)'))
-        }
+
         Push-Location -LiteralPath $dest
         try {
             $buildArgs = @("$driver/TextReplay.csproj", '-c', 'Release', '-m:1', '--artifacts-path', (Join-Path $dest 'build'))
@@ -117,34 +111,7 @@ foreach ($key in $workloads.Keys) {
             allocatedBytes = ($samples.allocatedBytes | Sort-Object)[$middle]
         }
     }
-    if ($key -ceq 'lexical-first-supplementary') {
-        $before = Read-Json (Join-Path $scratch "0-before-$key-output.json")
-        $after = Read-Json (Join-Path $scratch "0-candidate-$key-output.json")
-        $expectedCorrection = @($before.wordHits).Count -eq 0 -and @($after.wordHits).Count -gt 0
-        foreach ($row in $after.entries) {
-            foreach ($column in 'nameWords','signatureWords','contextWords') {
-                $row[$column] = @($row[$column] | ForEach-Object {
-                    if ($_ -ceq '𠮷野') { '野' } elseif ($_ -cne '𠮷') { $_ }
-                })
-            }
-        }
-        $sameOtherTerms = ($before.entries | ConvertTo-Json -Depth 8 -Compress) -ceq ($after.entries | ConvertTo-Json -Depth 8 -Compress)
-        $work.equivalent = $work.equivalent -and $expectedCorrection -and $sameOtherTerms -and
-            $work.outputHashes['candidate'] -ceq $work.outputHashes['full-rune']
-    }
-    elseif ($key -ceq 'search-cached-supplementary') {
-        $before = Read-Json (Join-Path $scratch "0-before-$key-output.json")
-        $after = Read-Json (Join-Path $scratch "0-candidate-$key-output.json")
-        $controlBefore = @($before.exact, $before.ranked) | ConvertTo-Json -Depth 16 -Compress
-        $controlAfter = @($after.exact, $after.ranked) | ConvertTo-Json -Depth 16 -Compress
-        $work.equivalent = $work.equivalent -and $controlBefore -ceq $controlAfter -and
-            $before.correction.text -cnotmatch 'Lookup_𠮷_Adapter' -and $after.correction.succeeded -and
-            $after.correction.text -cmatch 'Lookup_𠮷_Adapter' -and
-            $work.outputHashes['candidate'] -ceq $work.outputHashes['full-rune']
-    }
-    else {
-        $work.equivalent = $work.equivalent -and @($work.outputHashes.Values | Sort-Object -Unique).Count -eq 1
-    }
+    $work.equivalent = $work.equivalent -and @($work.outputHashes.Values | Sort-Object -Unique).Count -eq 1
 }
 [ordered]@{ baseline = $Baseline; candidate = $Candidate; sdk = $sdk; runtime = '11.0.0'; evidence = $scratch;
     builds = $builds; tieredCompilation = $env:DOTNET_TieredCompilation; workloads = $workloads } |

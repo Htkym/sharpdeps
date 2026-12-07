@@ -74,6 +74,11 @@ public static class MarkdownSymbolResolver
 
     public static MarkdownSymbolResolution ResolvePrepared(MarkdownGraphProjection projection, MarkdownPreparedInput prepared,
         MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope = null, CancellationToken cancellationToken = default)
+        => ResolvePrepared(projection, prepared, catalog, null, scope, cancellationToken);
+
+    internal static MarkdownSymbolResolution ResolvePrepared(MarkdownGraphProjection projection, MarkdownPreparedInput prepared,
+        MarkdownSymbolCatalog catalog, ILookup<string, MarkdownSymbolCandidate>? names, MarkdownSymbolScope? scope,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(projection);
         ArgumentNullException.ThrowIfNull(prepared);
@@ -81,12 +86,12 @@ public static class MarkdownSymbolResolver
         if (!ReferenceEquals(projection.Facts, prepared.Facts)
             || projection.Graph?.WorkspaceId != HarnessIdentity.WorkspaceId(prepared.WorkspaceUuid))
             throw new ArgumentException("Projection facts and workspace must belong to this prepared input.");
-        return ResolveCore(projection, prepared.RawText, catalog, scope, prepared.SyntaxRoot, cancellationToken);
+        return ResolveCore(projection, prepared.RawText, catalog, scope, prepared.SyntaxRoot, cancellationToken, names);
     }
 
     private static MarkdownSymbolResolution ResolveCore(MarkdownGraphProjection projection, string rawText,
         MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope, MarkdownSyntaxNode? syntaxRoot,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, ILookup<string, MarkdownSymbolCandidate>? names = null)
     {
         ArgumentNullException.ThrowIfNull(projection);
         ArgumentNullException.ThrowIfNull(rawText);
@@ -238,7 +243,7 @@ public static class MarkdownSymbolResolver
                     ? "documents_symbol" : "mentions_symbol",
                 origin, selectedScope, new(facts.SourceId, facts.SourceVersion, hash, covering),
                 Array.AsReadOnly(fragments), precision, snippet, HarnessCertainty.Unresolved, null, Array.Empty<string>(), null);
-            mentions.Add(Bind(mention, catalog));
+            mentions.Add(Bind(mention, catalog, names));
         }
 
         bool IsInlineCode(HarnessRawSpan span)
@@ -334,11 +339,33 @@ public static class MarkdownSymbolResolver
     public static string ScopeKey(MarkdownSymbolScope scope)
         => string.Concat(new[] { scope.Project, scope.Namespace, scope.VariantId }.Select(s => s is null ? "-:" : s.Length + ":" + s));
 
-    private static MarkdownSymbolMention Bind(MarkdownSymbolMention mention, MarkdownSymbolCatalog catalog)
+    internal static ILookup<string, MarkdownSymbolCandidate> IndexNames(IReadOnlyList<MarkdownSymbolCandidate> symbols,
+        CancellationToken token)
+    {
+        return NamesAndSymbols().ToLookup(pair => pair.Key, pair => pair.Symbol, StringComparer.Ordinal);
+
+        IEnumerable<(string Key, MarkdownSymbolCandidate Symbol)> NamesAndSymbols()
+        {
+            foreach (var symbol in symbols)
+            {
+                token.ThrowIfCancellationRequested();
+                yield return (symbol.ShortName, symbol);
+                if (symbol.FullName != symbol.ShortName) yield return (symbol.FullName, symbol);
+                if (symbol.DocumentationId is { } doc) yield return (doc, symbol);
+                if (symbol.SourceId is { } source) yield return (source, symbol);
+                yield return (symbol.NodeId, symbol);
+            }
+        }
+    }
+
+    private static MarkdownSymbolMention Bind(MarkdownSymbolMention mention, MarkdownSymbolCatalog catalog,
+        ILookup<string, MarkdownSymbolCandidate>? names = null)
     {
         var globallyQualified = mention.Token.StartsWith("global::", StringComparison.Ordinal);
         var token = globallyQualified ? mention.Token[8..] : mention.Token;
-        var candidates = catalog.Symbols.Where(s => MatchesScope(s, mention.Scope));
+        var key = mention.Selector == "sourceId" ? catalog.CodeFileAliases?.GetValueOrDefault(token) : token;
+        var selected = names is null ? catalog.Symbols : key is null ? [] : names[key];
+        var candidates = selected.Where(s => MatchesScope(s, mention.Scope));
         candidates = mention.Selector switch
         {
             "symbolId" => candidates.Where(s => s.NodeId == token),

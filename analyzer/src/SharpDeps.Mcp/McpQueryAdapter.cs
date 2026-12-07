@@ -106,7 +106,7 @@ public sealed partial class McpQueryAdapter(McpHostOptions host) : IAsyncDisposa
             ValidateGraphArguments(request.Name, input);
             var result = CliApplication.GraphQuery(request.Name, input, host.Root, host.Index, host.Trusted, token);
             return new() { Content = [new TextContentBlock { Text = result.Json.GetRawText() }],
-                IsError = result.ExitCode != 0 };
+                IsError = result.ExitCode != 0 && !(request.Name == "check_docs" && result.ExitCode == 1) };
         }
         finally { slots.Release(); }
     }

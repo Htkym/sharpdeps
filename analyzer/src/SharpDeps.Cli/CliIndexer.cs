@@ -201,7 +201,7 @@ public static class CliIndexer
         var closedInventory = initialInputs is not null;
 
         var optionsHash = OptionsHash(options, root, target);
-        Dictionary<string, (bool Test, bool Contract, bool Public)> classification;
+        Dictionary<string, SearchSymbol> classification;
         HarnessGraphEnvelope graph;
         IReadOnlyList<MarkdownSymbolCandidate> catalogSymbols;
         Dictionary<string, int> diagnostics;
@@ -234,7 +234,7 @@ public static class CliIndexer
             }
             PhaseMetrics.Decision("reuse.semantic", "reused");
             graph = SemanticGraph(previous.Graph, snapshotId, generation);
-            classification = previous.SearchText.ToDictionary(s => s.NodeId, s => (s.IsTest, s.IsInterface, s.IsPublic));
+            classification = previous.SearchText.ToDictionary(s => s.NodeId, s => new SearchSymbol(s.IsTest, s.IsInterface, s.IsPublic, s.Signature));
             catalogSymbols = savedProof.Catalog.Select(s => new MarkdownSymbolCandidate(s.NodeId, s.FullName,
                 s.ShortName, s.DocumentationId, s.Project, s.Namespace, s.VariantId, s.SourceId)).ToArray();
             diagnostics = (graph.Diagnostics ?? []).ToDictionary(d => d.Code, d => d.Count, StringComparer.Ordinal);
@@ -647,14 +647,15 @@ public static class CliIndexer
                     .ToDictionary(i => i.File.SourceId, i => i.File.RelativePath, StringComparer.Ordinal));
             var testVariants = variants.Where(v => v.Kind == "test").Select(v => v.VariantKey).ToHashSet();
             var typeById = symbols.Types.ToDictionary(t => t.Id);
-            var attributes = symbols.Types.ToDictionary(t => t.Id, t => (Test: testVariants.Contains(t.ProjectVariantId),
-                Contract: t.Kind == "interface", Public: t.Accessibility == "public"));
+            var attributes = symbols.Types.ToDictionary(t => t.Id, t => new SearchSymbol(testVariants.Contains(t.ProjectVariantId),
+                t.Kind == "interface", t.Accessibility == "public", t.FullName));
             foreach (var member in symbols.Members)
-                attributes[member.Id] = (testVariants.Contains(member.ProjectVariantId),
-                    typeById.TryGetValue(member.TypeId, out var parent) && parent.Kind == "interface", false);
+                attributes[member.Id] = new(testVariants.Contains(member.ProjectVariantId),
+                    typeById.TryGetValue(member.TypeId, out var parent) && parent.Kind == "interface", false, member.Signature);
             classification = graph.LegacyReferences.Where(r => attributes.ContainsKey(r.LegacyId)).GroupBy(r => r.NodeId)
-                .ToDictionary(g => g.Key, g => (g.All(r => attributes[r.LegacyId].Test),
-                    g.All(r => attributes[r.LegacyId].Contract), g.Any(r => attributes[r.LegacyId].Public)));
+                .ToDictionary(g => g.Key, g => new SearchSymbol(g.All(r => attributes[r.LegacyId].Test),
+                    g.All(r => attributes[r.LegacyId].Contract), g.Any(r => attributes[r.LegacyId].Public),
+                    string.Join(" ", g.Select(r => attributes[r.LegacyId].Signature).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))));
             if (reused.Count > 0)
                 afterPartialExtraction?.Invoke(extracted.Count, reused.Count);
             var afterFingerprint = fullFingerprint is null ? null : CliReuseProof.Capture(root, fullFingerprint.SdkPath, token);
@@ -756,6 +757,7 @@ public static class CliIndexer
             graph = accumulator?.Freeze() ?? graph;
         var sources = projections.Count == 0 ? Array.Empty<InputText>()
             : manifest.Values.Where(i => i.File.Kind == "source").ToArray();
+        var names = projections.Count == 0 ? null : MarkdownSymbolResolver.IndexNames(catalogSymbols, token);
         var aliasesByDirectory = new Dictionary<string, IReadOnlyDictionary<string, string>>(PathComparer);
         foreach (var (input, projection, prepared) in projections)
         {
@@ -767,7 +769,7 @@ public static class CliIndexer
                 aliasesByDirectory.Add(directory, aliases);
             }
             var resolution = MarkdownSymbolResolver.ResolvePrepared(projection, prepared, new(codeCatalog, catalogSymbols, aliases),
-                cancellationToken: token);
+                names, scope: null, token);
             graph = MarkdownSymbolResolver.ProjectGraph(graph, resolution);
             foreach (var reason in projection.ProjectionReasons.Concat(resolution.Reasons).Distinct(StringComparer.Ordinal))
                 diagnostics["markdown." + reason] = diagnostics.GetValueOrDefault("markdown." + reason) + 1;
@@ -1438,9 +1440,11 @@ public static class CliIndexer
         return result;
     }
 
+    private readonly record struct SearchSymbol(bool Test, bool Contract, bool Public, string Signature);
+
     private static IReadOnlyList<IndexSearchText> MakeSearch(HarnessGraphEnvelope graph,
         IReadOnlyDictionary<string, InputText> manifest, IEnumerable<MarkdownGraphProjection> markdown,
-        IReadOnlyDictionary<string, (bool Test, bool Contract, bool Public)> classification)
+        IReadOnlyDictionary<string, SearchSymbol> classification)
     {
         var filePaths = manifest.Values.ToDictionary(i => i.File.SourceId, i => i.File.RelativePath, StringComparer.Ordinal);
         var locations = graph.SymbolOccurrences.GroupBy(o => o.LogicalSymbolId, StringComparer.Ordinal)
@@ -1456,7 +1460,7 @@ public static class CliIndexer
             var body = string.Join("\n", selected.Where(f => f.Kind != "heading").Select(f => f.Content.Text ?? "").Distinct());
             var path = node.Location is { } location ? filePaths[location.SourceId] : locations.GetValueOrDefault(node.Id) ?? "";
             var flags = classification.GetValueOrDefault(node.Id);
-            result.Add(new(node.Id, node.Name, node.Signature ?? "", heading, body, path)
+            result.Add(new(node.Id, node.Name, flags.Signature ?? node.Signature ?? "", heading, body, path)
             { IsTest = flags.Test, IsInterface = flags.Contract, IsPublic = flags.Public });
         }
         // Reject over-large selected text instead of silently truncating a searchable document.

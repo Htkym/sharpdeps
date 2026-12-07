@@ -116,17 +116,8 @@ public sealed partial class IndexReader : IDisposable
             // CAST(TEXT AS BLOB) follows the database encoding; retain the string path for UTF-16 databases.
             var utf8Rows=string.Equals((string?)IndexDatabase.Scalar(connection,transaction,"PRAGMA encoding;"),"UTF-8",StringComparison.OrdinalIgnoreCase);
             token.ThrowIfCancellationRequested();
-            // Rows are the validated graph source; project only header fields from legacy full-graph JSON.
             using var command=IndexDatabase.Command(connection,transaction,"""
-                SELECT g.generation,g.snapshot_id,g.manifest_hash,
-                    CASE WHEN json_type(g.graph_json,'$.nodes')='array'
-                        AND json_type(g.graph_json,'$.variants')='array'
-                        AND json_type(g.graph_json,'$.symbolOccurrences')='array'
-                        AND json_type(g.graph_json,'$.edges')='array'
-                        AND json_type(g.graph_json,'$.legacyReferences')='array'
-                    THEN json_set(g.graph_json,'$.nodes',json('[]'),'$.variants',json('[]'),
-                        '$.symbolOccurrences',json('[]'),'$.edges',json('[]'),'$.legacyReferences',json('[]'))
-                    ELSE g.graph_json END
+                SELECT g.generation,g.snapshot_id,g.manifest_hash,g.graph_json
                 FROM generations g JOIN metadata m ON m.active_generation=g.generation
                 WHERE m.singleton=1 AND g.status='committed'
                 """);
