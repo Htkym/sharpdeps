@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
 
 permissions:
@@ -157,7 +157,7 @@ jobs:
         run: |
           version="$(node -p "require('./package.json').version")"
           dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/cli
-          node scripts/check-release.js --vsix sharpdeps-check.vsix --cli-package "artifacts/cli/SharpDeps.Cli.$version.nupkg" > artifacts/cli/candidate-identity.json
+          node scripts/check-release.js --vsix sharpdeps-check.vsix --cli-package "artifacts/cli/SharpDeps.Cli.$version.nupkg" --cli-any-package "artifacts/cli/SharpDeps.Cli.any.$version.nupkg" > artifacts/cli/candidate-identity.json
 
       - name: Upload CLI candidate
         uses: actions/upload-artifact@v7.0.2
@@ -170,8 +170,8 @@ jobs:
         run: |
           version="$(node -p "require('./package.json').version")"
           dotnet pack analyzer/src/SharpDeps.Mcp/SharpDeps.Mcp.csproj -c Release --artifacts-path "$RUNNER_TEMP/sharpdeps-mcp" -o artifacts/mcp
-          node scripts/check-release.js --mcp-package "artifacts/mcp/SharpDeps.Mcp.$version.nupkg" > artifacts/mcp/candidate-identity.json
-          node scripts/check-mcp-mutation.js "artifacts/mcp/SharpDeps.Mcp.$version.nupkg" "$version" > artifacts/mcp/mutation-helper.json
+          node scripts/check-release.js --mcp-package "artifacts/mcp/SharpDeps.Mcp.$version.nupkg" --mcp-any-package "artifacts/mcp/SharpDeps.Mcp.any.$version.nupkg" > artifacts/mcp/candidate-identity.json
+          node scripts/check-mcp-mutation.js "artifacts/mcp/SharpDeps.Mcp.any.$version.nupkg" "$version" > artifacts/mcp/mutation-helper.json
 
       - name: Upload optional MCP candidate
         uses: actions/upload-artifact@v7.0.2

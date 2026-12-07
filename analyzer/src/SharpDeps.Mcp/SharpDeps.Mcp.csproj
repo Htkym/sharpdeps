@@ -15,6 +15,10 @@
     <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackMcpServerManifest</TargetsForTfmSpecificContentInPackage>
     <UseAppHost>false</UseAppHost>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'any'">
+    <RuntimeIdentifiers>any</RuntimeIdentifiers>
+    <ToolPackageRuntimeIdentifiers>win-x64;any</ToolPackageRuntimeIdentifiers>
+  </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SharpDeps.Mcp.Tests" />
     <PackageReference Include="NuGet.Frameworks" ExcludeAssets="runtime" PrivateAssets="all" />
@@ -23,7 +27,12 @@
     <PackageReference Include="ModelContextProtocol.Core" />
     <ProjectReference Include="..\SharpDeps.Cli\SharpDeps.Cli.csproj" />
   </ItemGroup>
-  <Target Name="PackMcpServerManifest">
+  <Target Name="SelectPortableToolRuntimeIdentifiers" BeforeTargets="ComputeToolPackageRuntimeIdentifiersToPack">
+    <ItemGroup>
+      <ToolPackageRuntimeIdentifiersToPack Include="any" />
+    </ItemGroup>
+  </Target>
+  <Target Name="PackMcpServerManifest" Condition="'$(RuntimeIdentifier)' == ''">
     <WriteLinesToFile File="$(IntermediateOutputPath)server.json"
                       Lines="$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/.mcp/server.template.json').Replace('@PACKAGE_VERSION@', '$(PackageVersion)'))"
                       Overwrite="true" WriteOnlyWhenDifferent="true" />

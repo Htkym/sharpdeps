@@ -4,10 +4,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { pipeline } = require('node:stream/promises');
-const { analyzerTargetFramework, checkMcp } = require('./check-release');
+const { analyzerTargetFramework, checkMcpAny, checkMcpNative } = require('./check-release');
 
-async function extractTool(file, destination) {
-  const prefix = `tools/${analyzerTargetFramework()}/any/`;
+async function extractTool(file, prefix, destination) {
   await new Promise((resolve, reject) => {
     require('yauzl').open(file, { lazyEntries: true }, (error, zip) => {
       if (error) {
@@ -154,11 +153,22 @@ async function main() {
     file && process.argv.length <= 4,
     'Usage: node scripts/check-mcp-mutation.js package.nupkg [version]'
   );
-  const identity = await checkMcp(file, version);
+  const base = path.basename(file);
+  const isNative = base.startsWith('SharpDeps.Mcp.win-x64.');
+  assert.ok(
+    isNative || base.startsWith('SharpDeps.Mcp.any.'),
+    `Expected a SharpDeps.Mcp.any or SharpDeps.Mcp.win-x64 package, got ${base}`
+  );
+  const identity = isNative
+    ? await checkMcpNative(file, version)
+    : await checkMcpAny(file, version);
+  const prefix = isNative
+    ? 'tools/any/win-x64/managed/'
+    : `tools/${analyzerTargetFramework()}/any/`;
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'sharpdeps-mcp-mutation-'));
   try {
     const tool = path.join(scratch, 'tool');
-    await extractTool(file, tool);
+    await extractTool(file, prefix, tool);
     const root = path.join(scratch, 'workspace');
     fs.mkdirSync(root);
     fs.writeFileSync(path.join(root, 'App.csproj'), '<Project Sdk="Microsoft.NET.Sdk" />');

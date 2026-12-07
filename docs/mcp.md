@@ -2,15 +2,17 @@
 
 This guide describes the Schema 4 development branch. For the released 0.6.0 tools, see the [versioned guide](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.md).
 
-## Publish the native CLI and MCP server
+## Install or publish the native CLI and MCP server
 
-For short-lived queries, publish the Native AOT CLI for the machine that will run it. This Windows x64 example requires the .NET 11 SDK and its native C++ linker. Run it in a Visual Studio x64 developer shell.
+Installing `SharpDeps.Cli` or `SharpDeps.Mcp` with `dotnet tool install` or `dnx` automatically selects the Native AOT package (`SharpDeps.Cli.win-x64` / `SharpDeps.Mcp.win-x64`) on Windows x64 and the portable CoreCLR package (`SharpDeps.Cli.any` / `SharpDeps.Mcp.any`) on other platforms. On Windows x64, graph queries run in the native executable, while indexing, updates and administration launch the bundled `managed/` assemblies with the .NET 11 runtime on `PATH`.
+
+To build a Native AOT binary locally from source, use the .NET 11 SDK and its native C++ linker. On Windows x64, run the command in a Visual Studio x64 developer shell.
 
 ```sh
 dotnet publish analyzer/src/SharpDeps.Cli.Native -c Release -r win-x64 -o artifacts/sharpdeps-native
 ```
 
-Run `artifacts/sharpdeps-native/sharpdeps.exe` with the regular CLI arguments. The graph queries execute in the native process. The publish directory also contains `managed/SharpDeps.Cli.dll`. Keep the directory together and have the .NET 11 runtime on PATH for indexing, updates and administration. The NuGet tool and `dotnet SharpDeps.Cli.dll` use the managed entry point. Both use the same Schema 4 index and query contract.
+Run `artifacts/sharpdeps-native/sharpdeps.exe` with the regular CLI arguments. Keep the publish directory together with `managed/SharpDeps.Cli.dll` and have the .NET 11 runtime on `PATH` for indexing, updates and administration. `dotnet SharpDeps.Cli.dll` and the portable `any` NuGet package use the managed entry point. Both use the same Schema 4 index and query contract.
 
 Use the same runtime identifier to publish the native stdio server.
 
@@ -71,4 +73,4 @@ Configure a stdio server using the matching build of SharpDeps.Mcp. The host fix
 }
 ```
 
-Use `--allow-mutations` together with `--trusted` to expose `index` and `update`. Both accept `target`, `projects`, `configuration`, `platform` and `targetFramework`. Read-only mode exposes the graph operations above.
+Use `--allow-mutations` together with `--trusted` to expose `index` and `update`. Both accept `target`, `projects`, `configuration`, `platform` and `targetFramework`. Read-only mode exposes the graph operations above. On Windows x64, `dotnet tool install` registers `sharpdeps-mcp.cmd` for the Native AOT executable; if an MCP client launches commands without a shell, set `command` to `sharpdeps-mcp.cmd` or the full path to `sharpdeps-mcp.exe`.

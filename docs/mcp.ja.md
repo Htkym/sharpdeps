@@ -2,15 +2,17 @@
 
 このガイドは Schema 4 の開発ブランチを対象にしています。公開済みの 0.6.0 を使用する場合は、[0.6.0 の操作ガイド](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.ja.md) を参照してください。
 
-## Native AOT 版 CLI と MCP のビルド
+## Native AOT 版 CLI と MCP の導入とビルド
 
-短い照会ごとに CLI を起動する場合は、実行環境向けに Native AOT 版をビルドできます。Windows x64 では .NET 11 SDK と C++ リンカーを用意し、Visual Studio の x64 開発者シェルで次のコマンドを実行します。
+`dotnet tool install` や `dnx` で `SharpDeps.Cli` または `SharpDeps.Mcp` を導入すると、Windows x64 では Native AOT パッケージ（`SharpDeps.Cli.win-x64` / `SharpDeps.Mcp.win-x64`）、その他のプラットフォームではポータブル CoreCLR パッケージ（`SharpDeps.Cli.any` / `SharpDeps.Mcp.any`）が自動で選ばれます。Windows x64 のツールでも、グラフ照会はネイティブ実行ファイルで動き、索引作成・更新・管理コマンドは同梱の `managed/` と PATH 上の .NET 11 ランタイムを使います。
+
+ソースから手元で Native AOT 版をビルドする場合は、.NET 11 SDK と C++ リンカーを用意します。Windows x64 では Visual Studio の x64 開発者シェルで次のコマンドを実行してください。
 
 ```powershell
 dotnet publish analyzer/src/SharpDeps.Cli.Native -c Release -r win-x64 -o artifacts/sharpdeps-native
 ```
 
-`artifacts/sharpdeps-native/sharpdeps.exe` は通常版と同じ引数を受け取り、グラフ照会をネイティブプロセスで実行します。索引作成、更新、管理コマンドでは同梱の `managed/SharpDeps.Cli.dll` を起動します。出力ディレクトリは一式で配置し、これらのコマンドには PATH 上の .NET 11 ランタイムを使ってください。NuGet ツールと `dotnet SharpDeps.Cli.dll` はマネージド版です。両者で同じ Schema 4 の索引を使えます。
+`artifacts/sharpdeps-native/sharpdeps.exe` は通常版と同じ引数を受け取り、グラフ照会をネイティブプロセスで実行します。出力ディレクトリは同梱の `managed/SharpDeps.Cli.dll` と一式で配置し、索引作成・更新・管理コマンドには PATH 上の .NET 11 ランタイムを使ってください。`dotnet SharpDeps.Cli.dll` とポータブルな `any` パッケージはマネージド版を使います。どちらも同じ Schema 4 の索引を扱えます。
 
 MCP サーバーも個別にビルドできます。
 
@@ -58,4 +60,4 @@ Windows の接続済み MCP は、ワークスペースと索引の同一性を�
 
 ## MCP クライアントを接続する
 
-stdio サーバーとして `sharpdeps-mcp --root /absolute/workspace --index .sharpdeps/index.sqlite` を登録します。本文の取得を許可する場合は `--trusted`、索引の作成・更新も許可する場合はさらに `--allow-mutations` を付けます。設定例は[英語ガイド](mcp.md)にあります。
+stdio サーバーとして `sharpdeps-mcp --root /absolute/workspace --index .sharpdeps/index.sqlite` を登録します。本文の取得を許可する場合は `--trusted`、索引の作成・更新も許可する場合はさらに `--allow-mutations` を付けます。Windows x64 で `dotnet tool install` すると `sharpdeps-mcp.cmd` が作成されるため、シェルを介さず起動するクライアントでは `sharpdeps-mcp.cmd` または `sharpdeps-mcp.exe` のフルパスを指定してください。設定例は[英語ガイド](mcp.md)にあります。

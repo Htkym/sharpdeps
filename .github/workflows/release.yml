@@ -15,7 +15,78 @@ permissions:
   actions: read
 
 jobs:
+  pack-windows-native:
+    # agent-policy: native-os-approved
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Verify release tag equals current reviewed main
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/Test-MainRelease.ps1 -CiWorkflow ci.yml -ReleaseTag $env:GITHUB_REF_NAME -RequireTag
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.14.0
+          package-manager-cache: false
+      - name: Set up npm
+        shell: pwsh
+        run: npm install --global npm@12.2.3
+      - name: Check release version
+        shell: pwsh
+        run: node scripts/check-release.js --tag $env:GITHUB_REF_NAME
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: 11.0.100
+          skip-lts-prepass: true
+      - name: Install verification dependencies
+        shell: pwsh
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Pack and verify Windows Native AOT tools
+        shell: pwsh
+        env:
+          DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+          MSBUILDDISABLENODEREUSE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -prerelease -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual Studio C++ build tools were not found.' }
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $linker = (Get-Command link.exe -ErrorAction Stop).Source
+          if (-not $linker.StartsWith($vs, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected Visual Studio link.exe under $vs, got $linker"
+          }
+          New-Item -ItemType Directory -Force -Path artifacts/release-tools | Out-Null
+          dotnet pack analyzer/src/SharpDeps.Cli.Native/SharpDeps.Cli.Native.csproj -c Release -r win-x64 -p:Version="$version" --artifacts-path (Join-Path $env:RUNNER_TEMP 'sharpdeps-cli-win-x64') -o artifacts/release-tools
+          if ($LASTEXITCODE -ne 0) { throw "SharpDeps.Cli.Native pack failed: $LASTEXITCODE" }
+          dotnet pack analyzer/src/SharpDeps.Mcp.Native/SharpDeps.Mcp.Native.csproj -c Release -r win-x64 -p:Version="$version" --artifacts-path (Join-Path $env:RUNNER_TEMP 'sharpdeps-mcp-win-x64') -o artifacts/release-tools
+          if ($LASTEXITCODE -ne 0) { throw "SharpDeps.Mcp.Native pack failed: $LASTEXITCODE" }
+          node scripts/check-release.js --tag $env:GITHUB_REF_NAME --cli-native-package "artifacts/release-tools/SharpDeps.Cli.win-x64.$version.nupkg" --mcp-native-package "artifacts/release-tools/SharpDeps.Mcp.win-x64.$version.nupkg" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "check-release failed: $LASTEXITCODE" }
+          node scripts/check-mcp-mutation.js "artifacts/release-tools/SharpDeps.Mcp.win-x64.$version.nupkg" $version | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "check-mcp-mutation failed: $LASTEXITCODE" }
+      - name: Upload Windows Native AOT tools
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sharpdeps-release-windows-native-${{ github.sha }}
+          path: |
+            artifacts/release-tools/SharpDeps.Cli.win-x64.*.nupkg
+            artifacts/release-tools/SharpDeps.Mcp.win-x64.*.nupkg
+          if-no-files-found: error
+
   release:
+    needs: pack-windows-native
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -72,6 +143,12 @@ jobs:
           mv sharpdeps-check.vsix "$VSIX_PATH"
           sha256sum "$VSIX_PATH" > "$VSIX_PATH.sha256"
 
+      - name: Download Windows Native AOT tools
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: sharpdeps-release-windows-native-${{ github.sha }}
+          path: artifacts/release-tools
+
       - name: Pack and verify release tools
         env:
           INCLUDE_VSIX: ${{ steps.targets.outputs.include_vsix }}
@@ -81,7 +158,18 @@ jobs:
           dotnet pack analyzer/src/SharpDeps.Mcp/SharpDeps.Mcp.csproj -c Release -p:Version="$version" --artifacts-path "$RUNNER_TEMP/sharpdeps-mcp" -o artifacts/release-tools
           vsix_args=()
           if [ "$INCLUDE_VSIX" = true ]; then vsix_args=(--vsix "$VSIX_PATH"); fi
-          node scripts/check-release.js --tag "$GITHUB_REF_NAME" "${vsix_args[@]}" --cli-package "artifacts/release-tools/SharpDeps.Cli.$version.nupkg" --mcp-package "artifacts/release-tools/SharpDeps.Mcp.$version.nupkg" > artifacts/release-tools/release-identity.json
+          node scripts/check-release.js \
+            --tag "$GITHUB_REF_NAME" \
+            "${vsix_args[@]}" \
+            --cli-package "artifacts/release-tools/SharpDeps.Cli.$version.nupkg" \
+            --cli-any-package "artifacts/release-tools/SharpDeps.Cli.any.$version.nupkg" \
+            --cli-native-package "artifacts/release-tools/SharpDeps.Cli.win-x64.$version.nupkg" \
+            --mcp-package "artifacts/release-tools/SharpDeps.Mcp.$version.nupkg" \
+            --mcp-any-package "artifacts/release-tools/SharpDeps.Mcp.any.$version.nupkg" \
+            --mcp-native-package "artifacts/release-tools/SharpDeps.Mcp.win-x64.$version.nupkg" \
+            > artifacts/release-tools/release-identity.json
+          node scripts/check-mcp-mutation.js "artifacts/release-tools/SharpDeps.Mcp.any.$version.nupkg" "$version" > artifacts/release-tools/mutation-helper.json
+          test "$(ls -1 artifacts/release-tools/*.nupkg | wc -l)" -eq 6
           (cd artifacts/release-tools && sha256sum *.nupkg > SHA256SUMS)
 
       - name: Preserve verified tools for NuGet publication
@@ -158,7 +246,7 @@ jobs:
         run: |
           node scripts/check-release.js --tag "$GITHUB_REF_NAME"
           (cd artifacts/release-tools && sha256sum -c SHA256SUMS)
-      - name: Check existing NuGet tools before pushing either package
+      - name: Check existing NuGet tools before pushing
         # Retry a partial NuGet publication with "Re-run failed jobs" to reuse these sealed tools.
         id: publication
         run: |
@@ -173,7 +261,7 @@ jobs:
           console.log(base.endsWith('/') ? base : base + '/');
           JS
           )
-          for id in SharpDeps.Cli SharpDeps.Mcp; do
+          for id in SharpDeps.Cli.win-x64 SharpDeps.Cli.any SharpDeps.Cli SharpDeps.Mcp.win-x64 SharpDeps.Mcp.any SharpDeps.Mcp; do
             lower="${id,,}"
             local="artifacts/release-tools/$id.$version.nupkg"
             published="$RUNNER_TEMP/$id.published.nupkg"

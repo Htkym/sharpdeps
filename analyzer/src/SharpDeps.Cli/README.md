@@ -4,7 +4,7 @@ Search C# symbols and trace .NET dependencies from your terminal. SharpDeps save
 
 ## Index a solution
 
-Install 0.6.0 from a directory that selects the .NET 11 SDK. Running the tool requires the .NET 11 runtime. Indexing .NET 10 or .NET 11 projects also requires the SDK selected for the target and its restored dependencies. The target can select SDK 10 even though the CLI runs on Runtime 11.
+Install 0.6.0 from a directory that selects the .NET 11 SDK. On Windows x64, `dotnet tool install` selects the Native AOT package (`SharpDeps.Cli.win-x64`) for graph queries and uses the bundled managed helper with the .NET 11 runtime on `PATH` for indexing, updates and administration. Other platforms use the portable CoreCLR package (`SharpDeps.Cli.any`), which requires the .NET 11 runtime. Indexing .NET 10 or .NET 11 projects also requires the SDK selected for the target and its restored dependencies. The target can select SDK 10 even though the CLI runs on Runtime 11.
 
 ```sh
 dotnet tool install --global SharpDeps.Cli --version 0.6.0

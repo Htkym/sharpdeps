@@ -15,6 +15,10 @@
     <PackageProjectUrl>https://github.com/Htkym/sharpdeps</PackageProjectUrl>
     <UseAppHost>false</UseAppHost>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'any'">
+    <RuntimeIdentifiers>any</RuntimeIdentifiers>
+    <ToolPackageRuntimeIdentifiers>win-x64;any</ToolPackageRuntimeIdentifiers>
+  </PropertyGroup>
   <!-- Optimize first-call saved queries; this does not change query deadlines or library hosts. -->
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <TieredCompilation>true</TieredCompilation>
@@ -37,4 +41,9 @@
     <ProjectReference Include="..\SharpDeps.Analysis.Roslyn\SharpDeps.Analysis.Roslyn.csproj" />
     <ProjectReference Include="..\SharpDeps.Analysis.Markdown\SharpDeps.Analysis.Markdown.csproj" />
   </ItemGroup>
+  <Target Name="SelectPortableToolRuntimeIdentifiers" BeforeTargets="ComputeToolPackageRuntimeIdentifiersToPack">
+    <ItemGroup>
+      <ToolPackageRuntimeIdentifiersToPack Include="any" />
+    </ItemGroup>
+  </Target>
 </Project>
