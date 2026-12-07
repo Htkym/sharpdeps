@@ -1,0 +1,241 @@
+"""Compare connected MCP stdio sessions against source-pinned answers.
+
+The config supplies commands, working directories, environment overrides, and
+the expected symbol names/paths/lines. This runner never indexes a workspace.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import queue
+import random
+import statistics
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import tiktoken
+
+
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def milliseconds(start):
+    return (time.perf_counter_ns() - start) / 1e6
+
+
+class Session:
+    def __init__(self, config, stderr, encoder):
+        self.encoder = encoder
+        self.number = 0
+        self.lines = queue.Queue()
+        self.start = time.perf_counter_ns()
+        self.process = subprocess.Popen(config["command"], cwd=config["cwd"], env={**os.environ, **config.get("env", {})},
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr)
+        threading.Thread(target=self.receive, daemon=True).start()
+        try:
+            init = self.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                                               "clientInfo": {"name": "source-evidence-benchmark", "version": "1"}})
+            self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            listed = self.request("tools/list", {})
+            if listed.get("nextCursor"):
+                raise ValueError("Incomplete tool listing")
+            self.ready_ms = milliseconds(self.start)
+            self.instructions = init.get("instructions", "")
+            self.schemas = listed["tools"]
+            model_definitions = [{"name": tool["name"], "description": tool.get("description", ""),
+                                  "parameters": tool["inputSchema"]} for tool in self.schemas]
+            self.schema_tokens = self.tokens(compact(model_definitions)) + self.tokens(self.instructions)
+
+        except BaseException:
+            self.close()
+            raise
+
+    def receive(self):
+        try:
+            for line in self.process.stdout:
+                self.lines.put(line)
+        finally:
+            self.lines.put(None)
+
+    def tokens(self, text):
+        return len(self.encoder.encode_ordinary(text))
+
+    def send(self, message):
+        self.process.stdin.write(compact(message).encode() + b"\n")
+        self.process.stdin.flush()
+
+    def request(self, method, params):
+        self.number += 1
+        self.send({"jsonrpc": "2.0", "id": self.number, "method": method, "params": params})
+        while True:
+            line = self.lines.get(timeout=60)
+            if line is None:
+                raise RuntimeError("Server closed stdout")
+            message = json.loads(line)
+            if message.get("id") == self.number:
+                if "error" in message:
+                    raise RuntimeError(message["error"])
+                return message["result"]
+
+    def call(self, name, arguments):
+        if not any(tool["name"] == name for tool in self.schemas):
+            raise ValueError(f"Tool was not advertised: {name}")
+        params = {"name": name, "arguments": arguments}
+        start = time.perf_counter_ns()
+        response = self.request("tools/call", params)
+        elapsed = milliseconds(start)
+        if response.get("isError") or any(block["type"] != "text" for block in response["content"]):
+            raise ValueError(response)
+        text = "\n".join(block["text"] for block in response["content"])
+        return {"request": params, "text": text, "ms": elapsed, "input_tokens": self.tokens(compact(params)),
+                "output_tokens": self.tokens(text)}
+
+    def close(self):
+        self.process.stdin.close()
+        try:
+            status = self.process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+            raise
+        if status != 0:
+            raise ValueError(f"Server exit {status}")
+
+
+def task(session, recipe, item):
+    name, path, line = item["name"], item["path"], item["line"]
+    lines = item.get("start_lines", [line])
+    calls = []
+
+    def call(tool, arguments):
+        record = session.call(tool, arguments)
+        calls.append(record)
+        return record["text"]
+
+    if recipe == "codegraph":
+        text = call("codegraph_search", {"query": name, "limit": 1}).replace("\\", "/")
+        valid = f"**{name}**" in text and any(f"{path}:{n}\n" in text + "\n" for n in lines)
+    elif recipe == "find":
+        result = json.loads(call("find_symbols", {"query": name, "maxResultsPerQuery": 1}))["results"][0]["matches"]
+        valid = any(x["name"] == name and any(l["path"] == path and l["startLine"] in lines for l in x["locations"]) for x in result)
+    elif recipe == "docs-find":
+        doc = item["doc"]
+        groups = json.loads(call("find_symbols", {"queries": [Path(doc).name, name], "maxResultsPerQuery": 1}))["results"]
+        source, target = (g["matches"][0] for g in groups)
+        edges = json.loads(call("relations", {"ids": [source["id"]], "edgeKinds": ["documents_symbol"], "includeCandidates": True}))["results"][0]["relations"]
+        valid = source["fullName"] == doc and target["name"] == name and any(
+            l["path"] == path and l["startLine"] in lines for l in target["locations"]) and any(
+            e["targetId"] == target["id"] and e["path"] == doc and e["kind"] == "documents_symbol" for e in edges)
+    elif recipe == "graphify-one":
+        doc = item["doc"]
+        text = call("query_graph", {"question": name, "seeds": [doc], "depth": 2, "token_budget": 350})
+        valid = (f"NODE {name} [src={path} loc=L{line} " in text
+                 and re.search(re.escape(Path(doc).name) + r" --references \[EXTRACTED[^\]]*\]--> " + re.escape(Path(path).name), text)
+                 and f"{Path(path).name} --contains [EXTRACTED]--> {name} at={path}:L{line}" in text)
+        valid = bool(valid)
+    elif recipe == "graphify":
+        doc = item["doc"]
+        route = call("shortest_path", {"source": Path(doc).name, "target": name})
+        target = call("get_node", {"label": name})
+        valid = (f"{Path(doc).name} --references [EXTRACTED]--> {Path(path).name} --contains [EXTRACTED]--> {name}" in route
+                 and f"Source: {path} L{line}\n" in target + "\n")
+    elif recipe == "lookup":
+        arguments = {"query": item.get("doc", name), "maxResults": 1}
+        if "doc" in item:
+            arguments["symbol"] = item["full_name"]
+        hits = json.loads(call("lookup", arguments))["matches"]
+        valid = any(hit["name"].split(".")[-1] == name and hit["path"] == path and hit["line"] in lines
+                    and ("doc" not in item or any(binding["kind"] == "documents_symbol" and binding["line"] == item["explicit_line"]
+                                                and binding["origin"] == "ExplicitMetadata" for binding in hit.get("bindings", [])))
+                    for hit in hits)
+    else:
+        raise ValueError(recipe)
+    return {"correct": valid, "ms": sum(c["ms"] for c in calls), "calls": calls,
+            "tokens": sum(c["input_tokens"] + c["output_tokens"] for c in calls)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--rounds", type=int, default=7)
+    parser.add_argument("--repeats", type=int, default=5)
+    args = parser.parse_args()
+    if args.rounds <= 0 or args.repeats <= 0:
+        parser.error("--rounds and --repeats must be positive")
+    config = json.loads(args.config.read_text(encoding="utf-8-sig"))
+    encoder = tiktoken.get_encoding("o200k_base")
+    args.output.mkdir(parents=True, exist_ok=False)
+    (args.output / "config.json").write_text(compact(config), encoding="utf-8")
+    (args.output / "measurement.json").write_text(compact({
+        "encoding": "o200k_base", "tokenizer_version": tiktoken.__version__,
+        "tokens": "BPE of compact name+arguments JSON and literal response content text, without transport wrapping.",
+        "schema": "Estimated tokens if name, description and parameter schema of every advertised tool plus server instructions are loaded once per session. No annotations or duplicate structured_content.",
+        "latency": "Sum of tools/call request-to-parsed-response times, excluding setup, token counting and client validation.",
+        "quality": "Accept either the declaration keyword line or first attribute line at the exact path. Each trial is kept, including failed quality checks."
+    }), encoding="utf-8")
+    trials = []
+    with (args.output / "trials.jsonl").open("w", encoding="utf-8") as out:
+        for r in range(args.rounds):
+            arms = list(config["arms"])
+            random.Random(8401 + r).shuffle(arms)
+            for arm in arms:
+                settings = config["arms"][arm]
+                items = list(config["tasks"][settings["suite"]])
+                fixed = items[0]
+                if len(items) > 1:
+                    items = items[1:]
+                random.Random(174 + r).shuffle(items)
+                schedule = [("first", fixed), *(("rotating", i) for i in items), *(("repeat", fixed) for _ in range(args.repeats))]
+                with (args.output / f"{arm}-{r}.stderr").open("wb") as errors:
+                    session = Session(settings, errors, encoder)
+                    try:
+                        protocol = {"tools": session.schemas, "instructions": session.instructions, "tokens": session.schema_tokens}
+                        (args.output / f"{arm}-schema.json").write_text(compact(protocol), encoding="utf-8")
+                        for group, item in schedule:
+                            row = {"arm": arm, "round": r, "group": group, "task": item, "schema_tokens": session.schema_tokens,
+                                   "ready_ms": session.ready_ms, **task(session, settings["recipe"], item)}
+                            out.write(compact(row) + "\n")
+                            out.flush()
+                            trials.append(row)
+                            if not row["correct"]:
+                                print(f"Wrong evidence: {arm}/{item['name']}", flush=True)
+                    finally:
+                        session.close()
+    summary = {}
+    for arm in config["arms"]:
+        summary[arm] = {}
+        for group in ("first", "rotating", "repeat"):
+            sample = [x for x in trials if x["arm"] == arm and x["group"] == group]
+            latency = [x["ms"] for x in sample]
+            summary[arm][group] = {"n": len(sample), "correct": sum(x["correct"] for x in sample),
+                                   "median_ms": statistics.median(latency), "min_ms": min(latency), "max_ms": max(latency),
+                                   "median_tokens": statistics.median(x["tokens"] for x in sample),
+                                   "median_input_tokens": statistics.median(sum(c["input_tokens"] for c in x["calls"]) for x in sample),
+                                   "median_output_tokens": statistics.median(sum(c["output_tokens"] for c in x["calls"]) for x in sample),
+                                   "correct_only_median_ms": statistics.median(x["ms"] for x in sample if x["correct"])
+                                   if any(x["correct"] for x in sample) else None}
+        all_rows = [x for x in trials if x["arm"] == arm]
+        summary[arm]["session_schema_tokens"] = all_rows[0]["schema_tokens"]
+        summary[arm]["amortized_tokens_per_task"] = (sum(x["tokens"] for x in all_rows)
+                                                      + args.rounds * all_rows[0]["schema_tokens"]) / len(all_rows)
+    for prior, candidate in config.get("parity", []):
+        expected = {}
+        for row in trials:
+            if row["arm"] not in (prior, candidate):
+                continue
+            key = (row["task"]["name"], row["task"].get("doc"))
+            bodies = [json.loads(c["text"]) for c in row["calls"]]
+            digest = hashlib.sha256(json.dumps(bodies, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            if expected.setdefault(key, digest) != digest:
+                raise ValueError(f"Different JSON for {prior}, {candidate}, task {key}.")
+    (args.output / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(json.dumps(summary))
+
+
+if __name__ == "__main__":
+    main()
