@@ -33,7 +33,7 @@ internal static class CliPackageSource
             var project = collection.LoadProject(projectPath);
             var directory = Path.GetDirectoryName(projectPath)!;
             string? Resolve(string name) => project.GetPropertyValue(name) is { Length: > 0 } value
-                ? Path.GetFullPath(value, directory) : null;
+                ? Path.GetFullPath(CliOutputDirectories.NormalizeSeparator(value), directory) : null;
             return new(Resolve("ProjectAssetsFile") ?? throw new InvalidDataException("Missing ProjectAssetsFile."),
                 Resolve("MSBuildProjectExtensionsPath") ?? throw new InvalidDataException("Missing MSBuildProjectExtensionsPath."),
                 Resolve("RestorePackagesPath"), Resolve("NuGetLockFilePath"));

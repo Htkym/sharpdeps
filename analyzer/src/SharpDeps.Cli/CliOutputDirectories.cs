@@ -16,7 +16,7 @@ internal static class CliOutputDirectories
         try
         {
             projects = new(selection.Count > 0 ? selection : target.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
-                ? [target] : SolutionFile.Parse(target).ProjectsInOrder.Select(project => project.AbsolutePath)
+                ? [target] : SolutionFile.Parse(target).ProjectsInOrder.Select(project => NormalizeSeparator(project.AbsolutePath))
                     .Where(path => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)));
         }
         catch (InvalidProjectFileException) { return (directories, false); }
@@ -54,18 +54,33 @@ internal static class CliOutputDirectories
             foreach (var name in new[] { "BaseIntermediateOutputPath", "IntermediateOutputPath", "BaseOutputPath", "OutputPath", "ArtifactsPath" })
             {
                 if (project.GetPropertyValue(name) is not { Length: > 0 } value) continue;
-                var output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(value, project.DirectoryPath));
+                var output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(NormalizeSeparator(value), project.DirectoryPath));
                 var relative = Path.GetRelativePath(root, output);
-                if (relative == "." || relative == ".." || Path.IsPathRooted(relative)
-                    || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)) continue;
-                if (!relative.Split(Path.DirectorySeparatorChar).Any(p => comparer.Equals(p, "obj") || comparer.Equals(p, "bin")))
+                if (IsCustomOutputRelativePath(relative))
                     directories.Add(output);
             }
             foreach (var reference in project.GetItems("ProjectReference"))
             {
-                var path = Path.GetFullPath(reference.EvaluatedInclude, project.DirectoryPath);
+                var path = Path.GetFullPath(NormalizeSeparator(reference.EvaluatedInclude), project.DirectoryPath);
                 if (path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) projects.Enqueue(path);
             }
         }
+    }
+
+    internal static string NormalizeSeparator(string value, char separator = '\0')
+    {
+        var target = separator == '\0' ? Path.DirectorySeparatorChar : separator;
+        return value.Replace('\\', target).Replace('/', target);
+    }
+
+    internal static bool IsCustomOutputRelativePath(string relative)
+    {
+        if (relative == "." || relative == ".." || Path.IsPathRooted(relative)
+            || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || relative.StartsWith("../", StringComparison.Ordinal)
+            || relative.StartsWith("..\\", StringComparison.Ordinal))
+            return false;
+        return !relative.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
+            .Any(p => p.Equals("obj", StringComparison.OrdinalIgnoreCase) || p.Equals("bin", StringComparison.OrdinalIgnoreCase));
     }
 }

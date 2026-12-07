@@ -21,6 +21,60 @@ public sealed class MarkdownIndexCollection { }
 public sealed class CliMarkdownInputTests
 {
     [Fact]
+    public void StandardBackslashOutputPathsAreExcludedAcrossSeparators()
+    {
+        Assert.Equal("obj/Debug/net10.0/", CliOutputDirectories.NormalizeSeparator(@"obj\Debug\net10.0\", '/'));
+        Assert.Equal(@"obj\Debug\net10.0\", CliOutputDirectories.NormalizeSeparator("obj/Debug/net10.0/", '\\'));
+        Assert.False(CliOutputDirectories.IsCustomOutputRelativePath(@"obj\"));
+        Assert.False(CliOutputDirectories.IsCustomOutputRelativePath(@"A/obj\Debug\net10.0\"));
+        Assert.False(CliOutputDirectories.IsCustomOutputRelativePath(@"bin\Debug\net10.0\"));
+        Assert.False(CliOutputDirectories.IsCustomOutputRelativePath("../outside"));
+        Assert.True(CliOutputDirectories.IsCustomOutputRelativePath("generated-site"));
+        Assert.True(CliOutputDirectories.IsCustomOutputRelativePath(".obj/App"));
+    }
+
+    [Fact]
+    public async Task GitignoredSubdirectoryFallsBackToNonGitWorkspaceScan()
+    {
+        var baseDir = Path.Combine(Path.GetTempPath(), "sharpdeps-gitignored-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(baseDir);
+        try
+        {
+            static async Task RunGit(string cwd, params string[] args)
+            {
+                var start = new ProcessStartInfo("git")
+                {
+                    WorkingDirectory = cwd,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                foreach (var arg in args) start.ArgumentList.Add(arg);
+                using var p = Process.Start(start) ?? throw new InvalidOperationException("git failed to start.");
+                var ct = TestContext.Current.CancellationToken;
+                var stdout = p.StandardOutput.ReadToEndAsync(ct);
+                var stderr = p.StandardError.ReadToEndAsync(ct);
+                await p.WaitForExitAsync(ct);
+                Assert.True(p.ExitCode == 0, await stdout + await stderr);
+            }
+            await RunGit(baseDir, "init");
+            File.WriteAllText(Path.Combine(baseDir, ".gitignore"), ".local/\n");
+            var trackedSubdir = Path.Combine(baseDir, "src");
+            var ignoredWorkspace = Path.Combine(baseDir, ".local", "workspace");
+            Directory.CreateDirectory(trackedSubdir);
+            Directory.CreateDirectory(ignoredWorkspace);
+            Assert.True(CliIndexer.IsGitWorkspace(baseDir));
+            Assert.True(CliIndexer.IsGitWorkspace(trackedSubdir));
+            Assert.False(CliIndexer.IsGitWorkspace(ignoredWorkspace));
+        }
+        finally
+        {
+            Directory.Delete(baseDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void InvalidSiblingProjectPreservesKnownOutputExclusions()
     {
         using var fixture = new Fixture();

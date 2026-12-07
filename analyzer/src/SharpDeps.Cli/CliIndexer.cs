@@ -1156,12 +1156,54 @@ public static class CliIndexer
     private sealed record InputText(string AbsolutePath, IndexFile File, string Text, bool HasBom, string EncodingName = "utf8");
     private static StringComparer PathComparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    private static bool IsGitWorkspace(string root)
+    internal static bool IsGitWorkspace(string root)
     {
-        for (DirectoryInfo? directory = new(root); directory is not null; directory = directory.Parent)
-            if (Path.Exists(Path.Combine(directory.FullName, ".git")))
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        for (DirectoryInfo? directory = new(fullRoot); directory is not null; directory = directory.Parent)
+        {
+            if (!Path.Exists(Path.Combine(directory.FullName, ".git")))
+                continue;
+            if (PathComparer.Equals(Path.TrimEndingDirectorySeparator(directory.FullName), fullRoot))
                 return true;
+            return !IsGitIgnoredDirectory(fullRoot);
+        }
         return false;
+    }
+
+    private static bool IsGitIgnoredDirectory(string root)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("git")
+        {
+            WorkingDirectory = root,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var argument in new[] { "check-ignore", "-q", "--", "." })
+            start.ArgumentList.Add(argument);
+        try
+        {
+            using var git = System.Diagnostics.Process.Start(start);
+            if (git is null)
+                return true;
+            git.StandardInput.Close();
+            var output = git.StandardOutput.ReadToEndAsync();
+            var error = git.StandardError.ReadToEndAsync();
+            if (!git.WaitForExit(5000))
+            {
+                git.Kill(entireProcessTree: true);
+                return true;
+            }
+            _ = output.Wait(1000);
+            _ = error.Wait(1000);
+            return git.ExitCode != 1;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return true;
+        }
     }
 
     private static IEnumerable<string> GitPaths(string root, bool ignored, CancellationToken token)
