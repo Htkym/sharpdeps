@@ -240,16 +240,16 @@ public sealed partial class IndexReader
             foreach (var id in ids)
             {
                 const string logical = "(SELECT logical_id FROM occurrences WHERE generation=$g AND id=$id)";
-                var predicate = (id[..5], incoming) switch
+                var (access, predicate) = (id[..5], incoming) switch
                 {
-                    ("hocc_", true) => "target=" + logical + " AND target_occ=$id",
-                    ("hocc_", false) => "source=" + logical + " AND source_occ=$id",
-                    (_, true) => "target=$id",
-                    ("hdoc_", false) => """
+                    ("hocc_", true) => ("INDEXED BY graph_incoming", "target=" + logical + " AND target_occ=$id"),
+                    ("hocc_", false) => ("INDEXED BY graph_outgoing", "source=" + logical + " AND source_occ=$id"),
+                    (_, true) => ("INDEXED BY graph_incoming", "target=$id"),
+                    ("hdoc_", false) => ("NOT INDEXED", """
                         rowid IN (SELECT rowid FROM graph_relations WHERE generation=$g AND source=$id
                             UNION ALL SELECT rowid FROM graph_relations WHERE generation=$g AND doc=$id)
-                        """,
-                    _ => "source=$id"
+                        """),
+                    _ => ("INDEXED BY graph_outgoing", "source=$id")
                 };
                 var edges = Rows($"""
                     SELECT min(id),source,target,
@@ -258,7 +258,7 @@ public sealed partial class IndexReader
                         CASE WHEN count(*)=1 THEN min(variant) END,
                         kind,certainty,origin,path,start_line,end_line,
                         json_group_array(json_object('id',id,'variantId',variant,'sourceOccurrenceId',source_occ,'targetOccurrenceId',target_occ) ORDER BY id)
-                    FROM graph_relations WHERE generation=$g AND {predicate}
+                    FROM graph_relations {access} WHERE generation=$g AND {predicate}
                     AND ($kinds='[]' OR kind IN (SELECT value FROM json_each($kinds)))
                     AND ($tests OR is_test=0) AND ($candidates OR certainty='Resolved')
                     AND ($project IS NULL OR project=$project) AND ($variant IS NULL OR variant=$variant)
