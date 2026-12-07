@@ -12,17 +12,17 @@ public sealed class ExtensionIndexerAcceptanceTests(ExtensionIndexerAcceptanceTe
     public async Task FindsExtensionIndexerReadsAndWrites()
     {
         var extension = await index.FindIndexerAsync("public T this[T key]");
-        var relations = await index.RelationsAsync(extension, "incoming");
-        Assert.Collection(relations.OrderBy(Kind),
-            read => index.AssertAccess(read, "reads", "ReadExtension", "bag[key]", extension),
-            write => index.AssertAccess(write, "writes", "WriteExtension", "bag[key]", extension));
+        var relations = (await index.RelationsAsync(extension, "incoming")).OrderBy(Kind).ToArray();
+        Assert.Equal(2, relations.Length);
+        await index.AssertAccessAsync(relations[0], "reads", "ReadExtension", "bag[key]", extension);
+        await index.AssertAccessAsync(relations[1], "writes", "WriteExtension", "bag[key]", extension);
     }
 
     [Fact]
     public async Task LeavesOrdinaryArrayAndUnresolvedAccessUnbound()
     {
         var ordinary = await index.FindIndexerAsync("public int this[int key]");
-        index.AssertAccess(Assert.Single(await index.RelationsAsync(ordinary, "incoming")),
+        await index.AssertAccessAsync(Assert.Single(await index.RelationsAsync(ordinary, "incoming")),
             "reads", "ReadOrdinary", "ordinary[key]", ordinary);
 
         foreach (var name in new[] { "ReadArray", "ReadUnresolved" })
@@ -69,7 +69,7 @@ public sealed class ExtensionIndexerAcceptanceTests(ExtensionIndexerAcceptanceTe
             var indexers = await FindAsync("this");
             var start = Source.IndexOf(declaration, StringComparison.Ordinal);
             Assert.True(start >= 0);
-            var item = Assert.Single(indexers, row => row.GetProperty("declarations").EnumerateArray().Any(location =>
+            var item = Assert.Single(indexers, row => row.GetProperty("locations").EnumerateArray().Any(location =>
                 location.GetProperty("path").GetString() == SourceName
                 && location.GetProperty("span").GetProperty("start").GetInt32() == start));
             Assert.Equal("this[]", item.GetProperty("name").GetString());
@@ -79,45 +79,44 @@ public sealed class ExtensionIndexerAcceptanceTests(ExtensionIndexerAcceptanceTe
         internal async Task<JsonElement[]> FindAsync(string term)
         {
             var reply = await InvokeAsync("find-symbols", "--term", term, "--max-milliseconds", "30000");
-            Assert.Equal(1, reply.GetProperty("snapshot").GetProperty("generation").GetInt32());
-            return reply.GetProperty("items").EnumerateArray().ToArray();
+            Assert.Equal(1, reply.GetProperty("generation").GetInt32());
+            var group = Assert.Single(reply.GetProperty("results").EnumerateArray());
+            return group.GetProperty("matches").EnumerateArray().ToArray();
         }
 
         internal async Task<JsonElement[]> RelationsAsync(JsonElement item, string direction)
         {
-            var reply = await InvokeAsync("relations", "--ids", item.GetProperty("selector").GetString()!,
-                "--project-id", item.GetProperty("projectId").GetString()!, "--variant", item.GetProperty("variantId").GetString()!,
+            var reply = await InvokeAsync("relations", "--ids", item.GetProperty("id").GetString()!,
                 "--direction", direction, "--edge-kind", "reads", "--edge-kind", "writes", "--max-milliseconds", "30000");
-            Assert.Equal(1, reply.GetProperty("snapshot").GetProperty("generation").GetInt32());
-            var result = Assert.Single(reply.GetProperty("items").EnumerateArray());
-            Assert.Equal("relations", result.GetProperty("outcome").GetString());
+            Assert.Equal(1, reply.GetProperty("generation").GetInt32());
+            var result = Assert.Single(reply.GetProperty("results").EnumerateArray());
             return result.GetProperty("relations").EnumerateArray().ToArray();
         }
 
-        internal void AssertAccess(JsonElement relation, string kind, string method, string access, JsonElement indexer)
+        internal async Task AssertAccessAsync(JsonElement relation, string kind, string method, string access, JsonElement indexer)
         {
             var source = Source;
             var methodStart = source.IndexOf(method + "(", StringComparison.Ordinal);
             Assert.True(methodStart >= 0);
             var accessStart = source.IndexOf(access, methodStart, StringComparison.Ordinal);
             Assert.True(accessStart >= 0);
+            var line = source[..accessStart].Count(c => c == '\n') + 1;
+            var caller = Assert.Single(await FindAsync(method));
             Assert.Equal(kind, Kind(relation));
-            Assert.Equal(method, relation.GetProperty("sourceName").GetString());
-            Assert.Equal(indexer.GetProperty("selector").GetString(), relation.GetProperty("targetSelector").GetString());
-            var evidence = relation.GetProperty("evidence");
-            var declaration = Assert.Single(indexer.GetProperty("declarations").EnumerateArray());
-            Assert.Equal(declaration.GetProperty("sourceId").GetString(), evidence.GetProperty("sourceId").GetString());
-            Assert.Equal(declaration.GetProperty("contentHash").GetString(), evidence.GetProperty("contentHash").GetString());
-            var span = evidence.GetProperty("rawSpan");
-            Assert.Equal(accessStart, span.GetProperty("start").GetInt32());
-            Assert.Equal(access.Length, span.GetProperty("length").GetInt32());
+            Assert.Equal("Resolved", relation.GetProperty("certainty").GetString());
+            Assert.Equal(caller.GetProperty("id").GetString(), relation.GetProperty("sourceId").GetString());
+            Assert.Equal(indexer.GetProperty("id").GetString(), relation.GetProperty("targetId").GetString());
+            Assert.Equal(SourceName, relation.GetProperty("path").GetString());
+            Assert.Equal(line, relation.GetProperty("startLine").GetInt32());
+            Assert.Equal(line, relation.GetProperty("endLine").GetInt32());
         }
 
         private async Task<JsonElement> InvokeAsync(params string[] args)
         {
             var text = await RunAsync(Workspace, [Cli, .. args, "--root", Workspace]);
             using var json = JsonDocument.Parse(text);
-            Assert.Empty(json.RootElement.GetProperty("errors").EnumerateArray());
+            if (json.RootElement.TryGetProperty("errors", out var errors))
+                Assert.Empty(errors.EnumerateArray());
             return json.RootElement.Clone();
         }
 
