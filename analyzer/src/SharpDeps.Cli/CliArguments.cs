@@ -56,7 +56,7 @@ internal sealed partial class CliArguments
         if (args.Length > 200) throw new CliFailure("ARGUMENT_INVALID", 2);
         parsed.Command = args[0].ToLowerInvariant();
         if (parsed.Command is not ("index" or "update" or "serve" or "coordinator-status" or "status" or "doctor" or "help" or "install" or "uninstall" or "agent-export" or "agent-remove" or "prompt-context"
-            or "find-symbols" or "read-symbols" or "relations" or "check-docs")) throw new CliFailure("COMMAND_UNKNOWN", 2);
+            or "lookup" or "find-symbols" or "read-symbols" or "relations" or "check-docs")) throw new CliFailure("COMMAND_UNKNOWN", 2);
         var allowed = new HashSet<string>(Common, StringComparer.Ordinal);
         if (parsed.Command is "agent-export" or "agent-remove") allowed.UnionWith(["client", "output-dir", "mcp-command", "dry-run"]);
         else if (parsed.Command is "install" or "uninstall") allowed.UnionWith(Installation);
@@ -66,11 +66,12 @@ internal sealed partial class CliArguments
             allowed.UnionWith(Index);
             allowed.UnionWith(["watch", "watch-resync-seconds"]);
         }
-        else if (parsed.Command is "find-symbols" or "read-symbols" or "relations" or "check-docs")
+        else if (parsed.Command is "lookup" or "find-symbols" or "read-symbols" or "relations" or "check-docs")
         {
             allowed.Add("max-milliseconds");
             allowed.UnionWith(parsed.Command switch
             {
+                "lookup" => ["term", "query-term", "kind", "symbol", "max-results"],
                 "find-symbols" => ["term", "query-term", "node-kind", "path-prefix", "include-tests", "max-results-per-query"],
                 "read-symbols" => ["ids", "project-id", "variant", "max-chars"],
                 "relations" => ["ids", "project-id", "variant", "direction", "edge-kind", "include-tests", "include-candidates", "max-results"],

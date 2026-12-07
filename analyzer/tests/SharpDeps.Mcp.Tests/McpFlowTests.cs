@@ -22,6 +22,7 @@ public sealed class McpFlowTests(ITestOutputHelper output)
         using var fixture = new Fixture();
         await using var trusted = new McpQueryAdapter(new(fixture.Root, Trusted: true));
         foreach (var (operation, input, args) in new (string, object, string[])[] {
+            ("lookup", new {query = "Service"}, ["--term", "Service"]),
             ("find_symbols", new {query = "Service"}, ["--term", "Service"]),
             ("read_symbols", new {ids = new[] {fixture.Symbol}}, ["--ids", fixture.Symbol]),
             ("relations", new {ids = new[] {fixture.Occurrence}}, ["--ids", fixture.Occurrence]),
@@ -100,8 +101,8 @@ public sealed class McpFlowTests(ITestOutputHelper output)
             using (var listed = await Reply(2))
             {
                 var tools = listed.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
-                Assert.Equal(allowMutations ? 6 : 4, tools.Length);
-                foreach (var name in new[] { "find_symbols", "read_symbols", "relations", "check_docs" })
+                Assert.Equal(allowMutations ? 7 : 5, tools.Length);
+                foreach (var name in new[] { "lookup", "find_symbols", "read_symbols", "relations", "check_docs" })
                     Assert.Single(tools,t => t.GetProperty("name").GetString() == name);
             }
             await Call(8,"find_symbols",new { query = new { unexpected = "nested" } });
@@ -145,7 +146,7 @@ public sealed class McpFlowTests(ITestOutputHelper output)
                 await Send("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":27,"reason":"stdio lifecycle test"}}""");
                 await Send("""{"jsonrpc":"2.0","id":28,"method":"tools/list"}""");
                 using (var live = await Reply(28))
-                    Assert.Equal(6, live.RootElement.GetProperty("result").GetProperty("tools").GetArrayLength());
+                    Assert.Equal(7, live.RootElement.GetProperty("result").GetProperty("tools").GetArrayLength());
                 wait.Restart();
                 while (WriterLeaseHeld(leasePath) && wait.Elapsed < TimeSpan.FromSeconds(30) && !process.HasExited)
                     await Task.Delay(20);

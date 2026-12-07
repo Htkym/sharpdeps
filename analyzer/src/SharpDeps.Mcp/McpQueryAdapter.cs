@@ -77,7 +77,7 @@ public sealed partial class McpQueryAdapter(McpHostOptions host) : IAsyncDisposa
     public async ValueTask<CallToolResult> CallAsync(CallToolRequestParams request, CancellationToken token = default)
     {
         var mutation = request.Name is "index" or "update";
-        if (request.Name is not ("check_docs" or "find_symbols" or "read_symbols" or "relations") && !(host.Trusted && host.AllowMutations && mutation))
+        if (request.Name is not ("lookup" or "check_docs" or "find_symbols" or "read_symbols" or "relations") && !(host.Trusted && host.AllowMutations && mutation))
             throw new McpProtocolException("MCP_TOOL_UNKNOWN", McpErrorCode.InvalidParams);
         List<string>? arguments = null;
         if (mutation)

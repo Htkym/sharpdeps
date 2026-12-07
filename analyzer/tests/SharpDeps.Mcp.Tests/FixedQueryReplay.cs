@@ -210,7 +210,7 @@ internal static class FixedQueryReplay
             {
                 var names = tools.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray()
                     .Select(tool => tool.GetProperty("name").GetString()).ToHashSet(StringComparer.Ordinal);
-                Require(names.SetEquals(["find_symbols","read_symbols","relations","check_docs"]), "Expected the four read-only graph tools.");
+                Require(names.SetEquals(["lookup","find_symbols","read_symbols","relations","check_docs"]), "Expected the read-only graph tools.");
             }
             foreach (var item in input.Cases)
             {
@@ -278,7 +278,7 @@ internal static class FixedQueryReplay
 
     private static List<string> Arguments(ReplayInput input, ReplayCase item)
     {
-        if (item.Operation is not ("find_symbols" or "read_symbols" or "relations" or "check_docs"))
+        if (item.Operation is not ("lookup" or "find_symbols" or "read_symbols" or "relations" or "check_docs"))
             throw new InvalidDataException("Unknown graph operation.");
         var arguments = new List<string>{input.CliDll,item.Operation.Replace('_','-'),"--root",input.Root,"--index",input.Index};
         if (input.Trusted) arguments.Add("--trusted");

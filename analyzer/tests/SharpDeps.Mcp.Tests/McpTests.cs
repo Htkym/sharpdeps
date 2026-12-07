@@ -9,10 +9,10 @@ using Xunit;
 public sealed class McpTests
 {
     [Fact]
-    public async Task FourReadToolsAreAdvertisedWithoutHostCapabilityArguments()
+    public async Task ReadToolsAreAdvertisedWithoutHostCapabilityArguments()
     {
         await using var adapter = new McpQueryAdapter(new(Path.GetTempPath()));
-        Assert.Equal(new[] { "find_symbols", "read_symbols", "relations", "check_docs" }, adapter.ListTools().Select(tool => tool.Name));
+        Assert.Equal(new[] { "lookup", "find_symbols", "read_symbols", "relations", "check_docs" }, adapter.ListTools().Select(tool => tool.Name));
         foreach (var tool in adapter.ListTools())
         {
             Assert.True(tool.Annotations!.ReadOnlyHint);
@@ -24,6 +24,8 @@ public sealed class McpTests
     }
 
     [Theory]
+    [InlineData("lookup", "{}")]
+    [InlineData("lookup", "{\"query\":\"Service\",\"maxResults\":101}")]
     [InlineData("find_symbols", "{}")]
     [InlineData("find_symbols", "{\"query\":\"Service\",\"trusted\":true}")]
     [InlineData("find_symbols", "{\"query\":\"Service\",\"direction\":\"outgoing\"}")]
@@ -77,7 +79,7 @@ public sealed class McpTests
             await Assert.ThrowsAsync<McpProtocolException>(async () => await adapter.CallAsync(new() { Name = name }));
         Assert.False(Directory.Exists(root));
         await using var mutationAdapter = new McpQueryAdapter(new(root, Trusted: true, AllowMutations: true));
-        Assert.Equal(6, mutationAdapter.ListTools().Count);
+        Assert.Equal(7, mutationAdapter.ListTools().Count);
         foreach (var invalid in new[]
         {
             """{"target":"App.slnx","arguments":["--target","Other.slnx"]}""",

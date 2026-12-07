@@ -38,6 +38,51 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void LookupRetainsExactDeclarationAndDocumentEvidenceWithinPinnedBudget()
+    {
+        using var fixture = new StoreFixture();
+        var snapshot = fixture.Snapshot(1, "Before");
+        var graph = snapshot.Graph;
+        var evidence = graph.Edges.Single().Evidence;
+        var unresolved = new HarnessNode("missing", HarnessNodeKind.SymbolMention, "App.Missing", fixture.SectionId, evidence);
+        var issue = new HarnessEdge("issue", fixture.SectionId, unresolved.Id, null, null, null, "metadata",
+            HarnessCertainty.Unresolved, "sharpdeps-markdown/1", evidence, "ExplicitMetadata");
+        using var writer = fixture.Writer();
+        var token = TestContext.Current.CancellationToken;
+        writer.Commit(IndexStage.Create(snapshot with { Graph = graph with
+            { Nodes = [..graph.Nodes, unresolved], Edges = [..graph.Edges, issue] } }), token);
+        using var reader = fixture.Reader();
+        JsonElement Lookup(object input) => reader.QueryGraph("lookup", JsonSerializer.SerializeToElement(input), fixture.Root, false, token);
+
+        Assert.Equal("src/App.cs:1", Lookup(new { query = "Before" }).GetProperty("at").GetString());
+        var batch = Lookup(new { queries = new[] { "Before", "before", "App.Before" }, kind = "Member" }).GetProperty("at");
+        Assert.Equal("src/App.cs:1", batch[0].GetString());
+        Assert.Equal(JsonValueKind.Null, batch[1].ValueKind);
+        Assert.Equal(batch[0].GetString(), batch[2].GetString());
+        Assert.Equal(JsonValueKind.Null, Lookup(new { query = "Before", kind = "Type" }).GetProperty("at").ValueKind);
+        var document = Lookup(new { query = "readme.md" });
+        Assert.Equal("Partial", document.GetProperty("coverage").GetString());
+        var match = Assert.Single(document.GetProperty("matches").EnumerateArray());
+        var binding = Assert.Single(match.GetProperty("bindings").EnumerateArray());
+        Assert.Equal("mentions_symbol", binding[0].GetString());
+        Assert.Equal("Candidate", binding[1].GetString());
+        Assert.Equal("explicit-metadata", binding[2].GetString());
+        Assert.Equal(3, binding[3].GetInt32());
+        Assert.Equal("src/App.cs", match.GetProperty("path").GetString());
+        var missing = Assert.Single(document.GetProperty("unresolved").EnumerateArray());
+        Assert.Equal("no-matching-symbol", missing.GetProperty("reason").GetString());
+        Assert.Equal(3, missing.GetProperty("line").GetInt32());
+        Assert.False(document.TryGetProperty("truncated", out _));
+        Assert.True(Lookup(new {query = "readme.md", maxResults = 1}).GetProperty("truncated").GetBoolean());
+        Assert.False(Lookup(new {query = "readme.md", symbol = "App.Before"}).TryGetProperty("unresolved", out _));
+        Assert.Single(Lookup(new {query = "readme.md", symbol = "Missing"}).GetProperty("unresolved").EnumerateArray());
+        Assert.Equal("document-not-indexed", Lookup(new {query = "absent.md"}).GetProperty("missing").GetString());
+        AssertCode("ARGUMENT_INVALID", () => Lookup(new {query = "Before", symbol = "Before"}));
+        writer.Commit(IndexStage.Create(fixture.Snapshot(2,"After")), token);
+        Assert.Equal(1, Lookup(new {query = "App.Before"}).GetProperty("generation").GetInt32());
+    }
+
+    [Fact]
     public void SymbolPrefixesTreatSqlWildcardsLiterallyAndRetainSubstringMatches()
     {
         using var fixture = new StoreFixture();

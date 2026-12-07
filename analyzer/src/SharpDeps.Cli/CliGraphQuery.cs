@@ -14,7 +14,7 @@ internal sealed partial class CliArguments
         using var input = new Utf8JsonWriter(buffer);
         input.WriteStartObject();
         foreach (var (option, property) in new[] {
-            ("term", "query"), ("path-prefix", "pathPrefix"), ("project-id", "projectId"),
+            ("term", "query"), ("kind", "kind"), ("symbol", "symbol"), ("path-prefix", "pathPrefix"), ("project-id", "projectId"),
             ("variant", "variantId"), ("direction", "direction") })
             if (Get(option) is { } value)
                 input.WriteString(property, value);
@@ -44,7 +44,7 @@ internal sealed partial class CliArguments
 public static partial class CliApplication
 {
     internal static bool IsGraphCommand(string name) =>
-        name is "find-symbols" or "read-symbols" or "relations" or "check-docs";
+        name is "lookup" or "find-symbols" or "read-symbols" or "relations" or "check-docs";
 
     internal static (JsonElement Json, int ExitCode) GraphCommand(CliArguments options, CancellationToken token) =>
         GraphQuery(options.Command.Replace('-', '_'), options.GraphRequest(), options.Require("root"),

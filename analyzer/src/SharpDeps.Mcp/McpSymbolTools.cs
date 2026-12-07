@@ -11,6 +11,9 @@ public sealed partial class McpQueryAdapter
     {
         var ids = Strings(32, 128);
         var scope = new JsonObject { ["projectId"] = Text(128), ["variantId"] = Text(128) };
+        yield return MakeTool("lookup", "Locate exact C# names (query or queries; at is file:line in request order). A Markdown query returns bindings [kind,certainty,origin,document line] and unresolved symbols.",
+            Schema(new() { ["query"] = Text(1024), ["queries"] = Strings(32, 1024), ["kind"] = JsonNode.Parse("""{"type":"string","enum":["Type","Member"]}"""),
+                ["symbol"] = Text(1024), ["maxResults"] = Integer(100) }), true);
         yield return MakeTool("find_symbols", "Find code symbols and Markdown sections. Results are ranked separately for each term.",
             Schema(new() { ["query"] = Text(1024), ["queries"] = Strings(32, 1024), ["includeTests"] = Flag(),
                 ["kinds"] = Strings(4, 16), ["pathPrefix"] = Text(1024), ["maxResultsPerQuery"] = Integer(100) }), true);
@@ -55,7 +58,7 @@ public sealed partial class McpQueryAdapter
             if (!fields.TryGetProperty(argument.Name, out var field) || !Matches(argument.Value, field)) throw Invalid();
         if (schema.TryGetProperty("required", out var required) &&
             required.EnumerateArray().Any(name => !request.TryGetProperty(name.GetString()!, out _))) throw Invalid();
-        if (operation == "find_symbols" && request.TryGetProperty("query", out _) == request.TryGetProperty("queries", out _)) throw Invalid();
+        if (operation is ("lookup" or "find_symbols") && request.TryGetProperty("query", out _) == request.TryGetProperty("queries", out _)) throw Invalid();
 
         static bool Matches(JsonElement value, JsonElement field) => field.GetProperty("type").GetString() switch
         {

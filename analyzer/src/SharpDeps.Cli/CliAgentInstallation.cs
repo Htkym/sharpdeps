@@ -62,6 +62,7 @@ internal static class CliAgentInstallation
     private const string PreviousFourToolBody = PreviousTypedRoutingBody + "When advertised, use find_symbols for body-free discovery, read_symbols for up to eight exact same-scope symbols, and relations for one-hop saved edges without related bodies. Use only the needed tool; do not mandate find or status. Preserve snapshot identity, per-item failures and truncation. Explore remains available for composed evidence.\n";
     private const string PreviousRoutingV4Body = CliAgentPackage.RoutingV4 + "\nFor MCP explore, send flat arguments such as {\"query\":\"Service\",\"prepareMaxMilliseconds\":30000,\"maxMilliseconds\":1000}. Keep finite split-v1 budgets unchanged.\n";
     private const string Body = CliAgentPackage.Routing;
+    private const string PreviousRoutingV6Body = CliAgentPackage.RoutingV6;
     private const string PreviousRoutingV5Body = CliAgentPackage.RoutingV5 + "\nFor MCP explore, send flat arguments such as {\"query\":\"Service\",\"prepareMaxMilliseconds\":30000,\"maxMilliseconds\":1000}. Keep finite split-v1 budgets unchanged.\n";
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -119,7 +120,7 @@ internal static class CliAgentInstallation
         savedInstructions ??= Read(instructions);
         token.ThrowIfCancellationRequested();
         var body = Body;
-        foreach (var previousBody in new[] { PreviousRoutingV5Body, PreviousRoutingV4Body, PreviousFourToolBody, PreviousTypedRoutingBody, PreviousEvidenceRoutingBody, PreviousOptionalBody, PreviousMandatoryBody, PreviousSplitBudgetBody, PreviousBudgetBody, PreviousRoutingBody, PreviousBody, LegacyBody })
+        foreach (var previousBody in new[] { PreviousRoutingV6Body, PreviousRoutingV5Body, PreviousRoutingV4Body, PreviousFourToolBody, PreviousTypedRoutingBody, PreviousEvidenceRoutingBody, PreviousOptionalBody, PreviousMandatoryBody, PreviousSplitBudgetBody, PreviousBudgetBody, PreviousRoutingBody, PreviousBody, LegacyBody })
         {
             var previous = Seal(registration, previousBody);
             if (!Equal(savedInstructions, Instruction(previous, previousBody))) continue;
@@ -322,6 +323,7 @@ internal static class CliAgentInstallation
             if (registration.Client != "copilot-cli" || registration.Fingerprint is not { Length: 64 }
                 || !CliPaths.SamePath(CliPaths.InRoot(registration.Root, registration.Index), registration.Index)
                 || Seal(registration).Fingerprint != registration.Fingerprint
+                    && Seal(registration, PreviousRoutingV6Body).Fingerprint != registration.Fingerprint
                     && Seal(registration, PreviousRoutingV5Body).Fingerprint != registration.Fingerprint
                     && Seal(registration, PreviousRoutingV4Body).Fingerprint != registration.Fingerprint
                     && Seal(registration, PreviousFourToolBody).Fingerprint != registration.Fingerprint
@@ -353,7 +355,7 @@ internal static class CliAgentInstallation
         var args = new List<string> { "--root", registration.Root, "--index", registration.Index };
         if (registration.Trusted) args.Add("--trusted");
         var text = JsonSerializer.Serialize(new { mcpServers = new Dictionary<string, object>
-            { ["sharpdeps"] = new { type = "stdio", command = registration.Command, args, tools = body == Body ? new[] { "find_symbols", "read_symbols", "relations", "check_docs" } : body == PreviousRoutingV5Body ? new[] { "find_symbols", "read_symbols", "relations", "explore" } : new[] { "explore" } } } }, Json) + "\n";
+            { ["sharpdeps"] = new { type = "stdio", command = registration.Command, args, tools = body == Body ? new[] { "lookup", "find_symbols", "read_symbols", "relations", "check_docs" } : body == PreviousRoutingV6Body ? new[] { "find_symbols", "read_symbols", "relations", "check_docs" } : body == PreviousRoutingV5Body ? new[] { "find_symbols", "read_symbols", "relations", "explore" } : new[] { "explore" } } } }, Json) + "\n";
         return Bounded(text);
     }
 

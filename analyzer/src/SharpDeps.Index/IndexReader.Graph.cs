@@ -1,5 +1,6 @@
 namespace SharpDeps.Index;
 
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,6 +16,7 @@ public sealed partial class IndexReader
         if (request.ValueKind != JsonValueKind.Object) throw Invalid();
         var fields = operation switch
         {
+            "lookup" => "query queries kind symbol maxResults",
             "find_symbols" => "query queries kinds pathPrefix includeTests maxResultsPerQuery",
             "read_symbols" => "ids projectId variantId maxChars",
             "relations" => "ids projectId variantId direction edgeKinds includeTests includeCandidates maxResults",
@@ -31,6 +33,7 @@ public sealed partial class IndexReader
         {
             var json = operation switch
             {
+                "lookup" => Lookup(),
                 "find_symbols" => JsonSerializer.SerializeToElement(Find(), GraphJson.Default.FindResult),
                 "read_symbols" => JsonSerializer.SerializeToElement(Read(), GraphJson.Default.ReadResult),
                 "relations" => JsonSerializer.SerializeToElement(Relations(), GraphJson.Default.RelationResult),
@@ -43,6 +46,102 @@ public sealed partial class IndexReader
         {
             token.ThrowIfCancellationRequested();
             throw new IndexStoreException("QUERY_TIMEOUT","The saved query exceeded maxMilliseconds.");
+        }
+
+        JsonElement Lookup()
+        {
+            var query = Text("query", 1024);
+            if ((query is null) != request.TryGetProperty("queries", out _)) throw Invalid();
+            var filter = Text("symbol", 1024);
+            var kind = Text("kind", 16);
+            if (kind is not (null or "Type" or "Member")) throw Invalid();
+            var limit = Number("maxResults", 16, 100);
+            if (query is null || !IsDocument(query))
+            {
+                if (filter is not null) throw Invalid();
+                var terms = query is null ? Strings("queries", 1024) : [query];
+                if (terms.Any(IsDocument)) throw Invalid();
+                var bytes = new ArrayBufferWriter<byte>();
+                using var output = new Utf8JsonWriter(bytes);
+                output.WriteStartObject();
+                output.WriteNumber("generation", header.Generation);
+                output.WriteString("coverage", header.Coverage.ToString());
+                output.WritePropertyName("at");
+                if (query is null) output.WriteStartArray();
+                foreach (var term in terms)
+                {
+                    var rows = FindExactName(term, kind, limit + 1);
+                    if (rows.Count == 0) output.WriteNullValue();
+                    else if (rows.Count == 1 && rows[0] is { Path: { } sourcePath, Line: { } line })
+                        output.WriteStringValue(FormattableString.Invariant($"{sourcePath}:{line}"));
+                    else
+                    {
+                        output.WriteStartObject();
+                        output.WriteStartArray("matches");
+                        foreach (var row in rows.Take(limit))
+                            JsonSerializer.Serialize(output, row, GraphJson.Default.ExactNameLocation);
+                        output.WriteEndArray();
+                        if (rows.Count > limit) output.WriteBoolean("truncated", true);
+                        output.WriteEndObject();
+                    }
+                }
+                if (query is null) output.WriteEndArray();
+                output.WriteEndObject();
+                output.Flush();
+                return JsonElement.Parse(bytes.WrittenSpan);
+            }
+
+            if (kind is not null) throw Invalid();
+            var path = query.Replace('\\', '/');
+            var documents = Rows("""
+                SELECT id FROM graph_symbols WHERE generation=$g AND full_name=$path
+                AND full_name=$path COLLATE BINARY AND kind='Document'
+                """, r => r.GetString(0), ("$path", path));
+            if (documents.Count == 0) return Document([], null, "document-not-indexed", false);
+            var facts = Rows("""
+                SELECT DISTINCT s.id,s.full_name,l.path,l.start_line,e.kind,e.certainty,e.origin,e.start_line
+                FROM graph_relations e JOIN graph_symbols s ON s.generation=$g AND s.id=e.target
+                LEFT JOIN graph_locations l ON l.generation=$g AND l.logical_id=s.id
+                    AND (e.target_occ IS NULL OR l.occurrence_id=e.target_occ)
+                WHERE e.generation=$g AND e.doc=$doc AND e.kind IN ('documents_symbol','mentions_symbol')
+                AND ($filter IS NULL OR s.name=$filter COLLATE BINARY OR s.full_name=$filter COLLATE BINARY)
+                ORDER BY s.full_name,l.path,l.start_line,s.id,e.start_line,e.kind,e.certainty,e.origin LIMIT $cap
+                """, r => (Id:r.GetString(0), Name:r.GetString(1), Path:Str(r,2), Line:Int(r,3),
+                    Binding:new LookupBinding(r.GetString(4),r.GetString(5),Str(r,6),Int(r,7))),
+                ("$doc", documents.Single()), ("$filter", filter), ("$cap", limit + 1));
+            var matches = facts.Take(limit).GroupBy(f => (f.Id, f.Name, f.Path, f.Line))
+                .Select(g => new LookupMatch(g.Key.Name, g.Key.Path, g.Key.Line, g.Select(f => f.Binding).ToArray())).ToArray();
+            var remaining = limit - Math.Min(limit, facts.Count);
+            var issues = Rows("""
+                SELECT DISTINCT target,reason,start_line FROM graph_doc_issues WHERE generation=$g
+                AND category='unresolvedSymbols' AND path=$path AND ($filter IS NULL OR target=$filter
+                    OR substr(target,-length($filter)-1)='.' || $filter)
+                ORDER BY start_line,target,reason LIMIT $cap
+                """, r => new LookupIssue(r.GetString(0),r.GetString(1),Int(r,2)), ("$path",path), ("$filter",filter), ("$cap",remaining+1));
+            return Document(matches, issues.Count == 0 || remaining == 0 ? null : issues.Take(remaining).ToArray(),
+                null, facts.Count > limit || issues.Count > remaining);
+
+            JsonElement Document(LookupMatch[] items, LookupIssue[]? unresolved, string? missing, bool truncated) =>
+                JsonSerializer.SerializeToElement(new LookupResult(header.Generation, header.Coverage.ToString(), items, unresolved, missing, truncated),
+                    GraphJson.Default.LookupResult);
+
+            static bool IsDocument(string term) => Path.GetExtension(term).ToLowerInvariant() is ".md" or ".markdown" or ".mdx";
+        }
+
+        List<ExactNameLocation> FindExactName(string term, string? kind, int limit)
+        {
+            return Rows("""
+                WITH named(id) AS (
+                    SELECT id FROM graph_symbols WHERE generation=$g AND name=$name AND name=$name COLLATE BINARY
+                    UNION SELECT id FROM graph_symbols WHERE generation=$g AND full_name=$name AND full_name=$name COLLATE BINARY)
+                SELECT DISTINCT s.id,s.kind,s.full_name,l.path,l.start_line FROM named
+                JOIN graph_symbols s ON s.generation=$g AND s.id=named.id AND s.kind IN ('Type','Member')
+                LEFT JOIN graph_locations l ON l.generation=$g AND l.logical_id=s.id
+                WHERE ($kind IS NULL OR s.kind=$kind)
+                ORDER BY s.full_name,l.path,l.start_line,s.id LIMIT $cap
+                """, r => new ExactNameLocation(r.GetString(0),r.GetString(1),r.GetString(2),Str(r,3),Int(r,4)),
+                ("$name",term), ("$kind",kind), ("$cap",limit));
+
         }
 
         FindResult Find()
@@ -281,6 +380,34 @@ public sealed partial class IndexReader
         static IndexStoreException Changed() => new("SOURCE_CHANGED_SINCE_SNAPSHOT","The selected source differs from its saved hash.");
     }
 
+    internal sealed record ExactNameLocation([property: JsonIgnore] string Id, string Kind, string Name, string? Path, int? Line);
+
+    [JsonConverter(typeof(LookupBindingConverter))]
+    private sealed record LookupBinding(string Kind, string Certainty, string? Origin, int? Line);
+    private sealed class LookupBindingConverter : JsonConverter<LookupBinding>
+    {
+        public override void Write(Utf8JsonWriter writer, LookupBinding value, JsonSerializerOptions options)
+        {
+            writer.WriteStartArray();
+            writer.WriteStringValue(value.Kind);
+            writer.WriteStringValue(value.Certainty);
+            writer.WriteStringValue(value.Origin);
+            if (value.Line is { } line) writer.WriteNumberValue(line);
+            else writer.WriteNullValue();
+            writer.WriteEndArray();
+        }
+
+        public override LookupBinding Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed record LookupIssue(string Name, string Reason, int? Line);
+    private sealed record LookupMatch(string Name, string? Path, int? Line,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LookupBinding[]? Bindings);
+    private sealed record LookupResult(long Generation, string Coverage, LookupMatch[] Matches,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LookupIssue[]? Unresolved,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Missing,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Truncated);
     private sealed record GraphHit(string Id, string Kind, string Name, string FullName);
 
     private sealed record GraphLocation(string SourceId, string Path, int Start, int Length, int StartLine, int EndLine, string[] Variants, string[] Occurrences)
@@ -312,6 +439,8 @@ public sealed partial class IndexReader
     [JsonSerializable(typeof(string[]))]
     [JsonSerializable(typeof(ReadResult))]
     [JsonSerializable(typeof(RelationResult))]
+    [JsonSerializable(typeof(ExactNameLocation))]
+    [JsonSerializable(typeof(LookupResult))]
     [JsonSerializable(typeof(FindResult))]
     [JsonSerializable(typeof(DocsResult))]
     private partial class GraphJson : JsonSerializerContext;

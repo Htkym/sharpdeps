@@ -24,7 +24,7 @@ internal static class Program
                 ServerInfo = new() { Name = "sharpdeps", Version = typeof(Program).Assembly
                     .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0] },
                 Capabilities = new() { Tools = new() { ListChanged = false } },
-                ServerInstructions = "Read known files directly. Use find_symbols and relations to trace C# implementations, callers and documentation across projects. Use read_symbols for saved declaration ranges and check_docs after renames or documentation edits.",
+                ServerInstructions = "Read known files directly. Use lookup for exact declaration locations and Markdown bindings. Use find_symbols and relations to trace C# implementations, callers and documentation across projects. Use read_symbols for saved declaration ranges and check_docs after renames or documentation edits.",
                 Handlers = new()
                 {
                     ListToolsHandler = (_, token) =>
