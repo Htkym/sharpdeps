@@ -83,6 +83,30 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void LookupPreservesKindAndAmbiguityWhenOneResultIsRequested()
+    {
+        using var fixture = new StoreFixture();
+        var snapshot = fixture.Snapshot(1, "Before");
+        var type = new HarnessNode(HarnessIdentity.LogicalSymbolId(fixture.Workspace,fixture.ProjectId,"type","T:Other.Before"),
+            HarnessNodeKind.Type, "Other.Before", fixture.ProjectId, null);
+        var token = TestContext.Current.CancellationToken;
+        using var writer = fixture.Writer();
+        writer.Commit(IndexStage.Create(snapshot with { Graph = snapshot.Graph with { Nodes = [..snapshot.Graph.Nodes, type] } }), token);
+        using var reader = fixture.Reader();
+        JsonElement At(object input) => reader.QueryGraph("lookup", JsonSerializer.SerializeToElement(input), fixture.Root, false, token).GetProperty("at");
+        var ambiguous = At(new {query = "Before"});
+        Assert.Equal(new[] { "App.Before", "Other.Before" },
+            ambiguous.GetProperty("matches").EnumerateArray().Select(m => m.GetProperty("name").GetString()));
+        var limited = At(new {query = "Before", maxResults = 1});
+        Assert.True(limited.GetProperty("truncated").GetBoolean());
+        Assert.Equal("Member", Assert.Single(limited.GetProperty("matches").EnumerateArray()).GetProperty("kind").GetString());
+        var unlocated = Assert.Single(At(new {query = "Before", kind = "Type"}).GetProperty("matches").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, unlocated.GetProperty("path").ValueKind);
+        Assert.Equal(JsonValueKind.Null, unlocated.GetProperty("line").ValueKind);
+        Assert.Equal("src/App.cs:1", At(new {query = "Before", kind = "Member"}).GetString());
+    }
+
+    [Fact]
     public void SymbolPrefixesTreatSqlWildcardsLiterallyAndRetainSubstringMatches()
     {
         using var fixture = new StoreFixture();
