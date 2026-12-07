@@ -1,6 +1,5 @@
 namespace SharpDeps.Index;
 
-using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -50,30 +49,16 @@ public sealed partial class IndexReader
 
         JsonElement Lookup()
         {
-            var query = Text("query", 1024);
-            if ((query is null) != request.TryGetProperty("queries", out _)) throw Invalid();
-            var filter = Text("symbol", 1024);
-            var kind = Text("kind", 16);
-            if (kind is not (null or "Type" or "Member")) throw Invalid();
-            var limit = Number("maxResults", 16, 100);
-            if (query is null || !IsDocument(query))
+            var lookup = LookupArguments.Parse(request);
+            var limit = lookup.Limit;
+            if (lookup.Document is null)
             {
-                if (filter is not null) throw Invalid();
-                var terms = query is null ? Strings("queries", 1024) : [query];
-                if (terms.Any(IsDocument)) throw Invalid();
-                var bytes = new ArrayBufferWriter<byte>();
-                using var output = new Utf8JsonWriter(bytes);
-                output.WriteStartObject();
-                output.WriteNumber("generation", header.Generation);
-                output.WriteString("coverage", header.Coverage.ToString());
-                output.WritePropertyName("at");
-                if (query is null) output.WriteStartArray();
-                foreach (var term in terms)
+                return lookup.RenderNames(header.Generation, header.Coverage.ToString(), (output, index) =>
                 {
-                    var rows = FindExactName(term, kind, limit + 1);
+                    var rows = FindExactName(lookup.Terms[index], lookup.Kind, limit + 1);
                     if (rows.Count == 0) output.WriteNullValue();
                     else if (rows.Count == 1 && rows[0] is { Path: { } sourcePath, Line: { } line })
-                        output.WriteStringValue(FormattableString.Invariant($"{sourcePath}:{line}"));
+                        output.WriteStringValue(FormatCoordinate(sourcePath, line));
                     else
                     {
                         output.WriteStartObject();
@@ -84,14 +69,11 @@ public sealed partial class IndexReader
                         if (rows.Count > limit) output.WriteBoolean("truncated", true);
                         output.WriteEndObject();
                     }
-                }
-                if (query is null) output.WriteEndArray();
-                output.WriteEndObject();
-                output.Flush();
-                return JsonElement.Parse(bytes.WrittenSpan);
+                });
             }
 
-            if (kind is not null) throw Invalid();
+            var query = lookup.Document;
+            var filter = lookup.Symbol;
             var path = query.Replace('\\', '/');
             var documents = Rows("""
                 SELECT id FROM graph_symbols WHERE generation=$g AND full_name=$path
@@ -125,7 +107,6 @@ public sealed partial class IndexReader
                 JsonSerializer.SerializeToElement(new LookupResult(header.Generation, header.Coverage.ToString(), items, unresolved, missing, truncated),
                     GraphJson.Default.LookupResult);
 
-            static bool IsDocument(string term) => Path.GetExtension(term).ToLowerInvariant() is ".md" or ".markdown" or ".mdx";
         }
 
         List<ExactNameLocation> FindExactName(string term, string? kind, int limit)

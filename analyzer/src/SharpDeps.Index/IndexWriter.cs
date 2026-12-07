@@ -127,6 +127,7 @@ public sealed class IndexWriter : IDisposable
             foreach (var alias in snapshot.Aliases) Execute("INSERT INTO aliases VALUES($g,$kind,$old,$new,$json)",("$kind",alias.Kind),("$old",alias.OldId),("$new",alias.NewId),("$json",Serialize(alias)));
             foreach (var legacy in graph.LegacyReferences) Execute("INSERT INTO legacy_references VALUES($g,$schema,$old,$node,$occurrence,$json)",("$schema",legacy.SchemaVersion),("$old",legacy.LegacyId),("$node",legacy.NodeId),("$occurrence",legacy.OccurrenceId),("$json",Serialize(legacy)));
             GraphProjection.Write(snapshot, CanonicalRoot, sourceLines, Execute, cancellationToken);
+            IndexReader.SaveExactNameCatalog(connection, transaction, generation, cancellationToken);
             insertMetrics?.Dispose();
             using var searchMetrics = PhaseMetrics.Measure("writer.fts-and-search-insert");
             IndexDatabase.CreateGenerationSearch(connection,transaction,generation);
