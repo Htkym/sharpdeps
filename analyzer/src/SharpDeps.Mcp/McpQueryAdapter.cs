@@ -41,6 +41,7 @@ public sealed record McpHostOptions(string Root, string Index = ".sharpdeps/inde
 /// <summary>Delegates to the existing CLI/Query contract; never starts its own watcher or writer.</summary>
 public sealed partial class McpQueryAdapter(McpHostOptions host) : IAsyncDisposable
 {
+    private readonly WarmGraphQuery warm = new();
     private readonly SemaphoreSlim slots = new(4, 4);
     private static readonly JsonElement MutationSchema = JsonDocument.Parse("""
         {
@@ -104,7 +105,9 @@ public sealed partial class McpQueryAdapter(McpHostOptions host) : IAsyncDisposa
             }
             var input = JsonSerializer.SerializeToElement(request.Arguments ?? new Dictionary<string, JsonElement>(), McpGraphJson.Default.IDictionaryStringJsonElement);
             ValidateGraphArguments(request.Name, input);
-            var result = CliApplication.GraphQuery(request.Name, input, host.Root, host.Index, host.Trusted, token);
+            var result = CliApplication.GraphQuery(request.Name, input, host.Root, host.Index, host.Trusted, token,
+                OperatingSystem.IsWindows() && request.Name is ("find_symbols" or "relations" or "check_docs") ?
+                    (path, root, read) => warm.Query(path, root, request.Name, input, read) : null);
             return new() { Content = [new TextContentBlock { Text = result.Json.GetRawText() }],
                 IsError = result.ExitCode != 0 && !(request.Name == "check_docs" && result.ExitCode == 1) };
         }
@@ -161,6 +164,7 @@ public sealed partial class McpQueryAdapter(McpHostOptions host) : IAsyncDisposa
 
     public ValueTask DisposeAsync()
     {
+        warm.Dispose();
         slots.Dispose();
         return ValueTask.CompletedTask;
     }

@@ -44,6 +44,84 @@ public sealed class McpFlowTests(ITestOutputHelper output)
         Assert.Contains("WORKSPACE_UNTRUSTED", Assert.IsType<TextContentBlock>(Assert.Single(denied.Content)).Text);
     }
 
+    [Fact]
+    public async Task RepeatedSavedQueriesSeeFileReplacementWorkspaceChangesAndUncheckpointedWrites()
+    {
+        using var fixture = new Fixture();
+        using var other = new Fixture();
+        await using var host = new McpQueryAdapter(new(fixture.Root));
+        var request = new CallToolRequestParams { Name = "find_symbols",
+            Arguments = new Dictionary<string, JsonElement> { ["query"] = JsonSerializer.SerializeToElement("Service") } };
+        async Task<string> Answer()
+        {
+            var result = await host.CallAsync(request, TestContext.Current.CancellationToken);
+            return Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
+        }
+        var first = await Answer();
+        Assert.Contains(fixture.Symbol, first);
+        Assert.Equal(first, await Answer());
+        Assert.Equal(first, await Answer());
+
+        foreach (var suffix in new[] { "", "-wal", "-shm" })
+        {
+            var file = fixture.IndexPath + suffix;
+            File.Copy(file, file + ".replacement");
+            File.Move(file + ".replacement", file, overwrite: true);
+            Assert.Equal(first, await Answer());
+            using (File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+            File.Move(file, file + ".old");
+            try { Assert.Contains(suffix == "" ? "INDEX_NOT_FOUND" : "INDEX_RECOVERY_REQUIRED", await Answer()); }
+            finally { File.Move(file + ".old", file); }
+            Assert.Equal(first, await Answer());
+        }
+
+        File.Move(fixture.IndexPath, fixture.IndexPath + ".saved");
+        File.Copy(other.IndexPath, fixture.IndexPath);
+        try { Assert.Contains("INDEX_WORKSPACE_MISMATCH", await Answer()); }
+        finally { File.Move(fixture.IndexPath + ".saved", fixture.IndexPath, true); }
+        Assert.Equal(first, await Answer());
+
+        var config = Path.Combine(fixture.Root, ".sharpdeps", "workspace.json");
+        var previous = File.ReadAllText(config);
+        var modified = File.GetLastWriteTimeUtc(config);
+        File.WriteAllText(config, previous.Replace(fixture.Workspace.ToString(), Guid.Empty.ToString(), StringComparison.OrdinalIgnoreCase));
+        File.SetLastWriteTimeUtc(config, modified);
+        try { Assert.Contains("WORKSPACE_STATE_INVALID", await Answer()); }
+        finally { File.WriteAllText(config, previous); }
+        Assert.Equal(first, await Answer());
+        Assert.Equal(first, await Answer());
+
+        using var writer = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            { DataSource = fixture.IndexPath, Pooling = false }.ToString());
+        writer.Open();
+        using var change = writer.CreateCommand();
+        change.CommandText = "PRAGMA wal_autocheckpoint=0; UPDATE graph_symbols SET name='Changed' WHERE id=$id;";
+        change.Parameters.AddWithValue("$id", fixture.Symbol);
+        change.ExecuteNonQuery();
+        Assert.True(new FileInfo(fixture.IndexPath + "-wal").Length > 0);
+        Assert.Contains("Changed", await Answer());
+    }
+
+    [Fact]
+    public async Task IdleReplacementCanRaceWarmHostShutdown()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var request = new CallToolRequestParams { Name = "check_docs" };
+        for (var i = 0; i < 8; i++)
+        {
+            await using var host = new McpQueryAdapter(new(fixture.Root));
+            for (var j = 0; j < 3; j++) Assert.False((await host.CallAsync(request, token)).IsError);
+            var replacement = fixture.IndexPath + ".replacement";
+            File.Copy(fixture.IndexPath, replacement);
+            using var start = new ManualResetEventSlim();
+            var replace = Task.Run(() => { start.Wait(token); File.Move(replacement, fixture.IndexPath, true); }, token);
+            start.Set();
+            await host.DisposeAsync();
+            await replace.WaitAsync(TimeSpan.FromSeconds(10), token);
+        }
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

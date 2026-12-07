@@ -7,7 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol.Core" />
-    <Compile Include="../SharpDeps.Mcp/Program.cs;../SharpDeps.Mcp/BoundedMcpInput.cs;../SharpDeps.Mcp/McpQueryAdapter.cs;../SharpDeps.Mcp/McpSymbolTools.cs;../SharpDeps.Mcp/CliMutationProcess.cs" />
+    <Compile Include="../SharpDeps.Mcp/Program.cs;../SharpDeps.Mcp/BoundedMcpInput.cs;../SharpDeps.Mcp/McpQueryAdapter.cs;../SharpDeps.Mcp/McpSymbolTools.cs;../SharpDeps.Mcp/CliMutationProcess.cs;../SharpDeps.Mcp/WarmGraphQuery.cs" />
   </ItemGroup>
   <Import Project="../../NativeTool.targets" />
 </Project>

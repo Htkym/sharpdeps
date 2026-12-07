@@ -53,7 +53,8 @@ public static partial class CliApplication
     private const string RebuildIndexMessage = "Rebuild with sharpdeps index and a new --index path to retain the old index.";
 
     internal static (JsonElement Json, int ExitCode) GraphQuery(string operation, JsonElement input,
-        string root, string index, bool trusted, CancellationToken token)
+        string root, string index, bool trusted, CancellationToken token,
+        Func<string, string, Func<JsonElement>, JsonElement>? replay = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
@@ -65,9 +66,13 @@ public static partial class CliApplication
             deadline.CancelAfter(milliseconds);
             root = CliPaths.Root(root);
             var path = CliPaths.InRoot(root, index);
-            var state = CliWorkspaceState.Open(root, create: false);
-            using var reader = IndexReader.Open(path, state.WorkspaceUuid, deadline.Token);
-            var result = reader.QueryGraph(operation, input, root, trusted, deadline.Token);
+            var result = replay is null ? Read() : replay(path, root, Read);
+            JsonElement Read()
+            {
+                var state = CliWorkspaceState.Open(root, create: false);
+                using var reader = IndexReader.Open(path, state.WorkspaceUuid, deadline.Token);
+                return reader.QueryGraph(operation, input, root, trusted, deadline.Token);
+            }
             deadline.Token.ThrowIfCancellationRequested();
             var issues = operation == "check_docs" && new[] { "unresolvedSymbols", "brokenLinks", "unlinkedPublicTypes" }
                 .Any(field => result.TryGetProperty(field, out var entries) && entries.GetArrayLength() != 0);
