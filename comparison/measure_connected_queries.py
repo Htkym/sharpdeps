@@ -170,11 +170,15 @@ def task(session, recipe, item):
     else:
         path, line = item["path"], item["line"]
         lines = item.get("start_lines", [line])
-        if recipe == "codegraph":
-            text = call("codegraph_search", {"query": name, "limit": 1}).replace("\\", "/")
+        if recipe in ("codegraph", "codegraph-typed", "codegraph-typed-top"):
+            args = {"query": name, "kind": item["kind"]} if recipe.startswith("codegraph-typed") else {"query": name, "limit": 1}
+            if recipe == "codegraph-typed-top":
+                args["limit"] = 1
+            text = call("codegraph_search", args).replace("\\", "/")
             valid = f"**{name}**" in text and any(f"{path}:{n}\n" in text + "\n" for n in lines)
-        elif recipe == "find":
-            result = json.loads(call("find_symbols", {"query": name, "maxResultsPerQuery": 1}))["results"][0]["matches"]
+        elif recipe in ("find", "find-typed"):
+            args = {"query": name, "kinds": ["Type"]} if recipe == "find-typed" else {"query": name, "maxResultsPerQuery": 1}
+            result = json.loads(call("find_symbols", args))["results"][0]["matches"]
             valid = any(x["name"] == name and any(l["path"] == path and l["startLine"] in lines for l in x["locations"]) for x in result)
         elif recipe == "docs-find":
             doc = item["doc"]
@@ -197,8 +201,13 @@ def task(session, recipe, item):
             route, target = many(requests) if recipe == "graphify-parallel" else [call(*req) for req in requests]
             valid = (f"{Path(doc).name} --references [EXTRACTED]--> {Path(path).name} --contains [EXTRACTED]--> {name}" in route
                      and f"Source: {path} L{line}\n" in target + "\n")
-        elif recipe == "lookup":
-            arguments = {"query": item.get("doc", name), "maxResults": 1}
+        elif recipe == "relations":
+            source, target = item["ids"]
+            edges = json.loads(call("relations", {"ids": [source], "direction": "outgoing", "edgeKinds": ["calls"]}))["results"][0]
+            valid = (edges["id"] == source and any(e["targetId"] == target and e["kind"] == "calls" and e["path"] == path
+                     and e["startLine"] == line and e["certainty"] == "Resolved" for e in edges["relations"]))
+        elif recipe in ("lookup", "lookup-typed"):
+            arguments = {"query": name, "kind": "Type"} if recipe == "lookup-typed" else {"query": item.get("doc", name), "maxResults": 1}
             if "doc" in item:
                 arguments["symbol"] = item["full_name"]
             payload = json.loads(call("lookup", arguments))
@@ -276,6 +285,15 @@ def main():
                                    "correct_only_median_ms": statistics.median(x["ms"] for x in sample if x["correct"])
                                    if any(x["correct"] for x in sample) else None}
         all_rows = [x for x in trials if x["arm"] == arm]
+        sessions = [[x for x in all_rows if x["round"] == r] for r in range(args.rounds)]
+        answer_counts = {n for n in [1, 3, 10, len(sessions[0])] if n <= len(sessions[0])}
+        cumulative = {}
+        for n in sorted(answer_counts):
+            samples = [session[0]["ready_ms"] + sum(x["ms"] for x in session[:n]) for session in sessions]
+            cumulative[str(n)] = {"median_ms": statistics.median(samples), "min_ms": min(samples), "max_ms": max(samples),
+                                  "correct_answers": sum(x["correct"] for v in sessions for x in v[:n]),
+                                  "total_answers": n * len(sessions)}
+        summary[arm]["ready_plus_questions"] = cumulative
         summary[arm]["session_schema_tokens"] = all_rows[0]["schema_tokens"]
         summary[arm]["amortized_tokens_per_task"] = (sum(x["tokens"] for x in all_rows)
                                                       + args.rounds * all_rows[0]["schema_tokens"]) / len(all_rows)

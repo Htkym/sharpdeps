@@ -1,0 +1,314 @@
+{
+  "orleans_commit": "cea079a8d289c6384c03a65a69f98cb0ac8510e9",
+  "source_projects": [
+    "Orleans.Analyzers",
+    "Orleans.CodeGenerator",
+    "Orleans.Core",
+    "Orleans.Core.Abstractions",
+    "Orleans.Serialization",
+    "Orleans.Serialization.Abstractions"
+  ],
+  "source_count": 590,
+  "source_manifest_sha256": "f776fd1860300364a53cc9d6522187b36dbb5a5ed2fcdbc764fa65a1a334f5ff",
+  "tasks": {
+    "orleans": [
+      {
+        "name": "IGrainReferenceRuntime",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IGrainReferenceRuntime.cs",
+        "line": 12,
+        "sha256": "e3dda625f1e324a58bbd87033c2c50c7485f24e15b2a20bb8cdc49459ec18148",
+        "start_lines": [
+          12
+        ],
+        "kind": "interface"
+      },
+      {
+        "name": "IAddressable",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IAddressable.cs",
+        "line": 7,
+        "sha256": "3a21dab8c01737b5f89d502ca7defc890faf022a701569feb66ca28d72671aef",
+        "start_lines": [
+          6,
+          7
+        ],
+        "kind": "interface"
+      },
+      {
+        "name": "IGrainExtension",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IGrainExtension.cs",
+        "line": 7,
+        "sha256": "4f0e6eb95328d710be5100bec71a5fdeef27c9995111d17720b87e083e4de175",
+        "start_lines": [
+          6,
+          7
+        ],
+        "kind": "interface"
+      },
+      {
+        "name": "IGrainRuntime",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IGrainRuntime.cs",
+        "line": 11,
+        "sha256": "1f06c9eb7cd8916c14399ffb79c8ff487b555ab4d50f862834ebff0e7bc0616a",
+        "start_lines": [
+          11
+        ],
+        "kind": "interface"
+      },
+      {
+        "name": "IGrainTimer",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IGrainTimer.cs",
+        "line": 9,
+        "sha256": "91f069428ca53cb4311868479e9004208bd79bcfc32851536825561320a6776a",
+        "start_lines": [
+          9
+        ],
+        "kind": "interface"
+      },
+      {
+        "name": "IGrainCancellationTokenRuntime",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IGrainCancellationTokenRuntime.cs",
+        "line": 11,
+        "sha256": "7f271d932e091e3e9e36d92e928b2c69669b50813440025c3615294c52322d84",
+        "start_lines": [
+          11
+        ],
+        "kind": "interface"
+      },
+      {
+        "name": "GrainLifecycleStage",
+        "path": "src/Orleans.Core.Abstractions/Runtime/GrainLifecycleStage.cs",
+        "line": 10,
+        "sha256": "51249bad499cc807efa6f1af3d54747b1614749e5cee5cfd509b47d1978c462d",
+        "start_lines": [
+          10
+        ],
+        "kind": "class"
+      },
+      {
+        "name": "GrainReferenceNotBoundException",
+        "path": "src/Orleans.Core.Abstractions/Runtime/GrainReferenceNotBoundException.cs",
+        "line": 10,
+        "sha256": "c6566cab9b78c83c1a8f313cf6b4a06471693a669c22dc3071173226d106f5f4",
+        "start_lines": [
+          9,
+          10
+        ],
+        "kind": "class"
+      },
+      {
+        "name": "GrainContextComponentExtensions",
+        "path": "src/Orleans.Core.Abstractions/Runtime/GrainContextComponentExtensions.cs",
+        "line": 8,
+        "sha256": "137f33b2864331675e4bc89eb7793bb32db1d301e89cae59a52b103d9a509158",
+        "start_lines": [
+          8
+        ],
+        "kind": "class"
+      },
+      {
+        "name": "RuntimeContext",
+        "path": "src/Orleans.Core.Abstractions/Runtime/RuntimeContext.cs",
+        "line": 9,
+        "sha256": "06de30b66c0cc477d86e9b9e2c0a926832d959827a609aab5fa346141a308dab",
+        "start_lines": [
+          9
+        ],
+        "kind": "class"
+      },
+      {
+        "name": "RequestContext",
+        "path": "src/Orleans.Core.Abstractions/Runtime/RequestContext.cs",
+        "line": 22,
+        "sha256": "0b28913186157982baea15be291452ecc6bcb50825275a3d3912692c7c47e9d9",
+        "start_lines": [
+          22
+        ],
+        "kind": "class"
+      },
+      {
+        "name": "MembershipVersion",
+        "path": "src/Orleans.Core.Abstractions/Runtime/MembershipVersion.cs",
+        "line": 12,
+        "sha256": "9003744e95621bb05fe2854dcb01f4f8f6eaa9384be71e275a2c22be7afba361",
+        "start_lines": [
+          10,
+          12
+        ],
+        "kind": "struct"
+      }
+    ],
+    "docsource": [
+      {
+        "name": "IGrainReferenceRuntime",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IGrainReferenceRuntime.cs",
+        "line": 12,
+        "sha256": "e3dda625f1e324a58bbd87033c2c50c7485f24e15b2a20bb8cdc49459ec18148",
+        "doc": "docs/reference-invocation.md",
+        "full_name": "Orleans.Runtime.IGrainReferenceRuntime",
+        "explicit_line": 4,
+        "doc_sha256": "b97e7c31c4e68a3149858a33db796c2882ae5ba98c2fd85954952889f8b78ead"
+      }
+    ],
+    "batch": [
+      {
+        "name": "three-interfaces",
+        "symbols": [
+          {
+            "name": "IGrainReferenceRuntime",
+            "path": "src/Orleans.Core.Abstractions/Runtime/IGrainReferenceRuntime.cs",
+            "line": 12,
+            "sha256": "e3dda625f1e324a58bbd87033c2c50c7485f24e15b2a20bb8cdc49459ec18148",
+            "start_lines": [
+              12
+            ],
+            "kind": "interface"
+          },
+          {
+            "name": "IGrainTimer",
+            "path": "src/Orleans.Core.Abstractions/Runtime/IGrainTimer.cs",
+            "line": 9,
+            "sha256": "91f069428ca53cb4311868479e9004208bd79bcfc32851536825561320a6776a",
+            "start_lines": [
+              9
+            ],
+            "kind": "interface"
+          },
+          {
+            "name": "IGrainRuntime",
+            "path": "src/Orleans.Core.Abstractions/Runtime/IGrainRuntime.cs",
+            "line": 11,
+            "sha256": "1f06c9eb7cd8916c14399ffb79c8ff487b555ab4d50f862834ebff0e7bc0616a",
+            "start_lines": [
+              11
+            ],
+            "kind": "interface"
+          }
+        ]
+      }
+    ],
+    "relations": [
+      {
+        "name": "Orleans.Runtime.GrainReference.InvokeAsync",
+        "target": "Orleans.Runtime.IGrainReferenceRuntime.InvokeMethodAsync",
+        "path": "src/Orleans.Core.Abstractions/Runtime/GrainReference.cs",
+        "line": 422,
+        "sha256": "b813af95e555df99777d4035d403bb5c74a3cd6ede2899bfd724835044075a5e"
+      }
+    ],
+    "typed": [
+      {
+        "name": "IGrainReferenceRuntime",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IGrainReferenceRuntime.cs",
+        "line": 12,
+        "sha256": "e3dda625f1e324a58bbd87033c2c50c7485f24e15b2a20bb8cdc49459ec18148",
+        "start_lines": [
+          12
+        ],
+        "kind": "interface"
+      },
+      {
+        "name": "IAddressable",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IAddressable.cs",
+        "line": 7,
+        "sha256": "3a21dab8c01737b5f89d502ca7defc890faf022a701569feb66ca28d72671aef",
+        "start_lines": [
+          6,
+          7
+        ],
+        "kind": "interface"
+      },
+      {
+        "name": "IGrainExtension",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IGrainExtension.cs",
+        "line": 7,
+        "sha256": "4f0e6eb95328d710be5100bec71a5fdeef27c9995111d17720b87e083e4de175",
+        "start_lines": [
+          6,
+          7
+        ],
+        "kind": "interface"
+      },
+      {
+        "name": "IGrainRuntime",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IGrainRuntime.cs",
+        "line": 11,
+        "sha256": "1f06c9eb7cd8916c14399ffb79c8ff487b555ab4d50f862834ebff0e7bc0616a",
+        "start_lines": [
+          11
+        ],
+        "kind": "interface"
+      },
+      {
+        "name": "IGrainTimer",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IGrainTimer.cs",
+        "line": 9,
+        "sha256": "91f069428ca53cb4311868479e9004208bd79bcfc32851536825561320a6776a",
+        "start_lines": [
+          9
+        ],
+        "kind": "interface"
+      },
+      {
+        "name": "IGrainCancellationTokenRuntime",
+        "path": "src/Orleans.Core.Abstractions/Runtime/IGrainCancellationTokenRuntime.cs",
+        "line": 11,
+        "sha256": "7f271d932e091e3e9e36d92e928b2c69669b50813440025c3615294c52322d84",
+        "start_lines": [
+          11
+        ],
+        "kind": "interface"
+      },
+      {
+        "name": "GrainLifecycleStage",
+        "path": "src/Orleans.Core.Abstractions/Runtime/GrainLifecycleStage.cs",
+        "line": 10,
+        "sha256": "51249bad499cc807efa6f1af3d54747b1614749e5cee5cfd509b47d1978c462d",
+        "start_lines": [
+          10
+        ],
+        "kind": "class"
+      },
+      {
+        "name": "GrainReferenceNotBoundException",
+        "path": "src/Orleans.Core.Abstractions/Runtime/GrainReferenceNotBoundException.cs",
+        "line": 10,
+        "sha256": "c6566cab9b78c83c1a8f313cf6b4a06471693a669c22dc3071173226d106f5f4",
+        "start_lines": [
+          9,
+          10
+        ],
+        "kind": "class"
+      },
+      {
+        "name": "GrainContextComponentExtensions",
+        "path": "src/Orleans.Core.Abstractions/Runtime/GrainContextComponentExtensions.cs",
+        "line": 8,
+        "sha256": "137f33b2864331675e4bc89eb7793bb32db1d301e89cae59a52b103d9a509158",
+        "start_lines": [
+          8
+        ],
+        "kind": "class"
+      },
+      {
+        "name": "RuntimeContext",
+        "path": "src/Orleans.Core.Abstractions/Runtime/RuntimeContext.cs",
+        "line": 9,
+        "sha256": "06de30b66c0cc477d86e9b9e2c0a926832d959827a609aab5fa346141a308dab",
+        "start_lines": [
+          9
+        ],
+        "kind": "class"
+      },
+      {
+        "name": "RequestContext",
+        "path": "src/Orleans.Core.Abstractions/Runtime/RequestContext.cs",
+        "line": 22,
+        "sha256": "0b28913186157982baea15be291452ecc6bcb50825275a3d3912692c7c47e9d9",
+        "start_lines": [
+          22
+        ],
+        "kind": "class"
+      }
+    ]
+  }
+}

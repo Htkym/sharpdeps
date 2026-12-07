@@ -1,0 +1,71 @@
+{
+  "baseline": {
+    "command": [
+      "bin/baseline/sharpdeps-mcp",
+      "--root",
+      "{root}",
+      "--index",
+      "{index}"
+    ],
+    "roots": {
+      "source": "work/orleans",
+      "doc": "work/docs-sharpdeps"
+    },
+    "indexes": {
+      "source": ".sharpdeps/index.sqlite",
+      "doc": ".sharpdeps/index.sqlite"
+    }
+  },
+  "candidate": {
+    "command": [
+      "bin/candidate/sharpdeps-mcp",
+      "--root",
+      "{root}",
+      "--index",
+      "{index}"
+    ],
+    "roots": {
+      "source": "work/orleans",
+      "doc": "work/docs-sharpdeps"
+    },
+    "indexes": {
+      "source": ".sharpdeps/index.sqlite",
+      "doc": ".sharpdeps/index.sqlite"
+    }
+  },
+  "graphify": {
+    "command": [
+      "graphify-mcp",
+      "--graph",
+      "{root}/graphify-out/graph.json"
+    ],
+    "roots": {
+      "doc": "work/docs-graphify"
+    },
+    "env": {
+      "GRAPHIFY_QUERY_LOG_DISABLE": "1",
+      "PYTHONUTF8": "1"
+    }
+  },
+  "codegraph": {
+    "command": [
+      "codegraph",
+      "serve",
+      "--mcp",
+      "--path",
+      "{root}",
+      "--no-watch",
+      "--no-telemetry"
+    ],
+    "roots": {
+      "source": "work/orleans-codegraph"
+    },
+    "env": {
+      "CODEGRAPH_MCP_TOOLS": "search",
+      "CODEGRAPH_NO_DAEMON": "1",
+      "CODEGRAPH_NO_DOWNLOAD": "1",
+      "CODEGRAPH_NO_UPDATE_CHECK": "1",
+      "CODEGRAPH_TELEMETRY": "0"
+    }
+  }
+}
