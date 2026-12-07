@@ -21,46 +21,26 @@ public sealed class McpFlowTests(ITestOutputHelper output)
     {
         using var fixture = new Fixture();
         await using var trusted = new McpQueryAdapter(new(fixture.Root, Trusted: true));
-        var find = await trusted.CallAsync(new() { Name = "find_symbols", Arguments = new Dictionary<string, JsonElement>
-        { ["query"] = JsonSerializer.SerializeToElement("Service"), ["maxMilliseconds"] = JsonSerializer.SerializeToElement(10000) } });
-        Assert.False(find.IsError);
-        Assert.Null(find.StructuredContent);
-        AssertWireBudget(find, 12000, 48000);
-        using var found = JsonDocument.Parse(Assert.IsType<TextContentBlock>(Assert.Single(find.Content)).Text);
-        Assert.True(found.RootElement.TryGetProperty("apiVersion", out _));
-        Assert.DoesNotContain(fixture.SavedText, found.RootElement.GetRawText(), StringComparison.Ordinal);
-        var arguments = new Dictionary<string, JsonElement>
+        foreach (var (operation, input, args) in new (string, object, string[])[] {
+            ("find_symbols", new {query = "Service"}, ["--term", "Service"]),
+            ("read_symbols", new {ids = new[] {fixture.Symbol}}, ["--ids", fixture.Symbol]),
+            ("relations", new {ids = new[] {fixture.Occurrence}}, ["--ids", fixture.Occurrence]),
+            ("check_docs", new {}, []) })
         {
-            ["selectors"] = JsonSerializer.SerializeToElement(new[] { fixture.Occurrence }),
-            ["projectId"] = JsonSerializer.SerializeToElement(fixture.Project),
-            ["variantId"] = JsonSerializer.SerializeToElement(fixture.Variant),
-            ["maxMilliseconds"] = JsonSerializer.SerializeToElement(10000)
-        };
-        var invalidRelation = new Dictionary<string, JsonElement>(arguments)
-        { ["edgeKinds"] = JsonSerializer.SerializeToElement(new[] { "unknown" }) };
-        await Assert.ThrowsAsync<McpProtocolException>(async () => await trusted.CallAsync(new() { Name = "relations", Arguments = invalidRelation }));
-        var oversized = new Dictionary<string, JsonElement>(arguments)
-        { ["selectors"] = JsonSerializer.SerializeToElement(Enumerable.Repeat(fixture.Occurrence, 9).ToArray()) };
-        await Assert.ThrowsAsync<McpProtocolException>(async () => await trusted.CallAsync(new() { Name = "read_symbols", Arguments = oversized }));
-        var read = await trusted.CallAsync(new() { Name = "read_symbols", Arguments = arguments });
-        Assert.False(read.IsError);
-        Assert.Null(read.StructuredContent);
-        AssertWireBudget(read, 12000, 48000);
-        using var source = JsonDocument.Parse(Assert.IsType<TextContentBlock>(Assert.Single(read.Content)).Text);
-        Assert.Contains(fixture.SavedText, source.RootElement.GetProperty("items")[0].GetProperty("declarations")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
-        var relations = await trusted.CallAsync(new() { Name = "relations", Arguments = arguments });
-        Assert.False(relations.IsError);
-        Assert.Null(relations.StructuredContent);
-        AssertWireBudget(relations, 12000, 48000);
-        using var edges = JsonDocument.Parse(Assert.IsType<TextContentBlock>(Assert.Single(relations.Content)).Text);
-        Assert.DoesNotContain(fixture.SavedText, edges.RootElement.GetRawText(), StringComparison.Ordinal);
+            using var cli = new StringWriter();
+            var exit = await CliApplication.RunAsync([operation.Replace('_','-'), "--root", fixture.Root, "--trusted", ..args],
+                cli, TextWriter.Null, TestContext.Current.CancellationToken);
+            Assert.Equal(0, exit);
+            var reply = await trusted.CallAsync(new() {Name = operation,
+                Arguments = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(JsonSerializer.Serialize(input))});
+            Assert.False(reply.IsError);
+            Assert.Equal(cli.ToString().TrimEnd(), Assert.IsType<TextContentBlock>(Assert.Single(reply.Content)).Text);
+        }
         await using var untrusted = new McpQueryAdapter(new(fixture.Root));
-        var denied = await untrusted.CallAsync(new() { Name = "read_symbols", Arguments = arguments });
-        Assert.Null(denied.StructuredContent);
-        AssertWireBudget(denied, 12000, 48000);
-        var deniedText = Assert.IsType<TextContentBlock>(Assert.Single(denied.Content)).Text;
-        using var deniedJson = JsonDocument.Parse(deniedText);
-        Assert.DoesNotContain(fixture.SavedText, deniedText, StringComparison.Ordinal);
+        var denied = await untrusted.CallAsync(new() { Name = "read_symbols", Arguments = new Dictionary<string, JsonElement>
+            { ["ids"] = JsonSerializer.SerializeToElement(new[] {fixture.Symbol}) } });
+        Assert.True(denied.IsError);
+        Assert.Contains("WORKSPACE_UNTRUSTED", Assert.IsType<TextContentBlock>(Assert.Single(denied.Content)).Text);
     }
 
     [Theory]

@@ -22,7 +22,7 @@ public sealed partial class CliTests
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), "<Project />");
         File.Copy(Path.Combine(SemanticBaselineFixture().Root, "global.json"), Path.Combine(fixture.Root, "global.json"));
         var size = IndexSnapshotValidator.MaximumInputFileBytes + 1;
-        using (var input = File.Create(Path.Combine(fixture.Root, "private-cache.bin")))
+        using (var input = File.Create(Path.Combine(fixture.Root, "private-guide.md")))
             input.SetLength(size);
         var reply = await Run("index", "--root", fixture.Root, "--target", "App.csproj", "--trusted");
         Assert.Equal(4, reply.Exit);
@@ -33,7 +33,7 @@ public sealed partial class CliTests
         Assert.Equal("file-bytes", detail.GetProperty("reason").GetString());
         Assert.Equal(IndexSnapshotValidator.MaximumInputFileBytes, detail.GetProperty("limit").GetInt64());
         Assert.Equal(size, detail.GetProperty("observed").GetInt64());
-        Assert.DoesNotContain("private-cache.bin", reply.Json);
+        Assert.DoesNotContain("private-guide.md", reply.Json);
         Assert.DoesNotContain(Path.GetFileName(fixture.Root), reply.Json);
     }
 

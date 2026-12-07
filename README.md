@@ -10,7 +10,7 @@ Before changing a method, try a question like this.
 
 > Use SharpDeps to find `OrderStore.Save`. What does it call? Show me the file and line for each call you find, and open the declaration of the method it calls.
 
-Use a method name from your own solution. For the example above, the assistant can call the MCP tool `explore` with `{"query":"OrderStore.Save","responseMode":"detail"}`. Follow the returned file and line to check the call. A call marked `Resolved` identifies the target the compiler found for that build configuration. Runtime dispatch can select a different implementation.
+Use `find_symbols` with `{"query":"OrderStore.Save"}`, then pass the returned ID to `relations` with `direction: "incoming"` to find its indexed callers and related documents.
 
 ### Connect the MCP server
 

@@ -8,7 +8,7 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 
 /// <summary>One reader transaction pins one committed, recursively read-only snapshot. Dispose promptly; not thread-safe.</summary>
-public sealed class IndexReader : IDisposable
+public sealed partial class IndexReader : IDisposable
 {
     private readonly SqliteConnection connection;
     private readonly SqliteTransaction transaction;
@@ -75,7 +75,6 @@ public sealed class IndexReader : IDisposable
         try
         {
             result = Begin(connection, path, workspaceUuid, ownsConnection: true, token);
-            _ = result.Snapshot(token);
             token.ThrowIfCancellationRequested();
             return result;
         }
@@ -148,11 +147,11 @@ public sealed class IndexReader : IDisposable
             var graph=header with {Nodes=Read<HarnessNode>("nodes",token),Variants=Read<HarnessVariant>("variants",token),
                 SymbolOccurrences=Read<HarnessSymbolOccurrence>("occurrences",token),Edges=Read<HarnessEdge>("edges",token),LegacyReferences=Read<HarnessLegacyReference>("legacy_references",token)};
             var search=new List<IndexSearchText>();
-            using(var command=IndexDatabase.Command(connection,transaction,"SELECT node_id,name,signature,heading,body,path FROM search_text WHERE generation=$g ORDER BY node_id",("$g",header.Generation)))
+            using(var command=IndexDatabase.Command(connection,transaction,"SELECT node_id,name,signature,heading,body,path,is_test,is_interface,is_public FROM search_text WHERE generation=$g ORDER BY node_id",("$g",header.Generation)))
             using(var rows=command.ExecuteReader())
-                while(ReadRow(rows,token))search.Add(new IndexSearchText(rows.GetString(0),rows.GetString(1),rows.GetString(2),rows.GetString(3),rows.GetString(4),rows.GetString(5)));
-            var bodies = schemaVersion >= 2 ? ReadGeneratedBodies(token) : [];
-            var packages = schemaVersion >= 3 ? ReadPackageBodies(token) : [];
+                while(ReadRow(rows,token))search.Add(new IndexSearchText(rows.GetString(0),rows.GetString(1),rows.GetString(2),rows.GetString(3),rows.GetString(4),rows.GetString(5)) { IsTest=rows.GetBoolean(6),IsInterface=rows.GetBoolean(7),IsPublic=rows.GetBoolean(8) });
+            var bodies = ReadGeneratedBodies(token);
+            var packages = ReadPackageBodies(token);
             var snapshot=new IndexSnapshot(graph,Read<IndexFile>("files",token),Read<IndexDocumentIdentity>("document_identities",token),Read<IndexAlias>("aliases",token),search.AsReadOnly(),bodies,packages);
             IndexValidationLookups validated;
             using (PhaseMetrics.Measure("reader.validate"))

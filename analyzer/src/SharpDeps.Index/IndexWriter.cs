@@ -21,7 +21,6 @@ public sealed class IndexWriter : IDisposable
     public string CanonicalRoot { get; }
     public string IndexPath { get; }
     public Guid WorkspaceUuid { get; }
-    /// <summary>The schema of the opened index: 1 for an existing index, the current schema for a new one.</summary>
     public int SchemaVersion => schemaVersion;
     internal Action? BeforePublish { get; set; }
 
@@ -83,17 +82,17 @@ public sealed class IndexWriter : IDisposable
             var graph=snapshot.Graph; var generation=graph.Generation;
             using (PhaseMetrics.Measure("writer.validate"))
                 IndexSnapshotValidator.Validate(snapshot);
+            if (stage.ManifestHash != IndexStage.ComputeManifestHash(snapshot.Files))
+                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "The file manifest changed while staging.");
             var storedBodies=snapshot.StoredGeneratedBodies.Select(body=>(body.SourceId,body.Body))
                 .Concat(snapshot.StoredPackageBodies.Select(body=>(body.SourceId,body.Body)))
                 .ToDictionary(body=>body.SourceId,body=>body.Body,StringComparer.Ordinal);
-            if (snapshot.StoredGeneratedBodies.Count != 0 && schemaVersion < 2)
-                throw new IndexStoreException("INDEX_SCHEMA_MIGRATION_REQUIRED", "This schema 1 index cannot store generated document bodies; retain it and rebuild into a separate index.");
-            if (snapshot.StoredPackageBodies.Count != 0 && schemaVersion < 3)
-                throw new IndexStoreException("INDEX_SCHEMA_MIGRATION_REQUIRED", "This index cannot store package document bodies; retain it and rebuild into a separate index.");
             if (graph.WorkspaceId!=HarnessIdentity.WorkspaceId(WorkspaceUuid))
                 throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "Staging belongs to a different workspace.");
+            var sourceLines = new Dictionary<string, int[]>(StringComparer.Ordinal);
             using (PhaseMetrics.Measure("writer.verify-before-transaction"))
-                IndexPaths.VerifyInputs(CanonicalRoot,snapshot.Files,cancellationToken,storedBodies);
+                IndexPaths.VerifyInputs(CanonicalRoot,snapshot.Files,cancellationToken,storedBodies,
+                    (id,text) => sourceLines[id] = GraphProjection.LineStarts(text));
             using var transaction=connection.BeginTransaction();
             var statements = new Dictionary<string, SqliteCommand>(StringComparer.Ordinal);
             try
@@ -127,13 +126,14 @@ public sealed class IndexWriter : IDisposable
             }
             foreach (var alias in snapshot.Aliases) Execute("INSERT INTO aliases VALUES($g,$kind,$old,$new,$json)",("$kind",alias.Kind),("$old",alias.OldId),("$new",alias.NewId),("$json",Serialize(alias)));
             foreach (var legacy in graph.LegacyReferences) Execute("INSERT INTO legacy_references VALUES($g,$schema,$old,$node,$occurrence,$json)",("$schema",legacy.SchemaVersion),("$old",legacy.LegacyId),("$node",legacy.NodeId),("$occurrence",legacy.OccurrenceId),("$json",Serialize(legacy)));
+            GraphProjection.Write(snapshot, CanonicalRoot, sourceLines, Execute, cancellationToken);
             insertMetrics?.Dispose();
             using var searchMetrics = PhaseMetrics.Measure("writer.fts-and-search-insert");
             IndexDatabase.CreateGenerationSearch(connection,transaction,generation);
             var searchTable=IndexDatabase.SearchTable(generation);
             foreach (var text in snapshot.SearchText)
             {
-                Execute("INSERT INTO search_text(generation,node_id,name,signature,heading,body,path) VALUES($g,$id,$name,$signature,$heading,$body,$path)",("$id",text.NodeId),("$name",text.Name),("$signature",text.Signature),("$heading",text.Heading),("$body",text.Body),("$path",text.Path));
+                Execute("INSERT INTO search_text(generation,node_id,name,signature,heading,body,path,is_test,is_interface,is_public) VALUES($g,$id,$name,$signature,$heading,$body,$path,$test,$interface,$public)",("$id",text.NodeId),("$name",text.Name),("$signature",text.Signature),("$heading",text.Heading),("$body",text.Body),("$path",text.Path),("$test",text.IsTest),("$interface",text.IsInterface),("$public",text.IsPublic));
                 Execute($"INSERT INTO {searchTable}(rowid,name,signature,heading,body,path) SELECT rowid,name,signature,heading,body,path FROM search_text WHERE generation=$g AND node_id=$id",("$id",text.NodeId));
             }
             searchMetrics?.Dispose();

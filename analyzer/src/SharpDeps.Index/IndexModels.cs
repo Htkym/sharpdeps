@@ -28,7 +28,12 @@ public sealed record IndexDocumentIdentity(Guid DocumentUuid, string RelativePat
     string OptionsHash, IReadOnlyList<IndexSectionIdentity> Sections);
 public sealed record IndexAlias(string Kind, string OldId, string NewId, string Reason, HarnessCertainty Certainty);
 /// <summary>Only explicitly selected search text is stored, never unrestricted source blobs.</summary>
-public sealed record IndexSearchText(string NodeId, string Name, string Signature, string Heading, string Body, string Path);
+public sealed record IndexSearchText(string NodeId, string Name, string Signature, string Heading, string Body, string Path)
+{
+    public bool IsTest { get; init; }
+    public bool IsInterface { get; init; }
+    public bool IsPublic { get; init; }
+}
 /// <summary>
 /// The retained body of one source-generated input. A generated document has no file
 /// on disk to re-read, so its body is stored next to the IndexFile entry whose hash,

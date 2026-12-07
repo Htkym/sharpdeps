@@ -35,7 +35,7 @@ Reconnect your client and try these prompts. Substitute a method from your solut
 
 > What calls OrderStore.Save? Show the source file and line for the calls you find.
 
-The assistant can query the `explore` tool with `{"query":"OrderStore.Save"}`. If the name matches several methods, choose the project, target framework and declaration you meant. A reported call describes the relationship found in that build configuration. When coverage is partial, other calls may fall outside the index.
+Use `find_symbols` with `{"query":"OrderStore.Save"}`, then pass the returned ID to `relations` with `direction: "incoming"` to find its indexed callers and related documents.
 
 After changing code, ask the assistant to update the index with the same solution and configuration. The `index` and `update` tools also accept a `.slnf` as `target`. Use the same `projects` and `targetFramework` when you supplied them for indexing. A filtered or project-scoped index reports `unverified` freshness and cannot satisfy `require-fresh`.
 

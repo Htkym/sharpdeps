@@ -17,7 +17,30 @@ internal static class CliPackageSource
     internal sealed record Binding(string PackageId, string Version, string RelativePath, string Text,
         string ContentHash, long ByteLength, string EvidenceHash, int CompilationOffset);
 
-    internal static Binding Bind(string projectPath, string framework, string filePath, string compilationText,
+    internal sealed record RestorePaths(string Assets, string Extensions, string? Packages, string? LockFile)
+    {
+        internal static RestorePaths Evaluate(string projectPath, string framework, string configuration, string? platform)
+        {
+            var properties = new Dictionary<string, string>
+            {
+                ["TargetFramework"] = framework,
+                ["Configuration"] = configuration,
+                ["DesignTimeBuild"] = "true"
+            };
+            if (!string.IsNullOrEmpty(platform))
+                properties["Platform"] = platform;
+            using var collection = new Microsoft.Build.Evaluation.ProjectCollection(properties);
+            var project = collection.LoadProject(projectPath);
+            var directory = Path.GetDirectoryName(projectPath)!;
+            string? Resolve(string name) => project.GetPropertyValue(name) is { Length: > 0 } value
+                ? Path.GetFullPath(value, directory) : null;
+            return new(Resolve("ProjectAssetsFile") ?? throw new InvalidDataException("Missing ProjectAssetsFile."),
+                Resolve("MSBuildProjectExtensionsPath") ?? throw new InvalidDataException("Missing MSBuildProjectExtensionsPath."),
+                Resolve("RestorePackagesPath"), Resolve("NuGetLockFilePath"));
+        }
+    }
+
+    internal static Binding Bind(string projectPath, string framework, string filePath, string compilationText, RestorePaths paths,
         CancellationToken token = default)
     {
         var label = "unidentified/unidentified/unidentified";
@@ -26,7 +49,7 @@ internal static class CliPackageSource
             Require(Path.IsPathFullyQualified(projectPath) && Path.IsPathFullyQualified(filePath));
             using var evidence = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var directory = Path.GetDirectoryName(projectPath)!;
-            var assetsPath = Path.Combine(directory, "obj", "project.assets.json");
+            var assetsPath = paths.Assets;
             using var assets = JsonDocument.Parse(ReadEvidence(assetsPath));
             var restore = assets.RootElement.GetProperty("project").GetProperty("restore");
             Require(CliPaths.SamePath(restore.GetProperty("projectPath").GetString(), projectPath));
@@ -40,8 +63,8 @@ internal static class CliPackageSource
             label = $"{id}/{version}/{source}";
             var configured = Environment.GetEnvironmentVariable("NUGET_PACKAGES");
             Append(configured ?? "");
-            var confirmed = SameDirectory(configured, cache);
-            var props = Path.Combine(directory, "obj", Path.GetFileName(projectPath) + ".nuget.g.props");
+            var confirmed = SameDirectory(configured, cache) || SameDirectory(paths.Packages, cache);
+            var props = Path.Combine(paths.Extensions, Path.GetFileName(projectPath) + ".nuget.g.props");
             if (EvidenceExists(props))
             {
                 using var xml = XmlReader.Create(new MemoryStream(ReadEvidence(props)), new XmlReaderSettings
@@ -119,6 +142,12 @@ internal static class CliPackageSource
                         lockRequired = true;
                     }
                 }
+            }
+            if (paths.LockFile is not null)
+            {
+                Require(configuredLockPath is null || CliPaths.SamePath(Path.GetFullPath(configuredLockPath, directory), paths.LockFile));
+                configuredLockPath = paths.LockFile;
+                lockRequired = true;
             }
             var lockPath = configuredLockPath is not null
                 ? CliPaths.InRoot(directory, configuredLockPath)

@@ -17,19 +17,13 @@ Replace the path and solution name with your own. Index workspaces you trust bec
 
 ## Find a declaration and its callers
 
-Use a method name from your solution. For example, to inspect `OrderStore.Save` and its indexed relationships, run:
+Search once and reuse the returned ID for source or callers across projects.
 
 ```sh
-sharpdeps explore --root /absolute/path/to/Shop --term "OrderStore.Save" --trusted --format agent
-```
-
-The result can include the declaration, related symbols and source locations. If several projects or target frameworks match, select the one you want. Partial coverage means other relationships may fall outside the index.
-
-For a list of callers for an exact method, search by name and copy the matching result's `id`. Replace `ID_FROM_SEARCH` in the second command with that value.
-
-```sh
-sharpdeps search --root /absolute/path/to/Shop --term Save
-sharpdeps callers --root /absolute/path/to/Shop --id ID_FROM_SEARCH --edge-kind calls
+sharpdeps find-symbols --root /absolute/path/to/Shop --term OrderStore.Save
+sharpdeps relations --root /absolute/path/to/Shop --ids ID_FROM_SEARCH --direction incoming --edge-kind calls
+sharpdeps read-symbols --root /absolute/path/to/Shop --ids ID_FROM_SEARCH --trusted
+sharpdeps check-docs --root /absolute/path/to/Shop
 ```
 
 After changing code, refresh the index with the same target and configuration:
@@ -38,6 +32,6 @@ After changing code, refresh the index with the same target and configuration:
 sharpdeps update --root /absolute/path/to/Shop --target Shop.sln --configuration Release --trusted
 ```
 
-The 0.6.0 reader can query an existing 0.5.1 SQLite index without the target SDK. Update or rebuild with the target SDK to collect new analysis facts, such as C# 15 union cases and extension indexer references. For rollback, keep a separate copy of the old workspace and index before writing with the new tool.
+Schema 4 requires a newly built index. Keep the old file and select a fresh path with `--index` when rebuilding.
 
 [CLI and MCP guide](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md) · [Dependency map for VS Code](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps)

@@ -26,6 +26,7 @@
     <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="8" />
   </ItemGroup>
   <ItemGroup>
+    <Reference Include="Microsoft.Build" HintPath="$(MSBuildBinPath)/Microsoft.Build.dll" Private="false" />
     <PackageReference Include="NuGet.Frameworks" ExcludeAssets="runtime" PrivateAssets="all" Publish="true" />
     <PackageReference Include="NuGet.Packaging" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" />

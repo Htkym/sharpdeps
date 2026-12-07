@@ -7,12 +7,7 @@ using Microsoft.Data.Sqlite;
 
 internal static class IndexDatabase
 {
-    public const int SchemaVersion = 1;
-    /// <summary>
-    /// The schema written for new indexes. Version 2 adds generated_bodies;
-    /// version 3 adds package_bodies. Older indexes are never converted in place.
-    /// </summary>
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
     private const int ApplicationId = 0x53444831; // SDH1, separate from graph/report versions.
 
     public static int InspectHeader(string path)
@@ -22,7 +17,9 @@ internal static class IndexDatabase
         if (file.Read(header) != 100 || !header[..16].SequenceEqual("SQLite format 3\0"u8))
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "This index schema is not supported; retain it and rebuild into a separate index.");
         var version = BinaryPrimitives.ReadInt32BigEndian(header[60..64]);
-        if ((version < SchemaVersion || version > CurrentSchemaVersion)
+        if (version is >= 1 and <= 3 && BinaryPrimitives.ReadInt32BigEndian(header[68..72]) == ApplicationId)
+            throw UpgradeRequired();
+        if (version != CurrentSchemaVersion
             || BinaryPrimitives.ReadInt32BigEndian(header[68..72]) != ApplicationId)
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "This index schema is not supported; retain it and rebuild into a separate index.");
         return version;
@@ -72,13 +69,18 @@ internal static class IndexDatabase
     public static int CheckMetadata(SqliteConnection connection, SqliteTransaction? transaction, string workspace)
     {
         var version = Convert.ToInt32(Scalar(connection,transaction,"PRAGMA user_version;"));
-        if ((version < SchemaVersion || version > CurrentSchemaVersion)
+        if (version is >= 1 and <= 3 && Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) == ApplicationId)
+            throw UpgradeRequired();
+        if (version != CurrentSchemaVersion
             || Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) != ApplicationId)
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The index schema is unsupported.");
         if ((string?)Scalar(connection,transaction,"SELECT workspace_id FROM metadata WHERE singleton=1") != workspace)
             throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "The persisted workspace UUID differs.");
         return version;
     }
+    private static IndexStoreException UpgradeRequired() => new("INDEX_SCHEMA_UPGRADE_REQUIRED",
+        "Rebuild the workspace index using schema 4 and a new index path.");
+
     public static void Create(SqliteConnection c, string workspace, int schemaVersion)
     {
         using var transaction=c.BeginTransaction();
@@ -118,6 +120,28 @@ internal static class IndexDatabase
           FOREIGN KEY(generation,source_id) REFERENCES files(generation,source_id));
         """;
     private const string Schema = """
+        CREATE TABLE graph_symbols(generation INTEGER NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE,
+          full_name TEXT NOT NULL COLLATE NOCASE, is_test INTEGER NOT NULL, rank INTEGER NOT NULL, is_public INTEGER NOT NULL,
+          PRIMARY KEY(generation,id)) WITHOUT ROWID;
+        CREATE INDEX graph_names ON graph_symbols(generation,name,rank);
+        CREATE INDEX graph_full_names ON graph_symbols(generation,full_name,rank);
+        CREATE VIRTUAL TABLE graph_name_fts USING fts5(name,full_name,tokenize='trigram');
+        CREATE TABLE graph_fts_ids(rowid INTEGER PRIMARY KEY,generation INTEGER NOT NULL,id TEXT NOT NULL);
+        CREATE TABLE graph_locations(generation INTEGER NOT NULL, logical_id TEXT NOT NULL, occurrence_id TEXT, variant_id TEXT, project_id TEXT,
+          source_id TEXT NOT NULL, path TEXT NOT NULL, start_offset INTEGER NOT NULL, length INTEGER NOT NULL,
+          start_line INTEGER NOT NULL,end_line INTEGER NOT NULL);
+        CREATE INDEX graph_locations_logical ON graph_locations(generation,logical_id);
+        CREATE INDEX graph_locations_occurrence ON graph_locations(generation,occurrence_id);
+        CREATE TABLE graph_relations(generation INTEGER NOT NULL, id TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
+          source_occ TEXT,target_occ TEXT,variant TEXT,project TEXT,kind TEXT NOT NULL,certainty TEXT NOT NULL,origin TEXT,
+          path TEXT,start_line INTEGER,end_line INTEGER,is_test INTEGER NOT NULL,doc TEXT,start_offset INTEGER,length INTEGER);
+        CREATE INDEX graph_incoming ON graph_relations(generation,target,kind);
+        CREATE INDEX graph_doc ON graph_relations(generation,doc,kind);
+        CREATE INDEX graph_outgoing ON graph_relations(generation,source,kind);
+        CREATE TABLE graph_doc_issues(generation INTEGER NOT NULL,category TEXT NOT NULL,path TEXT NOT NULL,target TEXT NOT NULL,
+          reason TEXT NOT NULL,start_line INTEGER,end_line INTEGER);
+        CREATE INDEX graph_issues_path ON graph_doc_issues(generation,category,path,start_line,target);
+
         CREATE TABLE generations(generation INTEGER PRIMARY KEY CHECK(generation>=0), snapshot_id TEXT NOT NULL UNIQUE,
           manifest_hash TEXT NOT NULL, coverage TEXT NOT NULL, status TEXT NOT NULL CHECK(status='committed'),
           committed_utc TEXT NOT NULL, graph_json TEXT NOT NULL);
@@ -159,6 +183,8 @@ internal static class IndexDatabase
           FOREIGN KEY(generation,occurrence_id) REFERENCES occurrences(generation,id));
         CREATE TABLE search_text(rowid INTEGER PRIMARY KEY,generation INTEGER NOT NULL,node_id TEXT NOT NULL,name TEXT NOT NULL,
           signature TEXT NOT NULL,heading TEXT NOT NULL,body TEXT NOT NULL,path TEXT NOT NULL,
+          is_test INTEGER NOT NULL,is_interface INTEGER NOT NULL,is_public INTEGER NOT NULL,
           UNIQUE(generation,node_id),FOREIGN KEY(generation,node_id) REFERENCES nodes(generation,id));
         """;
 }
+

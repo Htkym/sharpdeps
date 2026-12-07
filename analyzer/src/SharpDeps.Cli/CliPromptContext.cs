@@ -39,7 +39,7 @@ public static class CliPromptContext
                 var name = arguments[i];
                 if (name == "--trusted" && !trusted) { trusted = true; continue; }
                 if (name == "--disabled" && !disabled) { disabled = true; continue; }
-                if (name is not ("--root" or "--index" or "--prepare-max-milliseconds" or "--max-milliseconds")
+                if (name is not ("--root" or "--index" or "--max-milliseconds")
                     || ++i == arguments.Length || !values.TryAdd(name, arguments[i]))
                     return await Finish("error", "arguments-invalid");
             }
@@ -49,8 +49,7 @@ public static class CliPromptContext
                 return await Finish("error", "fixed-root-index-required");
             var root = CliPaths.Root(rootValue);
             var index = CliPaths.InRoot(root, indexValue);
-            var prepare = Budget("--prepare-max-milliseconds", 30000);
-            var queryBudget = Budget("--max-milliseconds", 1000);
+            var queryBudget = Budget("--max-milliseconds", 2000);
             using var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             readDeadline.CancelAfter(TimeSpan.FromSeconds(2));
             var bytes = new byte[InputBytes + 1];
@@ -81,15 +80,22 @@ public static class CliPromptContext
             attempted = true;
 
             await error.WriteLineAsync(JsonSerializer.Serialize(new { component = "sharpdeps-prompt-context", state = "attempted",
-                prepareMaxMilliseconds = prepare, maxMilliseconds = queryBudget, omittedCandidates }));
-            var result = await CliApplication.ExploreAsync(root, index, true,
-                new ExploreRequest(query, Budget: ExploreRequestFactory.Budget(maxMilliseconds: queryBudget, maxChars: 10000, maxBytes: 12000),
-                    Format: ExploreFormat.Agent, ScopePolicy: ExploreScopePolicy.Discover) { PrepareMaxMilliseconds = prepare },
-                "prompt-context", token);
-            productExitCode = result.ExitCode;
-            token.ThrowIfCancellationRequested();
-            if (result.ExitCode != 0) return await Finish("error", "exploration-failed", result.ExitCode == 130 ? 130 : 0);
-            var context = Wrap(result.Text, omittedCandidates);
+                maxMilliseconds = queryBudget, omittedCandidates }));
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(queryBudget);
+            var names = CliApplication.GraphQuery("find_symbols", JsonSerializer.SerializeToElement(new { query,
+                maxResultsPerQuery = 1, maxMilliseconds = queryBudget }), root, index, true, deadline.Token);
+            if (names.ExitCode != 0) return await Finish("error", "search-failed");
+            var ids = names.Json.GetProperty("results").EnumerateArray().SelectMany(group => group.GetProperty("matches").EnumerateArray())
+                .Select(hit => hit.GetProperty("id").GetString()).Distinct().ToArray();
+            if (ids.Length == 0) return await Finish("skipped", "no-match");
+            var declarations = CliApplication.GraphQuery("read_symbols", JsonSerializer.SerializeToElement(new { ids,
+                maxChars = 4096, maxMilliseconds = queryBudget }), root, index, true, deadline.Token);
+            productExitCode = declarations.ExitCode;
+            if (declarations.ExitCode != 0) return await Finish("error", "read-failed");
+            if (!declarations.Json.GetProperty("results").EnumerateArray().SelectMany(item => item.GetProperty("declarations").EnumerateArray())
+                .Any(declaration => declaration.TryGetProperty("text", out _))) return await Finish("skipped", "source-unavailable");
+            var context = WrapSource(declarations.Json.GetRawText(), omittedCandidates);
             if (context is null) return await Finish("skipped", "no-source-or-output-bound");
             await output.WriteAsync(context);
             return await Finish("injected", "source-returned");
@@ -152,6 +158,11 @@ public static class CliPromptContext
         if (!discoverySource && (header.StartsWith("SharpDeps explore generation=", StringComparison.Ordinal) != true
             || reader.ReadLine() is not { } outcome || !outcome.StartsWith("Outcome=", StringComparison.Ordinal)
             || !outcome.Contains(" source=returned range=", StringComparison.Ordinal))) return null;
+        return WrapSource(text, omittedCandidates);
+    }
+
+    private static string? WrapSource(string text, int omittedCandidates)
+    {
         var scope = omittedCandidates > 0
             ? $" Candidate scope is partial: {omittedCandidates.ToString(CultureInfo.InvariantCulture)} additional names omitted; investigate missing evidence as needed."
             : "";

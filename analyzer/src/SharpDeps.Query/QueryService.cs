@@ -33,7 +33,7 @@ public sealed class QueryService
         using (PhaseMetrics.Measure("query.freeze"))
             saved = JsonSerializer.Deserialize<IndexSnapshot>(JsonSerializer.Serialize(index.Snapshot, QueryJson.Options), QueryJson.Options)!;
         using (PhaseMetrics.Measure("query.validate"))
-            _ = IndexStage.Create(saved); // Complete storage validation, including references and source spans.
+            IndexSnapshotValidator.Validate(saved);
         using var derivedMetrics = PhaseMetrics.Measure("query.derived-index");
         nodes = saved.Graph.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         occurrences = saved.Graph.SymbolOccurrences.ToDictionary(o => o.Id, StringComparer.Ordinal);

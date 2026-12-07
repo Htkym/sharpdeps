@@ -9,7 +9,7 @@ internal sealed partial class CliArguments
     private readonly Dictionary<string, List<string>> values = new(StringComparer.Ordinal);
     private static readonly HashSet<string> Switches = new(StringComparer.Ordinal)
     { "trusted", "quiet", "include-candidates", "no-documents", "dependencies", "require-complete", "watch", "owner-status", "dry-run", "include-evidence-refs" };
-    private static readonly HashSet<string> Repeated = new(StringComparer.Ordinal) { "project", "variant", "edge-kind" };
+    private static readonly HashSet<string> Repeated = new(StringComparer.Ordinal) { "project", "variant", "edge-kind", "query-term", "node-kind" };
     private static readonly HashSet<string> Common = new(StringComparer.Ordinal) { "root", "index", "trusted", "quiet", "request-id" };
     private static readonly HashSet<string> Installation = new(StringComparer.Ordinal)
     { "client", "config-file", "instructions-file", "mcp-command", "dry-run" };
@@ -62,8 +62,8 @@ internal sealed partial class CliArguments
         if (args.Length == 0 || args is ["--help"] or ["-h"]) return parsed;
         if (args.Length > 200) throw new CliFailure("ARGUMENT_INVALID", 2);
         parsed.Command = args[0].ToLowerInvariant();
-        if (parsed.Command is not ("index" or "update" or "serve" or "coordinator-status" or "query" or "explore" or "doctor" or "help" or "install" or "uninstall" or "agent-export" or "agent-remove" or "find-symbols" or "read-symbols" or "relations")
-            && !Enum.TryParse<QueryKind>(parsed.Command, true, out _)) throw new CliFailure("COMMAND_UNKNOWN", 2);
+        if (parsed.Command is not ("index" or "update" or "serve" or "coordinator-status" or "status" or "doctor" or "help" or "install" or "uninstall" or "agent-export" or "agent-remove" or "prompt-context"
+            or "find-symbols" or "read-symbols" or "relations" or "check-docs")) throw new CliFailure("COMMAND_UNKNOWN", 2);
         var allowed = new HashSet<string>(Common, StringComparer.Ordinal);
         if (parsed.Command is "agent-export" or "agent-remove") allowed.UnionWith(["client", "output-dir", "mcp-command", "dry-run"]);
         else if (parsed.Command is "install" or "uninstall") allowed.UnionWith(Installation);
@@ -74,7 +74,10 @@ internal sealed partial class CliArguments
             allowed.UnionWith(["watch", "watch-resync-seconds"]);
         }
         else if (parsed.Command == "explore") allowed.UnionWith(Explore);
-        else if (parsed.Command is "find-symbols" or "read-symbols" or "relations") allowed.UnionWith(Symbols);
+        else if (parsed.Command is "find-symbols" or "read-symbols" or "relations" or "check-docs")
+            allowed.UnionWith(["term", "query-term", "ids", "node-kind", "path-prefix", "include-tests", "include-candidates",
+                "max-results", "max-results-per-query", "project-id", "variant", "direction", "edge-kind", "max-milliseconds",
+                "max-chars", "check-unlinked-public-types"]);
         else if (parsed.Command is not ("help" or "doctor" or "serve" or "coordinator-status")) allowed.UnionWith(Query);
         for (var i = 1; i < args.Length; i++)
         {

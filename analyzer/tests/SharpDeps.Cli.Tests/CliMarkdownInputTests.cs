@@ -20,6 +20,29 @@ public sealed class MarkdownIndexCollection { }
 [Collection("markdown-index")]
 public sealed class CliMarkdownInputTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SelectedProjectPublishesWorkspaceMarkdownAndRechecksMembership(bool git)
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        await fixture.Restore(deadline.Token);
+        var cache = Directory.CreateDirectory(Path.Combine(fixture.Root, git ? "custom-cache" : ".cache"));
+        File.WriteAllBytes(Path.Combine(cache.FullName, "bad.md"), [0xff]);
+        if (git)
+        {
+            SdkProfileTestData.Git(fixture.Root);
+            File.WriteAllText(Path.Combine(fixture.Root, ".gitignore"), "custom-cache/\n");
+        }
+        var options = fixture.Options with { ProjectPaths = [fixture.Options.Target] };
+        var build = await CliIndexer.BuildForPublicationAsync(options, null, deadline.Token);
+        Assert.Equal("README.md", Assert.Single(build.Snapshot.Documents).RelativePath);
+        build.VerifySelection();
+        File.WriteAllText(Path.Combine(fixture.Root, "new.md"), "# Added");
+        Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<CliIndexException>(build.VerifySelection).Code);
+    }
+
     [Fact]
     [Trait("Category", "Integration")]
     public async Task RealIndexingPublishesTheOriginalBareGenericInputAndPreservesThePinnedGeneration()
