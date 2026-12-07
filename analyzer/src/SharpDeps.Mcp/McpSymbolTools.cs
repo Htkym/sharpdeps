@@ -2,6 +2,7 @@ namespace SharpDeps.Mcp;
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using ModelContextProtocol.Protocol;
 
 public sealed partial class McpQueryAdapter
@@ -40,7 +41,7 @@ public sealed partial class McpQueryAdapter
             properties["maxMilliseconds"] = deadline;
             var schema = new JsonObject { ["type"] = "object", ["properties"] = properties, ["additionalProperties"] = false };
             if (required is not null) schema["required"] = new JsonArray(required);
-            return JsonSerializer.SerializeToElement(schema);
+            return JsonSerializer.SerializeToElement(schema, McpGraphJson.Default.JsonObject);
         }
     }
     private static readonly IReadOnlyDictionary<string, JsonElement> GraphSchemas = SymbolTools()
@@ -73,3 +74,7 @@ public sealed partial class McpQueryAdapter
     }
 
 }
+
+[JsonSerializable(typeof(JsonObject))]
+[JsonSerializable(typeof(IDictionary<string, JsonElement>))]
+internal partial class McpGraphJson : JsonSerializerContext;

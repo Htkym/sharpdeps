@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>sharpdeps-mcp</AssemblyName>
+    <ManagedToolProject>../SharpDeps.Mcp/SharpDeps.Mcp.csproj</ManagedToolProject>
+    <Version>0.6.0</Version>
+    <DefineConstants>$(DefineConstants);SHARPDEPS_NATIVE_MCP</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.Core" />
+    <Compile Include="../SharpDeps.Mcp/Program.cs;../SharpDeps.Mcp/BoundedMcpInput.cs;../SharpDeps.Mcp/McpQueryAdapter.cs;../SharpDeps.Mcp/McpSymbolTools.cs;../SharpDeps.Mcp/CliMutationProcess.cs" />
+  </ItemGroup>
+  <Import Project="../../NativeTool.targets" />
+</Project>

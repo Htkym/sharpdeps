@@ -56,10 +56,9 @@ public static partial class CliApplication
                 await Reply(stdout, options, installation, issues);
                 return installation.ErrorCode is null ? 0 : installation.ErrorCode == "CANCELLED" ? 130 : 5;
             }
-            if (options.Command is "find-symbols" or "read-symbols" or "relations" or "check-docs")
+            if (IsGraphCommand(options.Command))
             {
-                var result = GraphQuery(options.Command.Replace('-', '_'), options.GraphRequest(), options.Require("root"),
-                    options.Get("index") ?? ".sharpdeps/index.sqlite", options.Has("trusted"), token);
+                var result = GraphCommand(options, token);
                 await stdout.WriteLineAsync(result.Json.GetRawText());
                 return result.ExitCode;
             }
@@ -109,17 +108,8 @@ public static partial class CliApplication
         }
     }
 
-    private static (string Code, int ExitCode) Failure(Exception error) => error switch
-    {
-        CliFailure failure => (failure.Code, failure.ExitCode),
-        CliIndexException failure => (failure.Code, failure.ExitCode),
-        IndexStoreException failure => (failure.Code, ExitFor(failure.Code)),
-        OperationCanceledException => ("CANCELLED", 130),
-        ArgumentException => ("ARGUMENT_INVALID", 2),
-        SqliteException { SqliteErrorCode: SQLitePCL.raw.SQLITE_CANTOPEN } => ("INDEX_OPEN_FAILED", 5),
-        IOException or UnauthorizedAccessException => ("ROOT_ACCESS_DENIED", 5),
-        _ => ("INTERNAL_ERROR", 7)
-    };
+    private static (string Code, int ExitCode) Failure(Exception error) =>
+        error is CliIndexException failure ? (failure.Code, failure.ExitCode) : GraphFailure(error);
 
     private static QueryInputInventory VerifyQueryOwner(string root, string indexPath, Guid uuid,
         IndexSnapshot snapshot, CancellationToken token)
@@ -267,20 +257,6 @@ public static partial class CliApplication
             revision = reply?.Revision, desiredRevision = reply?.DesiredRevision, result = reply?.Result,
             configurationProof = "unverified" });
     }
-
-    internal static int ExitFor(string code) => code switch
-    {
-        "CANCELLED" => 130,
-        "WORKSPACE_UNTRUSTED" or "INDEX_UNTRUSTED" or "ROOT_ACCESS_DENIED" or "INDEX_OPEN_FAILED" or "INVALID_SOURCE_ENCODING" => 5,
-        "UPDATE_REQUIRED" or "FRESHNESS_UNVERIFIED" or "FRESHNESS_REQUIREMENT_NOT_MET" or "SOURCE_CHANGED_SINCE_SNAPSHOT"
-            or "INDEX_NO_SNAPSHOT" or "INDEX_NOT_FOUND" => 3,
-        "SYMBOL_NOT_FOUND" or "HTTP_GET_DECLARATION_NOT_FOUND" => 2,
-        "QUERY_TIMEOUT" or "PREPARATION_TIMEOUT" or "REQUEST_TIMEOUT" or "INDEX_PREPARATION_BUSY" or "INCOMPLETE_RESULT" or "OUTPUT_BUDGET_TOO_SMALL" => 4,
-        "COORDINATOR_SUPERSEDED" => 3,
-        _ when code.StartsWith("COORDINATOR_", StringComparison.Ordinal) => 6,
-        _ when code.Contains("CURSOR", StringComparison.Ordinal) || code.StartsWith("INDEX_", StringComparison.Ordinal) => 6,
-        _ => 4
-    };
 
     private static async Task<int> Reply(TextWriter output, CliArguments options, object result, QueryIssue[]? issues = null)
     {

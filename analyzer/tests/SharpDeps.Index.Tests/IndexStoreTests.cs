@@ -38,6 +38,21 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void SymbolPrefixesTreatSqlWildcardsLiterallyAndRetainSubstringMatches()
+    {
+        using var fixture = new StoreFixture();
+        using var writer = fixture.Writer();
+        writer.Commit(IndexStage.Create(fixture.Snapshot(1, "Pre_!%Value")));
+        using var reader = fixture.Reader();
+        var request = JsonSerializer.SerializeToElement(new { queries = new[] { "Pre_!%", "_!%", "alue", "%", "%absent", "_missing" }, maxResultsPerQuery = 1 });
+        var results = reader.QueryGraph("find_symbols", request, fixture.Root, false).GetProperty("results");
+        for (var i = 0; i < 4; i++)
+            Assert.Equal(fixture.MemberId, Assert.Single(results[i].GetProperty("matches").EnumerateArray()).GetProperty("id").GetString());
+        Assert.Empty(results[4].GetProperty("matches").EnumerateArray());
+        Assert.Empty(results[5].GetProperty("matches").EnumerateArray());
+    }
+
+    [Fact]
     public void PhysicalRelationSitesKeepEveryVariantAndUnicodeSearchRanksQualifiedPrefixes()
     {
         using var fixture = new StoreFixture();

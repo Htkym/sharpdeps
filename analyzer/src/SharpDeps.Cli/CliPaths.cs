@@ -2,7 +2,7 @@ namespace SharpDeps.Cli;
 
 using System.Security.Cryptography;
 using System.Text.Json;
-using SharpDeps.Query;
+using System.Text.Json.Serialization;
 
 internal sealed class CliFailure(string code, int exitCode) : Exception(code)
 {
@@ -28,7 +28,7 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
             {
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    JsonSerializer.Serialize(stream, state, QueryJson.Options);
+                    JsonSerializer.Serialize(stream, state, WorkspaceStateJson.Default.CliWorkspaceState);
                     stream.Flush(true);
                 }
                 if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
@@ -41,7 +41,7 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length is < 1 or > 4096) throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
         CliWorkspaceState? saved;
-        try { saved = JsonSerializer.Deserialize<CliWorkspaceState>(input, QueryJson.Options); }
+        try { saved = JsonSerializer.Deserialize(input, WorkspaceStateJson.Default.CliWorkspaceState); }
         catch (JsonException) { throw new CliFailure("WORKSPACE_STATE_INVALID", 6); }
         if (saved is null || saved.SchemaVersion != 1 || saved.WorkspaceUuid == Guid.Empty)
             throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
@@ -51,6 +51,10 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
         return saved;
     }
 }
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(CliWorkspaceState))]
+internal partial class WorkspaceStateJson : JsonSerializerContext;
 
 internal static class CliPaths
 {

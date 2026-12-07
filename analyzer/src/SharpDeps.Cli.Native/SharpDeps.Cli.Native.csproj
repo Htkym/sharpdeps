@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>sharpdeps</AssemblyName>
+    <ManagedToolProject>../SharpDeps.Cli/SharpDeps.Cli.csproj</ManagedToolProject>
+  </PropertyGroup>
+  <Import Project="../../NativeTool.targets" />
+</Project>

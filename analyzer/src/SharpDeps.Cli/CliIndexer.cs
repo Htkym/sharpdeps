@@ -1170,6 +1170,7 @@ public static class CliIndexer
         {
             WorkingDirectory = root,
             UseShellExecute = false,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
@@ -1186,6 +1187,7 @@ public static class CliIndexer
         foreach (var argument in new[] { "--others", "--exclude-standard", "--deduplicate", "-z", "--", "." })
             start.ArgumentList.Add(argument);
         using var git = System.Diagnostics.Process.Start(start) ?? throw new CliIndexException("CLI_GIT_INPUT_SCAN_FAILED");
+        git.StandardInput.Close();
         using var cancellation = token.Register(() => { if (!git.HasExited) git.Kill(entireProcessTree: true); });
         var errors = git.StandardError.ReadToEndAsync();
         var name = new StringBuilder();

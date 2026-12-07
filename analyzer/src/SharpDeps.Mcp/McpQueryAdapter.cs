@@ -102,7 +102,7 @@ public sealed partial class McpQueryAdapter(McpHostOptions host) : IAsyncDisposa
                     StructuredContent = document.RootElement.Clone(), IsError = exit != 0
                 };
             }
-            var input = JsonSerializer.SerializeToElement(request.Arguments ?? new Dictionary<string, JsonElement>());
+            var input = JsonSerializer.SerializeToElement(request.Arguments ?? new Dictionary<string, JsonElement>(), McpGraphJson.Default.IDictionaryStringJsonElement);
             ValidateGraphArguments(request.Name, input);
             var result = CliApplication.GraphQuery(request.Name, input, host.Root, host.Index, host.Trusted, token);
             return new() { Content = [new TextContentBlock { Text = result.Json.GetRawText() }],

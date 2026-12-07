@@ -2,6 +2,24 @@
 
 このガイドは Schema 4 の開発ブランチを対象にしています。公開済みの 0.6.0 を使用する場合は、[0.6.0 の操作ガイド](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.ja.md) を参照してください。
 
+## Native AOT 版 CLI と MCP のビルド
+
+短い照会ごとに CLI を起動する場合は、実行環境向けに Native AOT 版をビルドできます。Windows x64 では .NET 11 SDK と C++ リンカーを用意し、Visual Studio の x64 開発者シェルで次のコマンドを実行します。
+
+```powershell
+dotnet publish analyzer/src/SharpDeps.Cli.Native -c Release -r win-x64 -o artifacts/sharpdeps-native
+```
+
+`artifacts/sharpdeps-native/sharpdeps.exe` は通常版と同じ引数を受け取り、グラフ照会4操作をネイティブプロセスで実行します。索引作成、更新、管理コマンドでは同梱の `managed/SharpDeps.Cli.dll` を起動します。出力ディレクトリは一式で配置し、これらのコマンドには PATH 上の .NET 11 ランタイムを使ってください。NuGet ツールと `dotnet SharpDeps.Cli.dll` はマネージド版です。両者で同じ Schema 4 の索引を使えます。
+
+MCP サーバーも個別にビルドできます。
+
+```powershell
+dotnet publish analyzer/src/SharpDeps.Mcp.Native -c Release -r win-x64 -o artifacts/sharpdeps-mcp-native
+```
+
+クライアントの `command` に出力先の `sharpdeps-mcp.exe` の絶対パスを設定します。`--root`、`--index`、信頼設定は通常版と同じです。`--trusted --allow-mutations` を使う場合は、索引作成・更新のために同梱の `managed` ディレクトリと .NET 11 ランタイムが必要です。
+
 ## 索引を作成する
 
 対象プロジェクトの SDK で restore してから、信頼済みの作業ツリーを指定します。索引作成時には MSBuild の評価やソースジェネレーターが実行されます。

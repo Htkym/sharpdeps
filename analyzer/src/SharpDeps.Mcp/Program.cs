@@ -9,8 +9,10 @@ internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+#if !SHARPDEPS_NATIVE_MCP
         if (args is ["--cli-mutation-helper", "index" or "update", ..])
             return await CliMutationEntry.RunAsync(args[1..], Console.OpenStandardInput(), Console.Out, Console.Error);
+#endif
         using var stop = new CancellationTokenSource();
         ConsoleCancelEventHandler cancelled = (_, eventArgs) => { eventArgs.Cancel = true; stop.Cancel(); };
         Console.CancelKeyPress += cancelled;

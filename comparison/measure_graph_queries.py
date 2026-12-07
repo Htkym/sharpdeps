@@ -9,6 +9,11 @@ import time
 from pathlib import Path
 
 
+def command(path):
+    executable = str(path.resolve())
+    return ["dotnet", executable] if path.suffix.lower() == ".dll" else [executable]
+
+
 def elapsed_ms(start):
     return (time.perf_counter_ns() - start) / 1_000_000
 
@@ -45,11 +50,11 @@ def measure(args, operation):
     request = {"query": args.term} if find else {}
     cli_args = ["--term", args.term] if find else []
     options = ["--root", str(args.root.resolve()), "--index", args.index]
-    times = {"cli_process_ms": [], "mcp_first_call_ms": [], "mcp_repeat_call_ms": []}
+    times = {"cli_process_ms": [], "mcp_process_first_reply_ms": [], "mcp_first_call_ms": [], "mcp_repeat_call_ms": []}
     expected = None
     for _ in range(args.runs):
         start = time.perf_counter_ns()
-        result = subprocess.run(["dotnet", str(args.cli), operation.replace("_", "-"), *options, *cli_args],
+        result = subprocess.run([*command(args.cli), operation.replace("_", "-"), *options, *cli_args],
                                 capture_output=True, timeout=60)
         times["cli_process_ms"].append(elapsed_ms(start))
         payload = json.loads(result.stdout)
@@ -60,7 +65,8 @@ def measure(args, operation):
         if expected is not None and digest != expected:
             raise RuntimeError("Generation or response changed while measuring")
         expected = digest
-        with subprocess.Popen(["dotnet", str(args.mcp), *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        launch = time.perf_counter_ns()
+        with subprocess.Popen([*command(args.mcp), *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               encoding="utf-8") as process:
             try:
                 rpc(process, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
@@ -70,6 +76,8 @@ def measure(args, operation):
                     start = time.perf_counter_ns()
                     reply = rpc(process, "tools/call", {"name": operation, "arguments": request}, index)
                     times[label].append(elapsed_ms(start))
+                    if index == 2:
+                        times["mcp_process_first_reply_ms"].append(elapsed_ms(launch))
                     if check(operation, json.loads(reply["content"][0]["text"])) != expected:
                         raise RuntimeError("MCP and CLI returned different evidence")
             finally:

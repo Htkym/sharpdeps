@@ -2,6 +2,24 @@
 
 This guide describes the Schema 4 development branch. For the released 0.6.0 tools, see the [versioned guide](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.md).
 
+## Publish the native CLI and MCP server
+
+For short-lived queries, publish the Native AOT CLI for the machine that will run it. This Windows x64 example requires the .NET 11 SDK and its native C++ linker. Run it in a Visual Studio x64 developer shell.
+
+```sh
+dotnet publish analyzer/src/SharpDeps.Cli.Native -c Release -r win-x64 -o artifacts/sharpdeps-native
+```
+
+Run `artifacts/sharpdeps-native/sharpdeps.exe` with the regular CLI arguments. The four graph queries execute in the native process. The publish directory also contains `managed/SharpDeps.Cli.dll`. Keep the directory together and have the .NET 11 runtime on PATH for indexing, updates and administration. The NuGet tool and `dotnet SharpDeps.Cli.dll` use the managed entry point. Both use the same Schema 4 index and query contract.
+
+The stdio server can also be published as Native AOT:
+
+```sh
+dotnet publish analyzer/src/SharpDeps.Mcp.Native -c Release -r win-x64 -o artifacts/sharpdeps-mcp-native
+```
+
+Use the absolute path to the resulting `sharpdeps-mcp.exe` as the MCP client's command. Root, index and trust options are the same. For `--trusted --allow-mutations`, keep the server's `managed` directory and a .NET 11 runtime available for indexing and updates.
+
 ## Create a saved index
 
 Restore the target with its own SDK, then index the trusted workspace. Indexing evaluates MSBuild projects and can run source generators. Read-only queries require the SharpDeps runtime and an existing index.
