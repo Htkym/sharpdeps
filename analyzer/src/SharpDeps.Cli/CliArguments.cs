@@ -67,9 +67,16 @@ internal sealed partial class CliArguments
             allowed.UnionWith(["watch", "watch-resync-seconds"]);
         }
         else if (parsed.Command is "find-symbols" or "read-symbols" or "relations" or "check-docs")
-            allowed.UnionWith(["term", "query-term", "ids", "node-kind", "path-prefix", "include-tests", "include-candidates",
-                "max-results", "max-results-per-query", "project-id", "variant", "direction", "edge-kind", "max-milliseconds",
-                "max-chars", "check-unlinked-public-types"]);
+        {
+            allowed.Add("max-milliseconds");
+            allowed.UnionWith(parsed.Command switch
+            {
+                "find-symbols" => ["term", "query-term", "node-kind", "path-prefix", "include-tests", "max-results-per-query"],
+                "read-symbols" => ["ids", "project-id", "variant", "max-chars"],
+                "relations" => ["ids", "project-id", "variant", "direction", "edge-kind", "include-tests", "include-candidates", "max-results"],
+                _ => new[] { "path-prefix", "check-unlinked-public-types" }
+            });
+        }
         else if (parsed.Command == "status") allowed.UnionWith(["freshness", "require-complete", "max-milliseconds", "metrics-directory"]);
         for (var i = 1; i < args.Length; i++)
         {

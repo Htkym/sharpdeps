@@ -481,69 +481,6 @@ public sealed partial class ExplorationTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HostedExactPreparationDefersLexicalWorkToTheNextNameRequestsPreparation(bool preCancelNamePreparation)
-    {
-        using var fixture = new Fixture();
-        var workspace = Guid.ParseExact(fixture.Snapshot.Graph.WorkspaceId[3..], "N");
-        var path = Path.Combine(fixture.Root, ".sharpdeps", "hosted-lazy.sqlite");
-        using var writer = IndexWriter.Open(fixture.Root, path, workspace, isTrusted: true);
-        writer.Commit(IndexStage.Create(fixture.Snapshot));
-        await using var host = new PreparedExplorationHost();
-        var owners = Path.Combine(fixture.Root, ".sharpdeps", "lazy-owner-metrics");
-        var exactRequest = fixture.Request(fixture.Occurrence(fixture.RunInt));
-        ExploreReply exact;
-        var exactMetrics = Path.Combine(fixture.Root, ".sharpdeps", "hosted-exact-metrics");
-        using (var execution = new ExplorationExecutionBudget(exactRequest, default))
-        using (var lease = await host.AcquireAsync(fixture.Root, path, workspace, owners, execution.Token))
-        using (var metrics = SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Start(exactMetrics, "explore")!)
-        {
-            var engine = new ExplorationService(lease.Pin(execution.Token), new QueryWorkspace(fixture.Root), true);
-            var prepared = engine.PrepareSnapshot(exactRequest, execution.Token);
-            Assert.Same(lease.Prepared, prepared);
-            execution.StartQuery();
-            exact = engine.ExecutePrepared(exactRequest, prepared, execution);
-            metrics.Complete();
-        }
-        Assert.Equal("source-returned", exact.Outcome);
-        Assert.DoesNotContain(ReadMetricPhases(exactMetrics), phase => phase.GetProperty("phase").GetString() == "explore.lexical-index");
-        Assert.All(Directory.GetFiles(owners, "*.jsonl", SearchOption.AllDirectories), file =>
-            Assert.DoesNotContain("explore.lexical-index", File.ReadAllText(file), StringComparison.Ordinal));
-
-        var nameRequest = fixture.Request("Pump");
-        if (preCancelNamePreparation)
-        {
-            using var lease = await host.AcquireAsync(fixture.Root, path, workspace, owners, default);
-            var engine = new ExplorationService(lease.Pin(default), new QueryWorkspace(fixture.Root), true);
-            using var cancelled = new CancellationTokenSource();
-            cancelled.Cancel();
-            Assert.ThrowsAny<OperationCanceledException>(() => engine.PrepareSnapshot(nameRequest, cancelled.Token));
-            Assert.Same(lease.Prepared.saved, lease.Reader.Snapshot());
-        }
-        var nameMetrics = Path.Combine(fixture.Root, ".sharpdeps", "hosted-name-metrics");
-        using (var execution = new ExplorationExecutionBudget(nameRequest, default))
-        using (var lease = await host.AcquireAsync(fixture.Root, path, workspace, owners, execution.Token))
-        {
-            var engine = new ExplorationService(lease.Pin(execution.Token), new QueryWorkspace(fixture.Root), true);
-            ExplorationSnapshot prepared;
-            using (var metrics = SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Start(nameMetrics, "explore")!)
-            {
-                prepared = engine.PrepareSnapshot(nameRequest, execution.Token);
-                metrics.Complete();
-            }
-            // The preparation trace must already contain construction before starting the query clock.
-            Assert.Single(ReadMetricPhases(nameMetrics), phase => phase.GetProperty("phase").GetString() == "explore.lexical-index");
-            execution.StartQuery();
-            Assert.True(engine.ExecutePrepared(nameRequest, prepared, execution).Succeeded);
-            Assert.Equal(JsonSerializer.Serialize(exact), JsonSerializer.Serialize(engine.Execute(exactRequest)));
-        }
-        Assert.Single(ReadMetricPhases(nameMetrics), phase => phase.GetProperty("phase").GetString() == "explore.lexical-index");
-        Assert.All(Directory.GetFiles(owners, "*.jsonl", SearchOption.AllDirectories), file =>
-            Assert.DoesNotContain("explore.lexical-index", File.ReadAllText(file), StringComparison.Ordinal));
-    }
-
-    [Theory]
     [InlineData("occurrence", false)]
     [InlineData("path", false)]
     [InlineData("http-get", false)]

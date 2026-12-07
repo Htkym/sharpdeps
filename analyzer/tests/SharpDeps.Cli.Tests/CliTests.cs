@@ -37,14 +37,11 @@ public sealed partial class CliTests
         Assert.DoesNotContain(Path.GetFileName(fixture.Root), reply.Json);
     }
 
-    [Theory]
-    [InlineData("search")]
-    [InlineData("context")]
-    [InlineData("explore")]
-    public async Task QueryMetricsAreOutOfBandAndCannotChangeSavedResponses(string command)
+    [Fact]
+    public async Task QueryMetricsAreOutOfBandAndCannotChangeSavedResponses()
     {
         using var fixture = new Fixture();
-        var args = new[] { command, "--root", fixture.Root, "--trusted", "--term", "Service", "--max-milliseconds", command == "explore" ? "30000" : "0" };
+        var args = new[] { "status", "--root", fixture.Root, "--max-milliseconds", "0" };
         var expected = await Run(args);
         Assert.Equal(0, expected.Exit);
         var directory = Path.Combine(fixture.Root, ".sharpdeps", "metrics");
@@ -61,35 +58,14 @@ public sealed partial class CliTests
             Assert.Single(events.Select(e => e.GetProperty("runId").GetString()).Distinct()));
         var payloads = events.Select(e => e.GetProperty("payload")).ToArray();
         Assert.Equal("run.start", payloads[0].GetProperty("type").GetString());
-        Assert.Equal(command == "explore" ? "explore" : "query", payloads[0].GetProperty("operation").GetString());
+        Assert.Equal("query", payloads[0].GetProperty("operation").GetString());
         Assert.Equal("run.end", payloads[^1].GetProperty("type").GetString());
         Assert.Equal("completed", payloads[^1].GetProperty("outcome").GetString());
         var phases = payloads.Where(p => p.GetProperty("type").GetString() == "phase")
             .Select(p => p.GetProperty("phase").GetString()).ToArray();
         Assert.Contains("reader.open", phases);
         Assert.Contains("reader.snapshot", phases);
-        Assert.Contains(command == "explore" ? "explore.render" : "query.render", phases);
-        if (command == "explore")
-        {
-            Assert.Contains("explore.prepare", phases);
-            Assert.DoesNotContain("explore.fingerprint", phases);
-            Assert.DoesNotContain(payloads, p => p.GetProperty("type").GetString() == "decision"
-                && p.GetProperty("reason").GetString() is "validated-cache-hit" or "validated-cache-miss");
-            Assert.Equal(1, phases.Count(phase => phase == "explore.derived-index"));
-            var hosted = await CliApplication.ExploreAsync(fixture.Root, ".sharpdeps/index.sqlite", true,
-                CliArguments.Parse(args).ExplorationRequest());
-            Assert.Equal(expected.Exit, hosted.ExitCode);
-            Assert.Equal(hosted.Text + Environment.NewLine, expected.Json);
-        }
-        else
-        {
-            Assert.Contains("query.derived-index", phases);
-        }
-        if (command != "search")
-        {
-            Assert.Contains("source.read", phases);
-            Assert.Contains("source.hash", phases);
-        }
+        Assert.Contains("query.render", phases);
         var refused = Path.Combine(fixture.Root, "refused");
         Assert.Equal(expected, await Run([.. args, "--metrics-directory", refused]));
         Assert.False(Directory.Exists(refused));
@@ -112,7 +88,7 @@ public sealed partial class CliTests
     {
         using var fixture = new Fixture();
         var directory = Path.Combine(fixture.Root, ".sharpdeps", "metrics");
-        var requests = new[] { new[] { "search", "--term", "Service" }, new[] { "symbol", "--id", "missing" } };
+        var requests = new[] { new[] { "status" }, new[] { "status", "--freshness", "require-fresh" } };
         var expected = new List<(int Exit, string Json, string Progress)>();
         foreach (var request in requests)
             expected.Add(await Run([.. request, "--root", fixture.Root, "--max-milliseconds", "0"]));
@@ -326,82 +302,9 @@ public sealed partial class CliTests
     public async Task TrustAndArgumentFailuresHappenBeforeAnyWorkspaceCreation()
     {
         using var fixture = new Fixture(seed: false);
-        Assert.Equal(ExploreQueryKind.Symbol, CliArguments.Parse(["explore", "--term", "Service"]).ExplorationRequest().QueryKind);
-        foreach (var literal in new[] { "", " ", "--trusted", "hocc_" + new string('a', 64), "items/*" })
-        {
-            foreach (var arguments in new[]
-            {
-                new[] { "explore", "--query-kind", "http-get-literal", "--term", literal },
-                new[] { "explore", "--term", literal, "--query-kind", "http-get-literal" }
-            })
-            {
-                var parsed = CliArguments.Parse(arguments);
-                var request = parsed.ExplorationRequest();
-                Assert.Equal(ExploreQueryKind.HttpGetLiteral, request.QueryKind);
-                Assert.Equal(literal, request.Query);
-                Assert.False(parsed.Has("trusted"));
-            }
-        }
-        Assert.True(CliArguments.Parse(["explore", "--term", "--trusted", "--query-kind", "http-get-literal", "--trusted"]).Has("trusted"));
-        Assert.Equal(ExploreFormat.Audit, CliArguments.Parse(["explore", "--term", "Service"]).ExplorationRequest().Format);
-        Assert.Equal(ExploreFormat.Agent, CliArguments.Parse(["explore", "--term", "Service", "--format", "agent"]).ExplorationRequest().Format);
-        Assert.Equal(ExploreFormat.Audit, CliArguments.Parse(["explore", "--term", "Service", "--format", "audit"]).ExplorationRequest().Format);
-        Assert.Equal(ExploreScopePolicy.Discover, CliArguments.Parse(["explore", "--term", "Service"]).ExplorationRequest().ScopePolicy);
-        Assert.Equal(ExploreScopePolicy.RequireUnique, CliArguments.Parse(["explore", "--term", "Service", "--scope-policy", "unique"]).ExplorationRequest().ScopePolicy);
-        Assert.Equal(ExploreScopePolicy.PreferDebug, CliArguments.Parse(["explore", "--term", "Service", "--scope-policy", "prefer-debug"]).ExplorationRequest().ScopePolicy);
-        Assert.False(CliArguments.Parse(["explore", "--term", "Service"]).ExplorationRequest().ObserveOwner);
-        Assert.True(CliArguments.Parse(["explore", "--term", "Service", "--owner-status"]).ExplorationRequest().ObserveOwner);
-        Assert.Null(CliArguments.Parse(["explore", "--term", "Service"]).ExplorationRequest().PathTo);
-        var occurrence = "hocc_" + new string('a', 64);
-        Assert.Equal(occurrence, CliArguments.Parse(["explore", "--term", occurrence, "--path-to", occurrence]).ExplorationRequest().PathTo);
-        var untrusted = await Run("index", "--root", fixture.Root, "--target", "absent.csproj");
-        Assert.Equal(5, untrusted.Exit);
-        Assert.Equal("WORKSPACE_UNTRUSTED", Code(untrusted.Json));
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, ".sharpdeps")));
-        var missingTerm = await Run("search", "--root", fixture.Root);
-        Assert.Equal(2, missingTerm.Exit);
-        foreach (var arguments in new[] {
-            new[] { "--term", "" },
-            new[] { "--term", " " },
-            new[] { "--term", "--trusted" },
-            new[] { "--term", "Service", "--query-kind", "other" },
-            new[] { "--term", "Service", "--query-kind", "HttpGetLiteral" },
-            new[] { "--term", "Service", "--query-kind", "1" },
-            new[] { "--term", "items/{id}", "--query-kind", "http-get-literal", "--path-to", occurrence },
-            new[] { "--term", "unsafe\ntext", "--query-kind", "http-get-literal" },
-            new[] { "--term", "\uD800", "--query-kind", "http-get-literal" },
-            new[] { "--term", new string('x', 1025), "--query-kind", "http-get-literal" },
-            new[] { "--term", new string('x', 1025) },
-            new[] { "--term", "Service", "--variant", "first", "--variant", "second" },
-            new[] { "--term", "Service", "--project-id", " " },
-            new[] { "--term", "Service", "--max-chars", "2047" },
-            new[] { "--term", "Service", "--format", "verbose" },
-            new[] { "--term", "Service", "--format", "0" },
-            new[] { "--term", "Service", "--format", "Agent" },
-            new[] { "--term", "Service", "--scope-policy", "auto" },
-            new[] { "--term", "Service", "--scope-policy", "PreferDebug" },
-            new[] { "--term", "Service", "--scope-policy", "1" },
-            new[] { "--term", "Service", "--path-to", " " },
-            new[] { "--term", "Service", "--path-to", new string('x', 129) },
-            new[] { "--term", "Service", "--include-candidates" } })
-        {
-            var invalidExplore = await Run(["explore", "--root", fixture.Root, .. arguments]);
-            Assert.Equal(2, invalidExplore.Exit);
-        }
-        foreach (var (flag, value) in new[] { ("--format", "agent"), ("--scope-policy", "prefer-debug"), ("--path-to", occurrence), ("--query-kind", "http-get-literal") })
-        {
-            var nonExploreOption = await Run("status", "--root", fixture.Root, flag, value);
-            Assert.Equal(2, nonExploreOption.Exit);
-            Assert.Equal("ARGUMENT_UNKNOWN", Code(nonExploreOption.Json));
-        }
-        var nonExploreOwnerStatus = await Run("status", "--root", fixture.Root, "--owner-status");
-        Assert.Equal(2, nonExploreOwnerStatus.Exit);
-        Assert.Equal("ARGUMENT_UNKNOWN", Code(nonExploreOwnerStatus.Json));
-        var unsupported = await Run("query", "--kind", "status", "--root", fixture.Root, "--dependencies");
-        Assert.Equal(2, unsupported.Exit);
-        var statusScope = await Run("status", "--root", fixture.Root, "--project-id", "ignored-project");
-        Assert.Equal(2, statusScope.Exit);
-        Assert.Equal("ARGUMENT_UNSUPPORTED", Code(statusScope.Json));
+        foreach (var retired in new[] { "explore", "search", "symbol", "callers", "callees", "context", "impact", "query" })
+            Assert.Equal("COMMAND_UNKNOWN", Code((await Run(retired, "--root",fixture.Root)).Json));
+        Assert.Equal("WORKSPACE_UNTRUSTED", Code((await Run("index","--root",fixture.Root,"--target","App.csproj")).Json));
         var network = await Run("status", "--root", "//invalid.invalid/sharpdeps");
         Assert.Equal(5, network.Exit);
         Assert.Equal("ROOT_INVALID", Code(network.Json));
@@ -425,270 +328,19 @@ public sealed partial class CliTests
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, ".sharpdeps")));
     }
 
-    [Fact]
-    public void ExploreDefaultsPreserveExplicitScopeAndExactSelectorIntent()
-    {
-        ExploreRequest Request(params string[] arguments) => CliArguments.Parse(["explore", .. arguments]).ExplorationRequest();
-        Assert.Equal(ExploreScopePolicy.RequireUnique, new ExploreRequest("Service").ScopePolicy);
-        Assert.Null(Request("Service").ResponseMode);
-        Assert.False(Request("Service").IncludeEvidenceRefs);
-        Assert.Null(Request("Service").EvidenceRef);
-        Assert.True(Request("Service", "--include-evidence-refs").IncludeEvidenceRefs);
-        var evidenceRef = "er1_" + new string('a', 43);
-        var guarded = Request("hocc_" + new string('a', 64), "--project-id", "project", "--variant", "variant",
-            "--evidence-ref", evidenceRef);
-        Assert.Equal(evidenceRef, guarded.EvidenceRef);
-        foreach (var extra in new[]
-        {
-            new[] { "--path-prefix", "App.cs" }, new[] { "--path-to", "hocc_" + new string('b', 64) },
-            new[] { "--scope-policy", "discover" }, new[] { "--query-kind", "http-get-literal" }
-        })
-            Assert.Equal("ARGUMENT_INVALID", Assert.Throws<CliFailure>(() => Request(["hocc_" + new string('a', 64),
-                "--project-id", "project", "--variant", "variant", "--evidence-ref", evidenceRef, .. extra])).Code);
-        foreach (var invalid in new[] { "bad", evidenceRef })
-            Assert.Equal("ARGUMENT_INVALID", Assert.Throws<CliFailure>(() => Request("Service", "--evidence-ref", invalid)).Code);
-        Assert.Equal("ARGUMENT_UNKNOWN", Assert.Throws<CliFailure>(() =>
-            CliArguments.Parse(["search", "--term", "Service", "--include-evidence-refs"])).Code);
-
-        foreach (var mode in Enum.GetValues<ExploreResponseMode>())
-            Assert.Equal(mode, Request("Service", "--response-mode", mode.ToString().ToLowerInvariant()).ResponseMode);
-        foreach (var invalid in new[] { "auto", "Overview", "0" })
-            Assert.Equal("ARGUMENT_INVALID", Assert.Throws<CliFailure>(() => Request("Service", "--response-mode", invalid)).Code);
-        Assert.Equal("ARGUMENT_UNKNOWN", Assert.Throws<CliFailure>(() =>
-            CliArguments.Parse(["search", "--term", "Service", "--response-mode", "overview"])).Code);
-        foreach (var query in new[] { "Service", "src/Service.cs" })
-        {
-            Assert.Equal(Request("--term", query), Request(query));
-            Assert.Equal(ExploreScopePolicy.Discover, Request(query).ScopePolicy);
-            foreach (var flag in new[] { "--project-id", "--variant" })
-            {
-                Assert.Equal(ExploreScopePolicy.RequireUnique, Request(query, flag, "saved-scope").ScopePolicy);
-                Assert.Equal(ExploreScopePolicy.Discover, Request(query, flag, "saved-scope", "--scope-policy", "discover").ScopePolicy);
-            }
-        }
-        var occurrence = "hocc_" + new string('a', 64);
-        foreach (var arguments in new[]
-        {
-            new[] { occurrence },
-            new[] { "Service " + occurrence },
-            new[] { occurrence, "--path-to", occurrence },
-            new[] { "--term", "items/{id}", "--query-kind", "http-get-literal" }
-        })
-        {
-            Assert.Equal(ExploreScopePolicy.RequireUnique, Request(arguments).ScopePolicy);
-            Assert.Equal("ARGUMENT_INVALID", Assert.Throws<CliFailure>(() => Request([.. arguments, "--scope-policy", "discover"])).Code);
-        }
-        foreach (var arguments in new[]
-        {
-            new[] { "Service", "Other" }, new[] { "Service", "--term", "Other" },
-            new[] { "--term", "Service", "Other" }
-        })
-            Assert.Equal("ARGUMENT_DUPLICATE", Assert.Throws<CliFailure>(() => Request(arguments)).Code);
-        Assert.Equal("ARGUMENT_INVALID", Assert.Throws<CliFailure>(() => CliArguments.Parse(["search", "Service"])).Code);
-    }
-
-    [Fact]
-    public async Task ExploreUsesCurrentDirectoryWithoutSearchingForAnAncestorIndex()
-    {
-        using var fixture = new Fixture();
-        var selectedRoot = Directory.CreateDirectory(Path.Combine(fixture.Root, "nested")).FullName;
-        var testAssembly = typeof(CliTests).Assembly.Location;
-        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
-        {
-            WorkingDirectory = selectedRoot, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true
-        };
-        foreach (var argument in new[] { "exec", "--runtimeconfig", Path.ChangeExtension(testAssembly, ".runtimeconfig.json"),
-            "--depsfile", Path.ChangeExtension(testAssembly, ".deps.json"), typeof(CliApplication).Assembly.Location,
-            "explore", "Service" })
-            start.ArgumentList.Add(argument);
-        using var process = Process.Start(start)!;
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        try
-        {
-            await process.WaitForExitAsync(deadline.Token);
-        }
-        finally
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync();
-            }
-        }
-        Assert.Equal(3, process.ExitCode);
-        Assert.Empty(await stderr);
-        using var result = JsonDocument.Parse(await stdout);
-        var error = Assert.Single(result.RootElement.GetProperty("errors").EnumerateArray());
-        Assert.Equal("INDEX_MISSING", error.GetProperty("code").GetString());
-        var message = error.GetProperty("message").GetString()!;
-        Assert.Contains(selectedRoot, message, StringComparison.Ordinal);
-        Assert.Contains(Path.GetFullPath(".sharpdeps/index.sqlite", selectedRoot), message, StringComparison.Ordinal);
-        Assert.Contains("--root/--index", message, StringComparison.Ordinal);
-        Assert.False(Directory.Exists(Path.Combine(selectedRoot, ".sharpdeps")));
-        Assert.Equal(0, (await Run("explore", "Service", "--root", fixture.Root)).Exit);
-        Assert.Equal("ARGUMENT_REQUIRED", Code((await Run("status")).Json));
-    }
-
-    [Fact]
-    public async Task SeparateInvocationsShareCursorKeyAndReadSavedWithoutSourceFiles()
-    {
-        using var fixture = new Fixture();
-        var before = SHA256.HashData(File.ReadAllBytes(fixture.IndexPath));
-        File.Delete(Path.Combine(fixture.Root, "Service.cs"));
-        var first = await Run("search", "--root", fixture.Root, "--term", "Service", "--page-size", "1");
-        Assert.Equal(0, first.Exit);
-        Assert.Empty(first.Progress);
-        var envelope = JsonSerializer.Deserialize<QueryEnvelope>(first.Json, QueryJson.Options)!;
-        var cursor = Assert.IsType<string>(envelope.NextCursor);
-        var second = await Run("search", "--root", fixture.Root, "--term", "Service", "--page-size", "1", "--cursor", cursor);
-        Assert.Equal(0, second.Exit);
-        var next = JsonSerializer.Deserialize<QueryEnvelope>(second.Json, QueryJson.Options)!;
-        Assert.NotEqual(Assert.Single(envelope.Items).Id, Assert.Single(next.Items).Id);
-        var changed = await Run("search", "--root", fixture.Root, "--term", "Other", "--page-size", "1", "--cursor", cursor);
-        Assert.Equal(6, changed.Exit);
-        Assert.Equal("CURSOR_FILTER_CHANGED", Code(changed.Json));
-        var context = await Run("context", "--root", fixture.Root, "--id", fixture.Symbol("Service"));
-        Assert.Equal(0, context.Exit);
-        Assert.All(JsonSerializer.Deserialize<QueryEnvelope>(context.Json, QueryJson.Options)!.Items, item => Assert.Null(item.Snippet));
-        var trusted = await Run("status", "--root", fixture.Root, "--trusted", "--freshness", "require-fresh");
-        Assert.Equal(3, trusted.Exit);
-        Assert.Equal("FRESHNESS_REQUIREMENT_NOT_MET", Code(trusted.Json));
-        Assert.Equal(before, SHA256.HashData(File.ReadAllBytes(fixture.IndexPath)));
-    }
-
-    [Fact]
-    public async Task ExploreUsesFreshOwnerProofAndSourceForEachInvocation()
-    {
-        using var fixture = new Fixture();
-        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
-        var sourcePath = Path.Combine(fixture.Root, "Service.cs");
-        var originalText = File.ReadAllText(sourcePath);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        using var pinned = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
-        var originalGeneration = pinned.Snapshot().Graph.Generation;
-        var proofs = 0;
-        var failProof = 0;
-        var observationArguments = new[] { "explore", "--root", fixture.Root, "--term", "Service",
-            "--owner-status", "--max-milliseconds", "10000" };
-        var absent = await Run(observationArguments);
-        Assert.Equal(0, absent.Exit);
-        Assert.Contains("Owner observation state=absent generation=unknown pin=unknown revision=unknown desired=unknown;", absent.Json);
-        using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true);
-        await using var owner = new CliCoordinator(writer, (_, token) =>
-        {
-            using var current = IndexReader.Open(fixture.IndexPath, fixture.Uuid, token);
-            var previous = current.Snapshot(token);
-            var text = File.ReadAllText(sourcePath);
-            var bytes = new UTF8Encoding(false).GetBytes(text);
-            var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-            var generation = previous.Graph.Generation + 1;
-            HarnessLocation? Updated(HarnessLocation? location) => location is null ? null
-                : location with { ContentHash = hash, SourceVersion = "v" + generation };
-            var snapshot = previous with
-            {
-                Files = previous.Files.Select(file => file with { ContentHash = hash, ByteLength = bytes.Length, Utf16Length = text.Length }).ToArray(),
-                Graph = previous.Graph with
-                {
-                    SnapshotId = Guid.NewGuid().ToString("N"), Generation = generation,
-                    Nodes = previous.Graph.Nodes.Select(node => node with { Location = Updated(node.Location) }).ToArray(),
-                    SymbolOccurrences = previous.Graph.SymbolOccurrences.Select(item => item with
-                    { Location = Updated(item.Location), Declarations = item.Declarations?.Select(location => Updated(location)!).ToArray() }).ToArray()
-                }
-            };
-            return Task.FromResult(new CliIndexBuild(snapshot, () => { })
-            {
-                VerifyQueryInputs = proofToken =>
-                {
-                    proofToken.ThrowIfCancellationRequested();
-                    return new(["Service.cs"], Interlocked.Increment(ref proofs) != Volatile.Read(ref failProof));
-                }
-            });
-        });
-        var emptyOwner = await Run(observationArguments);
-        while (emptyOwner.Exit == 0 && emptyOwner.Json.Contains(
-            "Owner observation state=unavailable generation=unknown pin=unknown revision=unknown desired=unknown;", StringComparison.Ordinal))
-        {
-            Assert.DoesNotContain(originalText.TrimEnd('\r', '\n'), emptyOwner.Json);
-            await Task.Delay(25, deadline.Token);
-            emptyOwner = await Run(observationArguments);
-        }
-        Assert.Equal(0, emptyOwner.Exit);
-        Assert.Contains("Owner observation state=idle generation=unknown pin=unknown revision=0 desired=0;", emptyOwner.Json);
-        Assert.DoesNotContain(originalText.TrimEnd('\r', '\n'), emptyOwner.Json);
-        Assert.Equal(0, Volatile.Read(ref proofs));
-        var update = CoordinatorUpdate.Parse(CliArguments.Parse(["update", "--root", fixture.Root, "--trusted", "--target", "App.csproj"]),
-            fixture.Root, fixture.IndexPath, fixture.Uuid);
-        var published = await owner.UpdateAsync(update, "publish-proof", deadline.Token);
-        Assert.Null(published.ErrorCode);
-        var arguments = new[] { "explore", "--root", fixture.Root, "--trusted", "--term", "Service",
-            "--freshness", "require-fresh", "--max-milliseconds", "10000" };
-        var first = await Run(arguments);
-        Assert.Equal(0, first.Exit);
-        Assert.Contains("Freshness=verified-current", first.Json);
-        Assert.Contains(originalText.TrimEnd('\r', '\n'), first.Json);
-        Assert.DoesNotContain("Owner observation ", first.Json);
-        Assert.Equal(2, Volatile.Read(ref proofs));
-        var observed = await Run([.. arguments, "--owner-status"]);
-        Assert.Equal(0, observed.Exit);
-        Assert.Contains($"Owner observation state=idle generation={published.Result!.Generation} pin=same revision={published.Revision} desired={published.DesiredRevision};", observed.Json);
-        Assert.Contains("Freshness=verified-current", observed.Json);
-        Assert.Contains(originalText.TrimEnd('\r', '\n'), observed.Json);
-        Assert.Equal(4, Volatile.Read(ref proofs));
-
-        // The second proof can fail after source admission; no body from that reply may escape.
-        Volatile.Write(ref failProof, Volatile.Read(ref proofs) + 2);
-        var invalidated = await Run(arguments);
-        Assert.Equal(3, invalidated.Exit);
-        Assert.Contains("Error FRESHNESS_REQUIREMENT_NOT_MET", invalidated.Json);
-        Assert.Contains("returned source ranges=0", invalidated.Json);
-        Assert.DoesNotContain(originalText.TrimEnd('\r', '\n'), invalidated.Json);
-        Assert.Equal(Volatile.Read(ref failProof), Volatile.Read(ref proofs));
-        Volatile.Write(ref failProof, 0);
-
-        var changedText = originalText.Replace("ServiceExtra {}", "ServiceExtra{ }", StringComparison.Ordinal);
-        Assert.NotEqual(originalText, changedText);
-        File.WriteAllText(sourcePath, changedText, new UTF8Encoding(false));
-        var dirty = await Run(arguments);
-        Assert.Equal(3, dirty.Exit);
-        Assert.Contains("Freshness=dirty", dirty.Json);
-        Assert.Contains("returned source ranges=0", dirty.Json);
-        Assert.DoesNotContain(changedText.TrimEnd('\r', '\n'), dirty.Json);
-
-        var replacement = await owner.UpdateAsync(update, "publish-current", deadline.Token);
-        Assert.Null(replacement.ErrorCode);
-        Assert.Equal(originalGeneration + 2, replacement.Result!.Generation);
-        var currentReply = await Run([.. arguments, "--owner-status"]);
-        Assert.Equal(0, currentReply.Exit);
-        Assert.Contains("generation=" + replacement.Result.Generation, currentReply.Json);
-        Assert.Contains("Freshness=verified-current", currentReply.Json);
-        Assert.Contains(changedText.TrimEnd('\r', '\n'), currentReply.Json);
-        Assert.Contains($"Owner observation state=idle generation={replacement.Result.Generation} pin=same revision={replacement.Revision} desired={replacement.DesiredRevision};", currentReply.Json);
-        Assert.Equal(originalGeneration, pinned.Snapshot().Graph.Generation);
-        await owner.DisposeAsync();
-        var unavailable = await Run(observationArguments);
-        Assert.Equal(0, unavailable.Exit);
-        Assert.Contains("Owner observation state=unavailable generation=unknown pin=unknown", unavailable.Json);
-    }
-
     [Theory]
-    [InlineData("explore", 14, 14, "INDEX_OPEN_FAILED", 5)]
-    [InlineData("search", 14, 14, "INDEX_OPEN_FAILED", 5)]
-    [InlineData("explore", 14, 270, "INDEX_OPEN_FAILED", 5)]
-    [InlineData("search", 14, 270, "INDEX_OPEN_FAILED", 5)]
-    [InlineData("explore", 1, 1, "INTERNAL_ERROR", 7)]
-    [InlineData("search", 1, 1, "INTERNAL_ERROR", 7)]
+    [InlineData(14, 14, "INDEX_OPEN_FAILED", 5)]
+    [InlineData(14, 270, "INDEX_OPEN_FAILED", 5)]
+    [InlineData(1, 1, "INTERNAL_ERROR", 7)]
     public async Task SavedQueryCannotOpenErrorsAreActionableWithoutLeakingExceptionDetails(
-        string command, int primaryCode, int extendedCode, string expectedCode, int expectedExit)
+        int primaryCode, int extendedCode, string expectedCode, int expectedExit)
     {
         using var fixture = new Fixture();
         const string privateDetail = "private exception detail";
         using var writer = new PhaseCallbackWriter("reader.snapshot",
             () => throw new SqliteException(privateDetail + fixture.Root, primaryCode, extendedCode));
-        using var metrics = new SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Run("open-failure", command, writer);
-        var reply = await Run(command, "--root", fixture.Root, "--term", "Service", "--max-milliseconds", "3000");
+        using var metrics = new SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Run("open-failure", "status", writer);
+        var reply = await Run("status", "--root", fixture.Root, "--max-milliseconds", "3000");
         Assert.True(writer.Invoked);
         Assert.Equal(expectedExit, reply.Exit);
         Assert.Equal(expectedCode, Code(reply.Json));
@@ -711,154 +363,6 @@ public sealed partial class CliTests
         }
     }
 
-    [Theory]
-    [InlineData("audit", "reader.open")]
-    [InlineData("agent", "explore.derived-index")]
-    [InlineData("audit", "explore.lexical-index")]
-    public async Task ExplorePreparationTimeoutReportsBudgetWithoutReturningEvidence(string format, string phase)
-    {
-        using var fixture = new Fixture();
-        var clock = new ControlledTimeProvider();
-        using var writer = new PhaseCallbackWriter(phase, () => clock.AdvanceMilliseconds(101));
-        using var metrics = new SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Run("preparation-timeout", "explore", writer);
-        var request = CliArguments.Parse(["explore", "--term", "Service", "--format", format,
-            "--prepare-max-milliseconds", "100"]).ExplorationRequest();
-        var reply = await CliApplication.ExploreWithMetricsAsync(fixture.Root, ".sharpdeps/index.sqlite", true,
-            request, null, timeProvider: clock);
-        Assert.True(writer.Invoked);
-        Assert.Equal(4, reply.ExitCode);
-        using var document = JsonDocument.Parse(reply.Text);
-        Assert.Equal("explore", document.RootElement.GetProperty("command").GetString());
-        var error = Assert.Single(document.RootElement.GetProperty("errors").EnumerateArray());
-        Assert.Equal("PREPARATION_TIMEOUT", error.GetProperty("code").GetString());
-        var message = error.GetProperty("message").GetString()!;
-        Assert.Contains("100 ms preparation deadline", message, StringComparison.Ordinal);
-        Assert.Contains("No source evidence was returned", message, StringComparison.Ordinal);
-        Assert.DoesNotContain(fixture.Root, reply.Text, StringComparison.Ordinal);
-        Assert.False(document.RootElement.TryGetProperty("result", out _));
-    }
-
-    [Theory]
-    [InlineData("reader.open", null)]
-    [InlineData("explore.derived-index", null)]
-    [InlineData("explore.lexical-index", null)]
-    [InlineData("reader.open", "5000")]
-    public async Task ExplorePreparationBudgetAlwaysExcludesPreparationFromTheQueryDeadline(string phase, string? preparation)
-    {
-        using var fixture = new Fixture();
-        var clock = new ControlledTimeProvider();
-        using var writer = new PhaseCallbackWriter(phase, () => clock.AdvanceMilliseconds(1100));
-        using var metrics = new SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Run("preparation-deadline", "explore", writer);
-        string[] arguments = ["explore", "--term", "Service", "--format", "agent"];
-        if (preparation is not null) arguments = [.. arguments, "--prepare-max-milliseconds", preparation];
-        var request = CliArguments.Parse(arguments).ExplorationRequest();
-        Assert.Equal(1000, request.Budget!.MaxMilliseconds);
-        var reply = await CliApplication.ExploreWithMetricsAsync(fixture.Root, ".sharpdeps/index.sqlite", true,
-            request, null, timeProvider: clock);
-        Assert.True(writer.Invoked);
-        Assert.Equal(0, reply.ExitCode);
-        Assert.Contains("Service", reply.Text, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData(1100, "QUERY_TIMEOUT", "1000 ms query deadline")]
-    [InlineData(6001, "REQUEST_TIMEOUT", "6000 ms total request deadline")]
-    public async Task ExplorePreparationBudgetPreservesQueryAndTotalDeadlines(int elapsed, string code, string message)
-    {
-        using var fixture = new Fixture();
-        var clock = new ControlledTimeProvider();
-        using var writer = new PhaseCallbackWriter("explore.execute", () => clock.AdvanceMilliseconds(elapsed));
-        using var metrics = new SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Run("exploration-deadline", "explore", writer);
-        var request = CliArguments.Parse(["explore", "--term", "Service", "--prepare-max-milliseconds", "5000",
-            "--format", "agent"]).ExplorationRequest();
-        var reply = await CliApplication.ExploreWithMetricsAsync(fixture.Root, ".sharpdeps/index.sqlite", true,
-            request, null, timeProvider: clock);
-        Assert.True(writer.Invoked);
-        Assert.Equal(4, reply.ExitCode);
-        Assert.Equal(code, Code(reply.Text));
-        Assert.Contains(message, reply.Text, StringComparison.Ordinal);
-        Assert.Contains("No source evidence was returned", reply.Text, StringComparison.Ordinal);
-        using var document = JsonDocument.Parse(reply.Text);
-        Assert.False(document.RootElement.TryGetProperty("result", out _));
-    }
-
-    [Theory]
-    [InlineData("reader.open")]
-    [InlineData("explore.execute")]
-    public async Task ExplorePreparationBudgetPreservesCallerCancellationAcrossBothPhases(string phase)
-    {
-        using var fixture = new Fixture();
-        var clock = new ControlledTimeProvider();
-        using var cancellation = new CancellationTokenSource();
-        using var writer = new PhaseCallbackWriter(phase, () => { clock.AdvanceMilliseconds(6001); cancellation.Cancel(); });
-        using var metrics = new SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Run("preparation-cancellation", "explore", writer);
-        var request = CliArguments.Parse(["explore", "--term", "Service", "--prepare-max-milliseconds", "5000"]).ExplorationRequest();
-        var reply = await CliApplication.ExploreWithMetricsAsync(fixture.Root, ".sharpdeps/index.sqlite", true,
-            request, null, token: cancellation.Token, timeProvider: clock);
-        Assert.True(writer.Invoked);
-        Assert.Equal(130, reply.ExitCode);
-        Assert.Equal("CANCELLED", Code(reply.Text));
-        using var document = JsonDocument.Parse(reply.Text);
-        Assert.False(document.RootElement.TryGetProperty("result", out _));
-    }
-
-    [Theory]
-    [InlineData("0")]
-    [InlineData("9")]
-    [InlineData("30001")]
-    [InlineData("-1")]
-    [InlineData("2147483648")]
-    [InlineData("Infinity")]
-    [InlineData("1e3")]
-    [InlineData("+10")]
-    public async Task ExploreRejectsInvalidBudgetsBeforeWorkspaceAccess(string value)
-    {
-        using var fixture = new Fixture(seed: false);
-        foreach (var option in new[] { "--prepare-max-milliseconds", "--max-milliseconds" })
-        {
-            var reply = await Run("explore", "--root", fixture.Root, "--term", "Service", option, value);
-            Assert.Equal(2, reply.Exit);
-            Assert.Equal("ARGUMENT_INVALID", Code(reply.Json));
-            Assert.Empty(reply.Progress);
-            Assert.Empty(Directory.GetFileSystemEntries(fixture.Root));
-        }
-    }
-
-    [Fact]
-    public void ExplorePreparationBudgetUsesFiniteBoundsAndIsExploreOnly()
-    {
-        var defaults = CliArguments.Parse(["explore", "Service"]).ExplorationRequest();
-        Assert.Equal(30000, defaults.PrepareMaxMilliseconds);
-        Assert.Equal(1000, defaults.Budget!.MaxMilliseconds);
-        foreach (var value in new[] { 10, 30000 })
-        {
-            var literal = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var request = CliArguments.Parse(["explore", "Service", "--prepare-max-milliseconds", literal,
-                "--max-milliseconds", literal]).ExplorationRequest();
-            Assert.Equal(value, request.PrepareMaxMilliseconds);
-            Assert.Equal(value, request.Budget!.MaxMilliseconds);
-        }
-        Assert.Equal(0, CliArguments.Parse(["search", "--term", "Service", "--max-milliseconds", "0"]).QueryRequest().Budget!.MaxMilliseconds);
-        Assert.Equal("ARGUMENT_UNKNOWN", Assert.Throws<CliFailure>(() => CliArguments.Parse(["search", "--term", "Service", "--prepare-max-milliseconds", "5000"])).Code);
-        Assert.Equal("ARGUMENT_DUPLICATE", Assert.Throws<CliFailure>(() => CliArguments.Parse(["explore", "Service", "--prepare-max-milliseconds", "100", "--prepare-max-milliseconds", "200"])).Code);
-        Assert.Equal("ARGUMENT_REQUIRED", Assert.Throws<CliFailure>(() => CliArguments.Parse(["explore", "Service", "--prepare-max-milliseconds"])).Code);
-    }
-
-    private sealed class ControlledTimeProvider : TimeProvider
-    {
-        private long ticks;
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => ticks;
-        public void AdvanceMilliseconds(int milliseconds) => ticks += TimeSpan.FromMilliseconds(milliseconds).Ticks;
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => new ControlledTimer();
-        private sealed class ControlledTimer : ITimer
-        {
-            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
-            public void Dispose() { }
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        }
-    }
-
     private sealed class PhaseCallbackWriter(string phase, Action callback) : StreamWriter(Stream.Null)
     {
         public bool Invoked { get; private set; }
@@ -877,7 +381,7 @@ public sealed partial class CliTests
     public async Task NonExploreQueryKeepsUnlimitedZeroAndRejectsSubMinimumPositiveValues()
     {
         using var fixture = new Fixture();
-        var arguments = new[] { "search", "--root", fixture.Root, "--term", "Service", "--max-milliseconds" };
+        var arguments = new[] { "status", "--root", fixture.Root, "--max-milliseconds" };
         var actual = await Run([.. arguments, "0"]);
         Assert.Equal(0, actual.Exit);
         Assert.Equal("ARGUMENT_INVALID", Code((await Run([.. arguments, "1"])).Json));
@@ -909,8 +413,6 @@ public sealed partial class CliTests
         var help = await Run("help");
         Assert.Equal(0, help.Exit);
         Assert.Empty(help.Progress);
-        Assert.Contains("--prepare-max-milliseconds", help.Json, StringComparison.Ordinal);
-        Assert.Contains("Both are finite 10..30000; 0 is invalid.", help.Json, StringComparison.Ordinal);
         using var helpDoc = JsonDocument.Parse(help.Json);
         Assert.Contains("index", helpDoc.RootElement.GetProperty("result").GetProperty("commands").EnumerateArray().Select(x => x.GetString()));
         var doctor = await Run("doctor");
@@ -1736,12 +1238,12 @@ public sealed partial class CliTests
         Assert.True(created.Exit == 0, created.Json);
         var workspace = CliWorkspaceState.Open(root, create: false).WorkspaceUuid;
         var handle = CheckPublishedCall("Read", 1, 5);
-        var callees = await Run("callees", "--root", root, "--id", handle, "--max-milliseconds", "0");
+        var callees = await Run("relations", "--root", root, "--ids", handle, "--edge-kind","calls");
         Assert.True(callees.Exit == 0, callees.Json);
         Assert.Contains("Read", callees.Json);
 
         Write(".nuget/used.props", "<Project />");
-        var fresh = await Run("callees", "--root", root, "--id", handle, "--trusted", "--freshness", "require-fresh");
+        var fresh = await Run("status", "--root", root, "--trusted", "--freshness", "require-fresh");
         Assert.Equal("FRESHNESS_REQUIREMENT_NOT_MET", Code(fresh.Json));
         var updated = await Run(["update", .. scope]);
         Assert.True(updated.Exit == 0, updated.Json);

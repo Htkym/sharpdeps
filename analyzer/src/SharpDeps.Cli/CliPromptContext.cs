@@ -85,6 +85,7 @@ public static class CliPromptContext
             deadline.CancelAfter(queryBudget);
             var names = CliApplication.GraphQuery("find_symbols", JsonSerializer.SerializeToElement(new { query,
                 maxResultsPerQuery = 1, maxMilliseconds = queryBudget }), root, index, true, deadline.Token);
+            productExitCode = names.ExitCode;
             if (names.ExitCode != 0) return await Finish("error", "search-failed");
             var ids = names.Json.GetProperty("results").EnumerateArray().SelectMany(group => group.GetProperty("matches").EnumerateArray())
                 .Select(hit => hit.GetProperty("id").GetString()).Distinct().ToArray();
@@ -148,20 +149,7 @@ public static class CliPromptContext
 
         void Add(string value) { if (seen.Add(value)) candidates.Add(value); }
     }
-    internal static string? Wrap(string text, int omittedCandidates = 0)
-    {
-        // Only inspect the renderer's header, never a source fragment that might mimic it.
-        using var reader = new StringReader(text);
-        var header = reader.ReadLine();
-        if (header is null) return null;
-        var discoverySource = Match(header, @"\ASharpDeps discover generation=[0-9]+ snapshot=[^\r\n]* outcome=source-returned groups=[1-9][0-9]* omittedGroups=[0-9]+\z");
-        if (!discoverySource && (header.StartsWith("SharpDeps explore generation=", StringComparison.Ordinal) != true
-            || reader.ReadLine() is not { } outcome || !outcome.StartsWith("Outcome=", StringComparison.Ordinal)
-            || !outcome.Contains(" source=returned range=", StringComparison.Ordinal))) return null;
-        return WrapSource(text, omittedCandidates);
-    }
-
-    private static string? WrapSource(string text, int omittedCandidates)
+    internal static string? WrapSource(string text, int omittedCandidates)
     {
         var scope = omittedCandidates > 0
             ? $" Candidate scope is partial: {omittedCandidates.ToString(CultureInfo.InvariantCulture)} additional names omitted; investigate missing evidence as needed."

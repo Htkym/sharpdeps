@@ -175,18 +175,9 @@ public sealed class CliInstallationTests(ITestOutputHelper output)
             Assert.True(result.GetProperty("dryRun").GetBoolean());
             AssertRegistration(result.GetProperty("configuration").GetString()!, fixture, trusted: false);
             var guidance = result.GetProperty("instructions").GetString()!;
-            Assert.Contains("Use the smallest evidence source that answers the question", guidance, StringComparison.Ordinal);
-            Assert.Contains("Read known relevant files/ranges directly when they suffice, including across files", guidance, StringComparison.Ordinal);
-            Assert.Contains("Do not automatically escalate to explore", guidance, StringComparison.Ordinal);
-            Assert.Contains("does not require another call", guidance, StringComparison.Ordinal);
-            Assert.DoesNotContain("A known file suffices only for single-file/literal lookups", guidance, StringComparison.Ordinal);
-            Assert.DoesNotContain("MUST start", guidance, StringComparison.Ordinal);
-            Assert.Contains("stop when sufficient", guidance, StringComparison.Ordinal);
-            Assert.Contains("evidence already in context", guidance, StringComparison.Ordinal);
-            Assert.Contains("For indexed evidence still missing, default to find_symbols", guidance, StringComparison.Ordinal);
-            Assert.Contains("ordinary read/search for literal text", guidance, StringComparison.Ordinal);
-            Assert.Contains("user opt-out", guidance, StringComparison.Ordinal);
-            Assert.Contains("Partial coverage", guidance, StringComparison.Ordinal);
+            foreach (var tool in new[] { "find_symbols", "read_symbols", "relations", "check_docs" })
+                Assert.Contains(tool,guidance,StringComparison.Ordinal);
+            Assert.DoesNotContain("split-v1",guidance,StringComparison.Ordinal);
         }
         Assert.Equal(originalFiles, fixture.Files());
         var trustedPreview = CliAgentInstallation.Run(fixture.Options("install", "--dry-run", "--trusted"));
@@ -463,7 +454,7 @@ public sealed class CliInstallationTests(ITestOutputHelper output)
         var server = registration.Value;
         Assert.Equal("stdio", server.GetProperty("type").GetString());
         Assert.Equal(fixture.Command, server.GetProperty("command").GetString());
-        Assert.Equal(new[] { "find_symbols", "read_symbols", "relations", "explore" }, server.GetProperty("tools").EnumerateArray().Select(item => item.GetString()));
+        Assert.Equal(new[] { "find_symbols", "read_symbols", "relations", "check_docs" }, server.GetProperty("tools").EnumerateArray().Select(item => item.GetString()));
         var arguments = server.GetProperty("args").EnumerateArray().Select(item => item.GetString()).ToArray();
         Assert.Equal(new[] { "--root", fixture.Root, "--index", Path.Combine(fixture.Root, ".sharpdeps", "index.sqlite") }
             .Concat(trusted ? ["--trusted"] : Array.Empty<string>()), arguments);
