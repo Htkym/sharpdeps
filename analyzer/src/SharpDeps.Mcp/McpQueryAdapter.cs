@@ -107,7 +107,7 @@ public sealed partial class McpQueryAdapter(McpHostOptions host) : IAsyncDisposa
             ValidateGraphArguments(request.Name, input);
             var result = CliApplication.GraphQuery(request.Name, input, host.Root, host.Index, host.Trusted, token,
                 OperatingSystem.IsWindows() && request.Name is ("lookup" or "find_symbols" or "relations" or "check_docs") ?
-                    (path, root, read) => warm.Query(path, root, request.Name, input, read) : null);
+                    (path, root, read, deadline) => warm.Query(path, root, request.Name, input, read, deadline) : null);
             return new() { Content = [new TextContentBlock { Text = result.Json.GetRawText() }],
                 IsError = result.ExitCode != 0 && !(request.Name == "check_docs" && result.ExitCode == 1) };
         }

@@ -103,6 +103,42 @@ public sealed class McpFlowTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task NewLookupNamesInAWarmHostFollowTheCurrentPinnedProjection()
+    {
+        using var fixture = new Fixture(httpGetLiterals: Enumerable.Range(0, 12).Select(i => "route" + i).ToArray());
+        await using var warmHost = new McpQueryAdapter(new(fixture.Root));
+        async Task<string> Lookup(McpQueryAdapter host, string name)
+        {
+            var reply = await host.CallAsync(new() { Name = "lookup", Arguments = new Dictionary<string, JsonElement>
+                { ["query"] = JsonSerializer.SerializeToElement(name), ["kind"] = JsonSerializer.SerializeToElement("Member") } },
+                TestContext.Current.CancellationToken);
+            Assert.False(reply.IsError);
+            return Assert.IsType<TextContentBlock>(Assert.Single(reply.Content)).Text;
+        }
+        var expected = new List<string>();
+        for (var i = 0; i < 8; i++)
+        {
+            await using var freshHost = new McpQueryAdapter(new(fixture.Root));
+            expected.Add(await Lookup(freshHost, "Lookup" + i));
+            Assert.Contains("App.cs:", expected[i]);
+        }
+        for (var i = 0; i < expected.Count; i++)
+            Assert.Equal(expected[i], await Lookup(warmHost, "Lookup" + i));
+
+        using var writer = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            { DataSource = fixture.IndexPath, Pooling = false }.ToString());
+        writer.Open();
+        using var edit = writer.CreateCommand();
+        edit.CommandText = """
+            PRAGMA wal_autocheckpoint=0;
+            UPDATE graph_locations SET start_line=777
+            WHERE logical_id IN (SELECT id FROM graph_symbols WHERE name='Lookup9');
+            """;
+        edit.ExecuteNonQuery();
+        Assert.Contains("App.cs:777", await Lookup(warmHost, "Lookup9"));
+    }
+
+    [Fact]
     public async Task IdleReplacementCanRaceWarmHostShutdown()
     {
         using var fixture = new Fixture();

@@ -4,6 +4,9 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
+using Microsoft.Data.Sqlite;
+using SharpDeps.Cli;
+using SharpDeps.Index;
 
 internal sealed class WarmGraphQuery : IDisposable
 {
@@ -15,6 +18,7 @@ internal sealed class WarmGraphQuery : IDisposable
     private const int FileIdInfo = 18;
     private const int FileAttributeTagInfo = 9;
     private const int WalIndexBlockSize = 32768;
+    private const int MaximumWalIndexBytes = 1 << 20;
 
     private readonly object gate = new();
     private readonly Dictionary<(string Operation, string Input), JsonElement> entries = [];
@@ -22,8 +26,12 @@ internal sealed class WarmGraphQuery : IDisposable
     private byte[]? workspace;
     private int retainedChars;
     private int requested;
+    private bool lookedUpName;
+    private bool catalogAttempted;
+    private IndexReader.ExactNameCatalog? catalog;
 
-    internal JsonElement Query(string path, string root, string operation, JsonElement input, Func<JsonElement> read)
+    internal JsonElement Query(string path, string root, string operation, JsonElement input,
+        CliApplication.SavedGraphRead read, CancellationToken token)
     {
         if (Interlocked.Exchange(ref requested, 1) == 0 || !Monitor.TryEnter(gate)) return read();
         try
@@ -45,15 +53,28 @@ internal sealed class WarmGraphQuery : IDisposable
             if (!Valid()) { Clear(); return read(); }
             if (entries.TryGetValue(key, out var saved)) return saved;
 
-            var before = files.Shm.Bytes(WalIndexBlockSize);
+            var wantsNames = operation == "lookup" && IsNameLookup(input);
+            if (wantsNames && catalog is not null && catalog.TryQueryExactNames(input, out var coordinate, token))
+                return coordinate;
+
+            var loadCatalog = wantsNames && lookedUpName && !catalogAttempted &&
+                (!input.TryGetProperty("maxMilliseconds", out var budget) || budget.GetInt32() >= 1000);
+            lookedUpName |= wantsNames;
+            IndexReader.ExactNameCatalog? loaded = null;
+            var before = files.Shm.Bytes(MaximumWalIndexBytes);
             JsonElement result;
-            try { result = read(); }
+            try { result = read(loadCatalog ? LoadCatalog : null); }
             catch { Clear(); throw; }
             shm!.Dispose();
             shm = Guard.TryCreate(files.Shm);
-            if (!Valid() || before is null || !before.AsSpan().SequenceEqual(files.Shm.Bytes(WalIndexBlockSize)))
+            if (!Valid() || before is null || !before.AsSpan().SequenceEqual(files.Shm.Bytes(MaximumWalIndexBytes)))
             { Clear(); return result; }
 
+            if (loadCatalog)
+            {
+                catalog = loaded;
+                catalogAttempted = true;
+            }
             var size = key.Item1.Length + key.Item2.Length + result.GetRawText().Length;
             const int maximumChars = 256 * 1024;
             if (size <= maximumChars / 4)
@@ -63,14 +84,35 @@ internal sealed class WarmGraphQuery : IDisposable
                 retainedChars += size;
             }
             return result;
+
+            void LoadCatalog(IndexReader reader)
+            {
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+                budget.CancelAfter(TimeSpan.FromMilliseconds(50));
+                try { loaded = reader.BuildExactNameCatalog(budget.Token); }
+                catch (Exception error) when (error is OperationCanceledException or SqliteException or IndexStoreException or IOException)
+                {
+                    token.ThrowIfCancellationRequested();
+                }
+            }
         }
         finally { Monitor.Exit(gate); }
+    }
+
+    private static bool IsNameLookup(JsonElement input)
+    {
+        if (input.TryGetProperty("queries", out _)) return true;
+        if (!input.TryGetProperty("query", out var query) || query.ValueKind != JsonValueKind.String) return false;
+        return Path.GetExtension(query.GetString()!).ToLowerInvariant() is not (".md" or ".mdx" or ".markdown");
     }
 
     private bool Valid() => main?.Intact == true && wal?.Intact == true && shm?.Intact == true;
 
     private void Clear()
     {
+        catalog = null;
+        catalogAttempted = false;
+        lookedUpName = false;
         workspace = null;
         main?.Dispose(); main = null;
         wal?.Dispose(); wal = null;
@@ -96,7 +138,8 @@ internal sealed class WarmGraphQuery : IDisposable
                 wal = FileView.Open(path + "-wal");
                 if (RandomAccess.GetLength(wal.Handle) != 0) return null;
                 shm = FileView.Open(path + "-shm");
-                if (RandomAccess.GetLength(shm.Handle) != WalIndexBlockSize) return null;
+                var length = RandomAccess.GetLength(shm.Handle);
+                if (length is < WalIndexBlockSize or > MaximumWalIndexBytes || length % WalIndexBlockSize != 0) return null;
                 var files = new Files(main, wal, shm, state);
                 main = wal = shm = state = null;
                 return files;

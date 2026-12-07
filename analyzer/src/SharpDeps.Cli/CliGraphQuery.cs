@@ -50,11 +50,14 @@ public static partial class CliApplication
         GraphQuery(options.Command.Replace('-', '_'), options.GraphRequest(), options.Require("root"),
             options.Get("index") ?? ".sharpdeps/index.sqlite", options.Has("trusted"), token);
 
+    internal delegate JsonElement SavedGraphRead(Action<IndexReader>? observe = null);
+    internal delegate JsonElement SavedGraphReplay(string path, string root, SavedGraphRead read, CancellationToken token);
+
     private const string RebuildIndexMessage = "Rebuild with sharpdeps index and a new --index path to retain the old index.";
 
     internal static (JsonElement Json, int ExitCode) GraphQuery(string operation, JsonElement input,
         string root, string index, bool trusted, CancellationToken token,
-        Func<string, string, Func<JsonElement>, JsonElement>? replay = null)
+        SavedGraphReplay? replay = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
@@ -65,12 +68,14 @@ public static partial class CliApplication
                 throw new CliFailure("ARGUMENT_INVALID", 2);
             deadline.CancelAfter(milliseconds);
             (root, var path) = CliPaths.ResolveIndex(root, index);
-            var result = replay is null ? Read() : replay(path, root, Read);
-            JsonElement Read()
+            var result = replay is null ? Read() : replay(path, root, Read, deadline.Token);
+            JsonElement Read(Action<IndexReader>? observe = null)
             {
                 var state = CliWorkspaceState.Open(root, create: false);
                 using var reader = IndexReader.Open(path, state.WorkspaceUuid, deadline.Token);
-                return reader.QueryGraph(operation, input, root, trusted, deadline.Token);
+                var json = reader.QueryGraph(operation, input, root, trusted, deadline.Token);
+                observe?.Invoke(reader);
+                return json;
             }
             deadline.Token.ThrowIfCancellationRequested();
             var issues = operation == "check_docs" && new[] { "unresolvedSymbols", "brokenLinks", "unlinkedPublicTypes" }
