@@ -55,16 +55,16 @@ Windows x64 でコード版 `2d46421` の CLI と MCP を Release 発行した�
 
 | EF Core | CLI 起動〜終了、中央値 | 50 ms 以内 | MCP 起動〜初回答、中央値 | 50 ms 以内 |
 |---|---:|---:|---:|---:|
-| シンボル検索 | 55.74 ms | 3 / 11 | 54.03 ms | 5 / 11 |
-| 文書診断 | 40.45 ms | 11 / 11 | 43.40 ms | 9 / 11 |
+| シンボル検索 | 37.18 ms | 11 / 11 | 41.46 ms | 10 / 11 |
+| 文書診断 | 36.29 ms | 11 / 11 | 36.36 ms | 11 / 11 |
 
 同じ Orleans の宣言と Markdown のフィクスチャを使い、CLI が正しい宣言位置と文書の根拠を出力して終了するまでを各7回、製品の実行順を入れ替えて計測した。CodeGraph は検索結果を1件に絞った。Graphify は経路探索と型の説明を別プロセスで並列に実行した。
 
 | CLI の課題 | SharpDeps `lookup` | 比較対象 |
 |---|---:|---:|
-| 宣言を1件検索 | 42.03 ms | CodeGraph 213.92 ms |
-| Markdown と型の関連・宣言位置 | 37.39 ms | Graphify 817.10 ms |
+| 宣言を1件検索 | 39.60 ms | CodeGraph 204.29 ms |
+| Markdown と型の関連・宣言位置 | 36.14 ms | Graphify 672.85 ms |
 
-Orleans の `SerializerGenerator.cs` 1294 行目からの呼び出しを、既存の `relations` で各7回調べた。論理シンボル ID では変更前の 161.20 ms から 39.42 ms、ビルドごとの occurrence ID では 148.03 ms から 40.30 ms になった。いずれも呼び出しの種類・位置・確度を含む応答全体の SHA-256 が変更前と一致した。
+Orleans の `SerializerGenerator.cs` 1294 行目からの呼び出しを、既存の `relations` で各7回調べた。論理シンボル ID では変更前の 188.46 ms から 32.86 ms、ビルドごとの occurrence ID では 192.03 ms から 33.07 ms になった。いずれも呼び出しの種類・位置・確度を含む応答全体の SHA-256 が変更前と一致した。
 
 CLI 実行ファイルの SHA-256 は `fb1aee7ec5ce9cb4a9e0c7aa67aefb3f20496236801ecf79dffc54407775e1c7`。EF Core の再現には上記の `measure_graph_queries.py` で同じバイナリを指定し、`--runs 11` を使う。
