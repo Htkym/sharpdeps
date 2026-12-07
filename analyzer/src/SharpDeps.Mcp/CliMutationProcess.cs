@@ -14,8 +14,14 @@ internal static class CliMutationProcess
     public static async Task<(int Exit, string Json)> RunAsync(string[] arguments, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+#if SHARPDEPS_NATIVE_MCP
+        var executable = "dotnet";
+        var assembly = Path.Combine(AppContext.BaseDirectory, "managed", "SharpDeps.Mcp.dll");
+#else
+        var executable = Environment.ProcessPath ?? throw Failure();
         var assembly = typeof(McpQueryAdapter).Assembly.Location;
-        var start = new ProcessStartInfo(Environment.ProcessPath ?? throw Failure())
+#endif
+        var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true

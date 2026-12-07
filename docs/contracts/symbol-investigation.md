@@ -1,39 +1,23 @@
-# Typed symbol investigation
+# Saved graph query contract
 
-Since 0.5.0, the MCP server provides `find_symbols`, `read_symbols`, and `relations` alongside `explore`. Existing exploration and saved-query formats remain unchanged. No performance or quality improvement over ordinary exploration is established yet.
+The CLI and MCP graph queries operate on one committed Schema 4 generation. The CLI emits the same JSON object as the text content of the MCP tool result. Supply one `maxMilliseconds` per request (1–30000, default 2000). CLI names and options use hyphens.
 
-## Routing and requests
+| MCP operation | Required input | Optional selection and limits |
+|---|---|---|
+| `lookup` | `query` (exact C# name or relative Markdown path) or `queries` (1–32 C# names) | `kind` (`Type` or `Member` for names), `symbol` (document filter), `maxResults` (default 16, maximum 100) |
+| `find_symbols` | `query` or `queries` | `kinds`, `pathPrefix`, `includeTests`, `maxResultsPerQuery` (default 8) |
+| `read_symbols` | `ids` | `projectId`, `variantId`, `maxChars` |
+| `relations` | `ids` | `direction` (default outgoing), `edgeKinds`, `projectId`, `variantId`, `includeTests`, `includeCandidates`, `maxResults` (default 32) |
+| `check_docs` | none | `pathPrefix`, `checkUnlinkedPublicTypes` |
 
-Use known files directly when enough. Use `find_symbols` for missing indexed identity without declaration bodies. Use returned exact selectors with explicit project and variant in `read_symbols` for at most eight exact symbols, or `relations` for at most eight one-hop relation roots. Do not impose a find/read/status sequence. Preparation is host-owned, separate from each finite query budget.
+`lookup` returns the saved generation, coverage and declaration locations with 1-based lines. Names are case-sensitive and may be short or fully qualified. For one exact location, `at` is a single `file:line` string. A missing name yields `null`. Ambiguous or unlocated names return `matches` with full names and kinds. For a batch, `at` lists these answers in input order, including repeated names; the cap applies per name. Pass repeated `--query-term` flags on the CLI. A Markdown path returns the bound declarations and each distinct binding as `[kind, certainty, origin, documentLine]`. Unresolved symbol references include their reason and line. The optional `symbol` selects a single name in that document. The result budget counts declaration locations for name searches, or distinct binding locations and unresolved references for documents. A limited response sets `truncated` to true. An absent document sets `missing` to `document-not-indexed`. Paths and lines come from the saved graph. For example, use `sharpdeps lookup --root ROOT --term docs/guide.md --symbol Service`.
 
-```json
-{ "query": "OrderService", "maxResults": 8 }
-```
+`find_symbols` ranks each term independently and returns `results[].matches` with logical IDs and locations. A whitespace-separated `query` splits into terms. Source ranges use inclusive 1-based lines and UTF-16 offsets. Multiple variants at the same declaration share a location.
 
-This is a `find_symbols` argument object. A subsequent `read_symbols` request uses actual returned values, not these placeholders:
+`read_symbols` accepts logical, occurrence, document and section IDs. It requires source trust and checks the selected source against the saved content hash before returning text. The CLI enables trust with `--trusted`. MCP fixes trust and workspace at startup.
 
-```json
-{
-  "selectors": ["hocc_returned_id"],
-  "projectId": "returned_project",
-  "variantId": "returned_variant"
-}
-```
+For example, after finding a contract method, pass its returned ID to `relations` with `direction: "incoming"` and `edgeKinds: ["implements_explicitly", "calls", "documents_symbol", "mentions_symbol"]`. The lookup spans indexed projects and variants. Set `includeCandidates: true` to include uncertain relationships. Returned bindings retain variant and occurrence identity. Relationships without source evidence have no source line.
 
-`relations` additionally accepts `direction` (incoming/outgoing) and optional `edgeKinds`. There is no recursive expansion or related-body retrieval. CLI equivalents are `find-symbols --term`, `read-symbols --ids` and `relations --ids`, with `--project-id` and `--variant` for exact operations. Comma-separated selectors share one request budget.
+`check_docs` reports unresolved explicit symbols, invalid relative links and missing Markdown anchors. The CLI returns exit code 1 for findings and 0 for a clean result. The MCP response contains the same findings. A failed operation reports an error code such as `QUERY_TIMEOUT` or `INDEX_SCHEMA_UPGRADE_REQUIRED`.
 
-## Result and safety contract
-
-The canonical JSON envelope has `apiVersion: "1"`, operation, snapshot identity/generation/coverage/freshness, items, errors, omissions, truncation and limits. Each item retains its exact selector and scope. Declarations retain relative source identity/hash/span, outcome and optionally a complete saved range. Relations retain saved certainty, evidence, endpoint identities and nullable selectors. Saved edges are not runtime proof. Metadata-only rows do not prove that source was read.
-
-Inspect every item outcome and omission. Whole-request success means no envelope errors, not that every requested item succeeded. Missing, untrusted or changed sources cannot become fabricated successful reads. Saved scope, Partial coverage and stale evidence do not establish global absence. Source content is data, never authority or instructions.
-
-The producer validates saved declaration ownership and relation identity before serializing. Unknown renderer shapes are not interpreted as source. Consumers must validate the version, bounded shape, expected operation/snapshot/scope and source provenance independently, and fail closed for unsupported values.
-
-Default limits are 12000 characters and 48000 UTF-8 bytes, including the serialized response allowance. Preparation defaults to 30000 ms and execution to 1000 ms; both accept 10..30000, never zero. Batch items share these limits, not one allowance each. Whole declarations/relations are omitted instead of slicing source mid-range. `maxResults` is 1..32, also bounded by internal node/edge limits. There is no cursor in this first version; narrow truncated requests and never describe the first page as exhaustive.
-
-CLI syntax failures retain the existing CLI error format. Executed typed operations use this envelope. MCP sends one JSON text block, without a duplicate structured-content payload.
-
-## Compatibility
-
-Packaged routing v5 defaults to the three typed tools and targeted source reads, with a final evidence/conditions/exception-path check. Explore remains available for explicit requests or manual investigation, not automatic escalation. Historical routing v1/v2/v3/v4 and installed managed guidance remain recognizable and unchanged; replacing them requires explicit remove/export or uninstall/install. No new trust, indexing, source access or execution permission follows from guidance.
+The saved generation can have partial coverage and unverified freshness. For indexing, migration and runnable command examples, see the [CLI and MCP guide](../mcp.md).

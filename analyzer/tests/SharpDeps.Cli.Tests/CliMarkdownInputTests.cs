@@ -21,6 +21,152 @@ public sealed class MarkdownIndexCollection { }
 public sealed class CliMarkdownInputTests
 {
     [Fact]
+    public void StandardBackslashOutputPathsAreExcludedAcrossSeparators()
+    {
+        Assert.Equal("obj/Debug/net10.0/", CliOutputDirectories.NormalizeSeparator(@"obj\Debug\net10.0\", '/'));
+        Assert.Equal(@"obj\Debug\net10.0\", CliOutputDirectories.NormalizeSeparator("obj/Debug/net10.0/", '\\'));
+        Assert.False(CliOutputDirectories.IsCustomOutputRelativePath(@"obj\"));
+        Assert.False(CliOutputDirectories.IsCustomOutputRelativePath(@"A/obj\Debug\net10.0\"));
+        Assert.False(CliOutputDirectories.IsCustomOutputRelativePath(@"bin\Debug\net10.0\"));
+        Assert.False(CliOutputDirectories.IsCustomOutputRelativePath("../outside"));
+        Assert.True(CliOutputDirectories.IsCustomOutputRelativePath("generated-site"));
+        Assert.True(CliOutputDirectories.IsCustomOutputRelativePath(".obj/App"));
+    }
+
+    [Fact]
+    public async Task GitignoredSubdirectoryFallsBackToNonGitWorkspaceScan()
+    {
+        var baseDir = Path.Combine(Path.GetTempPath(), "sharpdeps-gitignored-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(baseDir);
+        try
+        {
+            static async Task RunGit(string cwd, params string[] args)
+            {
+                var start = new ProcessStartInfo("git")
+                {
+                    WorkingDirectory = cwd,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                foreach (var arg in args) start.ArgumentList.Add(arg);
+                using var p = Process.Start(start) ?? throw new InvalidOperationException("git failed to start.");
+                var ct = TestContext.Current.CancellationToken;
+                var stdout = p.StandardOutput.ReadToEndAsync(ct);
+                var stderr = p.StandardError.ReadToEndAsync(ct);
+                await p.WaitForExitAsync(ct);
+                Assert.True(p.ExitCode == 0, await stdout + await stderr);
+            }
+            await RunGit(baseDir, "init");
+            File.WriteAllText(Path.Combine(baseDir, ".gitignore"), ".local/\n");
+            var trackedSubdir = Path.Combine(baseDir, "src");
+            var ignoredWorkspace = Path.Combine(baseDir, ".local", "workspace");
+            Directory.CreateDirectory(trackedSubdir);
+            Directory.CreateDirectory(ignoredWorkspace);
+            Assert.True(CliIndexer.IsGitWorkspace(baseDir));
+            Assert.True(CliIndexer.IsGitWorkspace(trackedSubdir));
+            Assert.False(CliIndexer.IsGitWorkspace(ignoredWorkspace));
+        }
+        finally
+        {
+            Directory.Delete(baseDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void InvalidSiblingProjectPreservesKnownOutputExclusions()
+    {
+        using var fixture = new Fixture();
+        var broken = Path.Combine(fixture.Root, "Broken.csproj");
+        File.WriteAllText(broken, """<Project><Import Project="missing.targets"/></Project>""");
+        File.WriteAllText(fixture.Options.Target,
+            "<Project><PropertyGroup><OutputPath>generated-site</OutputPath></PropertyGroup></Project>");
+        Assert.True(SharpDeps.Analysis.Roslyn.SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        foreach (var projects in new[] { new[] { broken, fixture.Options.Target }, new[] { fixture.Options.Target, broken } })
+        {
+            var outputs = CliOutputDirectories.Evaluate(fixture.Root, fixture.Options.Target, projects.ToHashSet(),
+                fixture.Options, TestContext.Current.CancellationToken);
+            Assert.False(outputs.Complete);
+            Assert.Contains(Path.Combine(fixture.Root, "generated-site"), outputs.Paths);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ContractRelationsIncludeImplementationCallerAndDocumentation()
+    {
+        using var fixture = new Fixture();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(3));
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "Contracts"));
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "Command"));
+        const string sdk = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>""";
+        File.WriteAllText(Path.Combine(fixture.Root, "Contracts/Contracts.csproj"), sdk + "</Project>");
+        File.WriteAllText(Path.Combine(fixture.Root, "Command/Command.csproj"),
+            sdk + """<ItemGroup><ProjectReference Include="../Contracts/Contracts.csproj"/></ItemGroup></Project>""");
+        File.WriteAllText(fixture.Options.Target, sdk + """
+            <ItemGroup><Compile Remove="Command/**;Contracts/**"/>
+            <ProjectReference Include="Contracts/Contracts.csproj"/><ProjectReference Include="Command/Command.csproj"/>
+            </ItemGroup></Project>
+            """);
+        File.WriteAllText(Path.Combine(fixture.Root, "Contracts/IPublisher.cs"), "public interface IPublisher { void PublishCsv(); }");
+        File.WriteAllText(Path.Combine(fixture.Root, "Command/Publisher.cs"), "public class Publisher : IPublisher { void IPublisher.PublishCsv() {} }");
+        File.WriteAllText(Path.Combine(fixture.Root, "Example.cs"), "public class Handler(IPublisher publisher) { public void Handle() => publisher.PublishCsv(); }");
+        File.WriteAllText(fixture.MarkdownPath, "---\nsharpdeps:\n  symbols:\n    - documentationId: M:IPublisher.PublishCsv\n    - name: RemovedSymbol\n---\n[Missing](absent.md)\n");
+        await fixture.Restore(deadline.Token);
+        using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
+        var build = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token);
+        writer.Commit(IndexStage.Create(build.Snapshot), deadline.Token, build.VerifySelection);
+        var found = await Query(0, "find-symbols", "--term", "PublishCsv");
+        var id = found.GetProperty("results")[0].GetProperty("matches").EnumerateArray()
+            .Single(row => row.GetProperty("fullName").GetString() == "IPublisher.PublishCsv").GetProperty("id").GetString()!;
+        var incoming = await Query(0, "relations", "--ids", id, "--direction", "incoming", "--include-candidates");
+        var edges = incoming.GetProperty("results")[0].GetProperty("relations").EnumerateArray()
+            .Select(row => (row.GetProperty("kind").GetString(), row.GetProperty("path").GetString(), row.GetProperty("startLine").GetInt32())).ToArray();
+        Assert.Contains(("calls", "Example.cs", 1), edges);
+        Assert.Contains(("implements_explicitly", "Command/Publisher.cs", 1), edges);
+        Assert.Contains(("documents_symbol", "README.md", 4), edges);
+        var issues = await Query(1, "check-docs");
+        Assert.Equal("RemovedSymbol", issues.GetProperty("unresolvedSymbols")[0].GetProperty("target").GetString());
+        Assert.Equal("absent.md", issues.GetProperty("brokenLinks")[0].GetProperty("target").GetString());
+
+        async Task<JsonElement> Query(int expectedExit, string command, params string[] arguments)
+        {
+            using var output = new StringWriter();
+            var exit = await CliApplication.RunAsync([command, "--root", fixture.Root, .. arguments], output, TextWriter.Null, deadline.Token);
+            Assert.True(exit == expectedExit, output.ToString());
+            return JsonSerializer.Deserialize<JsonElement>(output.ToString());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SelectedProjectPublishesWorkspaceMarkdownAndRechecksMembership(bool git)
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var cache = Directory.CreateDirectory(Path.Combine(fixture.Root, git ? "custom-cache" : "build/intermediate"));
+        File.WriteAllBytes(Path.Combine(cache.FullName, "bad.md"), [0xff]);
+        if (git)
+        {
+            SdkProfileTestData.Git(fixture.Root);
+            File.WriteAllText(Path.Combine(fixture.Root, ".gitignore"), "custom-cache/\n");
+        }
+        else
+            File.WriteAllText(Path.Combine(fixture.Root, "Directory.Build.props"),
+                "<Project><PropertyGroup><BaseIntermediateOutputPath>build/intermediate/</BaseIntermediateOutputPath></PropertyGroup></Project>");
+        await fixture.Restore(deadline.Token);
+        var options = fixture.Options with { ProjectPaths = [fixture.Options.Target] };
+        var build = await CliIndexer.BuildForPublicationAsync(options, null, deadline.Token);
+        Assert.Equal("README.md", Assert.Single(build.Snapshot.Documents).RelativePath);
+        build.VerifySelection();
+        File.WriteAllText(Path.Combine(fixture.Root, "new.md"), "# Added");
+        Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<CliIndexException>(build.VerifySelection).Code);
+    }
+
+    [Fact]
     [Trait("Category", "Integration")]
     public async Task RealIndexingPublishesTheOriginalBareGenericInputAndPreservesThePinnedGeneration()
     {
@@ -378,7 +524,7 @@ public sealed class CliMarkdownInputTests
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
-            foreach (var argument in new[] { "restore", Options.Target, "--configfile", config, "--verbosity", "quiet" })
+            foreach (var argument in new[] { "restore", Options.Target, "--configfile", config, "--verbosity", "quiet", "-m:1", "-nr:false" })
                 start.ArgumentList.Add(argument);
             using (var restore = Process.Start(start) ?? throw new InvalidOperationException("Offline fixture restore did not start."))
             {

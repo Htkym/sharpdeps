@@ -51,22 +51,22 @@ public sealed class SlnfTargetTests
 
                 var selection = new { target = "filters/App.slnf" };
                 var firstGeneration = Generation(await Call(2, "index", selection));
-                var call = AssertSuccess(await Explore(3, "SelectedCall"));
-                Assert.Contains("Freshness=unverified", call);
-                Assert.Contains("--calls/Resolved-->", call);
-                Assert.Contains("SelectedDependency", call);
-                Assert.Contains("SelectedDependency", AssertSuccess(await Explore(4, "SelectedDependency")));
-                Assert.DoesNotContain("public int LaterSelection", Message(await Explore(5, "LaterSelection")));
+                var call = Assert.Single(await Find(3, "SelectedCall")).GetProperty("id").GetString()!;
+                var dependency = Assert.Single(await Find(4,"SelectedDependency")).GetProperty("id").GetString();
+                var relations = await Call(11,"relations",new { ids=new[]{call},edgeKinds=new[]{"calls"} });
+                var edges = JsonSerializer.Deserialize<JsonElement>(AssertSuccess(relations)).GetProperty("results")[0].GetProperty("relations");
+                Assert.Contains(edges.EnumerateArray(), e=>e.GetProperty("targetId").GetString()==dependency);
+                Assert.Empty(await Find(5,"LaterSelection"));
 
                 var rejected = await Call(6, "update", new { selection.target, projects = new[] { "solution/Outside/Outside.csproj" } });
                 Assert.True(rejected.GetProperty("isError").GetBoolean());
                 Assert.Contains("CLI_PROJECT_OUTSIDE_FILTER", Message(rejected));
-                Assert.Contains("--calls/Resolved-->", AssertSuccess(await Explore(7, "SelectedCall")));
+                Assert.Equal(call,Assert.Single(await Find(7,"SelectedCall")).GetProperty("id").GetString());
 
                 SetFilter(@"Outside\Outside.csproj");
                 Assert.Equal(firstGeneration + 1, Generation(await Call(8, "update", selection)));
-                Assert.Contains("public int LaterSelection", AssertSuccess(await Explore(9, "LaterSelection")));
-                Assert.DoesNotContain("public int SelectedCall", Message(await Explore(10, "SelectedCall")));
+                Assert.NotEmpty(await Find(9,"LaterSelection"));
+                Assert.Empty(await Find(10,"SelectedCall"));
                 process.StandardInput.Close();
                 await process.WaitForExitAsync(token);
                 Assert.True(process.ExitCode == 0, await errors);
@@ -97,8 +97,12 @@ public sealed class SlnfTargetTests
                 return (await Reply(id)).GetProperty("result");
             }
 
-            Task<JsonElement> Explore(int id, string query)
-                => Call(id, "explore", new { query, format = "audit", scopePolicy = "unique", responseMode = "detail", maxMilliseconds = 10000 });
+            async Task<JsonElement[]> Find(int id,string query)
+            {
+                var result = await Call(id,"find_symbols",new {query});
+                return JsonSerializer.Deserialize<JsonElement>(AssertSuccess(result)).GetProperty("results")[0]
+                    .GetProperty("matches").EnumerateArray().ToArray();
+            }
 
             void SetFilter(params string[] projects) => File.WriteAllText(Path.Combine(filters, "App.slnf"),
                 JsonSerializer.Serialize(new { solution = new { path = @"..\solution\App.slnx", projects } }),

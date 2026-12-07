@@ -1,0 +1,20 @@
+<Project>
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SharpDeps.Query/SharpDeps.Query.csproj" />
+    <ProjectReference Include="$(ManagedToolProject)" Aliases="ManagedFallback" Private="false" ExcludeAssets="all" />
+    <Compile Include="../SharpDeps.Cli/CliArguments.cs;../SharpDeps.Cli/CliGraphQuery.cs;../SharpDeps.Cli/CliPaths.cs" />
+  </ItemGroup>
+  <Target Name="PublishManagedTool" AfterTargets="Publish">
+    <PropertyGroup>
+      <ManagedToolDirectory>$([System.IO.Path]::GetFullPath('$(PublishDir)/managed', '$(MSBuildProjectDirectory)'))</ManagedToolDirectory>
+    </PropertyGroup>
+    <MSBuild Projects="$(ManagedToolProject)" Targets="Publish"
+             RemoveProperties="PublishSingleFile;PublishReadyToRun;PublishProfile;PublishTrimmed;UseAppHost"
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=false;PublishAot=false;PublishDir=$(ManagedToolDirectory)/" />
+  </Target>
+</Project>

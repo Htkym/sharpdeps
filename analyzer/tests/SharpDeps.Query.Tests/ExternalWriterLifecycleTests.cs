@@ -87,15 +87,9 @@ public sealed class ExternalWriterLifecycleTests
         // Parent deadline bounds child synchronous publication/checkpoint work through response waits.
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var receipts = new List<object>();
-        var ownerPhases = new List<object>();
-        var connectionObservations = new List<object>();
-        var host = new PreparedExplorationHost(); // Default session, with native support verified from metrics below.
-        PreparedExplorationLease? lease = null;
+        IndexReader? lease = null;
         Child? child = null;
         var passed = false;
-        var nativeRetainedConnectionVerified = false;
-        var nativeRetentionStatus = "unavailable";
-        var requireNative = Environment.GetEnvironmentVariable("SHARPDEPS_LIFECYCLE_REQUIRE_NATIVE") == "1";
         Exception? failure = null;
         try
         {
@@ -104,7 +98,7 @@ public sealed class ExternalWriterLifecycleTests
             var ready = await child.Receive("ready", deadline.Token);
             Assert.Equal(1, ready.GetProperty("generation").GetInt32());
             Assert.NotEqual(Environment.ProcessId, child.Id);
-            lease = await Acquire(host, root, workspace, deadline.Token);
+            lease = IndexReader.Open(Path.Combine(root,".sharpdeps","index.sqlite"),workspace,deadline.Token);
             AssertGeneration(lease, 1, "Before", "After");
             var published = await child.Command("publish", deadline.Token);
             Assert.Equal(2, published.GetProperty("generation").GetInt32());
@@ -116,60 +110,14 @@ public sealed class ExternalWriterLifecycleTests
             Assert.InRange(done, 0L, active.GetProperty("log").GetInt64());
             lease.Dispose();
             lease = null;
-            // Releasing G1 after an external commit resets its stale connection. Warm and release G2
-            // before checkpointing. Establish a stable hit independently of checkpoint revalidation.
-            lease = await Acquire(host, root, workspace, deadline.Token);
-            AssertGeneration(lease, 2, "After", "Before");
-            lease.Dispose();
-            lease = null;
-            var priorMetrics = MetricFiles(root);
-            lease = await Acquire(host, root, workspace, deadline.Token);
-            AssertGeneration(lease, 2, "After", "Before");
-            var beforeStatus = ReadOwner(root, priorMetrics, "stable-before-checkpoint", ownerPhases);
-            Assert.True(beforeStatus is "native-validated-reuse" or "full-validation-fallback");
-            if (requireNative) Assert.Equal("native-validated-reuse", beforeStatus);
-            var retainedConnection = ObserveConnection(lease.Reader);
-            RecordConnection(retainedConnection, "active-before-checkpoint", connectionObservations);
-            lease.Dispose();
-            lease = null;
-            RecordConnection(retainedConnection, "idle-before-checkpoint", connectionObservations);
-            if (beforeStatus == "native-validated-reuse") Assert.Equal(ConnectionState.Open, retainedConnection.State);
             var idle = await child.Command("idle", deadline.Token);
-            RecordConnection(retainedConnection, "idle-after-checkpoint", connectionObservations);
-            if (beforeStatus == "native-validated-reuse") Assert.Equal(ConnectionState.Open, retainedConnection.State);
-            Assert.Equal(0, idle.GetProperty("busy").GetInt64());
-            Assert.Equal(0, idle.GetProperty("log").GetInt64());
-            Assert.Equal(0, idle.GetProperty("checkpointed").GetInt64());
-            priorMetrics = MetricFiles(root);
-            lease = await Acquire(host, root, workspace, deadline.Token);
-            AssertGeneration(lease, 2, "After", "Before");
-            var postStatus = ReadOwner(root, priorMetrics, "after-checkpoint", ownerPhases);
-            var postConnection = ObserveConnection(lease.Reader);
-            RecordConnection(postConnection, "active-after-checkpoint", connectionObservations);
-            if (beforeStatus == "native-validated-reuse")
-            {
-                Assert.Same(retainedConnection, postConnection);
-                Assert.Equal(ConnectionState.Open, postConnection.State);
-                Assert.True(postStatus is "native-validated-reuse" or "native-revalidated");
-            }
+            Assert.Equal(0,idle.GetProperty("busy").GetInt64());
+            lease = IndexReader.Open(Path.Combine(root,".sharpdeps","index.sqlite"),workspace,deadline.Token);
+            AssertGeneration(lease,2,"After","Before");
             lease.Dispose();
             lease = null;
-            priorMetrics = MetricFiles(root);
-            lease = await Acquire(host, root, workspace, deadline.Token);
-            AssertGeneration(lease, 2, "After", "Before");
-            var finalStatus = ReadOwner(root, priorMetrics, "stable-after-checkpoint", ownerPhases);
-            Assert.True(finalStatus is "native-validated-reuse" or "full-validation-fallback");
-            nativeRetainedConnectionVerified = beforeStatus == "native-validated-reuse"
-                && (postStatus is "native-validated-reuse" or "native-revalidated")
-                && finalStatus == "native-validated-reuse";
-            nativeRetentionStatus = nativeRetainedConnectionVerified ? postStatus : "full-validation-fallback";
-            if (requireNative) Assert.True(nativeRetainedConnectionVerified, "Native acceptance rejects fallback at any proof barrier.");
-            lease.Dispose();
-            lease = null;
-            await host.DisposeAsync().AsTask().WaitAsync(deadline.Token);
             await child.Command("stop", deadline.Token);
             await child.Finish(deadline.Token);
-            GC.KeepAlive(host);
             passed = true;
         }
         catch (Exception error)
@@ -180,8 +128,6 @@ public sealed class ExternalWriterLifecycleTests
         finally
         {
             try { lease?.Dispose(); }
-            catch (Exception error) { passed = false; failure ??= error; }
-            try { await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (Exception error) { passed = false; failure ??= error; }
             if (child is not null)
             {
@@ -201,9 +147,6 @@ public sealed class ExternalWriterLifecycleTests
                 root, dll, dotnet, parentPid = Environment.ProcessId,
                 commands = receipts, stderr = child?.ErrorText, trailingStdout = child?.TrailingText,
                 forcedCleanup = child?.ForcedCleanup ?? false,
-                nativeRetainedConnectionVerified, nativeRetentionStatus, requireNative,
-                ownerPhases, connectionObservations,
-                connectionProofScope = "Read-only object identity and Open state at barriers; not exhaustive native HANDLE continuity proof.",
                 nodeCountPerGeneration = 2, generations = 2
             };
             RejectLinks(evidence);
@@ -216,71 +159,11 @@ public sealed class ExternalWriterLifecycleTests
         }
     }
 
-    private static Task<PreparedExplorationLease> Acquire(PreparedExplorationHost host, string root, Guid workspace, CancellationToken token)
-        => host.AcquireAsync(root, Path.Combine(root, ".sharpdeps", "index.sqlite"), workspace,
-            Path.Combine(root, ".sharpdeps", "metrics"), token);
-
-    private static HashSet<string> MetricFiles(string root) => Directory.GetFiles(
-        Path.Combine(root, ".sharpdeps", "metrics"), "*.jsonl", SearchOption.AllDirectories).ToHashSet(StringComparer.Ordinal);
-
-    private static string ReadOwner(string root, HashSet<string> prior, string phase, List<object> evidence)
+    private static void AssertGeneration(IndexReader reader, int generation, string present, string absent)
     {
-        var path = Assert.Single(MetricFiles(root).Except(prior));
-        Assert.InRange(new FileInfo(path).Length, 1L, 128 * 1024L);
-        var raw = File.ReadAllText(path);
-        evidence.Add(new { phase, raw }); // Preserve raw owner evidence even if classification fails.
-        return VerifyRetentionMetrics(raw);
-    }
-
-    private static DbConnection ObserveConnection(IndexReader reader)
-    {
-        // Test-only read of an existing reference. No SQL, method invocation, mutation, or product hook.
-        var field = typeof(IndexReader).GetField("connection", BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("IndexReader.connection diagnostic field is unavailable.");
-        return Assert.IsAssignableFrom<DbConnection>(field.GetValue(reader));
-    }
-
-    private static void RecordConnection(DbConnection connection, string phase, List<object> evidence)
-        => evidence.Add(new { phase, objectIdentity = RuntimeHelpers.GetHashCode(connection), state = connection.State.ToString() });
-
-    private static string VerifyRetentionMetrics(string text)
-    {
-        var rows = text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => { using var document = JsonDocument.Parse(line); return document.RootElement.Clone(); }).ToArray();
-        Assert.NotEmpty(rows);
-        var runId = rows[0].GetProperty("runId").GetString();
-        for (var index = 0; index < rows.Length; index++)
-        {
-            Assert.Equal(runId, rows[index].GetProperty("runId").GetString());
-            Assert.Equal(index + 1, rows[index].GetProperty("sequence").GetInt64());
-        }
-        var payloads = rows.Select(row => row.GetProperty("payload")).ToArray();
-        Assert.Equal("run.start", payloads[0].GetProperty("type").GetString());
-        Assert.Equal("explore-prepare", payloads[0].GetProperty("operation").GetString());
-        Assert.Equal("run.end", payloads[^1].GetProperty("type").GetString());
-        Assert.Equal("completed", payloads[^1].GetProperty("outcome").GetString());
-        bool Decision(string stage, string reason) => payloads.Any(payload =>
-            payload.GetProperty("type").GetString() == "decision"
-            && payload.GetProperty("stage").GetString() == stage
-            && payload.GetProperty("reason").GetString() == reason);
-        var native = Decision("reader.session", "validated-snapshot-hit") && Decision("explore.host", "generation-reused");
-        var revalidated = Decision("reader.session", "validated-snapshot-miss") && Decision("explore.host", "generation-prepared");
-        var fallback = Decision("reader.session", "full-validation-fallback");
-        Assert.Equal(1, (native ? 1 : 0) + (revalidated ? 1 : 0) + (fallback ? 1 : 0));
-        return native ? "native-validated-reuse" : revalidated ? "native-revalidated" : "full-validation-fallback";
-    }
-
-    private static void AssertGeneration(PreparedExplorationLease lease, int generation, string present, string absent)
-    {
-        Assert.Same(lease.Reader.Snapshot(), lease.Prepared.saved);
-        Assert.Equal(generation, lease.Prepared.saved.Graph.Generation);
-        Assert.Equal(present, Assert.Single(lease.Prepared.saved.Graph.Nodes, node => node.Id == "file-App").Name);
-        var search = lease.Prepared.GetSearchIndex(default);
-        Assert.Equal(present, search.Search["file-App"].Node.Name);
-        Assert.Contains(search.Names[present], node => node.Id == "file-App");
-        Assert.False(search.Names.ContainsKey(absent));
-        Assert.Contains(lease.Reader.Search(present, 10), hit => hit.NodeId == "file-App");
-        Assert.Empty(lease.Reader.Search(absent, 10));
+        Assert.Equal(generation,reader.Snapshot().Graph.Generation);
+        Assert.Contains(reader.Search(present),hit => hit.NodeId == "file-App");
+        Assert.Empty(reader.Search(absent));
     }
 
     private static string RequiredFile(string variable, string? fallback = null)

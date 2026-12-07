@@ -1,0 +1,303 @@
+{
+  "cli": "codex-cli 0.174.0",
+  "model": "gpt-6.2-sol",
+  "effort": "low",
+  "runs": [
+    {
+      "product": "SharpDeps 7cbd69c",
+      "suite": "Orleans",
+      "prompt": "Locate the declarations of IGrainReferenceRuntime, IGrainTimer, and IGrainRuntime. Give each exact repository-relative source file and the 1-based declaration line. Use only the research MCP server for evidence. Do not use the shell, network, or other tools. Return a concise answer.",
+      "exit": 0,
+      "tools": [
+        {
+          "tool": "find_symbols",
+          "arguments": {
+            "queries": ["IGrainReferenceRuntime", "IGrainTimer", "IGrainRuntime"],
+            "kinds": ["interface"],
+            "maxResultsPerQuery": 3
+          },
+          "status": "failed",
+          "reply_text_sha256": "bfec4043e6d84fbdca568a1de03d93ea048a59188ddace1f1d3d8b438737da0a"
+        },
+        {
+          "tool": "find_symbols",
+          "arguments": {
+            "queries": ["IGrainReferenceRuntime", "IGrainTimer", "IGrainRuntime"],
+            "maxResultsPerQuery": 3
+          },
+          "status": "completed",
+          "reply_text_sha256": "ed556981a9727fce2b84120e87b302ba6246c0518bd1758f53480a884d458371"
+        },
+        {
+          "tool": "read_symbols",
+          "arguments": {
+            "ids": [
+              "hsym_2f427f098441b55fcda692ac964eb34601561406fdebdb3bf8db474e30b1784f",
+              "hsym_61b051853decc742673a21ae524c5da2af1deccf40c83f85988d5adb9800081c",
+              "hsym_bfb54c7d113137ea107a8759691cba5231f48225221029c4051c6f0cd3582b0f"
+            ],
+            "maxChars": 6000
+          },
+          "status": "completed",
+          "reply_text_sha256": "08bb35c1a369ed518d2266bb38cef02f2b0441c90768bf7ea80700a0711e0f78"
+        },
+        {
+          "tool": "read_symbols",
+          "arguments": {
+            "ids": ["hsym_bfb54c7d113137ea107a8759691cba5231f48225221029c4051c6f0cd3582b0f"]
+          },
+          "status": "completed",
+          "reply_text_sha256": "683231649c0c969731ae7b0da880ff1eabc0f3d0d5e717527048eed3e7a8233f"
+        }
+      ],
+      "usage": {
+        "input_tokens": 131144,
+        "cached_input_tokens": 107136,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 566,
+        "reasoning_output_tokens": 0
+      },
+      "answer": "| Declaration | Repository-relative source file | Line (1-based) |\n|---|---|---:|\n| `IGrainReferenceRuntime` | `src/Orleans.Core.Abstractions/Runtime/IGrainReferenceRuntime.cs` | 12 |\n| `IGrainTimer` | `src/Orleans.Core.Abstractions/Runtime/IGrainTimer.cs` | 9 |\n| `IGrainRuntime` | `src/Orleans.Core.Abstractions/Runtime/IGrainRuntime.cs` | 11 |",
+      "transcript_sha256": "450673252abeeb5d47f9345b1910c7ae8b58ba25a17a10ba7a8c6915748f31f9"
+    },
+    {
+      "product": "CodeGraph 1.6.7",
+      "suite": "Orleans",
+      "prompt": "Locate the declarations of IGrainReferenceRuntime, IGrainTimer, and IGrainRuntime. Give each exact repository-relative source file and the 1-based declaration line. Use only the research MCP server for evidence. Do not use the shell, network, or other tools. Return a concise answer.",
+      "exit": 0,
+      "tools": [
+        {
+          "tool": "codegraph_search",
+          "arguments": {
+            "query": "IGrainTimer",
+            "kind": "interface"
+          },
+          "status": "completed",
+          "reply_text_sha256": "89445929540c4f38857ba2e689d3394376a8ab5052e3046e086a55203b389849"
+        },
+        {
+          "tool": "codegraph_search",
+          "arguments": {
+            "query": "IGrainReferenceRuntime",
+            "kind": "interface"
+          },
+          "status": "completed",
+          "reply_text_sha256": "9b14e600690aa92970f31bc3dc20ed59d3b7dd31a229c46cc39c6e6f90f5802b"
+        },
+        {
+          "tool": "codegraph_search",
+          "arguments": {
+            "query": "IGrainRuntime",
+            "kind": "interface"
+          },
+          "status": "completed",
+          "reply_text_sha256": "28c144805c6c54871dc16283dacff08504fad584ddf66064eafcbb852785eae2"
+        }
+      ],
+      "usage": {
+        "input_tokens": 63396,
+        "cached_input_tokens": 41216,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 209,
+        "reasoning_output_tokens": 0
+      },
+      "answer": "| Interface | Repository-relative source file | Declaration line |\n|---|---|---:|\n| `IGrainReferenceRuntime` | `src/Orleans.Core.Abstractions/Runtime/IGrainReferenceRuntime.cs` | 12 |\n| `IGrainTimer` | `src/Orleans.Core.Abstractions/Runtime/IGrainTimer.cs` | 9 |\n| `IGrainRuntime` | `src/Orleans.Core.Abstractions/Runtime/IGrainRuntime.cs` | 11 |",
+      "transcript_sha256": "f81f0dfaafafcce64912791d6a4f80e992316a07f99c95e8a0eda6b082705713"
+    },
+    {
+      "product": "SharpDeps 6cafc45",
+      "suite": "Orleans",
+      "prompt": "Locate the declarations of IGrainReferenceRuntime, IGrainTimer, and IGrainRuntime. Give each exact repository-relative source file and the 1-based declaration line. Use only the research MCP server for evidence. Do not use the shell, network, or other tools. Return a concise answer.",
+      "exit": 0,
+      "tools": [
+        {
+          "tool": "lookup",
+          "arguments": {
+            "kind": "Type",
+            "queries": ["IGrainReferenceRuntime", "IGrainTimer", "IGrainRuntime"]
+          },
+          "status": "completed",
+          "reply_text_sha256": "7018ee67a25333413dd52f8ae7b6e1ca9c6754d11ab755c8d97e628e946c5208"
+        }
+      ],
+      "usage": {
+        "input_tokens": 61281,
+        "cached_input_tokens": 40448,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 206,
+        "reasoning_output_tokens": 0
+      },
+      "answer": "| Interface | Repository-relative source file | Declaration line (1-based) |\n|---|---|---:|\n| `IGrainReferenceRuntime` | `src/Orleans.Core.Abstractions/Runtime/IGrainReferenceRuntime.cs` | 12 |\n| `IGrainTimer` | `src/Orleans.Core.Abstractions/Runtime/IGrainTimer.cs` | 9 |\n| `IGrainRuntime` | `src/Orleans.Core.Abstractions/Runtime/IGrainRuntime.cs` | 11 |",
+      "transcript_sha256": "cb216dc4e00d39c51fcc3b09ee81390e5d3bbea9c791717c5368f2c15200e9b4"
+    },
+    {
+      "product": "SharpDeps 7cbd69c",
+      "suite": "Doc",
+      "prompt": "Does docs/reference-invocation.md refer to Orleans.Runtime.IGrainReferenceRuntime? Identify the evidence linking the document to the type, and give the exact repository-relative C# declaration file and 1-based line. Use only the research MCP server for evidence. Do not use the shell, network, or other tools. Return a concise answer.",
+      "exit": 0,
+      "tools": [
+        {
+          "tool": "find_symbols",
+          "arguments": {
+            "query": "reference-invocation",
+            "pathPrefix": "docs/reference-invocation.md",
+            "maxResultsPerQuery": 8
+          },
+          "status": "completed",
+          "reply_text_sha256": "12ee429a6cde2582e785cb824555a4bce2372cfc73173d39868e1646bdac264c"
+        },
+        {
+          "tool": "find_symbols",
+          "arguments": {
+            "query": "IGrainReferenceRuntime",
+            "maxResultsPerQuery": 5
+          },
+          "status": "completed",
+          "reply_text_sha256": "b52dcf0bd9b553ea75047e3d8eb04126cb39ff93e71130b45cadae55a0bac928"
+        },
+        {
+          "tool": "read_symbols",
+          "arguments": {
+            "ids": [
+              "hdoc_0a23117d5eab4a900efbe698b14223f391b26d47ef599cc8d44b3b10411571c0",
+              "hsym_9a10f5b7329ac56590ea5b37e4dce5f45f1b74984898a84878ae0463ec3aa3c7"
+            ]
+          },
+          "status": "completed",
+          "reply_text_sha256": "94fef469f1ea51e27492386e6cba1b30acd45152ce0218a5fb7a5e76288171c9"
+        },
+        {
+          "tool": "relations",
+          "arguments": {
+            "ids": ["hdoc_0a23117d5eab4a900efbe698b14223f391b26d47ef599cc8d44b3b10411571c0"],
+            "direction": "outgoing",
+            "maxResults": 15
+          },
+          "status": "completed",
+          "reply_text_sha256": "2667b9212af635f35bc9abbcd4c07dc2e79b57a0904387b518afd40ead66dbe7"
+        },
+        {
+          "tool": "relations",
+          "arguments": {
+            "ids": ["hsym_9a10f5b7329ac56590ea5b37e4dce5f45f1b74984898a84878ae0463ec3aa3c7"],
+            "direction": "incoming",
+            "edgeKinds": ["doc_ref"],
+            "maxResults": 10
+          },
+          "status": "completed",
+          "reply_text_sha256": "55ec7fbf9a5b33e07ab3475f7c4e2a791905209039528b450bc3e20c09ff5e9d"
+        }
+      ],
+      "usage": {
+        "input_tokens": 87301,
+        "cached_input_tokens": 67072,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 395,
+        "reasoning_output_tokens": 0
+      },
+      "answer": "Yes. `docs/reference-invocation.md` lists `Orleans.Runtime.IGrainReferenceRuntime` in its `sharpdeps.symbols` front matter on line 4 and links directly to its C# file on line 10.\n\nThe `public interface IGrainReferenceRuntime` declaration is at `src/Orleans.Core.Abstractions/Runtime/IGrainReferenceRuntime.cs`, line 12.",
+      "transcript_sha256": "22c4904fa4c88bcac339c62b78a633b1b8d878901eb511c332324eab8b81fa29"
+    },
+    {
+      "product": "Graphify 0.9.127",
+      "suite": "Doc",
+      "prompt": "Does docs/reference-invocation.md refer to Orleans.Runtime.IGrainReferenceRuntime? Identify the evidence linking the document to the type, and give the exact repository-relative C# declaration file and 1-based line. Use only the research MCP server for evidence. Do not use the shell, network, or other tools. Return a concise answer.",
+      "exit": 0,
+      "tools": [
+        {
+          "tool": "shortest_path",
+          "arguments": {
+            "source": "docs/reference-invocation.md",
+            "target": "Orleans.Runtime.IGrainReferenceRuntime"
+          },
+          "status": "completed",
+          "reply_text_sha256": "05cf47cf0b0fe22ea78ee861d9c001dff1a858108596edba985ca694d5d247cd"
+        },
+        {
+          "tool": "get_node",
+          "arguments": {
+            "label": "Orleans.Runtime.IGrainReferenceRuntime"
+          },
+          "status": "completed",
+          "reply_text_sha256": "8911388c7caac68113a327a9cb71bdf363aaa0febbf79144bd48b7149428732b"
+        },
+        {
+          "tool": "get_section",
+          "arguments": {
+            "label": "docs/reference-invocation.md"
+          },
+          "status": "failed",
+          "reply_text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "tool": "get_neighbors",
+          "arguments": {
+            "label": "docs/reference-invocation.md"
+          },
+          "status": "completed",
+          "reply_text_sha256": "4f2becb71a7e8ad5debb441f7dd615cf21a4c9f90803031bf48180fcc6d1ed9a"
+        },
+        {
+          "tool": "get_node",
+          "arguments": {
+            "label": "IGrainReferenceRuntime.cs"
+          },
+          "status": "completed",
+          "reply_text_sha256": "ff4562944117b2de342f33d4cec2f8d5ea5414703f77b5e6df6d67c6ae17de84"
+        },
+        {
+          "tool": "get_node",
+          "arguments": {
+            "label": "IGrainReferenceRuntime"
+          },
+          "status": "completed",
+          "reply_text_sha256": "8c2ed2663c11f0065d7f706da3c3f5627100d1c67c8a23f9d5a2f8d8fa0c99fd"
+        }
+      ],
+      "usage": {
+        "input_tokens": 86841,
+        "cached_input_tokens": 64512,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 296,
+        "reasoning_output_tokens": 0
+      },
+      "answer": "Yes. The research graph shows an extracted `references` edge from `docs/reference-invocation.md:10` to `IGrainReferenceRuntime.cs`, and an extracted `contains` edge from that file to `Orleans.Runtime.IGrainReferenceRuntime`.\n\nThe interface is declared at `src/Orleans.Core.Abstractions/Runtime/IGrainReferenceRuntime.cs:12` (1-based).",
+      "transcript_sha256": "0c302272e3583b99a027def0fe5efc56db77563ebb754860d52786c55461ffb2"
+    },
+    {
+      "product": "SharpDeps 6cafc45",
+      "suite": "Doc",
+      "prompt": "Does docs/reference-invocation.md refer to Orleans.Runtime.IGrainReferenceRuntime? Identify the evidence linking the document to the type, and give the exact repository-relative C# declaration file and 1-based line. Use only the research MCP server for evidence. Do not use the shell, network, or other tools. Return a concise answer.",
+      "exit": 0,
+      "tools": [
+        {
+          "tool": "lookup",
+          "arguments": {
+            "query": "docs/reference-invocation.md",
+            "symbol": "Orleans.Runtime.IGrainReferenceRuntime"
+          },
+          "status": "completed",
+          "reply_text_sha256": "a5adcd335e925fb5a8a77b999dd2b935c0d5e2490f8dc582c9a713abcd994b67"
+        },
+        {
+          "tool": "lookup",
+          "arguments": {
+            "query": "Orleans.Runtime.IGrainReferenceRuntime",
+            "kind": "Type"
+          },
+          "status": "completed",
+          "reply_text_sha256": "9e8d4724c01398145520cc7d7869d9f671e1958dc10dd364c441a582c62df6c7"
+        }
+      ],
+      "usage": {
+        "input_tokens": 61417,
+        "cached_input_tokens": 40448,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 211,
+        "reasoning_output_tokens": 0
+      },
+      "answer": "Yes. `docs/reference-invocation.md` references `Orleans.Runtime.IGrainReferenceRuntime` in explicit metadata on line 4 and in body text with a link to its C# file on line 10. The research index marks all three bindings as candidates.\n\nThe exact C# declaration is at `src/Orleans.Core.Abstractions/Runtime/IGrainReferenceRuntime.cs:12` (1-based).",
+      "transcript_sha256": "35dbdfe658ebd10938238042cee33ec02f62e7258848f459ff4a4f2ac582f9eb"
+    }
+  ]
+}

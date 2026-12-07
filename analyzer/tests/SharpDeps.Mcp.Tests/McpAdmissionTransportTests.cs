@@ -11,11 +11,6 @@ using ModelContextProtocol.Server;
 using SharpDeps.Index;
 using Xunit;
 
-/// <summary>
-/// Instrumented in-process SDK transport acceptance, not an exact shipped-executable smoke.
-/// No adapter field or semaphore is replaced/mutated. A real SQL read lease stalls preparation.
-/// No child process is launched; all streams, SDK work and preparation owners belong to this test.
-/// </summary>
 public sealed class McpAdmissionTransportTests(ITestOutputHelper output)
 {
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(10);
@@ -36,7 +31,8 @@ public sealed class McpAdmissionTransportTests(ITestOutputHelper output)
         StreamServerTransport? transport = null;
         McpServer? server = null;
         Task? run = null, connected = null;
-        IndexReader? held = null;
+        using var release = new ManualResetEventSlim(true);
+        using var admitted = new CountdownEvent(4);
         Exception? primaryFailure = null;
         var cleanupFailures = new List<Exception>();
         var completed = false;
@@ -61,8 +57,7 @@ public sealed class McpAdmissionTransportTests(ITestOutputHelper output)
             reader = new StreamReader(replies, new UTF8Encoding(false, true), false, 1024, leaveOpen: true);
             writer = new StreamWriter(clientPipe, new UTF8Encoding(false), 1024, leaveOpen: true)
                 { AutoFlush = true, NewLine = "\n" };
-            var fourEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var entered = 0;
+
             transport = new StreamServerTransport(input, serverPipe, "sharpdeps-admission-test");
             server = McpServer.Create(transport, new McpServerOptions
             {
@@ -78,10 +73,15 @@ public sealed class McpAdmissionTransportTests(ITestOutputHelper output)
                     },
                     CallToolHandler = (request, token) =>
                     {
-                        var call = adapter.CallAsync(request.Params, token);
-                        // One warmup plus four real calls have entered the adapter's async path.
-                        if (Interlocked.Increment(ref entered) == 5) fourEntered.TrySetResult();
-                        return call;
+                        var parameters = request.Params;
+                        if (parameters.Name == "read_symbols" && !release.IsSet)
+                            parameters = new CallToolRequestParams { Name = parameters.Name,
+                                Arguments = new HeldArguments(parameters.Arguments!.ToDictionary(), () =>
+                                {
+                                    admitted.Signal();
+                                    release.Wait(deadline.Token);
+                                }) };
+                        return new ValueTask<CallToolResult>(Task.Run(async () => await adapter.CallAsync(parameters,token),token));
                     }
                 }
             });
@@ -92,26 +92,15 @@ public sealed class McpAdmissionTransportTests(ITestOutputHelper output)
             await Send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
             await Call(2);
             var expectedBody = Success(await Reply(2));
-            Assert.Contains(ReplayFixture.RunInt, expectedBody, StringComparison.Ordinal);
+            Assert.Equal(ReplayFixture.RunInt, JsonSerializer.Deserialize<JsonElement>(expectedBody)
+                .GetProperty("results")[0].GetProperty("declarations")[0].GetProperty("text").GetString());
             Assert.Equal(4, slots.CurrentCount);
 
-            // Warmup has finished, so the sole entry is stable and its SQL session is idle.
-            // Reflection observes existing fields and calls the ordinary lease API, never gate.Wait/Release.
-            var preparation = Field(adapter, "preparation");
-            var entries = Assert.IsAssignableFrom<IDictionary>(Field(preparation, "entries"));
-            var entry = Assert.Single(entries.Values.Cast<object>());
-            var session = Field(entry, "Session");
-            var acquire = session.GetType().GetMethod("Acquire", BindingFlags.Instance | BindingFlags.NonPublic)
-                ?? throw new MissingMethodException("IndexReadSession.Acquire");
-            held = Assert.IsType<IndexReader>(acquire.Invoke(session, [deadline.Token]));
-            Assert.NotNull(held.Snapshot(deadline.Token));
-            Assert.Equal(4, slots.CurrentCount);
-
+            release.Reset();
             for (var id = 10; id < 14; id++) await Call(id);
-            await fourEntered.Task.WaitAsync(Guard, deadline.Token);
+            Assert.True(await Task.Run(() => admitted.Wait(Guard,deadline.Token),deadline.Token));
             Assert.Equal(0, slots.CurrentCount);
-            // The lease is still held, so admitted calls cannot finish before this fifth wire call.
-            Receipt("four-admitted", new { availableSlots = slots.CurrentCount, heldSqlLease = true,
+            Receipt("four-admitted", new { availableSlots = slots.CurrentCount, blockedArgumentReaders = 4,
                 requestIds = new[] { 10, 11, 12, 13 } });
             await Call(14);
             var busy = await Reply(14);
@@ -120,11 +109,9 @@ public sealed class McpAdmissionTransportTests(ITestOutputHelper output)
             Assert.Equal(-32603, error.GetProperty("code").GetInt32());
             Assert.Equal("MCP_BUSY", error.GetProperty("message").GetString());
             Assert.Equal(0, slots.CurrentCount);
-            Assert.NotNull(held.Snapshot(deadline.Token));
             Receipt("fifth-rejected", new { requestId = 14, code = -32603, message = "MCP_BUSY", availableSlots = 0 });
 
-            held.Dispose();
-            held = null;
+            release.Set();
             var pending = new HashSet<int> { 10, 11, 12, 13 };
             for (var count = 0; count < 4; count++)
             {
@@ -148,7 +135,7 @@ public sealed class McpAdmissionTransportTests(ITestOutputHelper output)
         finally
         {
             // One failed disposal must not skip cancellation or the remaining owned resources.
-            Cleanup("sql-lease", () => held?.Dispose());
+            Cleanup("argument-readers", release.Set);
             Cleanup("stop", stop.Cancel);
             Cleanup("deadline", deadline.Cancel);
             if (connected is not null) await CleanupAsync("pipe-connect", async () =>
@@ -217,8 +204,7 @@ public sealed class McpAdmissionTransportTests(ITestOutputHelper output)
         Task Call(int id) => Send(JsonSerializer.Serialize(new
         {
             jsonrpc = "2.0", id, method = "tools/call",
-            @params = new { name = "explore", arguments = new { query = fixture!.Member,
-                prepareMaxMilliseconds = 30000, maxMilliseconds = 1000, maxChars = 4096, maxBytes = 16384 } }
+            @params = new { name = "read_symbols", arguments = new { ids = new[]{fixture!.Member}, maxMilliseconds = 2000, maxChars = 4096 } }
         }));
         async Task<JsonElement> ReadReply()
         {
@@ -253,6 +239,16 @@ public sealed class McpAdmissionTransportTests(ITestOutputHelper output)
             schema = "sharpdeps-mcp-admission-transport/1", stage, elapsedMilliseconds = watch.ElapsedMilliseconds,
             transport = "in-process-named-pipe-sdk-stream", exactShippedExecutable = false, evidence
         }));
+    }
+
+    private sealed class HeldArguments(Dictionary<string,JsonElement> values,Action entered)
+        : System.Collections.ObjectModel.ReadOnlyDictionary<string,JsonElement>(values), IEnumerable<KeyValuePair<string,JsonElement>>
+    {
+        IEnumerator<KeyValuePair<string,JsonElement>> IEnumerable<KeyValuePair<string,JsonElement>>.GetEnumerator()
+        {
+            entered();
+            return values.GetEnumerator();
+        }
     }
 
     private static object Field(object owner, string name) => owner.GetType()

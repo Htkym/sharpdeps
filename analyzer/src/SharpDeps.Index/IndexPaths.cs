@@ -18,12 +18,23 @@ internal static class IndexPaths
     {
         for (var entry = path; !string.IsNullOrEmpty(entry); entry = Path.GetDirectoryName(entry))
         {
-            if ((File.Exists(entry) || Directory.Exists(entry)) && (File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
-                throw new IndexStoreException("INDEX_INVALID_PATH", "Symbolic links and reparse points are not accepted by this storage owner.");
+            ExistingAttributes(entry);
         }
     }
+    internal static FileAttributes? ExistingAttributes(string path)
+    {
+        try
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IndexStoreException("INDEX_INVALID_PATH", "Symbolic links and reparse points are not accepted by this storage owner.");
+            return attributes;
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
     public static void VerifyInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
-        IReadOnlyDictionary<string, string>? storedBodies = null)
+        IReadOnlyDictionary<string, string>? storedBodies = null, Action<string,string>? recordText = null)
     {
         var rootPrefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
         foreach (var input in files)
@@ -40,6 +51,7 @@ internal static class IndexPaths
                     if (bytes.LongLength != input.ByteLength) Changed();
                     if (Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() != input.ContentHash) Changed();
                     if (input.Utf16Length is { } length && body.Length != length) Changed();
+                    recordText?.Invoke(input.SourceId,body);
                 }
                 else Changed();
                 continue;
@@ -65,8 +77,12 @@ internal static class IndexPaths
                     Changed();
                 var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
                 if (hash != input.ContentHash) Changed();
-                if (input.Utf16Length is { } length && SourceTextEncoding.Decode(bytes).Length != length)
-                    Changed();
+                if (input.Utf16Length is { } length)
+                {
+                    var text = SourceTextEncoding.Decode(bytes);
+                    if (text.Length != length) Changed();
+                    recordText?.Invoke(input.SourceId,text);
+                }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or DecoderFallbackException)
             { throw new IndexStoreException("SOURCE_CHANGED_SINCE_STAGING", "An input cannot be verified against the staged manifest.", error); }

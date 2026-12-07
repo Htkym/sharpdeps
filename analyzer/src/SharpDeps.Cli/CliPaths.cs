@@ -2,7 +2,7 @@ namespace SharpDeps.Cli;
 
 using System.Security.Cryptography;
 using System.Text.Json;
-using SharpDeps.Query;
+using System.Text.Json.Serialization;
 
 internal sealed class CliFailure(string code, int exitCode) : Exception(code)
 {
@@ -15,10 +15,8 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
     public static CliWorkspaceState Open(string root, bool create)
     {
         var path = CliPaths.InRoot(root, ".sharpdeps/workspace.json");
-        CliPaths.RejectLinks(path);
-        if (!File.Exists(path))
+        if (create && !File.Exists(path))
         {
-            if (!create) throw new CliFailure("WORKSPACE_STATE_MISSING", 3);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             CliPaths.RejectLinks(path);
             var state = new CliWorkspaceState(1, Guid.NewGuid(), Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
@@ -28,7 +26,7 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
             {
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    JsonSerializer.Serialize(stream, state, QueryJson.Options);
+                    JsonSerializer.Serialize(stream, state, WorkspaceStateJson.Default.CliWorkspaceState);
                     stream.Flush(true);
                 }
                 if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
@@ -36,12 +34,12 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
                 catch (IOException) when (File.Exists(path)) { } // A concurrent first owner won; use its identity.
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            CliPaths.RejectLinks(path);
         }
-        CliPaths.RejectLinks(path);
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var input = OpenStateFile(path);
         if (input.Length is < 1 or > 4096) throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
         CliWorkspaceState? saved;
-        try { saved = JsonSerializer.Deserialize<CliWorkspaceState>(input, QueryJson.Options); }
+        try { saved = JsonSerializer.Deserialize(input, WorkspaceStateJson.Default.CliWorkspaceState); }
         catch (JsonException) { throw new CliFailure("WORKSPACE_STATE_INVALID", 6); }
         if (saved is null || saved.SchemaVersion != 1 || saved.WorkspaceUuid == Guid.Empty)
             throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
@@ -50,7 +48,18 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
         { throw new CliFailure("WORKSPACE_STATE_INVALID", 6); }
         return saved;
     }
+    private static FileStream OpenStateFile(string path)
+    {
+        try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read); }
+        catch (FileNotFoundException) { throw new CliFailure("WORKSPACE_STATE_MISSING", 3); }
+        catch (DirectoryNotFoundException) { throw new CliFailure("WORKSPACE_STATE_MISSING", 3); }
+        catch (UnauthorizedAccessException) when (Directory.Exists(path)) { throw new CliFailure("WORKSPACE_STATE_MISSING", 3); }
+    }
 }
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(CliWorkspaceState))]
+internal partial class WorkspaceStateJson : JsonSerializerContext;
 
 internal static class CliPaths
 {
@@ -71,24 +80,36 @@ internal static class CliPaths
     }
 
     internal static string InRoot(string root, string value)
+        => InRoot(root, value, checkedAncestor: null);
+
+    internal static (string Root, string Path) ResolveIndex(string workspace, string index)
+    {
+        var root = Root(workspace);
+        return (root, InRoot(root, index, checkedAncestor: root));
+    }
+
+    private static string InRoot(string root, string value, string? checkedAncestor)
     {
         var path = Path.GetFullPath(value, root);
         var relative = Path.GetRelativePath(root, path);
         if (relative == "." || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
             || Path.IsPathRooted(relative) || IsNetwork(value) || IsNetwork(path))
             throw new CliFailure("PATH_OUTSIDE_ROOT", 5);
-        RejectLinks(path);
+        RejectLinks(path, checkedAncestor);
         return path;
     }
 
     private static bool IsNetwork(string path) => path.StartsWith(@"\\", StringComparison.Ordinal)
         || path.StartsWith("//", StringComparison.Ordinal);
 
-    internal static void RejectLinks(string path)
+    internal static void RejectLinks(string path) => RejectLinks(path, null);
+
+    private static void RejectLinks(string path, string? checkedAncestor)
     {
         // Includes ancestors above root; missing leaves are allowed for a new trusted index.
         for (string? current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
         {
+            if (current.Equals(checkedAncestor, StringComparison.Ordinal)) break;
             try
             {
                 if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)

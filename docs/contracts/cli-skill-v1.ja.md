@@ -1,5 +1,7 @@
 # SharpDeps CLI／repo skill契約 v1
 
+この文書は v0.6.0 以前の契約を記録しています。Schema 4 の照会と再索引は[現行の操作ガイド](../mcp.ja.md)を参照してください。
+
 この契約は .NET ツール `SharpDeps.Cli` 0.6.0 に対応する。起動コマンドは `sharpdeps`。CLI と MCP の使い方、旧版からの移行手順は[操作ガイド](../mcp.ja.md)を参照する。
 
 候補packでは基準版に`-ci.<run>.<attempt>`や`-rc.<id>`を付け、helpにも実際のpackage版を表示する。VSIXの基準版とCLIの基準版は一致させる。基準版の設定だけで安定公開済みとは判定しない。固定Syntamark runtime/source pairがpreviewの間は、release tagからの公開を拒否する。

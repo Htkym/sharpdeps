@@ -19,14 +19,18 @@ using Xunit;
 public sealed class PackageSourceTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
     [Trait("Category", "Integration")]
-    public async Task IndexerRegistersPackageSourcesAndPublicationRechecksAssetsAndPackageEvidence(bool bom)
+    public async Task IndexerRegistersPackageSourcesAndPublicationRechecksAssetsAndPackageEvidence(bool bom, bool customIntermediate)
     {
         using var fixture = new PackageFixture(bom);
+        if (customIntermediate)
+            File.WriteAllText(Path.Combine(fixture.Root, "Directory.Build.props"),
+                "<Project><PropertyGroup><BaseIntermediateOutputPath>.obj/custom/</BaseIntermediateOutputPath></PropertyGroup></Project>");
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        await fixture.RestoreProject(deadline.Token);
+        await fixture.RestoreProject(deadline.Token, customIntermediate);
         var workspace = Guid.NewGuid();
         var index = Path.Combine(fixture.Root, ".sharpdeps", "index.sqlite");
         var options = new CliIndexOptions(fixture.Root, fixture.ProjectPath, index, workspace, AllowSemanticReuse: true);
@@ -54,7 +58,7 @@ public sealed class PackageSourceTests
         Assert.Equal(savedBody, Encoding.UTF8.GetString(workspaceReader.ReadStored(package, savedBody)));
 
         var pending = await CliIndexer.BuildForPublicationAsync(options, first.Snapshot, deadline.Token);
-        var assetsPath = Path.Combine(fixture.Root, "obj", "project.assets.json");
+        var assetsPath = Path.Combine(fixture.Root, customIntermediate ? ".obj/custom" : "obj", "project.assets.json");
         var originalAssets = File.ReadAllText(assetsPath);
         File.AppendAllText(assetsPath, "\n");
         var changed = Assert.Throws<CliIndexException>(() => writer.Commit(IndexStage.Create(pending.Snapshot),
@@ -103,7 +107,7 @@ public sealed class PackageSourceTests
         fixture.Assets["targets"] = new JsonObject { ["net10.0"] = new JsonObject
             { [library.Key] = new JsonObject { ["type"] = "package" } } };
         fixture.SaveAssets();
-        var binding = CliPackageSource.Bind(fixture.ProjectPath, "net10.0", source, compilationText);
+        var binding = CliPackageSource.Bind(fixture.ProjectPath, "net10.0", source, compilationText, fixture.Paths);
         Assert.Equal(id, binding.PackageId);
         Assert.Equal(compilationText, binding.Text[binding.CompilationOffset..]);
         Assert.Equal(expectedHash, JsonNode.Parse(File.ReadAllText(Path.Combine(directory, ".nupkg.metadata")))!["contentHash"]!.GetValue<string>());
@@ -157,7 +161,7 @@ public sealed class PackageSourceTests
         var index = Path.Combine(fixture.Root, ".sharpdeps", "index.sqlite");
         using (var writer = IndexWriter.Open(fixture.Root, index, workspace, true))
         {
-            Assert.Equal(3, writer.SchemaVersion);
+            Assert.Equal(4, writer.SchemaVersion);
             writer.Commit(IndexStage.Create(snapshot));
         }
         // Neither verification nor stored reads may depend on the extracted package cache.
@@ -377,6 +381,7 @@ public sealed class PackageSourceTests
         public string PackageDirectory => Path.Combine(Cache, "test.package", "1.0.0");
         public string SourcePath => Path.Combine(PackageDirectory, "build", "Source.cs");
         public string PropsPath => Path.Combine(Root, "obj", "App.csproj.nuget.g.props");
+        public CliPackageSource.RestorePaths Paths => new(Path.Combine(Root, "obj", "project.assets.json"), Path.Combine(Root, "obj"), null, null);
         public JsonObject Assets { get; }
         public Microsoft.CodeAnalysis.SyntaxTree Tree => CSharpSyntaxTree.ParseText(Text, path: SourcePath);
 
@@ -408,7 +413,7 @@ public sealed class PackageSourceTests
         }
 
         public CliPackageSource.Binding Bind(string? text = null)
-            => CliPackageSource.Bind(ProjectPath, "net10.0", Tree.FilePath, text ?? Tree.GetText().ToString());
+            => CliPackageSource.Bind(ProjectPath, "net10.0", Tree.FilePath, text ?? Tree.GetText().ToString(), Paths);
 
         public void SaveAssets() => File.WriteAllText(Path.Combine(Root, "obj", "project.assets.json"), Assets.ToJsonString());
 
@@ -425,7 +430,7 @@ public sealed class PackageSourceTests
             }.ToJsonString());
         }
 
-        public async Task RestoreProject(CancellationToken token)
+        public async Task RestoreProject(CancellationToken token, bool customIntermediate = false)
         {
             File.Delete(Path.Combine(Root, "obj", "project.assets.json"));
             var project = XDocument.Load(ProjectPath);
@@ -440,10 +445,11 @@ public sealed class PackageSourceTests
             var error = process.StandardError.ReadToEndAsync(token);
             await process.WaitForExitAsync(token);
             Assert.True(process.ExitCode == 0, await output + await error);
-            var restored = JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "obj", "project.assets.json")))!;
+            var assetsPath = Path.Combine(Root, customIntermediate ? ".obj/custom" : "obj", "project.assets.json");
+            var restored = JsonNode.Parse(File.ReadAllText(assetsPath))!;
             restored["libraries"]!["test.package/1.0.0"] = Assets["libraries"]!["test.package/1.0.0"]!.DeepClone();
             restored["targets"]!["net10.0"]!["test.package/1.0.0"] = Assets["targets"]!["net10.0"]!["test.package/1.0.0"]!.DeepClone();
-            File.WriteAllText(Path.Combine(Root, "obj", "project.assets.json"), restored.ToJsonString());
+            File.WriteAllText(assetsPath, restored.ToJsonString());
         }
 
         public void WriteArchive(string entryPath, string text, bool bom = false)

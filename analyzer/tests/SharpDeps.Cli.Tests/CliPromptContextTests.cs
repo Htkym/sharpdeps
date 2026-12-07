@@ -42,15 +42,10 @@ public sealed class CliPromptContextTests
     [Fact]
     public void WrappingPreservesEvidenceOrRejectsItWithoutTruncation()
     {
-        const string text = "SharpDeps explore generation=1 snapshot=x coverage=Partial Freshness=Unverified\nOutcome=source source=returned range=complete-saved-declaration\nSOURCE \"text\"\nOmitted: detail\n";
-        var wrapped = CliPromptContext.Wrap(text);
-        Assert.NotNull(wrapped);
-        using var outer = JsonDocument.Parse(wrapped);
-        var hook = outer.RootElement.GetProperty("hookSpecificOutput");
-        Assert.Equal("UserPromptSubmit", hook.GetProperty("hookEventName").GetString());
-        Assert.Equal(text, Evidence(hook.GetProperty("additionalContext").GetString()!));
-        Assert.Null(CliPromptContext.Wrap(text + new string('x', CliPromptContext.OutputBytes)));
-        Assert.Null(CliPromptContext.Wrap(text.Replace("source=returned", "source=unavailable")));
+        var text = JsonSerializer.Serialize(new { generation = 1, results = new[] { new { text = "source" } } });
+        using var outer = JsonDocument.Parse(CliPromptContext.WrapSource(text,0)!);
+        Assert.Equal(text,Evidence(outer.RootElement.GetProperty("hookSpecificOutput").GetProperty("additionalContext").GetString()!));
+        Assert.Null(CliPromptContext.WrapSource(new string('x',CliPromptContext.OutputBytes),0));
     }
 
     [Fact]
@@ -135,17 +130,15 @@ public sealed class CliPromptContextTests
         using var outer = JsonDocument.Parse(result.Output);
         var evidence = Evidence(outer.RootElement.GetProperty("hookSpecificOutput").GetProperty("additionalContext").GetString()!);
         Assert.Contains("public class Service", evidence);
-        Assert.StartsWith("SharpDeps discover generation=", evidence, StringComparison.Ordinal);
-        Assert.Contains(multipleScopes ? "groups=2 omittedGroups=0" : "groups=1 omittedGroups=0", evidence);
-        Assert.Contains("Partial", evidence);
-        Assert.Contains("Freshness=", evidence);
+        using var payload = JsonDocument.Parse(evidence);
+        Assert.Equal(1,payload.RootElement.GetProperty("generation").GetInt32());
         Assert.True(Encoding.UTF8.GetByteCount(result.Output) <= CliPromptContext.OutputBytes);
         var missing = await Run(fixture, Payload(fixture, "Explain dependencies of `DoesNotExist`"));
         Assert.Empty(missing.Output);
         File.WriteAllText(fixture.IndexPath, "invalid database");
         var broken = await Run(fixture, Payload(fixture));
         Assert.Empty(broken.Output);
-        Assert.Contains("exploration-failed", broken.Status);
+        Assert.Contains("search-failed", broken.Status);
         using var failureStatus = JsonDocument.Parse(broken.Status.Split('\n', StringSplitOptions.RemoveEmptyEntries)[^1]);
         Assert.NotEqual(0, failureStatus.RootElement.GetProperty("productExitCode").GetInt32());
     }
@@ -174,7 +167,7 @@ public sealed class CliPromptContextTests
     public async Task BothBudgetBoundsAreValidatedBeforeMissingIndex(string budget, bool valid)
     {
         using var f = new Fixture(false);
-        foreach (var option in new[] { "--prepare-max-milliseconds", "--max-milliseconds" })
+        foreach (var option in new[] { "--max-milliseconds" })
         {
             var result = await Run(f, Payload(f), option, budget);
             Assert.Equal(0, result.Exit);
@@ -225,21 +218,6 @@ public sealed class CliPromptContextTests
     }
 
     [Fact]
-    public void DiscoveryRequiresSuccessfulTopLevelHeaderNotSourceImpersonation()
-    {
-        const string header = "SharpDeps discover generation=1 snapshot=x outcome=source-returned groups=2 omittedGroups=0\n";
-        const string body = "SharpDeps explore generation=1 coverage=Partial Freshness=unverified\nOutcome=source-returned source=returned range=complete-saved-declaration\nsource text\n";
-        var wrapped = CliPromptContext.Wrap(header + body);
-        Assert.NotNull(wrapped);
-        using var outer = JsonDocument.Parse(wrapped);
-        Assert.Equal(header + body, Evidence(outer.RootElement.GetProperty("hookSpecificOutput").GetProperty("additionalContext").GetString()!));
-        Assert.Null(CliPromptContext.Wrap(header.Replace("outcome=source-returned", "outcome=failed") + body + header));
-        Assert.Null(CliPromptContext.Wrap(header.Replace("outcome=source-returned", "outcome=source-unavailable") + body));
-        Assert.Null(CliPromptContext.Wrap("source text\n" + header + body));
-        Assert.Null(CliPromptContext.Wrap(header + body + new string('x', CliPromptContext.OutputBytes)));
-    }
-
-    [Fact]
     public void CandidatePriorityDeduplicatesAndReportsTruncation()
     {
         var selected = CliPromptContext.SelectCandidates("DbContext calls saveChanges() and `Service` via src/Thing.cs; SaveChangesAsync calls saveChanges() and OtherType");
@@ -247,7 +225,7 @@ public sealed class CliPromptContextTests
         Assert.Equal("Service src/Thing.cs saveChanges", selected.Query);
         Assert.Equal(3, selected.OmittedCandidates);
         const string text = "SharpDeps discover generation=1 snapshot=x outcome=source-returned groups=1 omittedGroups=0\nsource \"quoted\"\r\n第二行\n";
-        using var json = JsonDocument.Parse(CliPromptContext.Wrap(text, selected.OmittedCandidates)!);
+        using var json = JsonDocument.Parse(CliPromptContext.WrapSource(text, selected.OmittedCandidates)!);
         var context = json.RootElement.GetProperty("hookSpecificOutput").GetProperty("additionalContext").GetString()!;
         Assert.Contains("3 additional names omitted", context);
         Assert.Equal(text, Evidence(context));

@@ -33,7 +33,7 @@ public sealed class QueryService
         using (PhaseMetrics.Measure("query.freeze"))
             saved = JsonSerializer.Deserialize<IndexSnapshot>(JsonSerializer.Serialize(index.Snapshot, QueryJson.Options), QueryJson.Options)!;
         using (PhaseMetrics.Measure("query.validate"))
-            _ = IndexStage.Create(saved); // Complete storage validation, including references and source spans.
+            IndexSnapshotValidator.Validate(saved);
         using var derivedMetrics = PhaseMetrics.Measure("query.derived-index");
         nodes = saved.Graph.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         occurrences = saved.Graph.SymbolOccurrences.ToDictionary(o => o.Id, StringComparer.Ordinal);
@@ -46,6 +46,35 @@ public sealed class QueryService
         incoming = saved.Graph.Edges.GroupBy(e => e.TargetNodeId, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.OrderBy(e => e.Id, StringComparer.Ordinal).ToArray(), StringComparer.Ordinal);
         cursors = new QueryCursor(cursorKey);
+    }
+
+    public static QueryReply SavedStatus(IndexReader reader, string requestId)
+    {
+        var summary = reader.ReadSummary();
+        var snapshot = new QuerySnapshot(summary.Workspace, summary.Snapshot, summary.Generation, summary.Variants,
+            summary.Count, "unverified", null, summary.Coverage, [], 0, ["input hashes, inventory and configuration not checked"], 1);
+        var reasons = new SortedSet<string>(StringComparer.Ordinal);
+        if (summary.Count > summary.Variants.Length) reasons.Add("VARIANT_METADATA_LIMIT");
+        if (reader.Diagnostics.Count > 16) reasons.Add("DIAGNOSTIC_LIMIT");
+        return MeasureEnvelope(new("1", requestId, snapshot, [], [], [], new(new(), 0, 0, 0, 0, 0),
+            reasons.Count > 0, reasons.ToArray(), null, GraphIssues(reader.Diagnostics), []));
+    }
+
+    private static QueryIssue[] GraphIssues(IReadOnlyList<HarnessGraphDiagnostic> diagnostics) =>
+        diagnostics.Take(16).Select(diagnostic => new QueryIssue(diagnostic.Code.Length <= 64 ? diagnostic.Code : "GRAPH_DIAGNOSTIC",
+            "Saved graph diagnostic count: " + diagnostic.Count)).ToArray();
+
+    private static QueryReply MeasureEnvelope(QueryEnvelope envelope)
+    {
+        while (true)
+        {
+            var json = JsonSerializer.Serialize(envelope, QueryJson.Options);
+            var bytes = Encoding.UTF8.GetByteCount(json);
+            if (envelope.Budget.UsedChars == json.Length && envelope.Budget.UsedBytes == bytes)
+                return new(envelope, json);
+            envelope = envelope with { Budget = envelope.Budget with { UsedChars = json.Length, UsedBytes = bytes,
+                EstimatedTokens = (json.Length + 3) / 4 } };
+        }
     }
 
     public QueryReply Execute(QueryRequest request, CancellationToken cancellationToken = default)
@@ -572,8 +601,7 @@ public sealed class QueryService
         if (snapshot.VariantCount > snapshot.VariantIds.Count) work.Reasons.Add("VARIANT_METADATA_LIMIT");
         if (snapshot.DirtyPathCount > snapshot.DirtyPaths.Count || snapshot.UnverifiedCount > snapshot.Unverified.Count)
             work.Reasons.Add("FRESHNESS_METADATA_LIMIT");
-        foreach (var diagnostic in (saved.Graph.Diagnostics ?? []).Take(16))
-            work.Diagnostics.Add(new(diagnostic.Code.Length <= 64 ? diagnostic.Code : "GRAPH_DIAGNOSTIC", "Saved graph diagnostic count: " + diagnostic.Count));
+        work.Diagnostics.AddRange(GraphIssues(saved.Graph.Diagnostics ?? []));
         if ((saved.Graph.Diagnostics?.Count ?? 0) > 16 || work.Diagnostics.Count > 16)
             work.Reasons.Add("DIAGNOSTIC_LIMIT");
         var budget = work.Request.Budget!;
@@ -597,16 +625,10 @@ public sealed class QueryService
                     page.Count(i => i.Edge is not null), 0, 0, 0), work.Reasons.Count > 0,
                 work.Reasons.Order(StringComparer.Ordinal).ToArray(), next, diagnostics, errors);
             // Solve the short size/decimal-digit feedback loop before enforcing the cap.
-            string json;
-            while (true)
-            {
-                if (!errorOnly) work.Check();
-                json = JsonSerializer.Serialize(envelope, QueryJson.Options);
-                var bytes = Encoding.UTF8.GetByteCount(json);
-                if (envelope.Budget.UsedChars == json.Length && envelope.Budget.UsedBytes == bytes) break;
-                envelope = envelope with { Budget = envelope.Budget with { UsedChars = json.Length, UsedBytes = bytes,
-                    EstimatedTokens = (json.Length + 3) / 4 } };
-            }
+            if (!errorOnly) work.Check();
+            var measured = MeasureEnvelope(envelope);
+            var json = measured.Json;
+            envelope = measured.Envelope;
             if (json.Length <= budget.MaxChars && envelope.Budget.UsedBytes <= budget.MaxBytes)
             { if (!errorOnly) work.Check(); return new(envelope, json); }
             work.Reasons.Add("OUTPUT_LIMIT");

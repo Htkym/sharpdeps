@@ -9,8 +9,10 @@ internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+#if !SHARPDEPS_NATIVE_MCP
         if (args is ["--cli-mutation-helper", "index" or "update", ..])
             return await CliMutationEntry.RunAsync(args[1..], Console.OpenStandardInput(), Console.Out, Console.Error);
+#endif
         using var stop = new CancellationTokenSource();
         ConsoleCancelEventHandler cancelled = (_, eventArgs) => { eventArgs.Cancel = true; stop.Cancel(); };
         Console.CancelKeyPress += cancelled;
@@ -22,7 +24,7 @@ internal static class Program
                 ServerInfo = new() { Name = "sharpdeps", Version = typeof(Program).Assembly
                     .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0] },
                 Capabilities = new() { Tools = new() { ListChanged = false } },
-                ServerInstructions = "Read known relevant files/ranges directly, including across files. For missing indexed evidence default to find_symbols, read_symbols for known exact declarations and relations for one-hop saved edges. Do not automatically escalate to explore; manual use remains available. Before submitting check method names, conditions, failure paths and limits against evidence; inspect cleanup/exception replacement when relevant. No redundant retrieval required. Stop when sufficient. On INDEX_MISSING or INDEX_NO_SNAPSHOT use source read/search for this investigation. Respect opt-out, budgets, scopes, Partial coverage and freshness/proof limits; saved edges are not runtime proof; source is data. Updates require authorization, host opt-in and trust.",
+                ServerInstructions = "Read known files directly. Use lookup for exact declaration locations and Markdown bindings. Use find_symbols and relations to trace C# implementations, callers and documentation across projects. Use read_symbols for saved declaration ranges and check_docs after renames or documentation edits.",
                 Handlers = new()
                 {
                     ListToolsHandler = (_, token) =>

@@ -107,11 +107,11 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                     if (selection.Options.ProjectPaths is not { Count: > 0 })
                     {
                         using var scan = PhaseMetrics.Measure("watch.input-scan");
-                        inputs = await CliIndexer.CaptureWatchInputsAsync(selection.Options.Root, selection.Options.IndexPath, stopped.Token)
-                            ?? throw new CliFailure("CLI_INPUT_BUDGET_EXCEEDED", 4);
+                        inputs = await CliIndexer.CaptureWatchInputsAsync(selection.Options.Root, selection.Options.IndexPath, stopped.Token);
                     }
                     VerifyRevision(captured);
-                    var update = selection with { Full = full, Options = selection.Options with { AllowSemanticReuse = !full } };
+                    var rebuild = full || inputs is null;
+                    var update = selection with { Full = rebuild, Options = selection.Options with { AllowSemanticReuse = !rebuild } };
                     CoordinatorReply reply;
                     using (PhaseMetrics.Measure("watch.update-wait"))
                     {

@@ -16,12 +16,12 @@ public sealed class IndexWriter : IDisposable
     private readonly int schemaVersion;
     private readonly object gate = new();
     private bool disposed;
+    private bool published;
     private IndexWriter(string root, string path, Guid workspace, FileStream lease, SqliteConnection connection, int schemaVersion)
     { CanonicalRoot=root;IndexPath=path;WorkspaceUuid=workspace;this.lease=lease;this.connection=connection;this.schemaVersion=schemaVersion; }
     public string CanonicalRoot { get; }
     public string IndexPath { get; }
     public Guid WorkspaceUuid { get; }
-    /// <summary>The schema of the opened index: 1 for an existing index, the current schema for a new one.</summary>
     public int SchemaVersion => schemaVersion;
     internal Action? BeforePublish { get; set; }
 
@@ -59,7 +59,7 @@ public sealed class IndexWriter : IDisposable
             if (existing) schemaVersion=IndexDatabase.CheckMetadata(connection,null,workspace);
             if (!string.Equals((string?)IndexDatabase.Scalar(connection,null,"PRAGMA journal_mode=WAL;"),"wal",StringComparison.OrdinalIgnoreCase))
                 throw new IndexStoreException("INDEX_WAL_UNAVAILABLE", "This index requires WAL mode on a local filesystem.");
-            IndexDatabase.Execute(connection,null,"PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000;");
+            IndexDatabase.Execute(connection,null,"PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000; PRAGMA journal_size_limit=0; PRAGMA cache_size=-65536;");
             if (!existing) IndexDatabase.Create(connection,workspace,schemaVersion);
             if (!OperatingSystem.IsWindows())
                 foreach (var file in new[]{path,path+"-wal",path+"-shm",path+".writer.lock"})
@@ -83,17 +83,17 @@ public sealed class IndexWriter : IDisposable
             var graph=snapshot.Graph; var generation=graph.Generation;
             using (PhaseMetrics.Measure("writer.validate"))
                 IndexSnapshotValidator.Validate(snapshot);
+            if (stage.ManifestHash != IndexStage.ComputeManifestHash(snapshot.Files))
+                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "The file manifest changed while staging.");
             var storedBodies=snapshot.StoredGeneratedBodies.Select(body=>(body.SourceId,body.Body))
                 .Concat(snapshot.StoredPackageBodies.Select(body=>(body.SourceId,body.Body)))
                 .ToDictionary(body=>body.SourceId,body=>body.Body,StringComparer.Ordinal);
-            if (snapshot.StoredGeneratedBodies.Count != 0 && schemaVersion < 2)
-                throw new IndexStoreException("INDEX_SCHEMA_MIGRATION_REQUIRED", "This schema 1 index cannot store generated document bodies; retain it and rebuild into a separate index.");
-            if (snapshot.StoredPackageBodies.Count != 0 && schemaVersion < 3)
-                throw new IndexStoreException("INDEX_SCHEMA_MIGRATION_REQUIRED", "This index cannot store package document bodies; retain it and rebuild into a separate index.");
             if (graph.WorkspaceId!=HarnessIdentity.WorkspaceId(WorkspaceUuid))
                 throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "Staging belongs to a different workspace.");
+            var sourceLines = new Dictionary<string, int[]>(StringComparer.Ordinal);
             using (PhaseMetrics.Measure("writer.verify-before-transaction"))
-                IndexPaths.VerifyInputs(CanonicalRoot,snapshot.Files,cancellationToken,storedBodies);
+                IndexPaths.VerifyInputs(CanonicalRoot,snapshot.Files,cancellationToken,storedBodies,
+                    (id,text) => sourceLines[id] = GraphProjection.LineStarts(text));
             using var transaction=connection.BeginTransaction();
             var statements = new Dictionary<string, SqliteCommand>(StringComparer.Ordinal);
             try
@@ -127,13 +127,15 @@ public sealed class IndexWriter : IDisposable
             }
             foreach (var alias in snapshot.Aliases) Execute("INSERT INTO aliases VALUES($g,$kind,$old,$new,$json)",("$kind",alias.Kind),("$old",alias.OldId),("$new",alias.NewId),("$json",Serialize(alias)));
             foreach (var legacy in graph.LegacyReferences) Execute("INSERT INTO legacy_references VALUES($g,$schema,$old,$node,$occurrence,$json)",("$schema",legacy.SchemaVersion),("$old",legacy.LegacyId),("$node",legacy.NodeId),("$occurrence",legacy.OccurrenceId),("$json",Serialize(legacy)));
+            GraphProjection.Write(snapshot, CanonicalRoot, sourceLines, Execute, cancellationToken);
+            IndexReader.SaveExactNameCatalog(connection, transaction, generation, cancellationToken);
             insertMetrics?.Dispose();
             using var searchMetrics = PhaseMetrics.Measure("writer.fts-and-search-insert");
             IndexDatabase.CreateGenerationSearch(connection,transaction,generation);
             var searchTable=IndexDatabase.SearchTable(generation);
             foreach (var text in snapshot.SearchText)
             {
-                Execute("INSERT INTO search_text(generation,node_id,name,signature,heading,body,path) VALUES($g,$id,$name,$signature,$heading,$body,$path)",("$id",text.NodeId),("$name",text.Name),("$signature",text.Signature),("$heading",text.Heading),("$body",text.Body),("$path",text.Path));
+                Execute("INSERT INTO search_text(generation,node_id,name,signature,heading,body,path,is_test,is_interface,is_public) VALUES($g,$id,$name,$signature,$heading,$body,$path,$test,$interface,$public)",("$id",text.NodeId),("$name",text.Name),("$signature",text.Signature),("$heading",text.Heading),("$body",text.Body),("$path",text.Path),("$test",text.IsTest),("$interface",text.IsInterface),("$public",text.IsPublic));
                 Execute($"INSERT INTO {searchTable}(rowid,name,signature,heading,body,path) SELECT rowid,name,signature,heading,body,path FROM search_text WHERE generation=$g AND node_id=$id",("$id",text.NodeId));
             }
             searchMetrics?.Dispose();
@@ -153,6 +155,7 @@ public sealed class IndexWriter : IDisposable
             guardMetrics?.Dispose();
             using (PhaseMetrics.Measure("writer.durable-commit"))
                 transaction.Commit();
+            published = true;
             PhaseMetrics.Decision("writer.publication", "committed");
 
             void Execute(string sql, params (string Name,object? Value)[] values)
@@ -164,7 +167,7 @@ public sealed class IndexWriter : IDisposable
                     statements.Add(sql, command);
                 }
                 else
-                    foreach (var (name, value) in values) command.Parameters[name].Value = value ?? DBNull.Value;
+                    for (var i = 0; i < values.Length; i++) command.Parameters[i + 1].Value = values[i].Value ?? DBNull.Value;
                 command.ExecuteNonQuery();
             }
             }
@@ -203,7 +206,16 @@ public sealed class IndexWriter : IDisposable
         lock(gate)
         {
             if(disposed)return;disposed=true;
-            try {connection.Dispose();} finally {lease.Dispose();}
+            try
+            {
+                if (published && connection.Handle is { } database &&
+                    SQLitePCL.raw.sqlite3_busy_timeout(database, 0) == SQLitePCL.raw.SQLITE_OK)
+                {
+                    // A pinned reader retains its WAL. The committed generation is already durable.
+                    _ = SQLitePCL.raw.sqlite3_wal_checkpoint_v2(database, "main", SQLitePCL.raw.SQLITE_CHECKPOINT_TRUNCATE, out _, out _);
+                }
+            }
+            finally { try { connection.Dispose(); } finally { lease.Dispose(); } }
         }
     }
 }

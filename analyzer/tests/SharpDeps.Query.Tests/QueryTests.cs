@@ -389,12 +389,6 @@ public sealed class QueryTests
         var nativeHit = Assert.Single(reader.Search(bodyOnlyJapanese));
         Assert.Equal(fixture.SectionId, nativeHit.NodeId);
         Assert.Equal("literal-substring", nativeHit.MatchMethod);
-        var explored = new ExplorationService(new PinnedQueryIndex(reader), isTrusted: false)
-            .Execute(new(bodyOnlyJapanese, PathPrefix: "readme.md", Budget: Generous));
-        Assert.True(explored.Succeeded);
-        Assert.Contains("id=" + fixture.SectionId, explored.Text, StringComparison.Ordinal);
-        Assert.Empty(explored.Units);
-        Assert.Contains("WORKSPACE_UNTRUSTED", explored.OmissionReasons);
         var detail = query.Execute(new("declarations", QueryKind.Symbol, NodeId: fixture.A,
             Scope: new(VariantIds: [fixture.Variant]), Budget: Generous));
         Assert.Equal(fixture.Occurrence(fixture.A), Assert.Single(detail.Envelope.Items, i => i.Occurrence is not null).Id);
@@ -737,14 +731,6 @@ public sealed class QueryTests
         Assert.Null(query.Envelope.Snapshot.CheckedAt);
         Assert.Empty(query.Envelope.Snapshot.DirtyPaths);
         Assert.Contains("SELECTED_PROJECT_INPUTS_UNVERIFIED", query.Envelope.Snapshot.Unverified);
-        var service = new ExplorationService(index, workspace, isTrusted: true);
-        var explore = service.Execute(new("Service", Freshness: QueryFreshnessPolicy.RequireFresh, Budget: Generous));
-        Assert.Contains(explore.Errors, issue => issue.Code == "FRESHNESS_REQUIREMENT_NOT_MET");
-        Assert.Empty(explore.Units);
-        var symbols = service.ExecuteSymbols(new(SymbolQueryOperation.FindSymbols, Query: "Service",
-            Freshness: QueryFreshnessPolicy.RequireFresh, Budget: Generous));
-        Assert.Equal("FRESHNESS_REQUIREMENT_NOT_MET", Assert.Single(symbols.Envelope.Errors).Code);
-        Assert.Empty(symbols.Envelope.Items);
         Assert.Equal(0, ownerCalls);
 
         var inspection = workspace.Verify(index.Snapshot);

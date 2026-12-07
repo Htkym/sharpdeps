@@ -10,14 +10,16 @@ Before changing a method, try a question like this.
 
 > Use SharpDeps to find `OrderStore.Save`. What does it call? Show me the file and line for each call you find, and open the declaration of the method it calls.
 
-Use a method name from your own solution. For the example above, the assistant can call the MCP tool `explore` with `{"query":"OrderStore.Save","responseMode":"detail"}`. Follow the returned file and line to check the call. A call marked `Resolved` identifies the target the compiler found for that build configuration. Runtime dispatch can select a different implementation.
+Use `find_symbols` with `{"query":"OrderStore.Save"}`, then pass the returned ID to `relations` with `direction: "outgoing"` to find its indexed callees.
+
+For declaration locations alone, `lookup` accepts several exact names in one call, for example `{"queries":["OrderStore.Save","OrderReceipt"]}`. To check how a specification refers to a type, use `{"query":"docs/orders.md","symbol":"OrderReceipt"}` to get the declaration and the lines supporting the link.
 
 ### Connect the MCP server
 
-You can use the MCP server directly from an assistant such as Codex, Claude Code or GitHub Copilot. SharpDeps 0.6.0 runs on the .NET 11 runtime. Use the .NET 11 SDK to install the tool from a directory that selects that SDK.
+Build the Schema 4 server from this checkout with the .NET 11 SDK. Configure your MCP client to launch the resulting DLL with `dotnet`. For packaged 0.6.0 tools, use the [0.6.0 guide](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.md).
 
 ```sh
-dotnet tool install --global SharpDeps.Mcp --version 0.6.0
+dotnet build analyzer/src/SharpDeps.Mcp -c Release
 ```
 
 Then, in your solution directory, run `dotnet restore Shop.sln`, replacing `Shop.sln` with your solution's filename. Indexing supports .NET 10 and .NET 11 C# projects. It uses the SDK selected for the target, which can be SDK 10 even when the server runs on Runtime 11. Querying an existing index does not require the target SDK.
@@ -28,8 +30,8 @@ Add `sharpdeps-mcp` as a stdio server in your assistant's MCP settings. The exam
 {
   "mcpServers": {
     "sharpdeps": {
-      "command": "sharpdeps-mcp",
-      "args": ["--root", "/absolute/path/to/Shop", "--trusted", "--allow-mutations"]
+      "command": "dotnet",
+      "args": ["/absolute/path/to/sharpdeps/analyzer/src/SharpDeps.Mcp/bin/Release/net11.0/SharpDeps.Mcp.dll", "--root", "/absolute/path/to/Shop", "--trusted", "--allow-mutations"]
     }
   }
 }

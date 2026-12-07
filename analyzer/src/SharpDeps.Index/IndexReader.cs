@@ -8,20 +8,41 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 
 /// <summary>One reader transaction pins one committed, recursively read-only snapshot. Dispose promptly; not thread-safe.</summary>
-public sealed class IndexReader : IDisposable
+public sealed partial class IndexReader : IDisposable
 {
     private readonly SqliteConnection connection;
     private readonly SqliteTransaction transaction;
     private readonly HarnessGraphEnvelope header;
     private readonly int schemaVersion;
-    private readonly bool utf8Rows;
-    private readonly bool singleGeneration;
+    private bool? utf8Rows;
+    private bool? singleGeneration;
+    private bool Utf8Rows => utf8Rows ??= string.Equals((string?)IndexDatabase.Scalar(connection, transaction,
+        "PRAGMA encoding;"), "UTF-8", StringComparison.OrdinalIgnoreCase);
+    private bool SingleGeneration => singleGeneration ??= Convert.ToInt64(IndexDatabase.Scalar(connection, transaction,
+        "SELECT NOT EXISTS(SELECT 1 FROM generations WHERE generation<>$g)", ("$g", header.Generation))) != 0;
     private readonly bool ownsConnection;
     private IndexSnapshot? cachedSnapshot;
     private bool disposed;
     private Action? onDisposed;
-    private IndexReader(SqliteConnection connection,SqliteTransaction transaction,HarnessGraphEnvelope header,string hash,int schemaVersion,string indexPath,bool utf8Rows,bool singleGeneration,bool ownsConnection)
-    { this.connection=connection;this.transaction=transaction;this.header=header;ManifestHash=hash;this.schemaVersion=schemaVersion;IndexPath=indexPath;this.utf8Rows=utf8Rows;this.singleGeneration=singleGeneration;this.ownsConnection=ownsConnection; }
+    private IndexReader(SqliteConnection connection,SqliteTransaction transaction,HarnessGraphEnvelope header,string hash,int schemaVersion,string indexPath,bool ownsConnection)
+    { this.connection=connection;this.transaction=transaction;this.header=header;ManifestHash=hash;this.schemaVersion=schemaVersion;IndexPath=indexPath;this.ownsConnection=ownsConnection; }
+    public (string Workspace, string Snapshot, long Generation, HarnessCoverage Coverage, string[] Variants, int Count) ReadSummary()
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        using var command = IndexDatabase.Command(connection, transaction,
+            "SELECT id, COUNT(*) OVER() FROM variants WHERE generation=$g ORDER BY id LIMIT 64", ("$g", header.Generation));
+        using var rows = command.ExecuteReader();
+        var variants = new List<string>();
+        var count = 0;
+        while (rows.Read())
+        {
+            variants.Add(rows.GetString(0));
+            count = rows.GetInt32(1);
+        }
+        return (header.WorkspaceId, header.SnapshotId, header.Generation, header.Coverage, variants.ToArray(), count);
+    }
+
+    internal IReadOnlyList<HarnessGraphDiagnostic> Diagnostics => header.Diagnostics ?? [];
     public string ManifestHash { get; }
     public string IndexPath { get; }
     public int SchemaVersion => schemaVersion;
@@ -75,7 +96,6 @@ public sealed class IndexReader : IDisposable
         try
         {
             result = Begin(connection, path, workspaceUuid, ownsConnection: true, token);
-            _ = result.Snapshot(token);
             token.ThrowIfCancellationRequested();
             return result;
         }
@@ -98,20 +118,9 @@ public sealed class IndexReader : IDisposable
             token.ThrowIfCancellationRequested();
             transaction=connection.BeginTransaction(deferred:true);
             var schemaVersion=IndexDatabase.CheckMetadata(connection,transaction,workspace);
-            // CAST(TEXT AS BLOB) follows the database encoding; retain the string path for UTF-16 databases.
-            var utf8Rows=string.Equals((string?)IndexDatabase.Scalar(connection,transaction,"PRAGMA encoding;"),"UTF-8",StringComparison.OrdinalIgnoreCase);
             token.ThrowIfCancellationRequested();
-            // Rows are the validated graph source; project only header fields from legacy full-graph JSON.
             using var command=IndexDatabase.Command(connection,transaction,"""
-                SELECT g.generation,g.snapshot_id,g.manifest_hash,
-                    CASE WHEN json_type(g.graph_json,'$.nodes')='array'
-                        AND json_type(g.graph_json,'$.variants')='array'
-                        AND json_type(g.graph_json,'$.symbolOccurrences')='array'
-                        AND json_type(g.graph_json,'$.edges')='array'
-                        AND json_type(g.graph_json,'$.legacyReferences')='array'
-                    THEN json_set(g.graph_json,'$.nodes',json('[]'),'$.variants',json('[]'),
-                        '$.symbolOccurrences',json('[]'),'$.edges',json('[]'),'$.legacyReferences',json('[]'))
-                    ELSE g.graph_json END
+                SELECT g.generation,g.snapshot_id,g.manifest_hash,g.graph_json
                 FROM generations g JOIN metadata m ON m.active_generation=g.generation
                 WHERE m.singleton=1 AND g.status='committed'
                 """);
@@ -123,10 +132,8 @@ public sealed class IndexReader : IDisposable
             if(header.Generation!=row.GetInt64(0)||header.SnapshotId!=row.GetString(1)||header.WorkspaceId!=workspace)
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Saved generation metadata disagrees with the graph.");
             var manifestHash=row.GetString(2);row.Close();
-            var singleGeneration=Convert.ToInt64(IndexDatabase.Scalar(connection,transaction,
-                "SELECT NOT EXISTS(SELECT 1 FROM generations WHERE generation<>$g)",("$g",header.Generation)))!=0;
             token.ThrowIfCancellationRequested();
-            return new IndexReader(connection,transaction,header,manifestHash,schemaVersion,path,utf8Rows,singleGeneration,ownsConnection);
+            return new IndexReader(connection,transaction,header,manifestHash,schemaVersion,path,ownsConnection);
         }
         catch(SqliteException error) when(token.IsCancellationRequested && error.SqliteErrorCode==SQLitePCL.raw.SQLITE_INTERRUPT)
         {transaction?.Dispose();throw new OperationCanceledException("Saved index read was cancelled.",error,token);}
@@ -148,11 +155,11 @@ public sealed class IndexReader : IDisposable
             var graph=header with {Nodes=Read<HarnessNode>("nodes",token),Variants=Read<HarnessVariant>("variants",token),
                 SymbolOccurrences=Read<HarnessSymbolOccurrence>("occurrences",token),Edges=Read<HarnessEdge>("edges",token),LegacyReferences=Read<HarnessLegacyReference>("legacy_references",token)};
             var search=new List<IndexSearchText>();
-            using(var command=IndexDatabase.Command(connection,transaction,"SELECT node_id,name,signature,heading,body,path FROM search_text WHERE generation=$g ORDER BY node_id",("$g",header.Generation)))
+            using(var command=IndexDatabase.Command(connection,transaction,"SELECT node_id,name,signature,heading,body,path,is_test,is_interface,is_public FROM search_text WHERE generation=$g ORDER BY node_id",("$g",header.Generation)))
             using(var rows=command.ExecuteReader())
-                while(ReadRow(rows,token))search.Add(new IndexSearchText(rows.GetString(0),rows.GetString(1),rows.GetString(2),rows.GetString(3),rows.GetString(4),rows.GetString(5)));
-            var bodies = schemaVersion >= 2 ? ReadGeneratedBodies(token) : [];
-            var packages = schemaVersion >= 3 ? ReadPackageBodies(token) : [];
+                while(ReadRow(rows,token))search.Add(new IndexSearchText(rows.GetString(0),rows.GetString(1),rows.GetString(2),rows.GetString(3),rows.GetString(4),rows.GetString(5)) { IsTest=rows.GetBoolean(6),IsInterface=rows.GetBoolean(7),IsPublic=rows.GetBoolean(8) });
+            var bodies = ReadGeneratedBodies(token);
+            var packages = ReadPackageBodies(token);
             var snapshot=new IndexSnapshot(graph,Read<IndexFile>("files",token),Read<IndexDocumentIdentity>("document_identities",token),Read<IndexAlias>("aliases",token),search.AsReadOnly(),bodies,packages);
             IndexValidationLookups validated;
             using (PhaseMetrics.Measure("reader.validate"))
@@ -241,10 +248,10 @@ public sealed class IndexReader : IDisposable
     {
         using var metricsScope = PhaseMetrics.Measure("reader.rows-" + table.Replace('_', '-'));
         token.ThrowIfCancellationRequested();
-        if(utf8Rows)return ReadUtf8Batches<T>(table,token);
+        if(Utf8Rows)return ReadUtf8Batches<T>(table,token);
         var result=new List<T>();
         var typeInfo=IndexReadJsonContext.Default.Options.GetTypeInfo<T>();
-        using var command=IndexDatabase.Command(connection,transaction,$"SELECT json FROM {table}{(singleGeneration ? " NOT INDEXED" : "")} WHERE generation=$g ORDER BY rowid",("$g",header.Generation));
+        using var command=IndexDatabase.Command(connection,transaction,$"SELECT json FROM {table}{(SingleGeneration ? " NOT INDEXED" : "")} WHERE generation=$g ORDER BY rowid",("$g",header.Generation));
         using var rows=command.ExecuteReader();
         while(ReadRow(rows,token))
         {
@@ -262,7 +269,7 @@ public sealed class IndexReader : IDisposable
         var result = new List<T>();
         var typeInfo = IndexReadJsonContext.Default.Options.GetTypeInfo<T>();
         using var command = IndexDatabase.Command(connection, transaction,
-            $"SELECT CAST(json AS BLOB) FROM {table}{(singleGeneration ? " NOT INDEXED" : "")} WHERE generation=$g ORDER BY rowid", ("$g", header.Generation));
+            $"SELECT CAST(json AS BLOB) FROM {table}{(SingleGeneration ? " NOT INDEXED" : "")} WHERE generation=$g ORDER BY rowid", ("$g", header.Generation));
         using var rows = command.ExecuteReader();
         var exhausted = false;
         List<byte[]> Fetch()

@@ -1,5 +1,7 @@
 # SharpDeps Query/context契約 v1
 
+この文書は v0.6.0 以前の契約を記録しています。Schema 4 の照会と再索引は[現行の操作ガイド](../mcp.ja.md)を参照してください。
+
 `SharpDeps.Query`はsearch、symbol、callers、callees、impact、context、statusを提供する。`QueryService.Execute(QueryRequest)`が個別Queryの共通入口であり、CLI、保存QueryHost、MCPのtyped `explore`が同じ保存graphを使う。旧report v2とは別の契約で、現在のSQLite schemaと再索引条件は[保存契約](index-storage-v1.ja.md)、各hostの入口は[CLI](cli-skill-v1.ja.md)と[MCP](mcp-stdio-v1.ja.md)を参照する。
 
 `PinnedQueryIndex`は呼出し側が所有する一つの`IndexReader`を使う。graphとFTSは同じcommitted世代に固定される。呼出し側はQueryを終えた後にreaderをdisposeする。QueryServiceはthread-safeではなく、保存graphとrequestの配列を複製・検証して使う。QueryService自体にwriter、解析器、restore、network、processの入口はない。

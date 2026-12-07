@@ -86,6 +86,8 @@ internal sealed class IndexReadSession : IDisposable
     {
         BeforePin?.Invoke();
         var reader = IndexReader.Open(indexPath, workspaceUuid, token);
+        try { _ = reader.Snapshot(token); }
+        catch { reader.Dispose(); throw; }
         reader.ReleaseLeaseWith(() => gate.Release());
         PhaseMetrics.Decision("reader.session", "full-validation-fallback");
         return reader;
