@@ -239,8 +239,18 @@ public sealed partial class IndexReader
             var groups = new List<RelationGroup>();
             foreach (var id in ids)
             {
-                var predicate = id.StartsWith("hocc_",StringComparison.Ordinal) ? (incoming ? "target_occ=$id" : "source_occ=$id")
-                    : incoming ? "target=$id" : "(source=$id OR doc=$id)";
+                const string logical = "(SELECT logical_id FROM occurrences WHERE generation=$g AND id=$id)";
+                var predicate = (id[..5], incoming) switch
+                {
+                    ("hocc_", true) => "target=" + logical + " AND target_occ=$id",
+                    ("hocc_", false) => "source=" + logical + " AND source_occ=$id",
+                    (_, true) => "target=$id",
+                    ("hdoc_", false) => """
+                        rowid IN (SELECT rowid FROM graph_relations WHERE generation=$g AND source=$id
+                            UNION ALL SELECT rowid FROM graph_relations WHERE generation=$g AND doc=$id)
+                        """,
+                    _ => "source=$id"
+                };
                 var edges = Rows($"""
                     SELECT min(id),source,target,
                         CASE WHEN count(*)=1 THEN min(source_occ) END,

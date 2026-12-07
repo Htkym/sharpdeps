@@ -148,6 +148,10 @@ public sealed class IndexStoreTests
         var bindings = rel.GetProperty("results")[0].GetProperty("relations")[0].GetProperty("bindings");
         Assert.Equal(2,bindings.GetArrayLength());
         Assert.Contains(bindings.EnumerateArray(),binding => binding.GetProperty("variantId").GetString() == variant.Id);
+        var physical = reader.QueryGraph("relations", JsonSerializer.SerializeToElement(new
+            { ids = new[] { occurrence.Id }, direction = "incoming", includeCandidates = true }), fixture.Root, false);
+        var selected = Assert.Single(physical.GetProperty("results")[0].GetProperty("relations").EnumerateArray());
+        Assert.Equal(occurrence.Id, selected.GetProperty("targetOccurrenceId").GetString());
     }
     [Fact]
     public void GraphQueriesReadOnlySelectedLocationsAndPinCrossDocumentRelations()
@@ -165,6 +169,12 @@ public sealed class IndexStoreTests
         var relation = Assert.Single(relations.GetProperty("results")[0].GetProperty("relations").EnumerateArray());
         Assert.Equal(fixture.SectionId,relation.GetProperty("sourceId").GetString());
         Assert.Equal(3,relation.GetProperty("startLine").GetInt32());
+        foreach (var source in new[] { fixture.DocumentId, fixture.SectionId })
+        {
+            var outgoing = Query("relations", new { ids = new[] { source }, includeCandidates = true });
+            var sameEdge = Assert.Single(outgoing.GetProperty("results")[0].GetProperty("relations").EnumerateArray());
+            Assert.Equal(relation.GetRawText(), sameEdge.GetRawText());
+        }
         var ids = new[] { fixture.SectionId };
         AssertCode("WORKSPACE_UNTRUSTED",() => Query("read_symbols",new { ids }));
         Assert.Equal(StoreFixture.Markdown,Query("read_symbols",new { ids },true).GetProperty("results")[0]
