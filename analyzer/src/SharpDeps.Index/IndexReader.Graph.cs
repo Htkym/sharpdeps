@@ -270,4 +270,3 @@ public sealed partial class IndexReader
         public object Span => new { start=Start,length=Length };
     }
 }
-

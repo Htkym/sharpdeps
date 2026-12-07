@@ -187,4 +187,3 @@ internal static class IndexDatabase
           UNIQUE(generation,node_id),FOREIGN KEY(generation,node_id) REFERENCES nodes(generation,id));
         """;
 }
-

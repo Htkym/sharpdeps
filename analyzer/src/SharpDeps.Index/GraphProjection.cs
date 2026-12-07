@@ -164,4 +164,3 @@ internal static class GraphProjection
         return result.ToString();
     }
 }
-
