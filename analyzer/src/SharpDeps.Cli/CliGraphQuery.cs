@@ -64,8 +64,7 @@ public static partial class CliApplication
                 (duration.ValueKind != JsonValueKind.Number || !duration.TryGetInt32(out milliseconds) || milliseconds is < 1 or > 30000))
                 throw new CliFailure("ARGUMENT_INVALID", 2);
             deadline.CancelAfter(milliseconds);
-            root = CliPaths.Root(root);
-            var path = CliPaths.InRoot(root, index);
+            (root, var path) = CliPaths.ResolveIndex(root, index);
             var result = replay is null ? Read() : replay(path, root, Read);
             JsonElement Read()
             {

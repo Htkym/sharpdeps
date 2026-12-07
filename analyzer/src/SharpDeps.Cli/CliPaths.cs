@@ -53,8 +53,8 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
         try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read); }
         catch (FileNotFoundException) { throw new CliFailure("WORKSPACE_STATE_MISSING", 3); }
         catch (DirectoryNotFoundException) { throw new CliFailure("WORKSPACE_STATE_MISSING", 3); }
+        catch (UnauthorizedAccessException) when (Directory.Exists(path)) { throw new CliFailure("WORKSPACE_STATE_MISSING", 3); }
     }
-
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
@@ -80,24 +80,36 @@ internal static class CliPaths
     }
 
     internal static string InRoot(string root, string value)
+        => InRoot(root, value, checkedAncestor: null);
+
+    internal static (string Root, string Path) ResolveIndex(string workspace, string index)
+    {
+        var root = Root(workspace);
+        return (root, InRoot(root, index, checkedAncestor: root));
+    }
+
+    private static string InRoot(string root, string value, string? checkedAncestor)
     {
         var path = Path.GetFullPath(value, root);
         var relative = Path.GetRelativePath(root, path);
         if (relative == "." || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
             || Path.IsPathRooted(relative) || IsNetwork(value) || IsNetwork(path))
             throw new CliFailure("PATH_OUTSIDE_ROOT", 5);
-        RejectLinks(path);
+        RejectLinks(path, checkedAncestor);
         return path;
     }
 
     private static bool IsNetwork(string path) => path.StartsWith(@"\\", StringComparison.Ordinal)
         || path.StartsWith("//", StringComparison.Ordinal);
 
-    internal static void RejectLinks(string path)
+    internal static void RejectLinks(string path) => RejectLinks(path, null);
+
+    private static void RejectLinks(string path, string? checkedAncestor)
     {
         // Includes ancestors above root; missing leaves are allowed for a new trusted index.
         for (string? current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
         {
+            if (current.Equals(checkedAncestor, StringComparison.Ordinal)) break;
             try
             {
                 if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)

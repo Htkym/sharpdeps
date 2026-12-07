@@ -11,7 +11,7 @@ public sealed partial class McpQueryAdapter
     {
         var ids = Strings(32, 128);
         var scope = new JsonObject { ["projectId"] = Text(128), ["variantId"] = Text(128) };
-        yield return MakeTool("lookup", "Locate exact C# names (query or queries; at is file:line in request order). A Markdown query returns bindings [kind,certainty,origin,document line] and unresolved symbols.",
+        yield return MakeTool("lookup", "Locate exact C# declarations with query or batch C# names with queries. at gives file:line in order. For Markdown use query=relative path, symbol=optional exact name. Bindings are [kind,certainty,origin,document line].",
             Schema(new() { ["query"] = Text(1024), ["queries"] = Strings(32, 1024), ["kind"] = JsonNode.Parse("""{"type":"string","enum":["Type","Member"]}"""),
                 ["symbol"] = Text(1024), ["maxResults"] = Integer(100) }), true);
         yield return MakeTool("find_symbols", "Find code symbols and Markdown sections. Results are ranked separately for each term.",
