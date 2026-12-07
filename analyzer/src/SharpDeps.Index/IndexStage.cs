@@ -10,17 +10,17 @@ using System.Text.Json;
 public sealed class IndexStage
 {
     internal static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-    private readonly string serialized;
-    private IndexStage(string serialized, string manifestHash) { this.serialized = serialized; ManifestHash = manifestHash; }
+    private readonly byte[] serialized;
+    private IndexStage(byte[] serialized, string manifestHash) { this.serialized = serialized; ManifestHash = manifestHash; }
     public string ManifestHash { get; }
     public static IndexStage Create(IndexSnapshot snapshot)
     {
         using var metrics = PhaseMetrics.Measure("stage.create");
-        string serialized;
+        byte[] serialized;
         using (PhaseMetrics.Measure("stage.serialize"))
-            serialized = JsonSerializer.Serialize(snapshot, Json);
+            serialized = JsonSerializer.SerializeToUtf8Bytes(snapshot, Json);
         if (PhaseMetrics.Enabled)
-            PhaseMetrics.Count("serialized.utf8-bytes", Encoding.UTF8.GetByteCount(serialized));
+            PhaseMetrics.Count("serialized.utf8-bytes", serialized.Length);
         return new IndexStage(serialized, ComputeManifestHash(snapshot.Files));
     }
     internal IndexSnapshot Materialize() => JsonSerializer.Deserialize<IndexSnapshot>(serialized, Json)!;

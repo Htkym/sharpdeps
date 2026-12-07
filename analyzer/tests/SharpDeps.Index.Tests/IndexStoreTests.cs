@@ -388,7 +388,7 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
-    public void StagingRejectsPartialUnsafeOrForeignHttpGetDeclarationMetadata()
+    public void SnapshotValidationRejectsPartialUnsafeOrForeignHttpGetDeclarationMetadata()
     {
         using var fixture = new StoreFixture(code: HttpGetCode);
         var snapshot = HttpGetSnapshot(fixture);
@@ -432,13 +432,13 @@ public sealed class IndexStoreTests
         var maximum = saved with { Template = new string('x', HarnessHttpGetDeclaration.MaximumTemplateUtf16) };
         var atLimit = Enumerable.Range(0, HarnessHttpGetDeclaration.MaximumSnapshotTemplateUtf16 / maximum.Template!.Length)
             .Select(i => attribute with { Id = "http-get-" + i, HttpGetDeclaration = maximum }).ToArray();
-        _ = IndexStage.Create(snapshot with { Graph = snapshot.Graph with { Edges = atLimit } });
-        AssertCode("INDEX_INVALID_SNAPSHOT", () => IndexStage.Create(snapshot with { Graph = snapshot.Graph with
+        IndexSnapshotValidator.Validate(snapshot with { Graph = snapshot.Graph with { Edges = atLimit } });
+        AssertCode("INDEX_INVALID_SNAPSHOT", () => IndexSnapshotValidator.Validate(snapshot with { Graph = snapshot.Graph with
         { Edges = atLimit.Append(attribute with { Id = "http-get-over-budget", HttpGetDeclaration = saved with { Template = "x" } }).ToArray() } }));
         Assert.False(File.Exists(fixture.IndexPath));
 
         void Reject(HarnessEdge edge) => AssertCode("INDEX_INVALID_SNAPSHOT",
-            () => IndexStage.Create(snapshot with { Graph = snapshot.Graph with { Edges = [edge] } }));
+            () => IndexSnapshotValidator.Validate(snapshot with { Graph = snapshot.Graph with { Edges = [edge] } }));
     }
 
     [Fact]
@@ -471,7 +471,7 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
-    public void StagingRejectsPartialUnsafeOrUnboundExtensionBindingMetadata()
+    public void SnapshotValidationRejectsPartialUnsafeOrUnboundExtensionBindingMetadata()
     {
         using var fixture = new StoreFixture();
         var snapshot = fixture.Snapshot(1, "Before");
@@ -508,7 +508,7 @@ public sealed class IndexStoreTests
         Assert.False(File.Exists(fixture.IndexPath));
 
         void Reject(HarnessEdge edge) => AssertCode("INDEX_INVALID_SNAPSHOT",
-            () => IndexStage.Create(snapshot with { Graph = snapshot.Graph with { Edges = [edge] } }));
+            () => IndexSnapshotValidator.Validate(snapshot with { Graph = snapshot.Graph with { Edges = [edge] } }));
     }
 
     [Fact]
@@ -1112,7 +1112,7 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
-    public void StagingRejectsDanglingReferencesInvalidIdentityHashesAndOutOfRangeEvidence()
+    public void SnapshotValidationRejectsDanglingReferencesInvalidIdentityHashesAndOutOfRangeEvidence()
     {
         using var fixture = new StoreFixture();
         var snapshot = fixture.Snapshot(1, "Before");
@@ -1130,7 +1130,7 @@ public sealed class IndexStoreTests
             snapshot with { SearchText = [snapshot.SearchText[0] with { NodeId = "missing-search-node" }] }
         };
         foreach (var rejected in invalid)
-            AssertCode("INDEX_INVALID_SNAPSHOT", () => IndexStage.Create(rejected));
+            AssertCode("INDEX_INVALID_SNAPSHOT", () => IndexSnapshotValidator.Validate(rejected));
         Assert.False(File.Exists(fixture.IndexPath)); // Pure staging never creates a database.
     }
 

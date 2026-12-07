@@ -67,8 +67,8 @@ internal static class Program
         var state = await ReadSavedState(InRoot(root, ".sharpdeps/workspace.json"), token);
         token.ThrowIfCancellationRequested();
         using var reader = IndexReader.Open(indexPath, state.WorkspaceUuid);
-        var query = new QueryService(new PinnedQueryIndex(reader), cursorKey: Convert.FromBase64String(state.CursorKey));
-        await output.WriteLineAsync(query.Execute(new("ready", QueryKind.Status), token).Json);
+        QueryService? query = null;
+        await output.WriteLineAsync(QueryService.SavedStatus(reader, "ready").Json);
         readySent();
         await foreach (var line in ReadRequests(input, token))
         {
@@ -84,7 +84,10 @@ internal static class Program
                 ValidateEnumFields(json.RootElement);
                 var request = JsonSerializer.Deserialize<QueryRequest>(line, RequestJson)
                     ?? throw new JsonException();
-                var reply = query.Execute(request, token);
+                var reply = request == new QueryRequest(request.RequestId, QueryKind.Status)
+                    ? QueryService.SavedStatus(reader, request.RequestId)
+                    : (query ??= new QueryService(new PinnedQueryIndex(reader), cursorKey: Convert.FromBase64String(state.CursorKey)))
+                        .Execute(request, token);
                 await output.WriteLineAsync(reply.Json);
                 if (token.IsCancellationRequested) return 130; // Execute already returned its cancellation envelope.
             }

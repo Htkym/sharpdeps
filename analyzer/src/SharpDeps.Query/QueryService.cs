@@ -48,6 +48,28 @@ public sealed class QueryService
         cursors = new QueryCursor(cursorKey);
     }
 
+    public static QueryReply SavedStatus(IndexReader reader, string requestId)
+    {
+        var summary = reader.ReadSummary();
+        var snapshot = new QuerySnapshot(summary.Workspace, summary.Snapshot, summary.Generation, summary.Variants,
+            summary.Count, "unverified", null, summary.Coverage, [], 0, ["input hashes, inventory and configuration not checked"], 1);
+        return MeasureEnvelope(new("1", requestId, snapshot, [], [], [], new(new(), 0, 0, 0, 0, 0),
+            false, [], null, [], []));
+    }
+
+    private static QueryReply MeasureEnvelope(QueryEnvelope envelope)
+    {
+        while (true)
+        {
+            var json = JsonSerializer.Serialize(envelope, QueryJson.Options);
+            var bytes = Encoding.UTF8.GetByteCount(json);
+            if (envelope.Budget.UsedChars == json.Length && envelope.Budget.UsedBytes == bytes)
+                return new(envelope, json);
+            envelope = envelope with { Budget = envelope.Budget with { UsedChars = json.Length, UsedBytes = bytes,
+                EstimatedTokens = (json.Length + 3) / 4 } };
+        }
+    }
+
     public QueryReply Execute(QueryRequest request, CancellationToken cancellationToken = default)
     {
         using var metricsScope = PhaseMetrics.Measure("query.execute");
@@ -597,16 +619,10 @@ public sealed class QueryService
                     page.Count(i => i.Edge is not null), 0, 0, 0), work.Reasons.Count > 0,
                 work.Reasons.Order(StringComparer.Ordinal).ToArray(), next, diagnostics, errors);
             // Solve the short size/decimal-digit feedback loop before enforcing the cap.
-            string json;
-            while (true)
-            {
-                if (!errorOnly) work.Check();
-                json = JsonSerializer.Serialize(envelope, QueryJson.Options);
-                var bytes = Encoding.UTF8.GetByteCount(json);
-                if (envelope.Budget.UsedChars == json.Length && envelope.Budget.UsedBytes == bytes) break;
-                envelope = envelope with { Budget = envelope.Budget with { UsedChars = json.Length, UsedBytes = bytes,
-                    EstimatedTokens = (json.Length + 3) / 4 } };
-            }
+            if (!errorOnly) work.Check();
+            var measured = MeasureEnvelope(envelope);
+            var json = measured.Json;
+            envelope = measured.Envelope;
             if (json.Length <= budget.MaxChars && envelope.Budget.UsedBytes <= budget.MaxBytes)
             { if (!errorOnly) work.Check(); return new(envelope, json); }
             work.Reasons.Add("OUTPUT_LIMIT");

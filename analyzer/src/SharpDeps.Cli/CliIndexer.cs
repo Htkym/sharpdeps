@@ -821,6 +821,8 @@ public static class CliIndexer
         return new(snapshot, () =>
         {
             // The writer rechecks every manifest hash immediately before publication.
+            if (!gitWorkspace && !outputs.SetEquals(CliOutputDirectories.Evaluate(root, semanticTarget, selectedPaths, options, publicationToken)))
+                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
             VerifySelection(options, files, publicationInputs, publicationToken, outputs);
             foreach (var verifyPackage in packageVerifiers)
                 verifyPackage(publicationToken);
@@ -1010,9 +1012,6 @@ public static class CliIndexer
         };
     }
 
-    // This hash covers the complete non-Markdown path set and bytes, including ignored obj/bin inputs.
-    // This transient publication guard is independent of reuse eligibility and is not Query source material.
-    // Unknown/big inputs cannot be published without a content guard.
     internal static Task<string?> CaptureWatchInputsAsync(string root, string indexPath, CancellationToken token)
         => FingerprintInputs(root, indexPath, includeOutputs: false, token, includeMarkdown: true);
 
@@ -1037,7 +1036,7 @@ public static class CliIndexer
                 || name.Equals("obj", StringComparison.OrdinalIgnoreCase) || name.Equals("bin", StringComparison.OrdinalIgnoreCase));
 
     private static async Task<string?> FingerprintInputs(string root, string indexPath, bool includeOutputs, CancellationToken token,
-        bool includeMarkdown = false, IReadOnlySet<string>? ownedSourcePaths = null, bool required = false)
+        bool includeMarkdown = false, IReadOnlySet<string>? ownedSourcePaths = null)
     {
         using var fingerprintMetrics = PhaseMetrics.Measure(ownedSourcePaths is not null ? "input.fingerprint-structure"
             : includeOutputs ? "input.fingerprint-with-outputs" : "input.fingerprint-selected");
@@ -1059,7 +1058,7 @@ public static class CliIndexer
                 {
                     token.ThrowIfCancellationRequested();
                     if (++count > MaximumWalkEntries)
-                        return Unavailable("walk-entries", MaximumWalkEntries, count);
+                        return null;
                     var attributes = File.GetAttributes(path);
                     var name = Path.GetFileName(path);
                     if ((attributes & FileAttributes.Directory) != 0)
@@ -1070,9 +1069,9 @@ public static class CliIndexer
                                 || name.Equals("bin", StringComparison.OrdinalIgnoreCase)))
                             continue;
                         if (name.StartsWith('.') || name.Equals("node_modules", StringComparison.OrdinalIgnoreCase))
-                            return Unavailable("excluded-directory");
+                            return null;
                         if ((attributes & FileAttributes.ReparsePoint) != 0)
-                            return Unavailable("link-rejected");
+                            return null;
                         directoryPaths.Add(path);
                         directories.Push(path);
                     }
@@ -1081,7 +1080,7 @@ public static class CliIndexer
                         if (IsIndexOutput(path, absoluteIndex))
                             continue;
                         if ((attributes & FileAttributes.ReparsePoint) != 0)
-                            return Unavailable("link-rejected");
+                            return null;
                         if (includeMarkdown || !IsMarkdown(path))
                             paths.Add(path);
                     }
@@ -1118,10 +1117,10 @@ public static class CliIndexer
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
                 using var readMetrics = PhaseMetrics.ObserveRead(PhaseMetrics.ReadCategory.Workspace, stream);
                 if (stream.Length > IndexSnapshotValidator.MaximumInputFileBytes)
-                    return Unavailable("file-bytes", IndexSnapshotValidator.MaximumInputFileBytes, stream.Length);
+                    return null;
                 total = checked(total + stream.Length);
                 if (total > IndexSnapshotValidator.MaximumInputTotalBytes)
-                    return Unavailable("total-bytes", IndexSnapshotValidator.MaximumInputTotalBytes, total);
+                    return null;
                 using var content = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 var expectedLength = stream.Length;
                 long read = 0;
@@ -1130,29 +1129,20 @@ public static class CliIndexer
                 {
                     read = checked(read + bytes);
                     if (read > expectedLength)
-                        return Unavailable("file-changed");
+                        return null;
                     content.AppendData(buffer, 0, bytes);
                 }
                 if (read != expectedLength || stream.Length != expectedLength)
-                    return Unavailable("file-changed");
+                    return null;
                 hash.AppendData(content.GetHashAndReset());
                 RejectLinks(path);
             }
             if (ownedSourcePaths is not null && !foundSources.SetEquals(ownedSourcePaths))
-                return Unavailable("missing-source");
+                return null;
             return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or OverflowException or CliFailure)
         {
-            return Unavailable(error is CliFailure { Code: "PATH_LINK_FORBIDDEN" } ? "link-rejected"
-                : error is OverflowException ? "length-overflow" : "read-failed");
-        }
-
-        string? Unavailable(string reason, long? limit = null, long? observed = null)
-        {
-            if (required)
-                throw CliIndexDiagnostics.Attach(new CliIndexException("CLI_INPUT_BUDGET_EXCEEDED"),
-                    new("input-scan", Reason: reason, Limit: limit, Observed: observed));
             return null;
         }
     }
@@ -1196,7 +1186,8 @@ public static class CliIndexer
         var count = 0;
         try
         {
-            while (git.StandardOutput.Read() is var character && character >= 0)
+            int character;
+            while ((character = git.StandardOutput.Read()) >= 0)
             {
                 token.ThrowIfCancellationRequested();
                 if (character != 0)
@@ -1213,9 +1204,10 @@ public static class CliIndexer
                 yield return relative;
             }
             git.WaitForExit();
+            errors.GetAwaiter().GetResult();
             token.ThrowIfCancellationRequested();
             if (git.ExitCode != 0 || name.Length != 0)
-                throw new CliIndexException("CLI_GIT_INPUT_SCAN_FAILED", errors.GetAwaiter().GetResult());
+                throw new CliIndexException("CLI_GIT_INPUT_SCAN_FAILED");
         }
         finally
         {

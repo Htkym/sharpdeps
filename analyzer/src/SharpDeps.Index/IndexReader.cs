@@ -22,6 +22,22 @@ public sealed partial class IndexReader : IDisposable
     private Action? onDisposed;
     private IndexReader(SqliteConnection connection,SqliteTransaction transaction,HarnessGraphEnvelope header,string hash,int schemaVersion,string indexPath,bool utf8Rows,bool singleGeneration,bool ownsConnection)
     { this.connection=connection;this.transaction=transaction;this.header=header;ManifestHash=hash;this.schemaVersion=schemaVersion;IndexPath=indexPath;this.utf8Rows=utf8Rows;this.singleGeneration=singleGeneration;this.ownsConnection=ownsConnection; }
+    public (string Workspace, string Snapshot, long Generation, HarnessCoverage Coverage, string[] Variants, int Count) ReadSummary()
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        using var command = IndexDatabase.Command(connection, transaction,
+            "SELECT id, COUNT(*) OVER() FROM variants WHERE generation=$g ORDER BY id LIMIT 64", ("$g", header.Generation));
+        using var rows = command.ExecuteReader();
+        var variants = new List<string>();
+        var count = 0;
+        while (rows.Read())
+        {
+            variants.Add(rows.GetString(0));
+            count = rows.GetInt32(1);
+        }
+        return (header.WorkspaceId, header.SnapshotId, header.Generation, header.Coverage, variants.ToArray(), count);
+    }
+
     public string ManifestHash { get; }
     public string IndexPath { get; }
     public int SchemaVersion => schemaVersion;
