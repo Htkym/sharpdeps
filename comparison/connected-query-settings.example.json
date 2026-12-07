@@ -12,7 +12,7 @@
       "doc": "work/docs-sharpdeps"
     },
     "indexes": {
-      "source": ".sharpdeps/index.sqlite",
+      "source": ".sharpdeps/legacy-v4.sqlite",
       "doc": ".sharpdeps/index.sqlite"
     }
   },
@@ -29,7 +29,7 @@
       "doc": "work/docs-sharpdeps"
     },
     "indexes": {
-      "source": ".sharpdeps/index.sqlite",
+      "source": ".sharpdeps/legacy-v4.sqlite",
       "doc": ".sharpdeps/index.sqlite"
     }
   },
@@ -67,5 +67,9 @@
       "CODEGRAPH_NO_UPDATE_CHECK": "1",
       "CODEGRAPH_TELEMETRY": "0"
     }
+  },
+  "catalog": {
+    "root": "work/orleans",
+    "index": ".sharpdeps/candidate-v4.sqlite"
   }
 }

@@ -1,5 +1,6 @@
 """Materialize an isolated, source-verified configuration for the connected MCP benchmark."""
 import argparse
+import copy
 import hashlib
 import json
 import sqlite3
@@ -27,11 +28,17 @@ def main():
     tasks = corpus["tasks"]
     arms = {}
 
-    def product(group, suite, recipe, name):
+    def product(group, suite, recipe, name, catalog=False):
         entry = settings[group]
         cwd = Path(entry["roots"]["doc" if suite == "docsource" else "source"]).resolve(strict=True)
         key = "doc" if suite == "docsource" else "source"
         index = cwd / entry.get("indexes", {}).get(key, ".sharpdeps/index.sqlite")
+        if catalog:
+            legacy = index.resolve(strict=True)
+            cwd = Path(settings["catalog"]["root"]).resolve(strict=True)
+            index = (cwd / settings["catalog"]["index"]).resolve(strict=True)
+            if legacy == index:
+                raise ValueError("Catalog comparison needs a distinct candidate-written index")
         command = [s.replace("{root}", str(cwd)).replace("{index}", str(index)) for s in entry["command"]]
         if Path(command[0]).parent != Path("."):
             command[0] = str(Path(command[0]).resolve(strict=True))
@@ -42,7 +49,7 @@ def main():
                     raise ValueError("Source digest differs: " + str(cwd / t["path"]))
                 if "doc" in t and digest(cwd / t["doc"]) != t["doc_sha256"]:
                     raise ValueError("Document digest differs: " + str(cwd / t["doc"]))
-        if suite == "relations":
+        if recipe == "relations":
             term = tasks[suite][0]
             with sqlite3.connect(index.as_uri() + "?mode=ro", uri=True) as db:
                 rows = db.execute("""
@@ -75,6 +82,18 @@ def main():
     product("codegraph", "batch", "codegraph-parallel", "codegraph-parallel")
     for recipe in ("graphify", "graphify-parallel", "graphify-one"):
         product("graphify", "docsource", recipe, recipe)
+    if "catalog" in settings:
+        index = (Path(settings["catalog"]["root"]) / settings["catalog"]["index"]).resolve(strict=True)
+        with sqlite3.connect(index.as_uri() + "?mode=ro", uri=True) as db:
+            if db.execute("SELECT 1 FROM graph_exact_catalog WHERE generation=(SELECT active_generation FROM metadata)").fetchone() is None:
+                raise ValueError("Missing persisted exact-name catalog in candidate-written index")
+        tasks["catalog-relations"] = copy.deepcopy(corpus["tasks"]["relations"])
+        tasks["catalog-relations"][0].pop("ids", None)
+        for suite, recipe, label in [("orleans", "find", "final-find"), ("typed", "find-typed", "final-typed"),
+                                     ("batch", "find", "final-batch"), ("orleans", "lookup", "lookup-name"),
+                                     ("typed", "lookup-typed", "lookup-typed"), ("batch", "lookup", "lookup-batch"),
+                                     ("catalog-relations", "relations", "final-relations")]:
+            product("candidate", suite, recipe, "catalog-" + label, catalog=True)
     result = {"tasks": tasks, "arms": arms,
               "parity": [["baseline-" + s, "final-" + s] for s in ["find", "doc", "batch", "typed", "relations"]]}
     with args.output.open("x", encoding="utf-8") as output:

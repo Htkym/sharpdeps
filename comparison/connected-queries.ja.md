@@ -17,13 +17,14 @@ python comparison/stage_connected_corpora.py work/orleans work
 - CodeGraph は公式配布の `@colbymchenry/codegraph@1.6.7`、Graphify は `graphifyy==0.9.127` を使う。[CodeGraph の配布情報](https://github.com/colbymchenry/codegraph/releases/tag/v1.6.7)・[Graphify のソース](https://github.com/Graphify-Labs/graphify/tree/da1245e367935c31d41d6ec99d9d9b6f6f213134)
 - Python の計測環境に `tiktoken==0.14.0` を入れる。トークン数の比較には `o200k_base` を使う。
 
-次の例では基準版の CLI を `sharpdeps` として呼び出す。両方の SharpDeps に同じ索引パスを設定する。Windows で `codegraph` が PowerShell スクリプトの場合、設定ファイルの起動コマンドには同梱の node.exe、公式ランチャーの起動オプション、codegraph.js の順に指定する。SharpDeps の実行ファイルには .exe を付ける。
+次の例では基準版と候補版の CLI を個別に発行し、同じ Orleans ソースから別々のファイルに索引を作る。文書照合の共有索引は基準版で作る。Windows で `codegraph` が PowerShell スクリプトの場合、設定ファイルの起動コマンドには同梱の node.exe、公式ランチャーの起動オプション、codegraph.js の順に指定する。SharpDeps の実行ファイルには .exe を付ける。
 
 ```powershell
 dotnet restore work/orleans/src/Orleans.Core/Orleans.Core.csproj
-sharpdeps index --root (Resolve-Path work/orleans) --target src/Orleans.Core/Orleans.Core.csproj --trusted
+bin/baseline/sharpdeps index --root (Resolve-Path work/orleans) --index .sharpdeps/legacy-v4.sqlite --target src/Orleans.Core/Orleans.Core.csproj --trusted
+bin/candidate/sharpdeps index --root (Resolve-Path work/orleans) --index .sharpdeps/candidate-v4.sqlite --target src/Orleans.Core/Orleans.Core.csproj --trusted
 dotnet restore work/docs-sharpdeps/ReferenceSlice.csproj
-sharpdeps index --root (Resolve-Path work/docs-sharpdeps) --target ReferenceSlice.csproj --trusted
+bin/baseline/sharpdeps index --root (Resolve-Path work/docs-sharpdeps) --target ReferenceSlice.csproj --trusted
 codegraph init work/orleans-codegraph --yes --local-only
 Push-Location work/docs-graphify
 graphify update . --no-cluster
@@ -32,7 +33,7 @@ Pop-Location
 
 ## 実行と読み方
 
-[設定例](connected-query-settings.example.json) のルートとコマンドを実際の場所に合わせる。設定の相対パスは設定を生成するプロセスの作業ディレクトリを起点にする。CodeGraph の `CODEGRAPH_MCP_TOOLS=search` は、計測で呼ぶ検索ツールを tools/list に掲載するために指定する。
+[設定例](connected-query-settings.example.json) のルートとコマンドを実際の場所に合わせる。`baseline` と `candidate` の `indexes.source` には両方とも旧索引を指定する。この組で従来操作の応答 JSON と旧索引との互換性を確認する。`catalog.root` と `catalog.index` には候補版が書いた新索引を指定する。主測定の `catalog-*` 条件は新索引を使い、別の名前を初めて照会するときの待ち時間に、その接続で必要になったカタログの読み込みを含める。準備スクリプトは新索引の有効な世代にカタログが存在することを検査する。旧索引のみを調べる場合は設定の `catalog` 項目を省略する。設定の相対パスは設定を生成するプロセスの作業ディレクトリを起点にする。CodeGraph の `CODEGRAPH_MCP_TOOLS=search` は、計測で呼ぶ検索ツールを tools/list に掲載するために指定する。
 
 ```powershell
 python comparison/prepare_connected_queries.py comparison/connected-query-settings.example.json connected-config.json
