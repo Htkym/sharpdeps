@@ -4,13 +4,13 @@ Give your AI coding assistant a local Model Context Protocol (MCP) server for ex
 
 ## Connect your assistant
 
-Install 0.6.0 from a directory that selects the .NET 11 SDK. On Windows x64, `dotnet tool install` selects the Native AOT package (`SharpDeps.Mcp.win-x64`) for read queries; enabling `--allow-mutations` uses the bundled managed helper with the .NET 11 runtime on `PATH`. Other platforms use the portable CoreCLR package (`SharpDeps.Mcp.any`), which requires the .NET 11 runtime. If you also use `SharpDeps.Cli`, upgrade it to the same release and reconnect your MCP client.
+Install 0.7.0 from a directory that selects the .NET 11 SDK. On Windows x64, `dotnet tool install` selects the Native AOT package (`SharpDeps.Mcp.win-x64`) for read queries; enabling `--allow-mutations` uses the bundled managed helper with the .NET 11 runtime on `PATH`. Other platforms use the portable CoreCLR package (`SharpDeps.Mcp.any`), which requires the .NET 11 runtime. If you also use `SharpDeps.Cli`, upgrade it to the same release and reconnect your MCP client.
 
 ```sh
-dotnet tool install --global SharpDeps.Mcp --version 0.6.0
+dotnet tool install --global SharpDeps.Mcp --version 0.7.0
 ```
 
-To index a .NET 10 or .NET 11 solution, use the SDK selected for that solution and run `dotnet restore Shop.sln` from its directory first. The target can select SDK 10 even when the server runs on Runtime 11. Reading a saved index, including one made by 0.5.1, does not need the target SDK.
+To index a .NET 10 or .NET 11 solution, use the SDK selected for that solution and run `dotnet restore Shop.sln` from its directory first. The target can select SDK 10 even when the server runs on Runtime 11. Reading a saved Schema 4 index does not need the target SDK; indexes created with 0.6.0 or earlier (Schema 1–3) must be rebuilt.
 
 Add `sharpdeps-mcp` as a stdio server in your assistant's MCP settings. For clients that use `mcpServers`, replace the path below with the absolute path to your solution folder.
 

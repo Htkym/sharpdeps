@@ -16,10 +16,10 @@ For declaration locations alone, `lookup` accepts several exact names in one cal
 
 ### Connect the MCP server
 
-Build the Schema 4 server from this checkout with the .NET 11 SDK. Configure your MCP client to launch the resulting DLL with `dotnet`. For packaged 0.6.0 tools, use the [0.6.0 guide](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.md).
+Install `SharpDeps.Mcp` 0.7.0 from a directory that selects the .NET 11 SDK. On Windows x64, `dotnet tool install` selects the Native AOT package (`SharpDeps.Mcp.win-x64`) for graph queries and uses the bundled managed helper with the .NET 11 runtime on `PATH` for `--allow-mutations`. Other platforms use the portable CoreCLR package (`SharpDeps.Mcp.any`). For packaged 0.6.0 tools, use the [0.6.0 guide](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.md).
 
 ```sh
-dotnet build analyzer/src/SharpDeps.Mcp -c Release
+dotnet tool install --global SharpDeps.Mcp --version 0.7.0
 ```
 
 Then, in your solution directory, run `dotnet restore Shop.sln`, replacing `Shop.sln` with your solution's filename. Indexing supports .NET 10 and .NET 11 C# projects. It uses the SDK selected for the target, which can be SDK 10 even when the server runs on Runtime 11. Querying an existing index does not require the target SDK.
@@ -30,20 +30,20 @@ Add `sharpdeps-mcp` as a stdio server in your assistant's MCP settings. The exam
 {
   "mcpServers": {
     "sharpdeps": {
-      "command": "dotnet",
-      "args": ["/absolute/path/to/sharpdeps/analyzer/src/SharpDeps.Mcp/bin/Release/net11.0/SharpDeps.Mcp.dll", "--root", "/absolute/path/to/Shop", "--trusted", "--allow-mutations"]
+      "command": "sharpdeps-mcp",
+      "args": ["--root", "/absolute/path/to/Shop", "--trusted", "--allow-mutations"]
     }
   }
 }
 ```
 
-Replace the example path with the absolute path to your solution directory. Use these settings for a workspace you trust. `--trusted` allows the assistant to read source through the server. `--allow-mutations` also lets it create and update the index, which can run the project's build logic and source generators.
+Replace the example path with the absolute path to your solution directory. Use these settings for a workspace you trust. `--trusted` allows the assistant to read source through the server. `--allow-mutations` also lets it create and update the index, which can run the project's build logic and source generators. On Windows x64, `dotnet tool install` registers `sharpdeps-mcp.cmd` for the Native AOT executable; if your MCP client launches commands without a shell, set `command` to `sharpdeps-mcp.cmd` or the full path to `sharpdeps-mcp.exe`.
 
 Reconnect the client and ask it to index `Shop.sln` in Release with SharpDeps. Once indexing finishes, ask your question about the code. On a large solution, if the `index` tool offers a `projects` field, select the `.csproj` files for both the caller and the callee. After editing the code, ask the assistant to update the index with the same selection and configuration.
 
 If you prefer to create the index yourself, use the CLI and omit `--allow-mutations` from the MCP settings. Your assistant can then query the saved index in read-only mode. [SharpDeps CLI on NuGet](https://www.nuget.org/packages/SharpDeps.Cli) · [CLI and MCP guide](docs/mcp.md)
 
-`Partial` means that a missing call may be outside the indexed scope. Indexes limited by a project selection or a `.slnf` solution filter report `unverified` freshness. Before quoting a workspace file, the server checks its contents against the saved hash. For an existing installation, see [Upgrade from 0.5.1](docs/mcp.md#upgrade-from-051).
+`Partial` means that a missing call may be outside the indexed scope. Indexes limited by a project selection or a `.slnf` solution filter report `unverified` freshness. Before quoting a workspace file, the server checks its contents against the saved hash. Schema 4 requires rebuilding indexes created by 0.6.0 or earlier; see [Create a saved index](docs/mcp.md#create-a-saved-index).
 
 ## Explore the dependency map in VS Code
 

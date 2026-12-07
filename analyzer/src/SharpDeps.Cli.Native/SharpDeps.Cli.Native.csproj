@@ -3,7 +3,7 @@
     <AssemblyName>sharpdeps</AssemblyName>
     <ToolCommandName>sharpdeps</ToolCommandName>
     <ToolPackageId>SharpDeps.Cli</ToolPackageId>
-    <Version>0.6.0</Version>
+    <Version>0.7.0</Version>
     <Description>Index a .NET solution locally. Search C# symbols, find callers and callees, and inspect the matching source lines from the command line.</Description>
     <PackageTags>dotnet;csharp;code-search;call-graph;dependency-analysis;static-analysis;cli</PackageTags>
     <ManagedToolProject>../SharpDeps.Cli/SharpDeps.Cli.csproj</ManagedToolProject>

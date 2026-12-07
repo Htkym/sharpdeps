@@ -16,10 +16,10 @@ SharpDeps は C# のコード検索と依存関係の調査に使えるローカ
 
 ### MCP サーバーを接続する
 
-Schema 4 を使うには、このブランチのサーバーを .NET 11 SDK でビルドします。公開済みパッケージを利用する場合は、[0.6.0 の操作ガイド](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.ja.md) を参照してください。
+.NET 11 SDK が選ばれるディレクトリで `SharpDeps.Mcp` 0.7.0 をインストールします。Windows x64 では Native AOT パッケージ（`SharpDeps.Mcp.win-x64`）が自動で選ばれ、`--allow-mutations` 時は同梱のマネージド補助プロセスと PATH 上の .NET 11 ランタイムを使います。その他のプラットフォームではポータブル CoreCLR パッケージ（`SharpDeps.Mcp.any`）が使われます。0.6.0 を利用する場合は、[0.6.0 の操作ガイド](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.ja.md) を参照してください。
 
 ```sh
-dotnet build analyzer/src/SharpDeps.Mcp -c Release
+dotnet tool install --global SharpDeps.Mcp --version 0.7.0
 ```
 
 次にソリューションのディレクトリで `dotnet restore Shop.sln` を実行します（`Shop.sln` は実際のソリューションファイル名に置き換えてください）。索引作成は .NET 10 と .NET 11 の C# プロジェクトに対応しています。解析には対象で選択される SDK を使うため、サーバーが .NET 11 ランタイムで動いていても SDK 10 を使えます。作成済みの索引を照会するだけなら、対象 SDK は不要です。
@@ -30,20 +30,20 @@ AI アシスタントの MCP 設定に `sharpdeps-mcp` を stdio サーバーと
 {
   "mcpServers": {
     "sharpdeps": {
-      "command": "dotnet",
-      "args": ["/absolute/path/to/sharpdeps/analyzer/src/SharpDeps.Mcp/bin/Release/net11.0/SharpDeps.Mcp.dll", "--root", "/absolute/path/to/Shop", "--trusted", "--allow-mutations"]
+      "command": "sharpdeps-mcp",
+      "args": ["--root", "/absolute/path/to/Shop", "--trusted", "--allow-mutations"]
     }
   }
 }
 ```
 
-パスはソリューションディレクトリの絶対パスに置き換えてください。この設定は信頼できるワークスペースで使います。`--trusted` を指定すると、AI アシスタントがサーバー経由でソースを読めるようになります。`--allow-mutations` を加えると索引の作成と更新も許可され、その際にプロジェクトのビルド処理やソースジェネレーターが実行されることがあります。
+パスはソリューションディレクトリの絶対パスに置き換えてください。この設定は信頼できるワークスペースで使います。`--trusted` を指定すると、AI アシスタントがサーバー経由でソースを読めるようになります。`--allow-mutations` を加えると索引の作成と更新も許可され、その際にプロジェクトのビルド処理やソースジェネレーターが実行されることがあります。Windows x64 で `dotnet tool install` すると `sharpdeps-mcp.cmd` が作成されるため、シェルを介さず起動するクライアントでは `sharpdeps-mcp.cmd` または `sharpdeps-mcp.exe` のフルパスを指定してください。
 
 クライアントを再接続したら、「SharpDeps で `Shop.sln` を Release 構成で索引付けしてください」と依頼します。索引作成が終わったら、コードについて質問できます。大きなソリューションで `index` ツールに `projects` 項目がある場合は、呼び出し元と呼び出し先の両方の `.csproj` ファイルを選んでください。コードを編集した後は、同じプロジェクト選択と構成で索引の更新を依頼します。
 
 自分で索引を作る場合は CLI を使い、MCP 設定から `--allow-mutations` を外してください。AI アシスタントは保存済みの索引を読み取り専用で照会できます。[SharpDeps CLI（NuGet）](https://www.nuget.org/packages/SharpDeps.Cli) · [CLI と MCP のガイド](docs/mcp.ja.md)
 
-`Partial` は、見つからなかった呼び出しが索引範囲の外にある可能性を示します。プロジェクト選択や `.slnf` ソリューションフィルターで範囲を絞った索引は、鮮度を `unverified` として返します。ワークスペース内のファイルを引用する前に、サーバーはその内容を保存時のハッシュと照合します。既存の環境を更新する場合は、[0.5.1 からの移行](docs/mcp.ja.md#051-からの移行)を参照してください。
+`Partial` は、見つからなかった呼び出しが索引範囲の外にある可能性を示します。プロジェクト選択や `.slnf` ソリューションフィルターで範囲を絞った索引は、鮮度を `unverified` として返します。ワークスペース内のファイルを引用する前に、サーバーはその内容を保存時のハッシュと照合します。0.6.0 以前の索引（Schema 1〜3）は Schema 4 用に再作成が必要です。手順は[索引を作成する](docs/mcp.ja.md#索引を作成する)を参照してください。
 
 ## VS Code で依存関係をたどる
 

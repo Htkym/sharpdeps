@@ -2,7 +2,7 @@
 
 The scripts in `eng/agent-packages/` only forward arguments to an already installed `sharpdeps` CLI. They do not download software, create a .NET tool manifest, install a plugin, change source trust, or edit host profiles.
 
-For 0.6.0, install or update `SharpDeps.Cli` with the .NET 11 SDK before exporting. The CLI and any bundled `SharpDeps.Mcp` command need the .NET 11 runtime. Use matching versions and verify which executable the host launches. The exported package is configuration and guidance, not a copy of the MCP server, runtime or index. Updating the CLI or server does not rewrite an existing export. A saved-index query does not need the target's SDK. If you also need to update the index, see the [CLI/MCP upgrade guide](mcp.md#upgrade-from-051) for the separate target SDK and restore requirements.
+For 0.7.0, install or update `SharpDeps.Cli` with the .NET 11 SDK before exporting. The CLI and any bundled `SharpDeps.Mcp` command need the .NET 11 runtime. Use matching versions and verify which executable the host launches. The exported package is configuration and guidance, not a copy of the MCP server, runtime or index. Updating the CLI or server does not rewrite an existing export. A saved-index query does not need the target's SDK. If you also need to update the index, see [Create a saved index](mcp.md#create-a-saved-index) for the separate target SDK and restore requirements.
 
 Run these commands from the SharpDeps repository root.
 

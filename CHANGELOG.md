@@ -1,5 +1,21 @@
 # Change Log
 
+## 0.7.0
+
+### English
+
+- Introduce SQLite index Schema 4 and a unified workspace-wide graph combining C# declarations, call and type relations, and workspace Markdown documents and symbol references. Indexes created with Schema 1 through 3 must be rebuilt (`sharpdeps index` or MCP `index`); pass `--index` to keep an earlier index file alongside the new one.
+- Replace the v1 exploration surface with focused v2 CLI commands and MCP tools: `lookup` (multi-term exact C# lookup and Markdown document-to-symbol lookup), `find-symbols` / `find_symbols`, `read-symbols` / `read_symbols`, `relations`, and `check-docs` / `check_docs`.
+- Distribute `SharpDeps.Cli` and `SharpDeps.Mcp` as hybrid RID-specific .NET tools. On Windows x64, `dotnet tool install` and `dnx` select the Native AOT packages (`SharpDeps.Cli.win-x64` and `SharpDeps.Mcp.win-x64`) for fast graph queries while delegating `index`, `update`, and administration to the bundled `managed/` assemblies (`.NET 11` runtime required on `PATH`). Other platforms use the portable CoreCLR packages (`SharpDeps.Cli.any` and `SharpDeps.Mcp.any`).
+- Reuse validated saved query answers in a connected Windows MCP server when workspace and index identity match, the WAL is empty, and the filesystem supports oplocks, releasing the handle automatically when a conflicting update or index replacement occurs.
+
+### 日本語
+
+- SQLite 索引スキーマ 4 を導入し、C# の宣言・呼び出し・型参照とワークスペース内の Markdown 文書・シンボル参照を統合したワークスペース横断グラフに対応しました。スキーマ 1〜3 の既存索引は再作成が必要です（`sharpdeps index` または MCP の `index` を実行してください。旧索引を残す場合は `--index` で別パスを指定します）。
+- CLI と MCP の照会操作を v2 契約へ整理し、`lookup`（複数語の一括完全一致検索および Markdown 文書からのシンボル参照確認）、`find-symbols` / `find_symbols`、`read-symbols` / `read_symbols`、`relations`、`check-docs` / `check_docs` を提供します。
+- `SharpDeps.Cli` と `SharpDeps.Mcp` を RID 別の .NET ツールパッケージとして配布します。Windows x64 では `dotnet tool install` や `dnx` により Native AOT パッケージ（`SharpDeps.Cli.win-x64` / `SharpDeps.Mcp.win-x64`）が自動で選ばれ、グラフ照会をネイティブ実行しつつ、`index`・`update`・管理コマンドでは同梱の `managed/` と PATH 上の .NET 11 ランタイムを使います。その他のプラットフォームではポータブル CoreCLR パッケージ（`SharpDeps.Cli.any` / `SharpDeps.Mcp.any`）が使われます。
+- Windows の接続済み MCP サーバーで、ワークスペースと索引の同一性が保たれ、WAL が空で、ファイルシステムが oplock に対応している間は保存済み照会結果を再利用します。索引の更新や置換が起きた場合は通知を受けてハンドルを解放します。
+
 ## 0.6.0
 
 ### English

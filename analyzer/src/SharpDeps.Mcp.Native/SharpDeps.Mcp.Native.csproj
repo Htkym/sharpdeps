@@ -3,7 +3,7 @@
     <AssemblyName>sharpdeps-mcp</AssemblyName>
     <ToolCommandName>sharpdeps-mcp</ToolCommandName>
     <ToolPackageId>SharpDeps.Mcp</ToolPackageId>
-    <Version>0.6.0</Version>
+    <Version>0.7.0</Version>
     <Description>A Model Context Protocol (MCP) server for AI coding assistants. Search C# symbols, trace calls across .NET projects, and cite files and lines from a local index.</Description>
     <PackageTags>mcp;mcp-server;model-context-protocol;ai-agents;dotnet;csharp;code-search;call-graph;dependency-analysis</PackageTags>
     <ManagedToolProject>../SharpDeps.Mcp/SharpDeps.Mcp.csproj</ManagedToolProject>
