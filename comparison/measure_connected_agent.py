@@ -1,7 +1,6 @@
 """Run one read-only, fixed-prompt agent session and retain CLI usage receipts."""
 import argparse
 import json
-import os
 import subprocess
 import time
 from pathlib import Path
@@ -38,7 +37,7 @@ usage = [e["usage"] for e in stream if e["type"] == "turn.completed"]
 done = [e["item"] for e in stream if e["type"] == "item.completed"]
 receipt = {"exit": p.returncode, "elapsed_seconds": time.monotonic()-start, "usage": usage,
            "tools": [{k: x[k] for k in ("type", "server", "tool", "status") if k in x} for x in done if x["type"] not in ("agent_message", "reasoning")],
-           "answer": [x["text"] for x in done if x["type"] == "agent_message"]}
+           "answer": next((x["text"] for x in reversed(done) if x["type"] == "agent_message"), "")}
 (args.output / "summary.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
 print(json.dumps(receipt, ensure_ascii=False))
 if p.returncode or not usage or not receipt["tools"]:

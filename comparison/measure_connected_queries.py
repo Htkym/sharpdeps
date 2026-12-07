@@ -107,8 +107,7 @@ class Session:
 
 
 def task(session, recipe, item):
-    name, path, line = item["name"], item["path"], item["line"]
-    lines = item.get("start_lines", [line])
+    name = item["name"]
     calls = []
 
     def call(tool, arguments):
@@ -116,44 +115,72 @@ def task(session, recipe, item):
         calls.append(record)
         return record["text"]
 
-    if recipe == "codegraph":
-        text = call("codegraph_search", {"query": name, "limit": 1}).replace("\\", "/")
-        valid = f"**{name}**" in text and any(f"{path}:{n}\n" in text + "\n" for n in lines)
-    elif recipe == "find":
-        result = json.loads(call("find_symbols", {"query": name, "maxResultsPerQuery": 1}))["results"][0]["matches"]
-        valid = any(x["name"] == name and any(l["path"] == path and l["startLine"] in lines for l in x["locations"]) for x in result)
-    elif recipe == "docs-find":
-        doc = item["doc"]
-        groups = json.loads(call("find_symbols", {"queries": [Path(doc).name, name], "maxResultsPerQuery": 1}))["results"]
-        source, target = (g["matches"][0] for g in groups)
-        edges = json.loads(call("relations", {"ids": [source["id"]], "edgeKinds": ["documents_symbol"], "includeCandidates": True}))["results"][0]["relations"]
-        valid = source["fullName"] == doc and target["name"] == name and any(
-            l["path"] == path and l["startLine"] in lines for l in target["locations"]) and any(
-            e["targetId"] == target["id"] and e["path"] == doc and e["kind"] == "documents_symbol" for e in edges)
-    elif recipe == "graphify-one":
-        doc = item["doc"]
-        text = call("query_graph", {"question": name, "seeds": [doc], "depth": 2, "token_budget": 350})
-        valid = (f"NODE {name} [src={path} loc=L{line} " in text
-                 and re.search(re.escape(Path(doc).name) + r" --references \[EXTRACTED[^\]]*\]--> " + re.escape(Path(path).name), text)
-                 and f"{Path(path).name} --contains [EXTRACTED]--> {name} at={path}:L{line}" in text)
-        valid = bool(valid)
-    elif recipe == "graphify":
-        doc = item["doc"]
-        route = call("shortest_path", {"source": Path(doc).name, "target": name})
-        target = call("get_node", {"label": name})
-        valid = (f"{Path(doc).name} --references [EXTRACTED]--> {Path(path).name} --contains [EXTRACTED]--> {name}" in route
-                 and f"Source: {path} L{line}\n" in target + "\n")
-    elif recipe == "lookup":
-        arguments = {"query": item.get("doc", name), "maxResults": 1}
-        if "doc" in item:
-            arguments["symbol"] = item["full_name"]
-        hits = json.loads(call("lookup", arguments))["matches"]
-        valid = any(hit["name"].split(".")[-1] == name and hit["path"] == path and hit["line"] in lines
-                    and ("doc" not in item or any(binding["kind"] == "documents_symbol" and binding["line"] == item["explicit_line"]
-                                                and binding["origin"] == "ExplicitMetadata" for binding in hit.get("bindings", [])))
-                    for hit in hits)
+    def exact(at, truth):
+        lines = truth.get("start_lines", [truth["line"]])
+        if isinstance(at, str):
+            return any(at == f"{truth['path']}:{n}" for n in lines)
+        return bool(at and any(hit["name"].split(".")[-1] == truth["name"] and hit["path"] == truth["path"]
+                               and hit["line"] in lines for hit in at["matches"]))
+
+    if "symbols" in item:
+        symbols = item["symbols"]
+        names = [t["name"] for t in symbols]
+        if recipe == "lookup":
+            payload = json.loads(call("lookup", {"queries": names, "kind": "Type"}))["at"]
+            valid = len(payload) == len(symbols) and all(exact(a, t) for a, t in zip(payload, symbols))
+        elif recipe == "find":
+            groups = json.loads(call("find_symbols", {"queries": names, "kinds": ["Type"], "maxResultsPerQuery": 1}))["results"]
+            valid = len(groups) == len(symbols) and all(group["query"] == t["name"] and
+                    any(hit["name"] == t["name"] and any(l["path"] == t["path"] and l["startLine"] == t["line"]
+                        for l in hit["locations"]) for hit in group["matches"]) for group, t in zip(groups, symbols))
+        elif recipe == "codegraph":
+            answers = [call("codegraph_search", {"query": t["name"], "kind": "interface", "limit": 1}) for t in symbols]
+            valid = all(f"**{t['name']}**" in a and f"{t['path']}:{t['line']}\n" in a + "\n" for a, t in zip(answers, symbols))
+        else:
+            raise ValueError(recipe)
     else:
-        raise ValueError(recipe)
+        path, line = item["path"], item["line"]
+        lines = item.get("start_lines", [line])
+        if recipe == "codegraph":
+            text = call("codegraph_search", {"query": name, "limit": 1}).replace("\\", "/")
+            valid = f"**{name}**" in text and any(f"{path}:{n}\n" in text + "\n" for n in lines)
+        elif recipe == "find":
+            result = json.loads(call("find_symbols", {"query": name, "maxResultsPerQuery": 1}))["results"][0]["matches"]
+            valid = any(x["name"] == name and any(l["path"] == path and l["startLine"] in lines for l in x["locations"]) for x in result)
+        elif recipe == "docs-find":
+            doc = item["doc"]
+            groups = json.loads(call("find_symbols", {"queries": [Path(doc).name, name], "maxResultsPerQuery": 1}))["results"]
+            source, target = (g["matches"][0] for g in groups)
+            edges = json.loads(call("relations", {"ids": [source["id"]], "edgeKinds": ["documents_symbol"], "includeCandidates": True}))["results"][0]["relations"]
+            valid = source["fullName"] == doc and target["name"] == name and any(
+                l["path"] == path and l["startLine"] in lines for l in target["locations"]) and any(
+                e["targetId"] == target["id"] and e["path"] == doc and e["kind"] == "documents_symbol" for e in edges)
+        elif recipe == "graphify-one":
+            doc = item["doc"]
+            text = call("query_graph", {"question": name, "seeds": [doc], "depth": 2, "token_budget": 350})
+            valid = (f"NODE {name} [src={path} loc=L{line} " in text
+                     and re.search(re.escape(Path(doc).name) + r" --references \[EXTRACTED[^\]]*\]--> " + re.escape(Path(path).name), text)
+                     and f"{Path(path).name} --contains [EXTRACTED]--> {name} at={path}:L{line}" in text)
+            valid = bool(valid)
+        elif recipe == "graphify":
+            doc = item["doc"]
+            route = call("shortest_path", {"source": Path(doc).name, "target": name})
+            target = call("get_node", {"label": name})
+            valid = (f"{Path(doc).name} --references [EXTRACTED]--> {Path(path).name} --contains [EXTRACTED]--> {name}" in route
+                     and f"Source: {path} L{line}\n" in target + "\n")
+        elif recipe == "lookup":
+            arguments = {"query": item.get("doc", name), "maxResults": 1}
+            if "doc" in item:
+                arguments["symbol"] = item["full_name"]
+            payload = json.loads(call("lookup", arguments))
+            if "doc" in item:
+                valid = any(hit["name"] == item["full_name"] and hit["path"] == path and hit["line"] in lines
+                            and any(binding == ["documents_symbol", "Candidate", "ExplicitMetadata", item["explicit_line"]]
+                                    for binding in hit.get("bindings", [])) for hit in payload["matches"])
+            else:
+                valid = exact(payload["at"], item)
+        else:
+            raise ValueError(recipe)
     return {"correct": valid, "ms": sum(c["ms"] for c in calls), "calls": calls,
             "tokens": sum(c["input_tokens"] + c["output_tokens"] for c in calls)}
 
