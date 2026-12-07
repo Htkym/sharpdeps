@@ -12,7 +12,7 @@ dotnet publish analyzer/src/SharpDeps.Cli.Native -c Release -r win-x64 -o artifa
 
 Run `artifacts/sharpdeps-native/sharpdeps.exe` with the regular CLI arguments. The four graph queries execute in the native process. The publish directory also contains `managed/SharpDeps.Cli.dll`. Keep the directory together and have the .NET 11 runtime on PATH for indexing, updates and administration. The NuGet tool and `dotnet SharpDeps.Cli.dll` use the managed entry point. Both use the same Schema 4 index and query contract.
 
-The stdio server can also be published as Native AOT:
+Use the same runtime identifier to publish the native stdio server.
 
 ```sh
 dotnet publish analyzer/src/SharpDeps.Mcp.Native -c Release -r win-x64 -o artifacts/sharpdeps-mcp-native
