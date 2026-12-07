@@ -203,6 +203,7 @@ internal sealed class WarmGraphQuery : IDisposable
         private readonly object lifetime = new();
         private RegisteredWaitHandle? onBreak;
         private bool pending;
+        private bool disposed;
         public FileIdentity Id { get; }
         public bool Intact => pending && !signal.WaitOne(0);
 
@@ -257,6 +258,8 @@ internal sealed class WarmGraphQuery : IDisposable
             onBreak?.Unregister(null);
             lock (lifetime)
             {
+                if (disposed) return;
+                disposed = true;
                 if (pending && !file.IsClosed)
                 {
                     CancelIoEx(file, overlapped);
