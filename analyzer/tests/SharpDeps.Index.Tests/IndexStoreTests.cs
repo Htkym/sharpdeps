@@ -981,6 +981,28 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void PublisherTruncatesUnusedWalAndPreservesPinnedReaders()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var fixture = new StoreFixture();
+        var wal = fixture.IndexPath + "-wal";
+        using (var first = fixture.Writer()) first.Commit(IndexStage.Create(fixture.Snapshot(1, "Before")), token);
+        Assert.Equal(0, new FileInfo(wal).Length);
+        using (var pinned = IndexReader.Open(fixture.IndexPath, fixture.Workspace, token))
+        {
+            using (var second = fixture.Writer()) second.Commit(IndexStage.Create(fixture.Snapshot(2, "After")), token);
+            Assert.True(new FileInfo(wal).Length > 0);
+            Assert.Equal(1, pinned.ReadSummary().Generation);
+            using var current = IndexReader.Open(fixture.IndexPath, fixture.Workspace, token);
+            Assert.Equal(2, current.ReadSummary().Generation);
+        }
+        using (var third = fixture.Writer()) third.Commit(IndexStage.Create(fixture.Snapshot(3, "Latest")), token);
+        Assert.Equal(0, new FileInfo(wal).Length);
+        using var latest = IndexReader.Open(fixture.IndexPath, fixture.Workspace, token);
+        Assert.Equal(3, latest.ReadSummary().Generation);
+    }
+
+    [Fact]
     public void AnIdleRetainedSessionDoesNotBlockWalCheckpointing()
     {
         using var fixture = new StoreFixture();

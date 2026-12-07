@@ -16,6 +16,7 @@ public sealed class IndexWriter : IDisposable
     private readonly int schemaVersion;
     private readonly object gate = new();
     private bool disposed;
+    private bool published;
     private IndexWriter(string root, string path, Guid workspace, FileStream lease, SqliteConnection connection, int schemaVersion)
     { CanonicalRoot=root;IndexPath=path;WorkspaceUuid=workspace;this.lease=lease;this.connection=connection;this.schemaVersion=schemaVersion; }
     public string CanonicalRoot { get; }
@@ -154,6 +155,7 @@ public sealed class IndexWriter : IDisposable
             guardMetrics?.Dispose();
             using (PhaseMetrics.Measure("writer.durable-commit"))
                 transaction.Commit();
+            published = true;
             PhaseMetrics.Decision("writer.publication", "committed");
 
             void Execute(string sql, params (string Name,object? Value)[] values)
@@ -204,7 +206,16 @@ public sealed class IndexWriter : IDisposable
         lock(gate)
         {
             if(disposed)return;disposed=true;
-            try {connection.Dispose();} finally {lease.Dispose();}
+            try
+            {
+                if (published && connection.Handle is { } database &&
+                    SQLitePCL.raw.sqlite3_busy_timeout(database, 0) == SQLitePCL.raw.SQLITE_OK)
+                {
+                    // A pinned reader retains its WAL. The committed generation is already durable.
+                    _ = SQLitePCL.raw.sqlite3_wal_checkpoint_v2(database, "main", SQLitePCL.raw.SQLITE_CHECKPOINT_TRUNCATE, out _, out _);
+                }
+            }
+            finally { try { connection.Dispose(); } finally { lease.Dispose(); } }
         }
     }
 }

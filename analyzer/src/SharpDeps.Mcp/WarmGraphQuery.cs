@@ -1,5 +1,6 @@
 namespace SharpDeps.Mcp;
 
+using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -18,7 +19,6 @@ internal sealed class WarmGraphQuery : IDisposable
     private const int FileIdInfo = 18;
     private const int FileAttributeTagInfo = 9;
     private const int WalIndexBlockSize = 32768;
-    private const int MaximumWalIndexBytes = 1 << 20;
 
     private readonly object gate = new();
     private readonly Dictionary<(string Operation, string Input), JsonElement> entries = [];
@@ -61,13 +61,13 @@ internal sealed class WarmGraphQuery : IDisposable
                 (!input.TryGetProperty("maxMilliseconds", out var budget) || budget.GetInt32() >= 1000);
             lookedUpName |= wantsNames;
             IndexReader.ExactNameCatalog? loaded = null;
-            var before = files.Shm.Bytes(MaximumWalIndexBytes);
+            var before = files.Shm.CheckpointedWalIndex();
             JsonElement result;
             try { result = read(loadCatalog ? LoadCatalog : null); }
             catch { Clear(); throw; }
             shm!.Dispose();
             shm = Guard.TryCreate(files.Shm);
-            if (!Valid() || before is null || !before.AsSpan().SequenceEqual(files.Shm.Bytes(MaximumWalIndexBytes)))
+            if (!Valid() || before is null || !before.AsSpan().SequenceEqual(files.Shm.CheckpointedWalIndex()))
             { Clear(); return result; }
 
             if (loadCatalog)
@@ -139,7 +139,7 @@ internal sealed class WarmGraphQuery : IDisposable
                 if (RandomAccess.GetLength(wal.Handle) != 0) return null;
                 shm = FileView.Open(path + "-shm");
                 var length = RandomAccess.GetLength(shm.Handle);
-                if (length is < WalIndexBlockSize or > MaximumWalIndexBytes || length % WalIndexBlockSize != 0) return null;
+                if (length < WalIndexBlockSize || length % WalIndexBlockSize != 0) return null;
                 var files = new Files(main, wal, shm, state);
                 main = wal = shm = state = null;
                 return files;
@@ -179,6 +179,22 @@ internal sealed class WarmGraphQuery : IDisposable
                 return RandomAccess.Read(Handle, bytes, 0) == bytes.Length ? bytes : null;
             }
             catch (IOException) { return null; }
+        }
+
+        internal byte[]? CheckpointedWalIndex()
+        {
+            const int headerSize = 48;
+            var block = new byte[WalIndexBlockSize];
+            try
+            {
+                if (RandomAccess.Read(Handle, block, 0) != block.Length) return null;
+            }
+            catch (IOException) { return null; }
+            // With mxFrame=0 no hash block can select a WAL frame; SQLite duplicates its header for readers.
+            var header = block.AsSpan(0, headerSize);
+            return BinaryPrimitives.ReadUInt32LittleEndian(header) == 3007000 && header[12] == 1 &&
+                BinaryPrimitives.ReadUInt32LittleEndian(header[16..]) == 0 &&
+                header.SequenceEqual(block.AsSpan(headerSize, headerSize)) ? block : null;
         }
 
         public void Dispose() => Handle.Dispose();

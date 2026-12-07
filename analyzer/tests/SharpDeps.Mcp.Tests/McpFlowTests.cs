@@ -102,8 +102,10 @@ public sealed class McpFlowTests(ITestOutputHelper output)
         Assert.Contains("Changed", await Answer());
     }
 
-    [Fact]
-    public async Task NewLookupNamesInAWarmHostFollowTheCurrentPinnedProjection()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NewLookupNamesInAWarmHostFollowTheCurrentPinnedProjection(bool largeWalIndex)
     {
         using var fixture = new Fixture(httpGetLiterals: Enumerable.Range(0, 12).Select(i => "route" + i).ToArray());
         await using var warmHost = new McpQueryAdapter(new(fixture.Root));
@@ -121,6 +123,11 @@ public sealed class McpFlowTests(ITestOutputHelper output)
             await using var freshHost = new McpQueryAdapter(new(fixture.Root));
             expected.Add(await Lookup(freshHost, "Lookup" + i));
             Assert.Contains("App.cs:", expected[i]);
+        }
+        if (largeWalIndex)
+        {
+            using var walIndex = new FileStream(fixture.IndexPath + "-shm", FileMode.Open, FileAccess.Write, FileShare.None);
+            walIndex.SetLength(4 * 1024 * 1024);
         }
         for (var i = 0; i < expected.Count; i++)
             Assert.Equal(expected[i], await Lookup(warmHost, "Lookup" + i));
