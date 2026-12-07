@@ -12,14 +12,8 @@
         {
           "tool": "find_symbols",
           "arguments": {
-            "queries": [
-              "IGrainReferenceRuntime",
-              "IGrainTimer",
-              "IGrainRuntime"
-            ],
-            "kinds": [
-              "interface"
-            ],
+            "queries": ["IGrainReferenceRuntime", "IGrainTimer", "IGrainRuntime"],
+            "kinds": ["interface"],
             "maxResultsPerQuery": 3
           },
           "status": "failed",
@@ -28,11 +22,7 @@
         {
           "tool": "find_symbols",
           "arguments": {
-            "queries": [
-              "IGrainReferenceRuntime",
-              "IGrainTimer",
-              "IGrainRuntime"
-            ],
+            "queries": ["IGrainReferenceRuntime", "IGrainTimer", "IGrainRuntime"],
             "maxResultsPerQuery": 3
           },
           "status": "completed",
@@ -54,9 +44,7 @@
         {
           "tool": "read_symbols",
           "arguments": {
-            "ids": [
-              "hsym_bfb54c7d113137ea107a8759691cba5231f48225221029c4051c6f0cd3582b0f"
-            ]
+            "ids": ["hsym_bfb54c7d113137ea107a8759691cba5231f48225221029c4051c6f0cd3582b0f"]
           },
           "status": "completed",
           "reply_text_sha256": "683231649c0c969731ae7b0da880ff1eabc0f3d0d5e717527048eed3e7a8233f"
@@ -126,11 +114,7 @@
           "tool": "lookup",
           "arguments": {
             "kind": "Type",
-            "queries": [
-              "IGrainReferenceRuntime",
-              "IGrainTimer",
-              "IGrainRuntime"
-            ]
+            "queries": ["IGrainReferenceRuntime", "IGrainTimer", "IGrainRuntime"]
           },
           "status": "completed",
           "reply_text_sha256": "7018ee67a25333413dd52f8ae7b6e1ca9c6754d11ab755c8d97e628e946c5208"
@@ -185,9 +169,7 @@
         {
           "tool": "relations",
           "arguments": {
-            "ids": [
-              "hdoc_0a23117d5eab4a900efbe698b14223f391b26d47ef599cc8d44b3b10411571c0"
-            ],
+            "ids": ["hdoc_0a23117d5eab4a900efbe698b14223f391b26d47ef599cc8d44b3b10411571c0"],
             "direction": "outgoing",
             "maxResults": 15
           },
@@ -197,13 +179,9 @@
         {
           "tool": "relations",
           "arguments": {
-            "ids": [
-              "hsym_9a10f5b7329ac56590ea5b37e4dce5f45f1b74984898a84878ae0463ec3aa3c7"
-            ],
+            "ids": ["hsym_9a10f5b7329ac56590ea5b37e4dce5f45f1b74984898a84878ae0463ec3aa3c7"],
             "direction": "incoming",
-            "edgeKinds": [
-              "doc_ref"
-            ],
+            "edgeKinds": ["doc_ref"],
             "maxResults": 10
           },
           "status": "completed",

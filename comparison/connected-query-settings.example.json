@@ -1,12 +1,6 @@
 {
   "baseline": {
-    "command": [
-      "bin/baseline/sharpdeps-mcp",
-      "--root",
-      "{root}",
-      "--index",
-      "{index}"
-    ],
+    "command": ["bin/baseline/sharpdeps-mcp", "--root", "{root}", "--index", "{index}"],
     "roots": {
       "source": "work/orleans",
       "doc": "work/docs-sharpdeps"
@@ -17,13 +11,7 @@
     }
   },
   "candidate": {
-    "command": [
-      "bin/candidate/sharpdeps-mcp",
-      "--root",
-      "{root}",
-      "--index",
-      "{index}"
-    ],
+    "command": ["bin/candidate/sharpdeps-mcp", "--root", "{root}", "--index", "{index}"],
     "roots": {
       "source": "work/orleans",
       "doc": "work/docs-sharpdeps"
@@ -34,11 +22,7 @@
     }
   },
   "graphify": {
-    "command": [
-      "graphify-mcp",
-      "--graph",
-      "{root}/graphify-out/graph.json"
-    ],
+    "command": ["graphify-mcp", "--graph", "{root}/graphify-out/graph.json"],
     "roots": {
       "doc": "work/docs-graphify"
     },
@@ -48,15 +32,7 @@
     }
   },
   "codegraph": {
-    "command": [
-      "codegraph",
-      "serve",
-      "--mcp",
-      "--path",
-      "{root}",
-      "--no-watch",
-      "--no-telemetry"
-    ],
+    "command": ["codegraph", "serve", "--mcp", "--path", "{root}", "--no-watch", "--no-telemetry"],
     "roots": {
       "source": "work/orleans-codegraph"
     },
