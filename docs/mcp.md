@@ -1,6 +1,6 @@
 # SharpDeps CLI and MCP
 
-This guide describes the Schema 4 development branch. For the released 0.6.0 tools, see the [versioned guide](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.md).
+This guide describes SharpDeps 0.7.0 (Schema 4). For the 0.6.0 tools, see the [0.6.0 guide](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.md).
 
 ## Install or publish the native CLI and MCP server
 

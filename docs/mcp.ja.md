@@ -1,6 +1,6 @@
 # SharpDeps CLI と MCP
 
-このガイドは Schema 4 の開発ブランチを対象にしています。公開済みの 0.6.0 を使用する場合は、[0.6.0 の操作ガイド](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.ja.md) を参照してください。
+このガイドは SharpDeps 0.7.0（Schema 4）を対象にしています。0.6.0 を使用する場合は、[0.6.0 の操作ガイド](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.ja.md) を参照してください。
 
 ## Native AOT 版 CLI と MCP の導入とビルド
 
