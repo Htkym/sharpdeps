@@ -12,6 +12,8 @@ Before changing a method, try a question like this.
 
 Use `find_symbols` with `{"query":"OrderStore.Save"}`, then pass the returned ID to `relations` with `direction: "outgoing"` to find its indexed callees.
 
+For declaration locations alone, `lookup` accepts several exact names in one call, for example `{"queries":["OrderStore.Save","OrderReceipt"]}`. To check how a specification refers to a type, use `{"query":"docs/orders.md","symbol":"OrderReceipt"}` to get the declaration and the lines supporting the link.
+
 ### Connect the MCP server
 
 Build the Schema 4 server from this checkout with the .NET 11 SDK. Configure your MCP client to launch the resulting DLL with `dotnet`. For packaged 0.6.0 tools, use the [0.6.0 guide](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.md).

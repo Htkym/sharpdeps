@@ -12,6 +12,8 @@ SharpDeps は C# のコード検索と依存関係の調査に使えるローカ
 
 この例では、`find_symbols` で `OrderStore.Save` を検索し、返された ID を `relations` に渡します。呼び出し先は `direction` に `outgoing` を指定して調べます。
 
+宣言位置をまとめて調べるには、`lookup` に `{"queries":["OrderStore.Save","OrderReceipt"]}` のように完全一致の名前を渡します。仕様書と型の関係は、同じツールに `{"query":"docs/orders.md","symbol":"OrderReceipt"}` を渡すと、宣言位置と参照の根拠がある行を一度に確認できます。
+
 ### MCP サーバーを接続する
 
 Schema 4 を使うには、このブランチのサーバーを .NET 11 SDK でビルドします。公開済みパッケージを利用する場合は、[0.6.0 の操作ガイド](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.ja.md) を参照してください。
