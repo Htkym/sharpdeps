@@ -45,68 +45,7 @@ or an end-to-end speed improvement.
 
 ## Saved queries
 
-Saved CLI Query commands and `explore` accept the same opt-in option. The MCP host
-accepts `--metrics-directory` at startup; tool arguments and tool schemas cannot set
-or change it. Mutations use that host-selected destination too. Metrics selection
-does not change the request's computation allowances or source/freshness checks.
-
-Each admitted saved request writes its own run, including search/resolve/expand,
-source read/hash and freshness verification, and final rendering where those stages
-are reached. The P1 CLI path also records reader open/snapshot, freeze/validation
-and derived indexes in that request run. P2 MCP preparation has a separate owner run.
-Existing pinned and payload-cache decisions remain on the P1 cross-reader path. That path emits
-`validated-cache-hit`, `validated-cache-miss`, `validated-cache-evicted` and
-`validated-cache-capacity-bypass` for shared immutable derived data. Its key includes
-canonical root/index, workspace, schema/identity, complete payload fingerprint and
-derived version. Retention is limited to four entries and 64 MiB of complete
-serialized payload bytes, not a managed-heap cap. Each call still opens its own
-reader, hydrates and validates the full snapshot, and performs the requested source
-and freshness checks. No live reader or transaction is retained by the cache.
-A derived-cache hit does not mean the whole query is warm or faster.
-
-Under unreleased split-v1, `explore.prepare-standard` covers preparation of standard
-derived and lexical indexes after obtaining validated saved state, including the
-HttpGet projection when requested. Query execution starts only after preparation.
-Replay attributes this span to `readerPreparation` within its own run; reader,
-derived and lexical intervals can overlap and must not be added together.
-
-P1 retains the four-entry/64 MiB derived cache and a freshly validated SQLite reader
-per request. The current P2 code draft bypasses that cache in the prepared MCP host
-and may restore validated state after Windows native identity/same-connection marker
-proof. Unix and unsupported proof use fresh full validation. Every admitted preparation,
-including warm reuse, writes an independent `explore-prepare` run under
-`<metrics-directory>/owners/<ownerId>/`. Its fixed 30-second deadline and host lifetime
-are independent of the waiting caller's cancellation and preparation allowance.
-Both runs record `explore.host-owner` with the same opaque GuidN owner ID. The request
-records `explore.host-wait` for the entry gate and `explore.host-prepare-wait` for its
-preparation owner. Replay includes these waits in the request's `readerPreparation`
-group. They include waiting, not exclusive preparation work; owner spans use a
-different monotonic clock origin and must never be unioned with request spans.
-Startup, MCP handshake and transport remain separate.
-A completed query run means the saved request
-succeeded, not that freshness was verified. Failed and cancelled requests retain
-their outcome; stages never reached are absent. Setup rejected before admission
-may emit no run. Output failures never change the response or its exit status.
-Query text, source contents, snapshot identities and filesystem paths are omitted.
-Process-wide CPU/allocation/GC deltas can overlap concurrent requests and must not
-be interpreted as exclusive request resource usage.
-
-Fixed-query replay accepts validated `read` observations joined to their matching
-`input.read-*` span, and `reported-duration` operation observations. These records
-do not add intervals or durations to the replay phase totals. Unknown or invalid
-events make the phase capture unavailable.
-
-Replay continues to associate requests using only the metrics directory's direct
-JSONL files. A request's optional `preparationOwnerId` links its optional
-`relatedPreparation` capture one-to-one to an owner run with the matching decision
-and `explore-prepare` operation. That capture retains its own spans, outcome, phase
-groups and raw artifact with hash; none of its durations enters the request totals.
-Owner IDs and JSONL names must be 32 lowercase hexadecimal digits, linked paths are
-refused, and request plus related raw artifacts share the 16 MiB output limit.
-An absent, empty or unfinished owner trace is `pending`, with no completed timing
-evidence. A caller can cancel while the owner continues; later writes to that owner
-trace do not invalidate the following request's association. Old request traces
-without an owner decision remain readable without a related capture.
+Schema 4 reads the committed SQL projection directly. The comparison runner measures process startup, the first MCP request and a repeated request independently and verifies that the CLI and MCP responses match. See [measure_graph_queries.py](../comparison/measure_graph_queries.py).
 
 ## Read attribution and MSBuild progress
 

@@ -341,7 +341,7 @@ public sealed class SdkReuseProfileTests(ITestOutputHelper output)
         var root = SdkProfileTestData.NewRoot("sharpdeps-ignore-profile");
         var index = Path.Combine(root, ".sharpdeps", "index.sqlite");
         async Task<string?> Fingerprint() => await (Task<string?>)typeof(CliIndexer).GetMethod("FingerprintInputs",
-            BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [root, index, true, default(CancellationToken), false, null, false])!;
+            BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [root, index, true, default(CancellationToken), false, null])!;
         var previous = await Fingerprint();
         Assert.NotNull(previous);
         foreach (var path in new[] { ".gitignore", "src/.gitignore", "obj/Debug/net10.0/.gitignore", "bin/.gitignore" })

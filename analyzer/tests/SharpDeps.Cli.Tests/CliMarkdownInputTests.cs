@@ -21,6 +21,24 @@ public sealed class MarkdownIndexCollection { }
 public sealed class CliMarkdownInputTests
 {
     [Fact]
+    public void InvalidSiblingProjectPreservesKnownOutputExclusions()
+    {
+        using var fixture = new Fixture();
+        var broken = Path.Combine(fixture.Root, "Broken.csproj");
+        File.WriteAllText(broken, """<Project><Import Project="missing.targets"/></Project>""");
+        File.WriteAllText(fixture.Options.Target,
+            "<Project><PropertyGroup><OutputPath>generated-site</OutputPath></PropertyGroup></Project>");
+        Assert.True(SharpDeps.Analysis.Roslyn.SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        foreach (var projects in new[] { new[] { broken, fixture.Options.Target }, new[] { fixture.Options.Target, broken } })
+        {
+            var outputs = CliOutputDirectories.Evaluate(fixture.Root, fixture.Options.Target, projects.ToHashSet(),
+                fixture.Options, TestContext.Current.CancellationToken);
+            Assert.False(outputs.Complete);
+            Assert.Contains(Path.Combine(fixture.Root, "generated-site"), outputs.Paths);
+        }
+    }
+
+    [Fact]
     [Trait("Category", "Integration")]
     public async Task ContractRelationsIncludeImplementationCallerAndDocumentation()
     {

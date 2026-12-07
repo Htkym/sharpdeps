@@ -85,7 +85,9 @@ internal sealed partial class CliArguments
             var name = argument[2..];
             if (!allowed.Contains(name)) throw new CliFailure("ARGUMENT_UNKNOWN", 2);
             var value = "true";
-            if (!Switches.Contains(name))
+            var implicitFlag = name is "include-candidates" or "check-unlinked-public-types"
+                && (i + 1 == args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal));
+            if (!Switches.Contains(name) && !implicitFlag)
             {
                 if (++i >= args.Length) throw new CliFailure("ARGUMENT_REQUIRED", 2);
                 value = args[i];

@@ -1003,7 +1003,7 @@ public sealed partial class CliTests
         await Task.Delay(200, deadline.Token);
         using var afterStop = IndexReader.Open(customIndex, fixture.Uuid);
         Assert.Equal(stoppedGeneration, afterStop.Snapshot().Graph.Generation);
-        var saved = await Run("search", "--root", fixture.Root, "--index", customIndex, "--term", "Service");
+        var saved = await Run("status", "--root", fixture.Root, "--index", customIndex);
         Assert.Equal(0, saved.Exit);
         Assert.Contains("unverified", saved.Json, StringComparison.Ordinal);
     }

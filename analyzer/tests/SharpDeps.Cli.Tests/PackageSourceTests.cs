@@ -161,7 +161,7 @@ public sealed class PackageSourceTests
         var index = Path.Combine(fixture.Root, ".sharpdeps", "index.sqlite");
         using (var writer = IndexWriter.Open(fixture.Root, index, workspace, true))
         {
-            Assert.Equal(3, writer.SchemaVersion);
+            Assert.Equal(4, writer.SchemaVersion);
             writer.Commit(IndexStage.Create(snapshot));
         }
         // Neither verification nor stored reads may depend on the extracted package cache.

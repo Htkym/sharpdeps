@@ -187,7 +187,7 @@ public static class CliIndexer
         var gitWorkspace = IsGitWorkspace(root);
         if (!SemanticEnvironment.TryRegister(Path.GetDirectoryName(semanticTarget)!, out var registrationFailure))
             throw new CliIndexException("CLI_TARGET_SDK_UNAVAILABLE", registrationFailure ?? "No target MSBuild SDK is available.");
-        var outputs = gitWorkspace ? new HashSet<string>(PathComparer)
+        var (outputs, outputsComplete) = gitWorkspace ? (new HashSet<string>(PathComparer), true)
             : CliOutputDirectories.Evaluate(root, semanticTarget, selectedPaths, options, token);
         foreach (var path in WalkInputs(root, options.IndexPath, token, outputs))
             if (!scoped || IsMarkdown(path))
@@ -195,7 +195,7 @@ public static class CliIndexer
         await Capture(target, "configuration");
         foreach (var path in selectedPaths)
             await Capture(path, "configuration");
-        var canFingerprint = !scoped && outputs.Count == 0 && (!gitWorkspace
+        var canFingerprint = !scoped && outputsComplete && outputs.Count == 0 && (!gitWorkspace
             || !GitPaths(root, ignored: true, token).Any(path => !path.Split('/').Contains(".sharpdeps", PathComparer)));
         var initialInputs = canFingerprint ? await FingerprintInputs(root, options.IndexPath, includeOutputs: false, token) : null;
         var closedInventory = initialInputs is not null;
@@ -823,8 +823,12 @@ public static class CliIndexer
         return new(snapshot, () =>
         {
             // The writer rechecks every manifest hash immediately before publication.
-            if (!gitWorkspace && !outputs.SetEquals(CliOutputDirectories.Evaluate(root, semanticTarget, selectedPaths, options, publicationToken)))
-                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+            if (!gitWorkspace)
+            {
+                var currentOutputs = CliOutputDirectories.Evaluate(root, semanticTarget, selectedPaths, options, publicationToken);
+                if (outputsComplete != currentOutputs.Complete || !outputs.SetEquals(currentOutputs.Paths))
+                    throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+            }
             VerifySelection(options, files, publicationInputs, publicationToken, outputs);
             foreach (var verifyPackage in packageVerifiers)
                 verifyPackage(publicationToken);

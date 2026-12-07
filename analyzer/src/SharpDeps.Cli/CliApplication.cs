@@ -31,7 +31,7 @@ public static partial class CliApplication
                     installation = "install|uninstall --client copilot-cli --root absolute-directory --config-file absolute-new-file --instructions-file absolute-new-file [--dry-run]; install also requires --mcp-command absolute-existing-file; existing files must be the exact unchanged owned pair; uninstall retains adjacent backups",
                     agentPackage = "agent-export --client portable|claude-code|opencode-v2 --root ABS --output-dir ABS_CHILD [--mcp-command COMMAND --index ROOT_CONTAINED --trusted] [--dry-run]; portable requires a bare executable resolved by host PATH (no fixed absolute identity); claude-code/opencode-v2 require ABS_FILE. No implicit basename conversion. routing-only by default, no host/profile activation. agent-remove --root ABS --output-dir ABS_CHILD [--dry-run] verifies unchanged ownership and retains an adjacent backup. Global apply is not supported.",
                     promptContext = "Opt-in Claude UserPromptSubmit: prompt-context --root ABS --index root-contained.sqlite --trusted [--disabled]; bounded stdin JSON {prompt,cwd}; conservative structural names/paths only; no setup, updates or retries. Default query deadline 2000 ms; input read timeout 2 seconds; whole hook JSON output at most 16384 UTF-8 bytes. Missing/error/opt-out produces no context; stderr status contains no prompt or source.",
-                    helpContract = "docs/contracts/cli-skill-v1.ja.md", package = $"SharpDeps.Cli@{typeof(CliApplication).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0]}" });
+                    helpContract = "docs/contracts/symbol-investigation.md", package = $"SharpDeps.Cli@{typeof(CliApplication).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0]}" });
             if (options.Command == "doctor")
                 return await Reply(stdout, options, new { runtime = RuntimeInformation.FrameworkDescription, sdkProbe = "not-run",
                     toolTargetFramework = "net11.0", indexing = "trusted target SDK/MSBuild required", savedQuery = "runtime-only; no restore/build/network",
@@ -302,6 +302,7 @@ public static partial class CliApplication
         {
             "INDEX_OPEN_FAILED" => "SQLite could not open the saved index or a required file. Check for missing or invalid index/WAL/SHM and runtime temporary paths within existing permissions. Only when paths are valid and evidence indicates a sandbox restriction, request the client's normal scoped permission review for an authorized operation within retry limits. Otherwise report the path/access blocker or use permitted source search. No source evidence was returned.",
             "INDEX_SCHEMA_UPGRADE_REQUIRED" => RebuildIndexMessage,
+            "TIMEOUT" when command is "index" or "update" => "The client deadline expired. Check sharpdeps status for the published generation and coordinator state before retrying.",
             "CLI_MARKDOWN_FACTS_INCOMPLETE" => "Markdown facts contain invalid, truncated, or unsupported source structure; no new generation was published. Review the Markdown input and parser limits before retrying.",
             _ => "See CLI contract for the recovery action."
         });

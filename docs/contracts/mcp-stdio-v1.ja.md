@@ -1,5 +1,7 @@
 # 任意stdio MCP adapter
 
+この文書は v0.6.0 以前の契約を記録しています。Schema 4 の照会と再索引は[現行の操作ガイド](../mcp.ja.md)を参照してください。
+
 SharpDeps.Mcp は独立した任意 tool であり、既存 CLI／Skill／VS Code の必須依存にはしない。
 ModelContextProtocol.Core 2.4.0 の stdio transport、lifecycle、request cancellation を使用し、
 protocol version は SDK が対応するバージョン（2025-11-25 や 2024-11-05 など）を initialize で交渉する。HTTP listener、外部 port、LLM 呼出し、認証変更は追加しない。

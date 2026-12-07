@@ -58,7 +58,7 @@ public sealed class IndexWriter : IDisposable
             if (existing) schemaVersion=IndexDatabase.CheckMetadata(connection,null,workspace);
             if (!string.Equals((string?)IndexDatabase.Scalar(connection,null,"PRAGMA journal_mode=WAL;"),"wal",StringComparison.OrdinalIgnoreCase))
                 throw new IndexStoreException("INDEX_WAL_UNAVAILABLE", "This index requires WAL mode on a local filesystem.");
-            IndexDatabase.Execute(connection,null,"PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000; PRAGMA journal_size_limit=0;");
+            IndexDatabase.Execute(connection,null,"PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000; PRAGMA journal_size_limit=0; PRAGMA cache_size=-65536;");
             if (!existing) IndexDatabase.Create(connection,workspace,schemaVersion);
             if (!OperatingSystem.IsWindows())
                 foreach (var file in new[]{path,path+"-wal",path+"-shm",path+".writer.lock"})
@@ -164,7 +164,7 @@ public sealed class IndexWriter : IDisposable
                     statements.Add(sql, command);
                 }
                 else
-                    foreach (var (name, value) in values) command.Parameters[name].Value = value ?? DBNull.Value;
+                    for (var i = 0; i < values.Length; i++) command.Parameters[i + 1].Value = values[i].Value ?? DBNull.Value;
                 command.ExecuteNonQuery();
             }
             }
