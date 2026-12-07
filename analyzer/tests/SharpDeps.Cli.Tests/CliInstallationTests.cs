@@ -22,6 +22,7 @@ public sealed class CliInstallationTests(ITestOutputHelper output)
     [InlineData(8)]
     [InlineData(9)]
     [InlineData(10)]
+    [InlineData(11)]
     public void PreviousInstructionReceiptsRemainUnchangedAndUninstallable(int version)
     {
         var fixture = CreateFixture();
@@ -74,7 +75,8 @@ public sealed class CliInstallationTests(ITestOutputHelper output)
         + "For MCP explore, send a flat object such as {\"query\":\"Service\",\"prepareMaxMilliseconds\":30000,\"maxMilliseconds\":1000}: query is a string, with scope and budget fields beside it. Budget contract split-v1 separates full saved-index and query-required derived/lexical preparation from query execution. Both budgets are finite 10..30000 ms; zero is invalid and total request time is bounded by their sum. Defaults do not guarantee completion. Keep frozen evaluation budgets unchanged and correct rejected calls only within the user's retry permission.\n";
         const string fourToolBody = typedRoutingBody + "When advertised, use find_symbols for body-free discovery, read_symbols for up to eight exact same-scope symbols, and relations for one-hop saved edges without related bodies. Use only the needed tool; do not mandate find or status. Preserve snapshot identity, per-item failures and truncation. Explore remains available for composed evidence.\n";
         const string routingV4Body = CliAgentPackage.RoutingV4 + "\nFor MCP explore, send flat arguments such as {\"query\":\"Service\",\"prepareMaxMilliseconds\":30000,\"maxMilliseconds\":1000}. Keep finite split-v1 budgets unchanged.\n";
-        var ownedBody = version switch { 0 => legacyBody, 1 => previousBody, 2 => routingBody, 3 => budgetBody, 4 => splitBudgetBody, 5 => mandatoryBody, 6 => optionalBody, 7 => evidenceRoutingBody, 8 => typedRoutingBody, 9 => fourToolBody, _ => routingV4Body };
+        var routingV5Body = CliAgentPackage.RoutingV5 + routingV4Body[CliAgentPackage.RoutingV4.Length..];
+        var ownedBody = version switch { 0 => legacyBody, 1 => previousBody, 2 => routingBody, 3 => budgetBody, 4 => splitBudgetBody, 5 => mandatoryBody, 6 => optionalBody, 7 => evidenceRoutingBody, 8 => typedRoutingBody, 9 => fourToolBody, 10 => routingV4Body, _ => routingV5Body };
         CliAgentInstallation.Run(fixture.Options());
         var current = File.ReadAllText(fixture.InstructionsFile, Utf8);
         Assert.Contains("check_docs", current, StringComparison.Ordinal);
@@ -82,7 +84,8 @@ public sealed class CliInstallationTests(ITestOutputHelper output)
         var receipt = JsonNode.Parse(current[prefix.Length..current.IndexOf(" -->\n", StringComparison.Ordinal)])!;
         receipt["fingerprint"] = "";
         var legacyConfig = JsonNode.Parse(File.ReadAllText(fixture.ConfigFile, Utf8))!;
-        legacyConfig["mcpServers"]!["sharpdeps"]!["tools"] = new JsonArray("explore");
+        legacyConfig["mcpServers"]!["sharpdeps"]!["tools"] = version == 11
+            ? new JsonArray("find_symbols", "read_symbols", "relations", "explore") : new JsonArray("explore");
         File.WriteAllText(fixture.ConfigFile, legacyConfig.ToJsonString() + "\n", Utf8);
         var binding = receipt.ToJsonString() + "\n" + File.ReadAllText(fixture.ConfigFile, Utf8) + ownedBody;
         receipt["fingerprint"] = Convert.ToHexString(SHA256.HashData(Utf8.GetBytes(binding))).ToLowerInvariant();

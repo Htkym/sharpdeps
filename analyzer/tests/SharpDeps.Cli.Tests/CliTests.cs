@@ -1240,7 +1240,10 @@ public sealed partial class CliTests
         var handle = CheckPublishedCall("Read", 1, 5);
         var callees = await Run("relations", "--root", root, "--ids", handle, "--edge-kind","calls");
         Assert.True(callees.Exit == 0, callees.Json);
-        Assert.Contains("Read", callees.Json);
+        var linked = JsonSerializer.Deserialize<JsonElement>(callees.Json).GetProperty("results")[0].GetProperty("relations");
+        var savedCall = Assert.Single(linked.EnumerateArray());
+        Assert.Equal("Api/QueryHandler.cs", savedCall.GetProperty("path").GetString());
+        Assert.Equal(5, savedCall.GetProperty("startLine").GetInt32());
 
         Write(".nuget/used.props", "<Project />");
         var fresh = await Run("status", "--root", root, "--trusted", "--freshness", "require-fresh");

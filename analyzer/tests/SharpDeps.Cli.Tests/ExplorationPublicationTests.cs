@@ -386,7 +386,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         AssertRange(renamedPin, count, Fixture.EditedField, Fixture.RenamedPath);
         AssertRange(renamedPin, updated, Fixture.EditedEvent, Fixture.RenamedPath);
         Assert.DoesNotContain(renamedPin.Search(Fixture.SearchTerm), hit => hit.NodeId == count || hit.NodeId == updated);
-        Assert.ThrowsAny<Exception>(()=>fixture.Read(editedPin,count));
+        Assert.Equal("SOURCE_CHANGED_SINCE_SNAPSHOT", Assert.Throws<IndexStoreException>(() => fixture.Read(editedPin, count)).Code);
 
         File.Delete(Path.Combine(fixture.Root, Fixture.RenamedPath));
         var deleted = await Publish(renamed);
@@ -395,7 +395,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             && file.RelativePath is Fixture.OriginalPath or Fixture.RenamedPath);
         Assert.DoesNotContain(deletedPin.Snapshot().Graph.Nodes, node => node.Id == count || node.Id == updated);
         Assert.Empty(fixture.Read(deletedPin,count).EnumerateArray());
-        Assert.ThrowsAny<Exception>(()=>fixture.Read(renamedPin,count));
+        Assert.Equal("SOURCE_CHANGED_SINCE_SNAPSHOT", Assert.Throws<IndexStoreException>(() => fixture.Read(renamedPin, count)).Code);
         Assert.Equal(1, originalPin.Snapshot().Graph.Generation);
         Assert.Equal(2, editedPin.Snapshot().Graph.Generation);
         Assert.Equal(3, renamedPin.Snapshot().Graph.Generation);

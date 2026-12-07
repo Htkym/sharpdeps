@@ -8,7 +8,7 @@ internal sealed partial class CliArguments
 {
     private readonly Dictionary<string, List<string>> values = new(StringComparer.Ordinal);
     private static readonly HashSet<string> Switches = new(StringComparer.Ordinal)
-    { "trusted", "quiet", "include-candidates", "no-documents", "dependencies", "require-complete", "watch", "owner-status", "dry-run", "include-evidence-refs" };
+    { "trusted", "quiet", "require-complete", "watch", "dry-run" };
     private static readonly HashSet<string> Repeated = new(StringComparer.Ordinal) { "project", "variant", "edge-kind", "query-term", "node-kind" };
     private static readonly HashSet<string> Common = new(StringComparer.Ordinal) { "root", "index", "trusted", "quiet", "request-id" };
     private static readonly HashSet<string> Installation = new(StringComparer.Ordinal)

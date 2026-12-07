@@ -5,7 +5,6 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using SharpDeps.Query;
 
 /// <summary>Explicit opt-in, stateless context for command hooks; never installs or updates an index.</summary>
 public static class CliPromptContext
