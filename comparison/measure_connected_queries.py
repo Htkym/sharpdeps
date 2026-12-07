@@ -81,18 +81,39 @@ class Session:
                     raise RuntimeError(message["error"])
                 return message["result"]
 
-    def call(self, name, arguments):
-        if not any(tool["name"] == name for tool in self.schemas):
-            raise ValueError(f"Tool was not advertised: {name}")
-        params = {"name": name, "arguments": arguments}
-        start = time.perf_counter_ns()
-        response = self.request("tools/call", params)
-        elapsed = milliseconds(start)
-        if response.get("isError") or any(block["type"] != "text" for block in response["content"]):
-            raise ValueError(response)
-        text = "\n".join(block["text"] for block in response["content"])
-        return {"request": params, "text": text, "ms": elapsed, "input_tokens": self.tokens(compact(params)),
-                "output_tokens": self.tokens(text)}
+    def call_many(self, requests):
+        pending = {}
+        records = {}
+        started = time.perf_counter_ns()
+        for name, arguments in requests:
+            if not any(tool["name"] == name for tool in self.schemas):
+                raise ValueError(f"Tool was not advertised: {name}")
+            params = {"name": name, "arguments": arguments}
+            self.number += 1
+            pending[self.number] = (params, time.perf_counter_ns())
+            self.send({"jsonrpc": "2.0", "id": self.number, "method": "tools/call", "params": params})
+        while len(records) < len(pending):
+            raw = self.lines.get(timeout=60)
+            if raw is None:
+                raise RuntimeError("Server closed stdout")
+            message = json.loads(raw)
+            key = message.get("id")
+            if key not in pending:
+                continue
+            if "error" in message:
+                raise RuntimeError(message["error"])
+            params, call_start = pending[key]
+            records[key] = (message["result"], milliseconds(call_start))
+        elapsed = milliseconds(started)
+        calls = []
+        for key, (params, _) in pending.items():
+            response, call_ms = records[key]
+            if response.get("isError") or any(block["type"] != "text" for block in response["content"]):
+                raise ValueError(response)
+            text = "\n".join(block["text"] for block in response["content"])
+            calls.append({"request": params, "text": text, "ms": call_ms, "input_tokens": self.tokens(compact(params)),
+                          "output_tokens": self.tokens(text)})
+        return calls, elapsed
 
     def close(self):
         self.process.stdin.close()
@@ -110,10 +131,17 @@ def task(session, recipe, item):
     name = item["name"]
     calls = []
 
+    rpc_ms = 0
+
+    def many(requests):
+        nonlocal rpc_ms
+        records, elapsed = session.call_many(requests)
+        calls.extend(records)
+        rpc_ms += elapsed
+        return [r["text"] for r in records]
+
     def call(tool, arguments):
-        record = session.call(tool, arguments)
-        calls.append(record)
-        return record["text"]
+        return many([(tool, arguments)])[0]
 
     def exact(at, truth):
         lines = truth.get("start_lines", [truth["line"]])
@@ -133,8 +161,9 @@ def task(session, recipe, item):
             valid = len(groups) == len(symbols) and all(group["query"] == t["name"] and
                     any(hit["name"] == t["name"] and any(l["path"] == t["path"] and l["startLine"] == t["line"]
                         for l in hit["locations"]) for hit in group["matches"]) for group, t in zip(groups, symbols))
-        elif recipe == "codegraph":
-            answers = [call("codegraph_search", {"query": t["name"], "kind": "interface", "limit": 1}) for t in symbols]
+        elif recipe in ("codegraph", "codegraph-parallel"):
+            requests = [("codegraph_search", {"query": t["name"], "kind": "interface", "limit": 1}) for t in symbols]
+            answers = many(requests) if recipe == "codegraph-parallel" else [call(*req) for req in requests]
             valid = all(f"**{t['name']}**" in a and f"{t['path']}:{t['line']}\n" in a + "\n" for a, t in zip(answers, symbols))
         else:
             raise ValueError(recipe)
@@ -162,10 +191,10 @@ def task(session, recipe, item):
                      and re.search(re.escape(Path(doc).name) + r" --references \[EXTRACTED[^\]]*\]--> " + re.escape(Path(path).name), text)
                      and f"{Path(path).name} --contains [EXTRACTED]--> {name} at={path}:L{line}" in text)
             valid = bool(valid)
-        elif recipe == "graphify":
+        elif recipe in ("graphify", "graphify-parallel"):
             doc = item["doc"]
-            route = call("shortest_path", {"source": Path(doc).name, "target": name})
-            target = call("get_node", {"label": name})
+            requests = [("shortest_path", {"source": Path(doc).name, "target": name}), ("get_node", {"label": name})]
+            route, target = many(requests) if recipe == "graphify-parallel" else [call(*req) for req in requests]
             valid = (f"{Path(doc).name} --references [EXTRACTED]--> {Path(path).name} --contains [EXTRACTED]--> {name}" in route
                      and f"Source: {path} L{line}\n" in target + "\n")
         elif recipe == "lookup":
@@ -181,7 +210,7 @@ def task(session, recipe, item):
                 valid = exact(payload["at"], item)
         else:
             raise ValueError(recipe)
-    return {"correct": valid, "ms": sum(c["ms"] for c in calls), "calls": calls,
+    return {"correct": valid, "ms": rpc_ms, "calls": calls,
             "tokens": sum(c["input_tokens"] + c["output_tokens"] for c in calls)}
 
 
@@ -202,7 +231,7 @@ def main():
         "encoding": "o200k_base", "tokenizer_version": tiktoken.__version__,
         "tokens": "BPE of compact name+arguments JSON and literal response content text, without transport wrapping.",
         "schema": "Estimated tokens if name, description and parameter schema of every advertised tool plus server instructions are loaded once per session. No annotations or duplicate structured_content.",
-        "latency": "Sum of tools/call request-to-parsed-response times, excluding setup, token counting and client validation.",
+        "latency": "Wall time from request send to parsed response; independent parallel calls time the full group once. Excludes setup, token counting and client validation.",
         "quality": "Accept either the declaration keyword line or first attribute line at the exact path. Each trial is kept, including failed quality checks."
     }), encoding="utf-8")
     trials = []
