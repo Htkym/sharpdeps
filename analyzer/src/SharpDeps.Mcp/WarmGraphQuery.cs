@@ -63,7 +63,6 @@ internal sealed class WarmGraphQuery : IDisposable
                 return coordinate;
             if (saved is not null)
             {
-                // Recompute only a previously requested ordinary SQL answer under the newly guarded checkpoint.
                 var checkedAnswer = Guarded(reader => (JsonElement?)reader.QueryGraph(operation, input, root, false, token), token);
                 if (checkedAnswer is { } current && JsonElement.DeepEquals(current, saved.Json))
                 {
