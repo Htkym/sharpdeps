@@ -1,0 +1,73 @@
+namespace SharpDeps.Cli.Tests;
+
+using Microsoft.Data.Sqlite;
+using SharpDeps.Index;
+using Xunit;
+
+public sealed partial class IncrementalSyncTests
+{
+    [Fact]
+    public async Task RepeatedTextEditsReuseAnalysisUntilAnExpressionChanges()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var app = Path.Combine(fixture.Root, "App", "App.cs");
+        void Edit(string label, string member, string comment) => File.WriteAllText(app, $$"""
+            class App
+            {
+                public string Show()
+                {
+                    {{comment}}
+                    return "{{label}}" + Library.{{member}};
+                }
+            }
+            """);
+        Edit("Value", "Read()", "// demo");
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var initial = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        initial.Publish(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        Edit("Title", "Read()", "// demo");
+        await Verify(true);
+        Edit("Title", "Read()", "// text");
+        await Verify(true);
+        File.AppendAllText(Path.Combine(fixture.Root, "Guide.md"), "\nMore information\n");
+        await Verify(true);
+        fixture.WriteLibrary("System.Math.Abs(2)", 0);
+        await Verify(false);
+        fixture.WriteLibrary("0", 0);
+        await Verify(false);
+        Edit("Title", "Number", "// text");
+        await Verify(false);
+
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = options.IndexPath, Pooling = false
+        }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = "DELETE FROM meta WHERE key='markdown_snapshot_id'";
+        Assert.Equal(1, command.ExecuteNonQuery());
+        Edit("Other", "Number", "// text");
+        var update = IncrementalSyncPlanner.Plan(new(options, false), token);
+        var error = await Assert.ThrowsAsync<IndexStoreException>(() => executor.BuildAsync(update, token));
+        Assert.Equal("INDEX_INVALID_SNAPSHOT", error.Code);
+
+        async Task Verify(bool reuse)
+        {
+            var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+            Assert.Equal(reuse, delta.Snapshot.Graph.Diagnostics!.Any(d => d.Code == "cli.semanticGraphReused"));
+            delta.Publish(writer, token);
+            delta.AdoptCommittedState?.Invoke();
+            delta.DiscardPreparedState?.Invoke();
+            using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false },
+                initial.Snapshot, token, null, () => Guid.ParseExact(delta.Snapshot.Graph.SnapshotId, "N"));
+            var differences = FullBuildOracle.Differences(new(cold.Snapshot, [], [], Environment.ProcessId),
+                new(reader.Snapshot(token), [], [], Environment.ProcessId));
+            Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(10)));
+        }
+    }
+}

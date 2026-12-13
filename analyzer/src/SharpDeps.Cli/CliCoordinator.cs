@@ -211,7 +211,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         var snapshot = built.Snapshot;
                         result = new(snapshot.Graph.WorkspaceId, snapshot.Graph.SnapshotId, snapshot.Graph.Generation,
                             snapshot.Graph.Coverage.ToString(), built.SyncMode,
-                            snapshot.Files.Count, snapshot.Graph.Nodes.Count, snapshot.TotalEdges);
+                            snapshot.Files.Count, snapshot.TotalNodes, snapshot.TotalEdges);
                         metrics?.Complete();
                         committed = result;
                         verifyQueryInputs = built.VerifyQueryInputs;

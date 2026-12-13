@@ -76,11 +76,11 @@ public sealed partial class IndexReader : IDisposable
     internal IndexSnapshot ForUpdate(bool markdownOnly, CancellationToken token)
         => ReadSnapshot(true, markdownOnly, token);
 
-    private IndexSnapshot ReadSnapshot(bool forUpdate, bool markdownOnly, CancellationToken token)
+    private IndexSnapshot ReadSnapshot(bool forUpdate, bool markdownOnly, CancellationToken token, bool sourceOnly = false)
     {
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed,this);
-        var saved = ReadEvidence(forUpdate, token);
+        var saved = sourceOnly ? ReadSourceHeader(token) : ReadEvidence(forUpdate, markdownOnly, token);
         var projects = new List<IndexProject>();
         var remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
         if (!markdownOnly || saved.DeferredCodeEdges is null)

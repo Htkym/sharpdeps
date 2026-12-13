@@ -50,6 +50,8 @@ public static class IndexFileKinds
     public const string GeneratedSource = "generatedSource";
     public const string PackageSource = "packageSource";
 }
+internal sealed record SourceEdits(Dictionary<string, SourceEditProof> Files, byte[] PackageInputs);
+internal sealed record SourceEditProof(string Hash, int[] Ranges);
 public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<IndexFile> Files,
     IReadOnlyList<IndexDocumentIdentity> Documents, IReadOnlyList<IndexAlias> Aliases,
     IReadOnlyList<IndexSearchText> SearchText,
@@ -57,7 +59,12 @@ public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<Ind
     IReadOnlyList<IndexPackageBody>? PackageBodies = null)
 {
     internal IReadOnlyDictionary<string, string>? SourceLayouts { get; init; }
+    internal SourceEdits? EditProofs { get; init; }
+    internal IReadOnlyDictionary<string, string>? ReboundSources { get; init; }
     internal bool ContentOnly { get; init; }
+    internal long? DeferredSearchLength { get; init; }
+    internal int? DeferredNodeCount { get; init; }
+    internal int TotalNodes => DeferredNodeCount ?? Graph.Nodes.Count;
     internal int? DeferredCodeEdges { get; init; }
     internal int TotalEdges => checked(Graph.Edges.Count + DeferredCodeEdges.GetValueOrDefault());
     public IReadOnlyList<IndexProject> Projects { get; init; } = [];

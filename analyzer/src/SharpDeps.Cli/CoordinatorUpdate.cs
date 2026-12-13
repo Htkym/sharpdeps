@@ -125,6 +125,13 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
             if (!full && options.AllowSemanticReuse && options.Plan is { MarkdownOnly: true } plan
                 && plan.Generation == reader.Generation)
                 return await BuildCandidateAsync(options, null, null, directory, token, reader);
+            if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } sourcePlan
+                && sourcePlan.Generation == reader.Generation
+                && await CliIndexer.TryReuseSourceAsync(options, reader, sourcePlan, token) is { } reused)
+            {
+                semanticSession.Clear();
+                return reused;
+            }
             previous = reader.ForUpdate(false, token);
         }
         catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { }

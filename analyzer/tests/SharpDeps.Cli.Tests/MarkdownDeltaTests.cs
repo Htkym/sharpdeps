@@ -27,6 +27,10 @@ public sealed partial class IncrementalSyncTests
         var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
         Assert.Equal("markdown-delta", delta.SyncMode);
         Assert.Equal(1, delta.MarkdownPrepareCalls);
+        Assert.NotEmpty(full.Snapshot.Graph.LegacyReferences);
+        Assert.Empty(delta.Snapshot.Graph.LegacyReferences);
+        Assert.NotEmpty(delta.Snapshot.SearchText);
+        Assert.All(delta.Snapshot.SearchText, field => Assert.Equal("Guide.md", field.Path));
         delta.Publish(writer, token);
         delta.AdoptCommittedState!();
         delta.DiscardPreparedState!();

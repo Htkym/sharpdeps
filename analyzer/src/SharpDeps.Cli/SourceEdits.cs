@@ -1,0 +1,166 @@
+namespace SharpDeps.Cli;
+
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using SharpDeps.Analysis.Contracts.Harness;
+using SharpDeps.Analysis.Core.Diagnostics;
+using SharpDeps.Index;
+
+public static partial class CliIndexer
+{
+    private sealed record PackageCheck(string ProjectPath, string Framework,
+        CliPackageSource.RestorePaths? RestorePaths, CliProjectReuse.PackageInput[] Packages);
+
+    private static SourceEdits CollectEditProofs(List<CliProjectReuse.Cached> builds,
+        IReadOnlyDictionary<string, Compilation> compilations, Dictionary<string, InputText> manifest,
+        IndexSnapshot? previous, IReadOnlySet<string> reused, CancellationToken token)
+    {
+        var sources = manifest.Values.Where(m => m.File.Kind == "source").ToDictionary(m => m.AbsolutePath, PathComparer);
+        var owned = builds.SelectMany(b => b.Recipe.Sources).GroupBy(p => p, PathComparer)
+            .Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(PathComparer);
+        var result = new Dictionary<string, SourceEditProof>(StringComparer.Ordinal);
+        foreach (var build in builds)
+        {
+            var recipe = build.Recipe;
+            if (!recipe.SupportsLiteralReuse || recipe.Variant.ErrorDiagnosticCount != 0) continue;
+            var key = recipe.Variant.VariantKey;
+            if (reused.Contains(key))
+            {
+                if (previous?.EditProofs != null)
+                    foreach (var path in recipe.Sources)
+                        if (owned.Contains(path) && sources.TryGetValue(path, out var saved) &&
+                            previous.EditProofs.Files.TryGetValue(saved.File.SourceId, out var proof))
+                            result.Add(saved.File.SourceId, proof);
+                continue;
+            }
+            foreach (var tree in compilations[key].SyntaxTrees)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!owned.Contains(tree.FilePath) || !sources.TryGetValue(tree.FilePath, out var source)
+                    || source.EncodingName != "utf8") continue;
+                var root = tree.GetCompilationUnitRoot(token);
+                if (root.ContainsDiagnostics) continue;
+                var offset = source.Text.Length - tree.Length;
+                var ranges = new List<int>();
+                foreach (var method in root.DescendantNodes(n => n is not MethodDeclarationSyntax).OfType<MethodDeclarationSyntax>())
+                {
+                    if (method.Body is { } body)
+                    {
+                        foreach (var comment in body.DescendantTrivia().Where(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia)))
+                            Include(comment.SpanStart + 2, comment.Span.Length - 2);
+                    }
+                    if (method.ReturnType is not PredefinedTypeSyntax type || !type.Keyword.IsKind(SyntaxKind.StringKeyword))
+                        continue;
+                    if (method.ExpressionBody != null) Collect(method.ExpressionBody.Expression);
+                    if (method.Body != null)
+                        foreach (var statement in method.Body.Statements.OfType<ReturnStatementSyntax>())
+                            if (statement.Expression != null) Collect(statement.Expression);
+                }
+                if (ranges.Count == 0) continue;
+                var spans = ranges.ToArray();
+                if (MaskedHash(source.Text, spans) is { } hash) result.Add(source.File.SourceId, new(hash, spans));
+
+                void Collect(ExpressionSyntax expression)
+                {
+                    foreach (var literal in expression.DescendantNodesAndSelf(n => n.IsKind(SyntaxKind.AddExpression))
+                        .OfType<LiteralExpressionSyntax>())
+                    {
+                        var value = literal.Token;
+                        if (value.IsKind(SyntaxKind.StringLiteralToken) && value.Text.StartsWith('"'))
+                            Include(value.SpanStart + 1, value.Span.Length - 2);
+                    }
+                }
+
+                void Include(int start, int length)
+                {
+                    if (length <= 0 || !PlainText(source.Text.AsSpan(offset + start, length))) return;
+                    ranges.Add(offset + start);
+                    ranges.Add(length);
+                }
+            }
+        }
+        var packages = builds.Where(b => b.Packages.Length != 0).Select(b => new PackageCheck(
+            b.Recipe.Variant.ProjectPath, b.Recipe.Variant.TargetFramework!, b.RestorePaths, b.Packages));
+        return new(result, JsonSerializer.SerializeToUtf8Bytes(packages));
+    }
+
+    private static bool PlainText(ReadOnlySpan<char> value)
+        => !value.ContainsAnyExceptInRange(' ', '~') && !value.ContainsAny('"', '\\', '/');
+
+    private static string? MaskedHash(string text, int[] ranges)
+    {
+        if (ranges.Length == 0 || ranges.Length % 2 != 0 || ranges.Length > text.Length) return null;
+        var masked = text.ToCharArray();
+        for (var i = 0; i < ranges.Length; i += 2)
+        {
+            int start = ranges[i], length = ranges[i + 1];
+            if (length < 1 || start < 0 || start > text.Length - length) return null;
+            var span = masked.AsSpan(start, length);
+            if (!PlainText(span)) return null;
+            span.Fill('\0');
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes(masked.AsSpan())));
+    }
+
+    internal static async Task<CliIndexBuild?> TryReuseSourceAsync(CliIndexOptions options, IndexReader reader,
+        SyncPlan plan, CancellationToken token)
+    {
+        if (reader.EditProofs is not { Files: { Count: > 0 } proofs } edits) return null;
+        var files = reader.Files(token).ToArray();
+        var hashes = new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach (var path in plan.Changed)
+        {
+            var index = Array.FindIndex(files, f => f.RelativePath == path);
+            if (index < 0 || files[index] is not { Kind: "source", Deleted: false } file ||
+                !proofs.TryGetValue(file.SourceId, out var proof)) return null;
+            var absolute = InsideRoot(options.Root, path);
+            var stamp = IncrementalSyncPlanner.Timestamp(absolute);
+            var input = await ReadInput(absolute, token);
+            if (input.EncodingName != "utf8" || input.Bytes != file.ByteLength || input.Text.Length != file.Utf16Length
+                || MaskedHash(input.Text, proof.Ranges) != proof.Hash) return null;
+            hashes.Add(file.SourceId, input.Hash);
+            files[index] = file with { ContentHash = input.Hash, MtimeNs = stamp };
+        }
+        var previous = reader.ForSourceEdit(token);
+        if (previous.DeferredCodeEdges == null || previous.SourceLayouts is not { } layouts ||
+            !hashes.Keys.All(layouts.ContainsKey)) return null;
+        var packages = previous.StoredPackageBodies.ToDictionary(b => b.SourceId);
+        var headers = JsonSerializer.Deserialize<PackageCheck[]>(edits.PackageInputs);
+        if (headers == null || !headers.SelectMany(h => h.Packages).Select(p => p.SourceId)
+                .Order(StringComparer.Ordinal).SequenceEqual(packages.Keys.Order(StringComparer.Ordinal))) return null;
+        var graph = previous.Graph;
+        var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
+            && d.Code != "cli.semanticGraphReused").ToList();
+        diagnostics.Add(new("cli.semanticGraphReused", 1));
+        diagnostics.Add(new("cli.projectCollectorsReused", graph.Variants.Count));
+        foreach (var variant in graph.Variants) diagnostics.Add(new("cli.projectReused." + variant.Id, 1));
+        var snapshot = RebindContent(previous, files, hashes, Guid.NewGuid().ToString("N"),
+            checked(graph.Generation + 1), diagnostics);
+        PhaseMetrics.Count("projects.reused", graph.Variants.Count);
+        return new(snapshot, () =>
+        {
+            foreach (var header in headers)
+            {
+                foreach (var input in header.Packages)
+                {
+                    if (header.RestorePaths == null) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+                    var body = packages[input.SourceId].Body;
+                    var binding = CliPackageSource.Bind(header.ProjectPath, header.Framework, input.Path,
+                        body[input.Offset..], header.RestorePaths, token);
+                    if (binding.EvidenceHash != input.EvidenceHash || binding.Text != body || binding.CompilationOffset != input.Offset)
+                        throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+                }
+            }
+            if (!IncrementalSyncPlanner.ExternalUnchanged(snapshot.ExternalInputs) ||
+                !WalkInputs(options.Root, options.IndexPath, token, null).ToHashSet(PathComparer).SetEquals(plan.Inputs))
+                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+        })
+        {
+            SyncMode = "tier1a-local", ChangedPaths = plan.Changed, PreviousSnapshot = previous
+        };
+    }
+}

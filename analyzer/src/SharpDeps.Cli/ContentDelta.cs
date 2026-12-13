@@ -40,9 +40,7 @@ public static partial class CliIndexer
                 continue;
             }
             var saved = cached[key];
-            var facts = saved.Extraction.Evidence.Select(e => hashes.TryGetValue(e.Evidence.DocumentId, out var hash)
-                ? e with { Evidence = e.Evidence with { SourceContentHash = hash } } : e).ToArray();
-            var expected = saved with { Extraction = saved.Extraction with { Evidence = facts } };
+            var expected = CliProjectReuse.Rebind(saved, hashes);
             if (!ProjectCache.Encode([expected]).AsSpan().SequenceEqual(ProjectCache.Encode([build]))) return null;
         }
 
@@ -64,12 +62,24 @@ public static partial class CliIndexer
             if (selection.Length != 1) return null;
             diagnostics.Add(new(code + selection[0].Id, 1));
         }
+        return RebindContent(previous, files, hashes, snapshotId, generation, diagnostics) with
+        {
+            Projects = projects, ExternalInputs = external,
+            EditProofs = previous.EditProofs is { } edits
+                ? edits with { Files = edits.Files.Where(p => !hashes.ContainsKey(p.Key)).ToDictionary() } : null
+        };
+    }
+
+    private static IndexSnapshot RebindContent(IndexSnapshot previous, IndexFile[] files,
+        Dictionary<string,string> hashes, string snapshotId, long generation, List<HarnessGraphDiagnostic> diagnostics)
+    {
+        var graph = previous.Graph;
         HarnessLocation? Bind(HarnessLocation? location) =>
             location != null && hashes.TryGetValue(location.SourceId, out var hash)
                 ? location with { ContentHash = hash } : location;
         return previous with
         {
-            ContentOnly = true, Files = files, Projects = projects, ExternalInputs = external,
+            ContentOnly = true, Files = files,
             Graph = graph with
             {
                 Generation = generation, SnapshotId = snapshotId,

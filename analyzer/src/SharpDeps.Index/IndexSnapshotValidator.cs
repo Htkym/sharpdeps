@@ -410,7 +410,8 @@ public static class IndexSnapshotValidator
             Require(aliases.Add((alias.Kind, alias.OldId, alias.NewId)), "Aliases must be unique.");
         }
         var search = Unique(snapshot.SearchText, s => s.NodeId, "Search node", token);
-        long searchLength = 0;
+        long searchLength = snapshot.DeferredSearchLength ?? 0;
+        Require(searchLength is >= 0 and <= MaximumSearchTextUtf16, "Invalid deferred search size.");
         foreach (var row in search.Values)
         {
             token.ThrowIfCancellationRequested();

@@ -25,6 +25,7 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
 {
     internal const string RazorIdentity = "Microsoft.CodeAnalysis.Razor.Compiler/Microsoft.NET.Sdk.Razor.SourceGenerators.RazorSourceGenerator";
     public SourceHashAlgorithm ChecksumAlgorithm { get; init; } = SourceHashAlgorithm.Sha256;
+    public bool SupportsLiteralReuse { get; init; }
     public string? GeneratorBaseDirectory { get; init; }
     public string? RazorDeclarations { get; init; }
 
@@ -74,6 +75,7 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
             project.ProjectReferences.Select(r => new ReferenceRecipe(SemanticLoader.VariantKeyFor(
                 project.Solution.GetProject(r.ProjectId)!, options), r.Aliases.ToArray(), r.EmbedInteropTypes)).ToArray())
         {
+            SupportsLiteralReuse = ProjectBuildRecipeCache.SupportsLiteralReuse(project),
             GeneratorBaseDirectory = project.CompilationOutputInfo.GeneratedFilesOutputDirectory
                 ?? Path.GetDirectoryName(project.CompilationOutputInfo.AssemblyPath)
         };
@@ -93,7 +95,7 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
     internal async Task<(SemanticLoadResult Loaded, bool Cascade)> CompileAsync(ProjectBuildRecipe[] recipes,
         IReadOnlySet<string> paths, IReadOnlyDictionary<string, byte[]> previousApi, SemanticLoadOptions options,
         CancellationToken token, Func<string, GeneratedSourceDocumentInfo[]> savedGenerated,
-        Func<IReadOnlySet<string>, Task<string[]>> evidenceOwners)
+        Func<IReadOnlySet<string>, Task<string[]>> evidenceOwners, Func<string, Task<HashSet<string>>> memberNames)
     {
         var graph = recipes.ToDictionary(recipe => recipe.Variant.VariantKey, StringComparer.Ordinal);
         var direct = recipes.Where(r => r.Sources.Concat(r.Additional).Any(paths.Contains))
@@ -120,10 +122,22 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
         var changed = direct.Where(key => !PublicApiHashBuilder.Compute(built[key], token).AsSpan()
             .SequenceEqual(previousApi[key])).ToHashSet(StringComparer.Ordinal);
         var cascade = graph.Keys.Where(id => dependencies[id].Overlaps(changed)).ToHashSet(StringComparer.Ordinal);
+        if (changed.Count == 1 && direct.Count == 1 && cascade.Count > 0)
+        {
+            var key = changed.Single();
+            if (graph[key].Variant.ErrorDiagnosticCount == 0 && variants[key].ErrorDiagnosticCount == 0 &&
+                PublicApiHashBuilder.NewStaticProperties(built[key], previousApi[key], await memberNames(key), token) is { } names)
+            {
+                var required = cascade.AsParallel().WithCancellation(token)
+                    .Where(id => MayBind(graph[id], names, savedGenerated(id), token)).ToHashSet(StringComparer.Ordinal);
+                cascade.RemoveWhere(id => !required.Contains(id) && !dependencies[id].Overlaps(required));
+            }
+        }
         var refreshed = direct.Concat(cascade).ToHashSet(StringComparer.Ordinal);
         var owners = await evidenceOwners(refreshed);
         if (owners.Any(id => !affected.Contains(id))) throw new InvalidDataException("Evidence outside the dependency graph.");
         cascade.UnionWith(owners);
+        affected.IntersectWith(direct.Concat(cascade));
         if (cascade.Count != 0) await Compile(cascade);
         var profile = SemanticLoader.BuildProfile(recipes.OrderBy(r => r.Variant.ProjectName, StringComparer.Ordinal)
             .Select(r => new SemanticVariantInfo(r.Variant.ProjectName, r.Variant.ProjectPath, r.Variant.TargetFramework)).ToArray(), options);
@@ -211,6 +225,42 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
         }
     }
 
+    private static bool MayBind(ProjectBuildRecipe recipe, HashSet<string> names,
+        GeneratedSourceDocumentInfo[] generated, CancellationToken token)
+    {
+        const string regex = "System.Text.RegularExpressions.Generator/System.Text.RegularExpressions.Generator.RegexGenerator";
+        if (!recipe.SupportsLiteralReuse || recipe.Variant.ErrorDiagnosticCount != 0 ||
+            generated.Length != recipe.Variant.GeneratedDocumentCount || recipe.Usings.Any(u => names.Any(u.Contains)))
+            return true;
+        var parse = new CSharpParseOptions(recipe.LanguageVersion, recipe.DocumentationMode, preprocessorSymbols: recipe.Defines);
+        foreach (var source in generated)
+        {
+            if (source.GeneratorIdentity != regex || source.Text == null ||
+                ReferencesChange(CSharpSyntaxTree.ParseText(source.Text, parse, cancellationToken: token))) return true;
+        }
+        foreach (var path in recipe.Sources)
+            if (ReferencesChange(CSharpSyntaxTree.ParseText(Read(path, recipe.ChecksumAlgorithm, token), parse, path, token)))
+                return true;
+        return false;
+
+        bool ReferencesChange(SyntaxTree tree)
+        {
+            var root = tree.GetCompilationUnitRoot(token);
+            if (root.ContainsDiagnostics || root.Members.Any(member => member is GlobalStatementSyntax)) return true;
+            foreach (var identifier in root.DescendantTokens(descendIntoTrivia: true))
+            {
+                if (!identifier.IsKind(SyntaxKind.IdentifierToken)) continue;
+                var name = identifier.ValueText;
+                if (names.Contains(name)) return true;
+                var key = name.EndsWith("Attribute", StringComparison.Ordinal) ? name[..^9] : name;
+                if (key is "LibraryImport" or "GeneratedComInterface" or "GeneratedComClass" or "JSImport" or "JSExport"
+                    or "VirtualMethodIndex" or "JsonSerializable" or "OptionsValidator" or "LoggerMessage" or "AddValidation")
+                    return true;
+            }
+            return false;
+        }
+    }
+
     private CSharpCompilation CreateCompilation(ProjectBuildRecipe recipe, CancellationToken token, out CSharpParseOptions parseOptions)
     {
         var parse = parseOptions = new CSharpParseOptions(recipe.LanguageVersion, recipe.DocumentationMode, preprocessorSymbols: recipe.Defines);
@@ -268,24 +318,44 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
 
     private static bool HasGeneratorInputs(CSharpCompilation compilation, CancellationToken token)
     {
-        foreach (var tree in compilation.SyntaxTrees)
+        return compilation.SyntaxTrees.Any(tree => HasGeneratorInputs(tree.GetCompilationUnitRoot(token)));
+    }
+
+    private static bool HasGeneratorInputs(CompilationUnitSyntax root)
+    {
+        if (root.ContainsDiagnostics || root.Members.Any(member => member is GlobalStatementSyntax))
+            return true;
+        return root.DescendantNodes().Any(node => node is AttributeListSyntax list && list.Target?.Identifier.ValueText != "assembly"
+            || node is SimpleNameSyntax { Identifier.ValueText: "AddValidation" });
+    }
+
+    internal static bool SupportsLiteralReuse(Project project)
+    {
+        foreach (var reference in project.AnalyzerReferences)
         {
-            var root = tree.GetCompilationUnitRoot(token);
-            if (root.ContainsDiagnostics || root.Members.Any(member => member is GlobalStatementSyntax))
-                return true;
-            foreach (var node in root.DescendantNodes())
-                if (node is AttributeListSyntax list && list.Target?.Identifier.ValueText != "assembly"
-                    || node is SimpleNameSyntax { Identifier.ValueText: "AddValidation" })
-                    return true;
+            if (reference is not AnalyzerFileReference file || !File.Exists(file.FullPath)) return false;
+            var failed = false;
+            void Check(object? sender, AnalyzerLoadFailureEventArgs error)
+            {
+                if (error.ErrorCode != AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers)
+                    failed = true;
+            }
+
+            file.AnalyzerLoadFailed += Check;
+            try
+            {
+                if (!file.GetGenerators(LanguageNames.CSharp).All(KnownSdkGenerator) || failed) return false;
+            }
+            finally { file.AnalyzerLoadFailed -= Check; }
         }
-        return false;
+        return true;
     }
 
     private static bool KnownSdkGenerator(ISourceGenerator generator)
     {
         var type = generator.GetGeneratorType();
         var name = type.Assembly.GetName();
-        if (name.Version?.Major != 11) return false;
+        if (name.Version?.Major is not (10 or 11)) return false;
         return Convert.ToHexString(name.GetPublicKeyToken() ?? []) switch
         {
             "ADB9793829DDAE60" => type.FullName is "Microsoft.Extensions.Logging.Generators.LoggerMessageGenerator"

@@ -14,11 +14,15 @@ internal static class CliProjectReuse
         || code.StartsWith("cli.projectReused.", StringComparison.Ordinal);
     internal sealed record Symbols(IndexedNamespace[] Namespaces, IndexedType[] Types,
         IndexedMember[] Members, bool HasTopLevelStatements);
-    internal sealed record Extraction(Symbols Symbols, CollectedEvidence[] Evidence, OperationCollectionStats Stats);
+    internal sealed record Extraction(Symbols Symbols, CollectedEvidence[] Evidence, OperationCollectionStats Stats,
+        OperationPartition? Operations = null);
     internal sealed record PackageInput(string Path, string SourceId, string EvidenceHash, int Offset);
     internal sealed record Cached(ProjectBuildRecipe Recipe, byte[] ApiHash,
         GeneratedSourceDocumentInfo[] Generated, Extraction Extraction,
-        CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages);
+        CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages)
+    {
+        internal bool Rebound { get; init; }
+    }
 
     internal static ProjectCache.Header[] ReadHeaders(IndexSnapshot previous, string root, CancellationToken token)
     {
@@ -47,7 +51,23 @@ internal static class CliProjectReuse
 
     internal static Dictionary<string,Cached> Read(IndexSnapshot previous, CancellationToken token)
         => previous.Projects.AsParallel().AsOrdered().WithCancellation(token)
-            .SelectMany(p => ProjectCache.Decode(p.BuildCache, token)).ToDictionary(v => v.Recipe.Variant.VariantKey);
+            .SelectMany(p => ProjectCache.Decode(p.BuildCache, token))
+            .Select(project => previous.ReboundSources is { } hashes ? Rebind(project, hashes) : project)
+            .ToDictionary(v => v.Recipe.Variant.VariantKey);
+
+    internal static Cached Rebind(Cached project, IReadOnlyDictionary<string,string> hashes)
+    {
+        var evidence = project.Extraction.Evidence;
+        for (var i = 0; i < evidence.Length; i++)
+        {
+            var fact = evidence[i];
+            if (!hashes.TryGetValue(fact.Evidence.DocumentId, out var hash) || hash == fact.Evidence.SourceContentHash) continue;
+            if (ReferenceEquals(evidence, project.Extraction.Evidence)) evidence = evidence.ToArray();
+            evidence[i] = fact with { Evidence = fact.Evidence with { SourceContentHash = hash } };
+        }
+        return ReferenceEquals(evidence, project.Extraction.Evidence) ? project :
+            project with { Rebound = true, Extraction = project.Extraction with { Evidence = evidence } };
+    }
 
     internal static IndexProject[] Store(IEnumerable<Cached> projects, string root,
         IReadOnlyList<IndexProject>? previous, IReadOnlySet<string> reused)
@@ -56,7 +76,7 @@ internal static class CliProjectReuse
         return projects.GroupBy(c => c.Recipe.Variant.ProjectPath).AsParallel().AsOrdered().Select(group =>
         {
             var relative = Path.GetRelativePath(root, group.Key).Replace('\\', '/');
-            if (saved != null && group.All(c => reused.Contains(c.Recipe.Variant.VariantKey)) &&
+            if (saved != null && group.All(c => !c.Rebound && reused.Contains(c.Recipe.Variant.VariantKey)) &&
                 saved.TryGetValue(relative, out var retained)) return retained;
             var variants = group.OrderBy(c => c.Recipe.Variant.VariantKey, StringComparer.Ordinal).ToArray();
             var api = variants.Length == 1 ? variants[0].ApiHash : SHA256.HashData(variants.SelectMany(v => v.ApiHash).ToArray());

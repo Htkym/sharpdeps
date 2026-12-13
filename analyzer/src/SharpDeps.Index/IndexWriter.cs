@@ -93,12 +93,15 @@ public sealed class IndexWriter : IDisposable
                 throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "Staging belongs to a different workspace.");
             var markdownOnly = snapshot.DeferredCodeEdges.HasValue && !snapshot.ContentOnly;
             if (markdownOnly && (changed == null || previous == null || previous.DeferredCodeEdges != snapshot.DeferredCodeEdges ||
-                !ReferenceEquals(previous.Projects, snapshot.Projects)))
+                previous.DeferredSearchLength != snapshot.DeferredSearchLength || !ReferenceEquals(previous.Projects, snapshot.Projects)))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A partial update requires the same semantic snapshot.");
             if (snapshot.ContentOnly && (changed == null || previous == null || previous.SourceLayouts == null ||
                 previous.DeferredCodeEdges != snapshot.DeferredCodeEdges || !previous.Projects.Select(p => p.Path)
                     .SequenceEqual(snapshot.Projects.Select(p => p.Path))))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A content update requires matching project identities.");
+            if (snapshot.DeferredNodeCount.HasValue && (!snapshot.ContentOnly ||
+                previous!.DeferredNodeCount != snapshot.DeferredNodeCount || snapshot.TotalNodes < graph.Nodes.Count))
+                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A source edit must retain the existing graph.");
             var verified = snapshot.ContentOnly ? snapshot.Files.Where(f => changed!.Contains(f.RelativePath)).ToArray()
                 : markdownOnly ? snapshot.Files.Where(f => f.Kind == "markdown").ToArray() : snapshot.Files;
             var sourceLines = new System.Collections.Concurrent.ConcurrentDictionary<string, int[]>(StringComparer.Ordinal);
@@ -152,7 +155,10 @@ public sealed class IndexWriter : IDisposable
                     var previousSearch = previous?.SearchText;
                     if (changed != null && contentless && previousSearch == null)
                     {
-                        var saved = SavedEvidence.Decode((byte[])Scalar("SELECT value FROM meta WHERE key='evidence'")!, cancellationToken);
+                        var evidence = (byte[])Scalar("SELECT value FROM meta WHERE key='evidence'")!;
+                        var saved = Scalar("SELECT value FROM meta WHERE key='markdown_inputs'") is byte[] inputs
+                            ? EvidenceParts.Merge(SavedEvidence.Decode(inputs, cancellationToken), evidence, cancellationToken)
+                            : SavedEvidence.Decode(evidence, cancellationToken);
                         previousSearch = saved.SearchText;
                         if (Scalar("SELECT value FROM meta WHERE key='markdown'") is byte[] docs)
                             previousSearch = previousSearch.Concat(SavedEvidence.Decode(docs, cancellationToken, saved.Graph.SymbolOccurrences).SearchText).ToArray();
@@ -207,28 +213,45 @@ public sealed class IndexWriter : IDisposable
                 Meta("manifest", IndexStage.ComputeManifestHash(snapshot.Files));
                 Meta("coverage", (int)graph.Coverage);
                 Meta("variant_ids", JsonSerializer.Serialize(variants));
-                Meta("node_count", graph.Nodes.Count);
+                Meta("node_count", snapshot.TotalNodes);
                 Meta("edge_count", snapshot.TotalEdges);
                 Meta("options_hash", snapshot.OptionsHash ?? "");
                 Meta("inputs", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(snapshot.ExternalInputs)));
                 Meta("manifest_files", IndexDatabase.Compress(SyncInputs.EncodeManifest(snapshot.Files)));
                 var parts = encoding.GetAwaiter().GetResult();
+                if (snapshot.DeferredNodeCount.HasValue || parts.Markdown != null &&
+                    (parts.MarkdownInputs != null || Scalar("SELECT 1 FROM meta WHERE key='markdown_inputs'") != null))
+                    Meta("source_header", EvidenceParts.Header(snapshot, cancellationToken));
+                if (parts.Code != null || snapshot.ContentOnly && previous!.EditProofs != snapshot.EditProofs)
+                {
+                    if (snapshot.EditProofs is { Files.Count: > 0 } proofs)
+                        Meta("edit_proofs", IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(proofs)));
+                    else Execute("DELETE FROM meta WHERE key='edit_proofs'");
+                }
                 if (parts.Code != null)
                 {
                     Meta("evidence", parts.Code);
+                    if (parts.MarkdownInputs != null)
+                    {
+                        Meta("markdown_inputs", parts.MarkdownInputs);
+                        Meta("code_search_length", parts.CodeSearchLength);
+                    }
+                    else Execute("DELETE FROM meta WHERE key IN ('markdown_inputs','code_search_length')");
                     Execute("DELETE FROM meta WHERE key IN ('source_layouts','rebound_sources')");
                     if (parts.Layouts != null) Meta("source_layouts", parts.Layouts);
                 }
                 if (parts.Markdown != null)
                 {
                     Meta("markdown", parts.Markdown);
+                    Meta("markdown_snapshot_id", graph.SnapshotId);
                     if (parts.Relations != null)
                     {
                         Meta("relations", parts.Relations);
                         Meta("code_edge_count", parts.CodeEdges);
                     }
                 }
-                else Execute("DELETE FROM meta WHERE key IN ('relations','markdown','code_edge_count')");
+                else if (!snapshot.DeferredNodeCount.HasValue)
+                    Execute("DELETE FROM meta WHERE key IN ('relations','markdown','code_edge_count','source_header','markdown_snapshot_id')");
                 BeforePublish?.Invoke();
                 verifySelection?.Invoke();
                 IndexPaths.VerifyInputs(CanonicalRoot, snapshot.Files, cancellationToken, storedBodies);

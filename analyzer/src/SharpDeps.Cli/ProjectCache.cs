@@ -12,9 +12,10 @@ using static CliProjectReuse;
 internal static class ProjectCache
 {
     internal sealed record Header(ProjectBuildRecipe Recipe, byte[] ApiHash, GeneratedSourceDocumentInfo[] Generated,
-        CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages)
+        CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages,
+        OperationPartition? Operations = null)
     {
-        internal static Header From(Cached c) => new(c.Recipe, c.ApiHash, c.Generated, c.RestorePaths, c.Packages);
+        internal static Header From(Cached c) => new(c.Recipe, c.ApiHash, c.Generated, c.RestorePaths, c.Packages, c.Extraction.Operations);
     }
 
     internal static Header[] Headers(byte[] bytes, CancellationToken token)
@@ -119,7 +120,7 @@ internal static class ProjectCache
             var symbols = new Symbols(namespaces, types, members, r.ReadBoolean());
             var evidence = r.RequiredItems(Evidence);
             var stats = new OperationCollectionStats(r.ReadInt32(), r.ReadInt32(), r.ReadInt32(), r.ReadInt32());
-            return new Cached(header.Recipe, header.ApiHash, header.Generated, new(symbols, evidence, stats),
+            return new Cached(header.Recipe, header.ApiHash, header.Generated, new(symbols, evidence, stats, header.Operations),
                 header.RestorePaths, header.Packages);
         });
         if (input.Position != input.Length) throw new InvalidDataException();

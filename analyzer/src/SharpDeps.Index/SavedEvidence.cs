@@ -7,13 +7,14 @@ using SharpDeps.Analysis.Core.Identity;
 internal static class SavedEvidence
 {
     internal static byte[] Encode(IndexSnapshot snapshot, CancellationToken token,
-        IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, HashSet<string>? customEvidence = null)
+        IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, HashSet<string>? customEvidence = null,
+        IReadOnlyList<HarnessNode>? lookupNodes = null)
     {
         using var output = new MemoryStream();
         using var w = new SnapshotEncoder(output);
         var g = snapshot.Graph;
         var workspace = Guid.ParseExact(g.WorkspaceId[3..], "N");
-        w.Write((byte)2);
+        w.Write((byte)(lookupNodes is null ? 2 : 3));
         w.Text(g.WorkspaceId); w.Text(g.SnapshotId); w.Write(g.Generation); w.Write((int)g.Coverage);
         w.Items(g.Variants, v =>
         {
@@ -63,9 +64,22 @@ internal static class SavedEvidence
         {
             w.Text(a.Kind); w.Text(a.OldId); w.Text(a.NewId); w.Text(a.Reason); w.Write7BitEncodedInt((int)a.Certainty);
         });
+        var ordinals = lookupNodes?.Select((node, index) => (node.Id, index)).ToDictionary(pair => pair.Id, pair => pair.index);
         w.Items(snapshot.SearchText, t =>
         {
-            w.Text(t.NodeId); w.Text(t.Name); w.Text(t.Signature); w.Text(t.Heading); w.Text(t.Body); w.Text(t.Path);
+            if (ordinals is null)
+            {
+                w.Text(t.NodeId); w.Text(t.Name); w.Text(t.Signature);
+            }
+            else
+            {
+                var ordinal = ordinals[t.NodeId];
+                var node = lookupNodes![ordinal];
+                w.Write7BitEncodedInt(ordinal);
+                w.Text(t.Name == node.Name ? null : t.Name);
+                w.Text(t.Signature == node.Signature ? null : t.Signature);
+            }
+            w.Text(t.Heading); w.Text(t.Body); w.Text(t.Path);
             w.Write(t.IsTest); w.Write(t.IsInterface); w.Write(t.IsPublic);
         });
         w.Items(snapshot.Catalog, c =>
@@ -98,7 +112,8 @@ internal static class SavedEvidence
     }
 
     internal static IndexSnapshot Decode(byte[] bytes, CancellationToken token,
-        IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, IReadOnlyDictionary<string, string>? rebound = null)
+        IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, IReadOnlyDictionary<string, string>? rebound = null,
+        IReadOnlyList<HarnessNode>? lookupNodes = null)
     {
         try
         {
@@ -107,7 +122,7 @@ internal static class SavedEvidence
                 return JsonSerializer.Deserialize(data, IndexReadJsonContext.Default.IndexSnapshot) ?? throw new InvalidDataException();
             using var input = new MemoryStream(data);
             using var r = new SnapshotDecoder(input, token);
-            if (r.ReadByte() != 2) throw new InvalidDataException();
+            if (r.ReadByte() != (lookupNodes is null ? 2 : 3)) throw new InvalidDataException();
             var id = r.Required();
             var workspace = Guid.ParseExact(id[3..], "N");
             var snapshot = r.Required();
@@ -152,9 +167,13 @@ internal static class SavedEvidence
                 { Diagnostics = r.RequiredItems(r.Required) });
             var aliases = r.RequiredItems(() => new IndexAlias(r.Required(), r.Required(), r.Required(),
                 r.Required(), (HarnessCertainty)r.Read7BitEncodedInt()));
-            var search = r.RequiredItems(() => new IndexSearchText(r.Required(), r.Required(), r.Required(),
-                r.Required(), r.Required(), r.Required())
-                { IsTest = r.ReadBoolean(), IsInterface = r.ReadBoolean(), IsPublic = r.ReadBoolean() });
+            var search = r.RequiredItems(() =>
+            {
+                var node = lookupNodes?[r.Read7BitEncodedInt()];
+                return new IndexSearchText(node?.Id ?? r.Required(), r.Text() ?? node?.Name ?? throw new InvalidDataException(),
+                    r.Text() ?? node?.Signature ?? throw new InvalidDataException(), r.Required(), r.Required(), r.Required())
+                { IsTest = r.ReadBoolean(), IsInterface = r.ReadBoolean(), IsPublic = r.ReadBoolean() };
+            });
             var catalog = r.RequiredItems(() => new IndexReuseSymbol(r.Required(), r.Required(), r.Required(),
                 r.Text(), r.Text(), r.Text(), r.Text(), r.Text()));
             var options = r.Text();

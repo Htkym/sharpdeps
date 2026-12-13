@@ -9,6 +9,8 @@
 
 namespace SharpDeps.Analysis.Roslyn.Evidence;
 
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -29,7 +31,14 @@ public sealed record OperationCollectionStats(
 public sealed record OperationCollectionResult(
     IReadOnlyList<CollectedEvidence> Evidence,
     OperationCollectionStats Stats,
-    IReadOnlyList<CollectedEvidence>? HarnessEvidence = null);
+    IReadOnlyList<CollectedEvidence>? HarnessEvidence = null)
+{
+    internal OperationPartition? Partition { get; init; }
+    internal int ReusedTrees { get; init; }
+}
+
+internal sealed record OperationSlice(int Primary, int Additional, OperationCollectionStats Stats);
+internal sealed record OperationPartition(string Declarations, OperationSlice[] Trees);
 
 public sealed class OperationDependencyCollector
 {
@@ -69,30 +78,68 @@ public sealed class OperationDependencyCollector
         _endpoints = source._endpoints;
     }
 
-    internal OperationCollectionResult CollectProject(SymbolIndexInput input, CancellationToken token)
+    internal OperationCollectionResult CollectProject(SymbolIndexInput input, CancellationToken token,
+        OperationPartition? prior = null, CollectedEvidence[]? saved = null,
+        IReadOnlyDictionary<string, string>? hashes = null)
     {
-        var trees = input.Compilation.SyntaxTrees;
-        if (_externalTypes is not null || trees.Count() < 32 || Environment.ProcessorCount == 1)
+        var trees = input.Compilation.SyntaxTrees.ToArray();
+        if (_externalTypes is not null || trees.Length < 2)
             return Collect([input], token);
 
-        var documents = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var tree in trees)
+        var documents = new SourceDocument[trees.Length];
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < trees.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            if (_documents.ResolveTreeDocument(input.VariantId, tree) is not { } document || !documents.Add(document.Id))
+            if (_documents.ResolveTreeDocument(input.VariantId, trees[i]) is not { } document || !ids.Add(document.Id))
                 return Collect([input], token);
+            documents[i] = document;
         }
 
-        var batches = trees.Chunk(16).ToArray();
-        var parts = new OperationCollectionResult[batches.Length];
-        var parallel = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = token };
-        Parallel.For(0, batches.Length, parallel, i =>
-            parts[i] = new OperationDependencyCollector(this).CollectCore([input], batches[i], token));
+        var shape = _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true
+            ? DeclarationHash(trees, documents, token) : null;
+        var parts = new OperationCollectionResult[trees.Length];
+        var retained = 0;
+        if (shape != null && prior?.Declarations == shape && prior.Trees.Length == trees.Length &&
+            saved != null && hashes != null)
+        {
+            var extra = saved.Length - prior.Trees.Sum(s => s.Additional);
+            var first = extra - prior.Trees.Sum(s => s.Primary);
+            if (first < 0) throw new InvalidDataException();
+            for (var i = 0; i < trees.Length; i++)
+            {
+                var slice = prior.Trees[i];
+                var doc = documents[i];
+                if (hashes.TryGetValue(doc.Id, out var hash) && hash == doc.ContentHash)
+                {
+                    var primary = new ArraySegment<CollectedEvidence>(saved, first, slice.Primary);
+                    var rest = new ArraySegment<CollectedEvidence>(saved, extra, slice.Additional);
+                    parts[i] = new(primary, slice.Stats, rest.Count == 0 ? primary : [.. primary, .. rest]);
+                    retained++;
+                }
+                first += slice.Primary;
+                extra += slice.Additional;
+            }
+        }
 
+        void CollectTree(int i)
+            => parts[i] ??= new OperationDependencyCollector(this).CollectCore([input], [trees[i]], token);
+        if (trees.Length - retained < 32 || Environment.ProcessorCount == 1)
+        {
+            for (var i = 0; i < trees.Length; i++) CollectTree(i);
+        }
+        else
+        {
+            var parallel = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = token };
+            Parallel.For(0, trees.Length, parallel, CollectTree);
+        }
+        var partition = shape == null ? null : new OperationPartition(shape, parts.Select(p => new OperationSlice(
+            p.Evidence.Count, (p.HarnessEvidence?.Count ?? p.Evidence.Count) - p.Evidence.Count, p.Stats)).ToArray());
         var stats = new OperationCollectionStats(parts.Sum(p => p.Stats.BodiesScanned), parts.Sum(p => p.Stats.UnresolvedOperations),
             parts.Sum(p => p.Stats.DynamicReferences), parts.Sum(p => p.Stats.CandidateOnlySymbols));
         var legacy = parts.SelectMany(p => p.Evidence).ToArray();
-        if (parts.All(p => p.HarnessEvidence is null)) return new(legacy, stats);
+        var result = new OperationCollectionResult(legacy, stats) { Partition = partition, ReusedTrees = retained };
+        if (parts.All(p => p.HarnessEvidence is null)) return result;
 
         var output = new List<CollectedEvidence>(legacy.Length);
         var displayChars = 0;
@@ -113,7 +160,44 @@ public sealed class OperationDependencyCollector
         }
         foreach (var part in parts)
             if (part.HarnessEvidence is { } rows) output.AddRange(rows.Skip(part.Evidence.Count));
-        return new(legacy, stats, output.AsReadOnly());
+        return result with { HarnessEvidence = output.AsReadOnly() };
+    }
+
+    private string? DeclarationHash(SyntaxTree[] trees, SourceDocument[] documents, CancellationToken token)
+    {
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Append(_profileHash);
+        for (var i = 0; i < trees.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            Append(documents[i].Id);
+            Append(trees[i].FilePath);
+            if (documents[i].Origin != "userSource")
+            {
+                Append(documents[i].ContentHash);
+                continue;
+            }
+            var root = trees[i].GetRoot(token);
+            if (root.ContainsDiagnostics) return null;
+            var text = trees[i].GetText(token).ToString();
+            var start = 0;
+            foreach (var method in root.DescendantNodes(n => n is not MethodDeclarationSyntax).OfType<MethodDeclarationSyntax>())
+            {
+                var body = (SyntaxNode?)method.Body ?? method.ExpressionBody;
+                if (body == null || body.ContainsDirectives) continue;
+                Append(text.AsSpan(start, body.SpanStart - start));
+                start = body.Span.End;
+            }
+            Append(text.AsSpan(start));
+            digest.AppendData(BitConverter.GetBytes(-1));
+        }
+        return Convert.ToHexString(digest.GetHashAndReset());
+
+        void Append(ReadOnlySpan<char> part)
+        {
+            digest.AppendData(BitConverter.GetBytes(part.Length));
+            digest.AppendData(MemoryMarshal.AsBytes(part));
+        }
     }
 
     public OperationCollectionResult Collect(

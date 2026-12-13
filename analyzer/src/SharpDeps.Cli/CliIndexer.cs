@@ -221,6 +221,7 @@ public static partial class CliIndexer
         IReadOnlyList<MarkdownSymbolCandidate> catalogSymbols;
         Dictionary<string, int> diagnostics;
         IndexSnapshot? contentUpdate = null;
+        SourceEdits? editProofs = null;
         var savedSearch = new Dictionary<string, IndexSearchText>();
         var retainedDocuments = new List<IndexDocumentIdentity>();
         var directories = new Dictionary<string, long>(PathComparer);
@@ -295,7 +296,8 @@ public static partial class CliIndexer
                     var changed = plan.Changed.Where(p => !IsMarkdown(p)).Select(p => InsideRoot(root, p)).ToHashSet(PathComparer);
                     var extraction = Task.Run(() => CliProjectReuse.Read(previous, token), token);
                     var compilation = cache.CompileAsync(headers.Values.Select(c => c.Recipe).ToArray(), changed,
-                        headers.ToDictionary(entry => entry.Key, entry => entry.Value.ApiHash), loadOptions, token, SavedGenerated, EvidenceOwners);
+                        headers.ToDictionary(entry => entry.Key, entry => entry.Value.ApiHash), loadOptions, token, SavedGenerated, EvidenceOwners,
+                        async key => (await extraction)[key].Extraction.Symbols.Members.Select(m => m.Name).ToHashSet(StringComparer.Ordinal));
                     await Task.WhenAll(extraction, compilation);
                     cached = await extraction;
                     var compiled = await compilation;
@@ -676,6 +678,10 @@ public static partial class CliIndexer
                 ErrorFreeVariants = variants.Where(v => v.ErrorDiagnosticCount == 0).Select(v => v.VariantKey).ToHashSet(StringComparer.Ordinal),
                 IndexedVariants = variants.Select(v => v.VariantKey).ToHashSet(StringComparer.Ordinal)
             };
+            var savedOperations = syncMode == "tier1a-local" && inputs.Length == 1
+                ? cached[inputs[0].VariantId].Extraction : null;
+            var priorHashes = savedOperations?.Operations == null ? null :
+                previous!.Files.Where(f => !f.Deleted).ToDictionary(f => f.SourceId, f => f.ContentHash);
             await Parallel.ForEachAsync(inputs, token, (input, cancellation) =>
             {
                 using var collectorMetrics = PhaseMetrics.Measure("collector.declaration-operation");
@@ -683,13 +689,15 @@ public static partial class CliIndexer
                 var operation = new OperationDependencyCollector(resolver, documents, symbols, loaded.Report.Profile.ProfileHash);
                 OperationCollectionResult collected;
                 using (PhaseMetrics.Measure("collector.operation"))
-                    collected = operation.CollectProject(input, token);
+                    collected = operation.CollectProject(input, token, savedOperations?.Operations,
+                        savedOperations?.Evidence, priorHashes);
+                PhaseMetrics.Count("operations.trees-reused", collected.ReusedTrees);
                 DeclarationCollectionResult declared;
                 using (PhaseMetrics.Measure("collector.declaration"))
                     declared = declaration.CollectWithHarness([input], token);
                 var ownEvidence = (declared.HarnessEvidence ?? declared.Evidence)
                     .Concat(collected.HarnessEvidence ?? collected.Evidence).ToArray();
-                extractions[input.VariantId] = new(symbolParts[input.VariantId], ownEvidence, collected.Stats);
+                extractions[input.VariantId] = new(symbolParts[input.VariantId], ownEvidence, collected.Stats, collected.Partition);
                 return ValueTask.CompletedTask;
             });
             if (reused.Count > 0)
@@ -728,6 +736,8 @@ public static partial class CliIndexer
                         return ([], contentUpdate.Graph, [], []);
                     }
                 }
+                if (!scoped)
+                    editProofs = CollectEditProofs(builds, loaded.Compilations, manifest, previous, reused, token);
                 if (warmed is not null)
                     foreach (var build in builds.Where(b => !reused.Contains(b.Recipe.Variant.VariantKey)))
                         deltaPaths.UnionWith(build.Recipe.Sources.Concat(build.Recipe.Additional)
@@ -899,7 +909,8 @@ public static partial class CliIndexer
         IReadOnlyList<IndexSearchText> search;
         enterStage("snapshot-build");
         using (PhaseMetrics.Measure("search-text.build"))
-            search = MakeSearch(graph, manifest, projections.Select(p => p.Projection), classification, savedSearch);
+            search = MakeSearch(graph, manifest, projections.Select(p => p.Projection), classification, savedSearch,
+                markdownOnly ? previous!.DeferredSearchLength : null);
         var generatedBodies = markdownOnly ? previous!.StoredGeneratedBodies
             : manifest.Values.Where(i => i.File.Kind == IndexFileKinds.GeneratedSource)
                 .Select(i => new IndexGeneratedBody(i.File.SourceId, i.Text))
@@ -912,6 +923,8 @@ public static partial class CliIndexer
             .OrderBy(f => f.RelativePath, StringComparer.Ordinal).ToArray(),
             identities.OrderBy(d => d.RelativePath, StringComparer.Ordinal).ToArray(), [], search, generatedBodies, packageBodies)
         {
+            EditProofs = editProofs,
+            DeferredSearchLength = markdownOnly ? previous!.DeferredSearchLength : null,
             DeferredCodeEdges = markdownOnly ? previous!.DeferredCodeEdges : null,
             OptionsHash = optionsHash,
             Projects = recipes,
@@ -1452,10 +1465,11 @@ public static partial class CliIndexer
 
     private static IReadOnlyList<IndexSearchText> MakeSearch(HarnessGraphEnvelope graph,
         IReadOnlyDictionary<string, InputText> manifest, IEnumerable<MarkdownGraphProjection> markdown,
-        IReadOnlyDictionary<string, SearchSymbol> classification, IReadOnlyDictionary<string, IndexSearchText> saved)
+        IReadOnlyDictionary<string, SearchSymbol> classification, IReadOnlyDictionary<string, IndexSearchText> saved,
+        long? deferredLength)
     {
         var filePaths = manifest.Values.ToDictionary(i => i.File.SourceId, i => i.File.RelativePath, StringComparer.Ordinal);
-        var locations = graph.SymbolOccurrences.GroupBy(o => o.LogicalSymbolId, StringComparer.Ordinal)
+        var locations = deferredLength.HasValue ? null : graph.SymbolOccurrences.GroupBy(o => o.LogicalSymbolId, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.SelectMany(o => o.Declarations ?? (o.Location is { } l ? [l] : []))
                 .Select(l => filePaths[l.SourceId]).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).FirstOrDefault(), StringComparer.Ordinal);
         var fields = markdown.SelectMany(m => m.SearchFields).GroupBy(s => s.NodeId, StringComparer.Ordinal)
@@ -1463,6 +1477,8 @@ public static partial class CliIndexer
         var result = new List<IndexSearchText>();
         foreach (var node in graph.Nodes)
         {
+            if (deferredLength.HasValue && (node.Location == null || manifest[filePaths[node.Location.SourceId]].File.Kind != "markdown"))
+                continue;
             if (saved.TryGetValue(node.Id, out var old) && !fields.ContainsKey(node.Id))
             {
                 result.Add(old);
@@ -1471,14 +1487,14 @@ public static partial class CliIndexer
             var selected = fields.GetValueOrDefault(node.Id) ?? [];
             var heading = string.Join("\n", selected.Where(f => f.Kind == "heading").Select(f => f.Content.Text ?? "").Distinct());
             var body = string.Join("\n", selected.Where(f => f.Kind != "heading").Select(f => f.Content.Text ?? "").Distinct());
-            var path = node.Location is { } location ? filePaths[location.SourceId] : locations.GetValueOrDefault(node.Id) ?? "";
+            var path = node.Location is { } location ? filePaths[location.SourceId] : locations?.GetValueOrDefault(node.Id) ?? "";
             var flags = classification.GetValueOrDefault(node.Id);
             result.Add(new(node.Id, node.Name, flags.Signature ?? node.Signature ?? "", heading, body, path)
             { IsTest = flags.Test, IsInterface = flags.Contract, IsPublic = flags.Public });
         }
         // Reject over-large selected text instead of silently truncating a searchable document.
         if (result.Any(r => new[] { r.Name, r.Signature, r.Heading, r.Body, r.Path }.Any(s => s.Length > IndexSnapshotValidator.MaximumSearchFieldUtf16))
-            || result.Sum(r => (long)r.Name.Length + r.Signature.Length + r.Heading.Length + r.Body.Length + r.Path.Length)
+            || EvidenceParts.SearchLength(result) + deferredLength.GetValueOrDefault()
                 > IndexSnapshotValidator.MaximumSearchTextUtf16)
             throw new CliIndexException("CLI_SEARCH_BUDGET_EXCEEDED");
         return Array.AsReadOnly(result.ToArray());

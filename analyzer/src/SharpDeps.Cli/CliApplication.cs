@@ -212,7 +212,7 @@ public static partial class CliApplication
         var snapshot = built.Snapshot;
         return await SyncReply(stdout, options, new(snapshot.Graph.WorkspaceId, snapshot.Graph.SnapshotId,
             snapshot.Graph.Generation, snapshot.Graph.Coverage.ToString(), built.SyncMode, snapshot.Files.Count,
-            snapshot.Graph.Nodes.Count, snapshot.TotalEdges), mutation);
+            snapshot.TotalNodes, snapshot.TotalEdges), mutation);
     }
 
     private static async Task<int> WatchAsync(CliArguments options, string root, string indexPath,
