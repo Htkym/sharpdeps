@@ -64,7 +64,9 @@ public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<Ind
     internal bool ContentOnly { get; init; }
     internal long? DeferredSearchLength { get; init; }
     internal int? DeferredNodeCount { get; init; }
-    internal int TotalNodes => DeferredNodeCount ?? Graph.Nodes.Count;
+    internal (Dictionary<string, int> All, Dictionary<string, int> Documents)? MarkdownIds { get; init; }
+    internal int OmittedCodeNodes { get; init; }
+    internal int TotalNodes => DeferredNodeCount ?? checked(Graph.Nodes.Count + OmittedCodeNodes);
     internal int? DeferredCodeEdges { get; init; }
     internal int TotalEdges => checked(Graph.Edges.Count + DeferredCodeEdges.GetValueOrDefault());
     public IReadOnlyList<IndexProject> Projects { get; init; } = [];

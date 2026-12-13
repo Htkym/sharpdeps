@@ -98,6 +98,23 @@ internal static class IncrementalSyncPlanner
         var prior = new Dictionary<string, (IndexFile File, FileInfo Info)>(previous.Length, StringComparer.Ordinal);
         for (var i = 0; i < previous.Length; i++) prior.Add(previous[i].RelativePath, (previous[i], stats[i]));
         var (pathsFound, git) = discovery.GetAwaiter().GetResult();
+        if (!rebuild && git && changed.IsEmpty)
+        {
+            var documents = 0;
+            var unchanged = true;
+            foreach (var name in pathsFound)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!prior.TryGetValue(name, out var known) || CliIndexer.IsIndexOutput(known.Info.FullName, options.IndexPath))
+                {
+                    unchanged = false;
+                    break;
+                }
+                if (known.File.Kind == "markdown") documents++;
+            }
+            if (unchanged && documents == previous.Count(f => f.Kind == "markdown"))
+                return new(generation, [], [], false);
+        }
         var inputs = git ? CliIndexer.ResolveGit(root, options.IndexPath, pathsFound, token, prior).ToArray() : pathsFound;
         if (rebuild)
             return new(generation, inputs, [], true);
@@ -138,7 +155,9 @@ internal static class IncrementalSyncPlanner
         var state = CliWorkspaceState.Open(root, create: false);
         using var reader = IndexReader.Open(indexPath, state.WorkspaceUuid, token);
         var files = reader.Files(token);
-        var paths = CliIndexer.WalkInputs(root, indexPath, token, null).Where(CliIndexer.IsMarkdown).ToArray();
+        var (found, git) = await CliIndexer.DiscoverInputs(root, indexPath, token);
+        var documentsFound = found.Where(CliIndexer.IsMarkdown).ToArray();
+        var paths = git ? CliIndexer.ResolveGit(root, indexPath, documentsFound, token).ToArray() : documentsFound;
         var documents = files.Where(f => f.Kind == "markdown" && !f.Deleted).ToDictionary(f => f.RelativePath);
         var changed = new List<string>();
         foreach (var path in paths)
@@ -154,16 +173,15 @@ internal static class IncrementalSyncPlanner
         using var latest = IndexReader.Open(indexPath, state.WorkspaceUuid, token);
         if (latest.Generation != reader.Generation)
             return false;
-        var previous = latest.ForUpdate(true, token);
         var target = files.FirstOrDefault(f => f.Kind == "project");
         if (target is null)
             return false;
         var options = new CliIndexOptions(root, CliPaths.InRoot(root, target.RelativePath), indexPath,
             state.WorkspaceUuid, AllowSemanticReuse: true)
         {
-            Plan = new(previous.Graph.Generation, paths, changed.ToArray(), false)
+            Plan = new(latest.Generation, paths, changed.ToArray(), false)
         };
-        var built = await CliIndexer.BuildForPublicationAsync(options, previous, token);
+        var built = await CliIndexer.BuildForPublicationAsync(options, null, token, null, markdownReader: latest);
         built.Publish(writer, token);
         return true;
     }

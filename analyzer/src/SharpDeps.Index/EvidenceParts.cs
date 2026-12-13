@@ -6,8 +6,13 @@ using System.Security.Cryptography;
 using System.Text.Json;
 
 internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Markdown, int CodeEdges, byte[]? Layouts = null,
-    byte[]? MarkdownInputs = null, long CodeSearchLength = 0)
+    byte[]? MarkdownInputs = null, long CodeSearchLength = 0, bool Unscoped = false)
 {
+    internal static bool IsDocumentNode(HarnessNode n, HashSet<string> sources)
+        => n.Kind is HarnessNodeKind.Document or HarnessNodeKind.Section
+                or HarnessNodeKind.FrontMatter or HarnessNodeKind.CodeFence or HarnessNodeKind.LinkTarget
+                or HarnessNodeKind.SymbolMention || n.Location != null && sources.Contains(n.Location.SourceId);
+
     internal static string Layout(int[] starts)
         => Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes(starts.AsSpan())));
 
@@ -29,9 +34,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
             return new(SavedEvidence.Encode(snapshot, token), null, null, 0);
         var graph = snapshot.Graph;
         var sources = snapshot.Files.Where(f => f.Kind == "markdown").Select(f => f.SourceId).ToHashSet();
-        var docs = graph.Nodes.Where(n => n.Kind is HarnessNodeKind.Document or HarnessNodeKind.Section
-                or HarnessNodeKind.FrontMatter or HarnessNodeKind.CodeFence or HarnessNodeKind.LinkTarget
-                or HarnessNodeKind.SymbolMention || n.Location != null && sources.Contains(n.Location.SourceId))
+        var docs = graph.Nodes.Where(n => IsDocumentNode(n, sources))
             .Select(n => n.Id).ToHashSet();
         bool DocumentEdge(HarnessEdge e) => docs.Contains(e.SourceNodeId) || docs.Contains(e.TargetNodeId);
         var empty = graph with { Variants = [], SymbolOccurrences = [], LegacyReferences = [] };
@@ -40,11 +43,12 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
             Nodes = graph.Nodes.Where(n => docs.Contains(n.Id)).ToArray(),
             Edges = graph.Edges.Where(DocumentEdge).ToArray()
         }, [], snapshot.Documents, snapshot.Aliases, snapshot.SearchText.Where(t => docs.Contains(t.NodeId)).ToArray());
-        var markdown = SavedEvidence.Encode(documents, token, graph.SymbolOccurrences);
+        var unscoped = documents.Graph.Edges.All(e => e.SourceOccurrenceId == null && e.TargetOccurrenceId == null);
+        var markdown = SavedEvidence.Encode(documents, token, unscoped ? [] : graph.SymbolOccurrences);
         if (snapshot.DeferredCodeEdges is { } retained)
         {
             if (documents.Graph.Edges.Count != graph.Edges.Count) throw new InvalidDataException();
-            return new(null, null, markdown, retained);
+            return new(null, null, markdown, retained, Unscoped: unscoped);
         }
         var semantic = snapshot with
         {
@@ -61,22 +65,32 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
             Nodes = [], Edges = graph.Edges.Where(e => !DocumentEdge(e)).ToArray(),
             Markdown = null, Diagnostics = null
         }, [], [], [], []);
-        var custom = new HashSet<string>(StringComparer.Ordinal);
-        var edges = SavedEvidence.Encode(relations, token, graph.SymbolOccurrences, custom);
-        var limited = graph.Edges.Any(e => e.ExtensionBinding?.OmissionReason == "metadata-budget" ||
-            e.HttpGetDeclaration?.OmissionReason == "metadata-budget");
-        var layouts = snapshot.Files.Where(f => !limited && f.Kind == "source" && !f.Deleted &&
-            !custom.Contains(f.SourceId) && lines.ContainsKey(f.SourceId))
-            .ToDictionary(f => f.SourceId, f => Layout(lines[f.SourceId]));
         var lookup = semantic with { Graph = semantic.Graph with { LegacyReferences = [] }, SearchText = [] };
         var details = semantic with
         {
             Graph = semantic.Graph with { Nodes = [], SymbolOccurrences = [], Variants = [] }, Catalog = []
         };
-        return new(SavedEvidence.Encode(details, token, graph.SymbolOccurrences, lookupNodes: lookup.Graph.Nodes),
-            edges, markdown, relations.Graph.Edges.Count,
+        byte[]? detailBytes = null, lookupBytes = null, edges = null;
+        var custom = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            Parallel.Invoke(new ParallelOptions { CancellationToken = token },
+                () => detailBytes = SavedEvidence.Encode(details, token, graph.SymbolOccurrences, lookupNodes: lookup.Graph.Nodes),
+                () => lookupBytes = SavedEvidence.Encode(lookup, token),
+                () => edges = SavedEvidence.Encode(relations, token, graph.SymbolOccurrences, custom));
+        }
+        catch (AggregateException error)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.Flatten().InnerExceptions[0]);
+        }
+        var limited = graph.Edges.Any(e => e.ExtensionBinding?.OmissionReason == "metadata-budget" ||
+            e.HttpGetDeclaration?.OmissionReason == "metadata-budget");
+        var layouts = snapshot.Files.Where(f => !limited && f.Kind == "source" && !f.Deleted &&
+            !custom.Contains(f.SourceId) && lines.ContainsKey(f.SourceId))
+            .ToDictionary(f => f.SourceId, f => Layout(lines[f.SourceId]));
+        return new(detailBytes, edges, markdown, relations.Graph.Edges.Count,
             IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(layouts)),
-            SavedEvidence.Encode(lookup, token), SearchLength(details.SearchText));
+            lookupBytes, SearchLength(details.SearchText), unscoped);
     }
 
     internal static long SearchLength(IReadOnlyList<IndexSearchText> rows)
@@ -170,7 +184,7 @@ public sealed partial class IndexReader
     internal IndexSnapshot ForSourceEdit(CancellationToken token)
         => ReadSnapshot(true, true, token, sourceOnly: true);
 
-    private IndexSnapshot ReadSourceHeader(CancellationToken token)
+    private IndexSnapshot ReadSourceHeader(CancellationToken token, bool sourceEdit = true)
     {
         if (IndexDatabase.Scalar(connection, transaction, """
             SELECT count(*) FROM meta WHERE key IN ('markdown','markdown_inputs','relations','evidence')
@@ -183,7 +197,7 @@ public sealed partial class IndexReader
             Meta("markdown_snapshot_id") is not string id || string.IsNullOrWhiteSpace(id)) throw Invalid();
         return SavedEvidence.Decode((byte[])Meta("source_header"), token) with
         {
-            EditProofs = EditProofs, SourceLayouts = ReadMap("source_layouts"),
+            EditProofs = sourceEdit ? EditProofs : null, SourceLayouts = sourceEdit ? ReadMap("source_layouts") : null,
             DeferredNodeCount = NodeCount, DeferredCodeEdges = EdgeCount
         };
     }

@@ -12,9 +12,10 @@ public sealed partial class IncrementalSyncTests
         using var fixture = new Fixture();
         var token = TestContext.Current.CancellationToken;
         var app = Path.Combine(fixture.Root, "App", "App.cs");
-        void Edit(string label, string member, string comment) => File.WriteAllText(app, $$"""
+        void Edit(string label, string member, string comment, string number = "0") => File.WriteAllText(app, $$"""
             class App
             {
+                public int Count => {{number}};
                 public string Show()
                 {
                     {{comment}}
@@ -29,6 +30,8 @@ public sealed partial class IncrementalSyncTests
         var initial = await CliIndexer.BuildForPublicationAsync(options, null, token);
         initial.Publish(writer, token);
         using var executor = new CoordinatorExecutor(writer);
+        Edit("Value", "Read()", "// demo", "3");
+        await Verify(true);
         Edit("Title", "Read()", "// demo");
         await Verify(true);
         Edit("Title", "Read()", "// text");

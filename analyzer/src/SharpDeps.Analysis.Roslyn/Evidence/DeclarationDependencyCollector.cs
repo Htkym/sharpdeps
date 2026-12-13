@@ -33,13 +33,12 @@ public sealed class DeclarationDependencyCollector
     private readonly EvidenceTree _tree = new();
     private readonly SymbolResolver _resolver;
     private readonly SourceDocumentRegistry _documents;
-    private readonly SymbolIndex _index;
     private readonly string _profileHash;
     private readonly Dictionary<string, IndexedType> _typesById;
     private readonly Dictionary<string, string> _contentHashByDocument;
-    private readonly HashSet<string> _seen;
+    private readonly Dictionary<(string Source, string Target), string> _relations = [];
     private readonly HashSet<string> _harnessSeen = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, HashSet<HarnessDeclarationOwner>> _harnessOwners = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<HarnessDeclarationOwner>> _harnessOwners = new(StringComparer.Ordinal);
     private readonly HashSet<string> _ordinaryMethodIds;
     private readonly Dictionary<string, HarnessHttpGetDeclaration> _httpGetDeclarations = new(StringComparer.Ordinal);
     private bool _includeHarness;
@@ -59,15 +58,11 @@ public sealed class DeclarationDependencyCollector
         _endpoints = new(resolver, documents, profileHash);
         _resolver = resolver;
         _documents = documents;
-        _index = index;
         _profileHash = profileHash;
-        _typesById = index.Types.ToDictionary(type => type.Id, StringComparer.Ordinal);
-        _ordinaryMethodIds = index.Members.Where(member => member.Kind == "method").Select(member => member.Id).ToHashSet(StringComparer.Ordinal);
-        _contentHashByDocument = index.Documents.ToDictionary(
-            document => document.Id,
-            document => document.ContentHash,
-            StringComparer.Ordinal);
-        _seen = [];
+        var lookup = resolver.Lookup(index);
+        _typesById = lookup.Types;
+        _ordinaryMethodIds = lookup.Methods;
+        _contentHashByDocument = lookup.Hashes;
     }
 
     public IReadOnlyList<CollectedEvidence> Collect(
@@ -88,7 +83,7 @@ public sealed class DeclarationDependencyCollector
     {
         var results = new List<CollectedEvidence>();
         var memberFacts = includeHarness ? new List<CollectedEvidence>() : null;
-        _seen.Clear();
+        _relations.Clear();
         _harnessSeen.Clear();
         _harnessOwners.Clear();
         _httpGetDeclarations.Clear();
@@ -107,7 +102,7 @@ public sealed class DeclarationDependencyCollector
                 _tree.Begin(tree, _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true);
                 foreach (var node in tree.GetRoot().DescendantNodes())
                 {
-                    if (memberFacts is not null)
+                    if (memberFacts is not null && node is MemberDeclarationSyntax or VariableDeclaratorSyntax or GenericNameSyntax)
                         CollectMemberFacts(model, input, node, memberFacts);
                     switch (node)
                     {
@@ -126,8 +121,10 @@ public sealed class DeclarationDependencyCollector
         // sharing a declaration type/attribute token (e.g. D a, b).
         var evidence = results.Select(entry => entry with
         {
-            HarnessDeclarationOwners = Array.AsReadOnly(_harnessOwners[entry.Evidence.Id]
-                .OrderBy(owner => owner.SourceMemberId, StringComparer.Ordinal).ToArray())
+            HarnessDeclarationOwners = _harnessOwners[entry.Evidence.Id] is { Count: 1 } single
+                ? single.AsReadOnly()
+                : Array.AsReadOnly(_harnessOwners[entry.Evidence.Id].Distinct()
+                    .OrderBy(owner => owner.SourceMemberId, StringComparer.Ordinal).ToArray())
         }).ToArray();
         return new(evidence, memberFacts is { Count: > 0 } || _httpGetDeclarations.Count > 0
             ? Array.AsReadOnly(evidence.Select(entry => _httpGetDeclarations.TryGetValue(entry.Evidence.Id, out var declaration)
@@ -755,7 +752,8 @@ public sealed class DeclarationDependencyCollector
             return;
         }
 
-        if (!_typesById.ContainsKey(targetTypeId))
+        var external = !_typesById.TryGetValue(targetTypeId, out var targetType);
+        if (external)
         {
             _externalTypes?.Register(targetTypeId, target);
         }
@@ -778,18 +776,15 @@ public sealed class DeclarationDependencyCollector
             span.EndLinePosition.Character);
         var spanKey = $"{physicalSpan.StartLine}:{physicalSpan.StartCharacter}:{physicalSpan.Length}";
 
-        var relationId = Identity.RelationId("symbolResolved", sourceTypeId, targetTypeId, _profileHash);
+        if (!_relations.TryGetValue((sourceTypeId, targetTypeId), out var relationId))
+            _relations[(sourceTypeId, targetTypeId)] = relationId = Identity.RelationId("symbolResolved", sourceTypeId, targetTypeId, _profileHash);
         var evidenceId = Identity.EvidenceId(relationId, kind, document.Id, spanKey);
-        if (!_harnessOwners.TryGetValue(evidenceId, out var owners))
+        if (_harnessOwners.TryGetValue(evidenceId, out var owners))
         {
-            owners = [];
-            _harnessOwners.Add(evidenceId, owners);
-        }
-        owners.Add(new(sourceMemberId, publicSurface));
-        if (!_seen.Add(evidenceId))
-        {
+            owners.Add(new(sourceMemberId, publicSurface));
             return;
         }
+        _harnessOwners.Add(evidenceId, [new(sourceMemberId, publicSurface)]);
 
         var contentHash = _contentHashByDocument.TryGetValue(document.Id, out var hash)
             ? hash
@@ -816,11 +811,11 @@ public sealed class DeclarationDependencyCollector
                 null),
             SourceVariantId: input.VariantId,
             SourceNamespaceId: NamespaceOf(sourceTypeId),
-            TargetVariantId: TargetVariantOf(targetTypeId),
-            TargetNamespaceId: NamespaceOf(targetTypeId),
-            TargetIsExternal: !_typesById.ContainsKey(targetTypeId),
+            TargetVariantId: targetType?.ProjectVariantId,
+            TargetNamespaceId: targetType?.NamespaceId,
+            TargetIsExternal: external,
             CanonicalSourceMemberId: sourceMemberId,
-            TargetSymbol: !_typesById.ContainsKey(targetTypeId)
+            TargetSymbol: external
                 ? _resolver.DescribeHarnessTarget(target, null, input.VariantId) : null,
             Producer: "roslyn-declaration"));
     }

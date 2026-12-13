@@ -1,11 +1,14 @@
 namespace SharpDeps.Index;
 
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using SharpDeps.Analysis.Core.Text;
 
 internal static class IndexPaths
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
     public static string Absolute(string path)
     {
         if (!Path.IsPathFullyQualified(path) || path.Contains('|') || path.Contains('?'))
@@ -63,9 +66,9 @@ internal static class IndexPaths
                 if (input.Deleted) return;
                 if (storedBodies is not null && storedBodies.TryGetValue(input.SourceId, out var body))
                 {
-                    var bytes = new UTF8Encoding(false, true).GetBytes(body);
+                    var bytes = StrictUtf8.GetBytes(body);
                     if (bytes.LongLength != input.ByteLength) Changed();
-                    if (Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() != input.ContentHash) Changed();
+                    if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != input.ContentHash) Changed();
                     if (input.Utf16Length is { } length && body.Length != length) Changed();
                     recordText?.Invoke(input.SourceId,body);
                 }
@@ -85,20 +88,29 @@ internal static class IndexPaths
             }
             try
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
                 if (stream.Length != input.ByteLength) Changed();
-                var bytes = new byte[checked((int)stream.Length)];
-                stream.ReadExactly(bytes);
-                if (stream.ReadByte() != -1 || stream.Length != input.ByteLength)
-                    Changed();
-                var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-                if (hash != input.ContentHash) Changed();
-                if (input.Utf16Length is { } length)
+                var size = checked((int)input.ByteLength);
+                var buffer = ArrayPool<byte>.Shared.Rent(size);
+                try
                 {
+                    var bytes = buffer.AsSpan(0, size);
+                    stream.ReadExactly(bytes);
+                    if (stream.ReadByte() != -1 || stream.Length != input.ByteLength ||
+                        Convert.ToHexStringLower(SHA256.HashData(bytes)) != input.ContentHash)
+                        Changed();
+                    if (input.Utf16Length is not { } length) return;
+                    if (recordText == null && !bytes.Contains((byte)0) &&
+                        !bytes.StartsWith(Encoding.Unicode.Preamble) && !bytes.StartsWith(Encoding.BigEndianUnicode.Preamble))
+                    {
+                        if (StrictUtf8.GetCharCount(bytes) != length) Changed();
+                        return;
+                    }
                     var text = SourceTextEncoding.Decode(bytes);
                     if (text.Length != length) Changed();
-                    recordText?.Invoke(input.SourceId,text);
+                    recordText?.Invoke(input.SourceId, text);
                 }
+                finally { ArrayPool<byte>.Shared.Return(buffer); }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or DecoderFallbackException)
             { throw new IndexStoreException("SOURCE_CHANGED_SINCE_STAGING", "An input cannot be verified against the staged manifest.", error); }

@@ -40,7 +40,8 @@ public static class HarnessGraphProjector
         var symbols = new Dictionary<string, HarnessSymbolOccurrence>(StringComparer.Ordinal);
         var methodSymbols = new HashSet<string>(StringComparer.Ordinal);
         var legacy = new HashSet<HarnessLegacyReference>();
-        var edges = new Dictionary<string, HarnessEdge>(StringComparer.Ordinal);
+        var edges = new Dictionary<string, HarnessEdge>(evidence.Count, StringComparer.Ordinal);
+        var externalOccurrences = new Dictionary<(string Variant, HarnessTargetSymbol Target), HarnessSymbolOccurrence>();
         var diagnostics = new Dictionary<string, int>(StringComparer.Ordinal);
         Count("roslyn.unresolvedReferences", stats.UnresolvedOperations);
         Count("roslyn.dynamicReferences", stats.DynamicReferences);
@@ -161,16 +162,28 @@ public static class HarnessGraphProjector
             routes.Add(name, occurrence);
         }
 
-        foreach (var entry in evidence.SelectMany(ExpandDeclarationOwners))
+        foreach (var entry in evidence)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (entry.Producer == "roslyn-di-registration") continue;
+            if (entry.HarnessDeclarationOwners is { Count: > 0 } owners)
+            {
+                foreach (var owner in owners)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ProjectOwner(entry, owner.SourceMemberId ?? entry.Evidence.SourceEntityId);
+                }
+            }
+            else ProjectOwner(entry, entry.CanonicalSourceMemberId ?? entry.Evidence.SourceMemberId ?? entry.Evidence.SourceEntityId);
+        }
+
+        void ProjectOwner(CollectedEvidence entry, string sourceKey)
+        {
             var record = entry.Evidence;
-            var sourceKey = entry.CanonicalSourceMemberId ?? record.SourceMemberId ?? record.SourceEntityId;
             if (!symbols.TryGetValue(sourceKey, out var source))
             {
                 Count("roslyn.missingOwner", 1);
-                continue;
+                return;
             }
             if (!variants.TryGetValue(entry.SourceVariantId, out var sourceVariant) || source.VariantId != sourceVariant.Id && record.Kind != "maps_route")
                 throw new ArgumentException("Evidence source and owner belong to different variants.", nameof(evidence));
@@ -182,7 +195,7 @@ public static class HarnessGraphProjector
                 if (target is null)
                 {
                     var matches = routes.Where(pair => MatchesRoute(pair.Key, route)).Take(2).ToArray();
-                    if (matches.Length != 1) continue;
+                    if (matches.Length != 1) return;
                     target = matches[0].Value;
                 }
             }
@@ -191,7 +204,7 @@ public static class HarnessGraphProjector
             if (target is null)
             {
                 Count("roslyn.missingTarget", 1);
-                continue;
+                return;
             }
             var certainty = record.Confidence switch
             {
@@ -204,19 +217,21 @@ public static class HarnessGraphProjector
                 Count("roslyn.sourceEvidenceUnavailable", 1);
             var location = new HarnessLocation(record.DocumentId, null, record.SourceContentHash,
                 record.PhysicalSpan is { } span ? new(span.Start, span.Length) : null);
-            var kinds = entry.Access switch
+            var first = entry.Access switch
             {
-                "read" => new[] { "reads" }, "write" => new[] { "writes" },
-                "readWrite" => new[] { "reads", "writes" },
-                null => new[] { record.Kind switch
+                "read" or "readWrite" => "reads", "write" => "writes",
+                null => record.Kind switch
                 {
                     "memberAccess" => "references_member",
                     "implements_explicitly" => "implements",
                     _ => record.Kind
-                } },
+                },
                 _ => throw new ArgumentException("Unsupported access provenance.", nameof(evidence))
             };
-            foreach (var kind in kinds)
+            ProjectEdge(first);
+            if (entry.Access == "readWrite") ProjectEdge("writes");
+
+            void ProjectEdge(string kind)
             {
                 var id = HarnessIdentity.EdgeId(workspaceUuid, source.Id, target.Id, kind,
                     record.DocumentId, record.SourceContentHash, location.RawSpan, entry.Producer ?? "roslyn");
@@ -345,6 +360,7 @@ public static class HarnessGraphProjector
         }
         HarnessSymbolOccurrence External(HarnessTargetSymbol symbol, string key)
         {
+            if (externalOccurrences.TryGetValue((key, symbol), out var existing)) return existing;
             var typeId = HarnessIdentity.ExternalSymbolId(workspaceUuid, symbol.AssemblyIdentity, "type", symbol.TypeCanonicalSignature);
             nodes.TryAdd(typeId, new(typeId, HarnessNodeKind.ExternalSymbol, symbol.TypeName, workspaceId, null, symbol.TypeCanonicalSignature));
             var id = symbol.LegacyMemberId is null ? typeId
@@ -358,6 +374,7 @@ public static class HarnessGraphProjector
                 occurrences.Add(occurrenceId, occurrence);
             }
             legacy.Add(new(2, symbol.LegacyMemberId ?? symbol.LegacyTypeId, id, occurrenceId));
+            externalOccurrences.Add((key, symbol), occurrence);
             return occurrence;
         }
     }
@@ -369,21 +386,6 @@ public static class HarnessGraphProjector
         return segments.Length == actual.Length && segments.Zip(actual).All(part =>
             part.First.Equals(part.Second, StringComparison.OrdinalIgnoreCase)
             || part.First.StartsWith('{') && part.First.EndsWith('}') && part.Second.Length > 0);
-    }
-
-    private static IEnumerable<CollectedEvidence> ExpandDeclarationOwners(CollectedEvidence entry)
-    {
-        if (entry.HarnessDeclarationOwners is not { Count: > 0 } owners)
-        {
-            yield return entry;
-            yield break;
-        }
-        foreach (var owner in owners)
-            yield return entry with
-            {
-                CanonicalSourceMemberId = owner.SourceMemberId,
-                Evidence = entry.Evidence with { SourceMemberId = owner.SourceMemberId, PublicSurface = owner.PublicSurface }
-            };
     }
 
     private static IReadOnlyList<T> Freeze<T>(IEnumerable<T> values) => Array.AsReadOnly(values.ToArray());

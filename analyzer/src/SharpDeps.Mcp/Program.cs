@@ -9,13 +9,11 @@ using System.Text.Json;
 public sealed class McpHost
 {
     internal const string Instructions = """
-        Search this connected .NET repository directly, even from a different working directory or a read-only shell.
-        Start repository questions with locate or inspect. Both return source paths and line numbers from the index.
-        Use locate for names, routes or Japanese/English concepts.
-        Use inspect for declarations, implementation bridges, callers, callees and docs in one call.
-        Use relations with to for shortest paths or edgeKinds to expand a facet.
-        Use read for implementation lines. Use check_docs for links and symbols.
-        Use sync with checkOnly for freshness. Building requires explicit permission.
+        読み取り専用の環境でも、このサーバーから接続先のリポジトリを検索できます。
+        Search the repository directly with these tools, even when shell commands are unavailable or the working directory is empty.
+        Start with locate for keywords, paths, routes or documentation. Use inspect for known symbols and service registrations.
+        Pass a returned #ID to inspect, read or relations. Use read for source lines, check_docs for links and sync with checkOnly for freshness.
+        Cite repository-relative paths. Builds require permission.
         """;
 
     private const string Modern = "2026-07-28";
@@ -227,6 +225,7 @@ public sealed class McpHost
     {
         writer.WriteStartObject(key);
         writer.WriteString("name","sharpdeps");
+        writer.WriteString("title","SharpDeps .NET repository search");
         writer.WriteString("version",Version);
         writer.WriteEndObject();
     }

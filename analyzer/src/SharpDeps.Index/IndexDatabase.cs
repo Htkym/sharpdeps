@@ -3,6 +3,7 @@ namespace SharpDeps.Index;
 using System.Buffers.Binary;
 using System.IO.Compression;
 using Microsoft.Data.Sqlite;
+using System.Text.Json;
 
 internal static class IndexDatabase
 {
@@ -66,8 +67,16 @@ internal static class IndexDatabase
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The schema version does not match the index header.");
         if (workspace != null && (string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='workspace_id'") != workspace)
             throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "The persisted workspace UUID differs.");
+        if (Scalar(connection, transaction, DocumentCatalogValid) is not 1L)
+            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Document lookup data is incomplete.");
         return version;
     }
+
+    internal const string DocumentCatalogValid = """
+        SELECT count(*) IN (0,2) AND count(*) = count(*) FILTER (WHERE typeof(value)='blob' AND length(value)>0)
+        FROM meta WHERE key IN ('document_ids','document_names')
+        """;
+
     private static IndexStoreException UpgradeRequired(int version) => new("INDEX_SCHEMA_UPGRADE_REQUIRED",
         $"Index schema v{version} is incompatible with SharpDeps v1.0; run 'sharpdeps sync' to rebuild.");
 
@@ -82,12 +91,25 @@ internal static class IndexDatabase
         Execute(c, null, "PRAGMA wal_checkpoint(FULL);");
     }
 
-    internal static byte[] CompressCache(ReadOnlySpan<byte> bytes)
+    internal static Dictionary<string,int> SymbolIds(SqliteConnection connection, SqliteTransaction transaction,
+        out Dictionary<string,int>? documents)
+    {
+        var ids = JsonSerializer.Deserialize<Dictionary<string,int>>(Expand((byte[])Scalar(connection, transaction,
+            "SELECT value FROM meta WHERE key='symbol_ids'")!))!;
+        var docs = Scalar(connection, transaction, "SELECT value FROM meta WHERE key='document_ids'") as byte[];
+        documents = docs == null ? null : JsonSerializer.Deserialize<Dictionary<string,int>>(Expand(docs));
+        if (documents != null)
+            foreach (var (key, id) in documents)
+                ids.Add(key, id);
+        return ids;
+    }
+
+    internal static byte[] CompressCache(ReadOnlySpan<byte> bytes, int quality = 7)
     {
         var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(BrotliEncoder.GetMaxCompressedLength(bytes.Length));
         try
         {
-            if (!BrotliEncoder.TryCompress(bytes, buffer, out var length, quality: 7, window: 24))
+            if (!BrotliEncoder.TryCompress(bytes, buffer, out var length, quality, window: 24))
                 throw new InvalidDataException("Cannot compress the index cache.");
             return buffer.AsSpan(0, length).ToArray();
         }

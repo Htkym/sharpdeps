@@ -22,7 +22,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         if (result != raw.SQLITE_OK) throw new IndexStoreException("INDEX_OPEN_FAILED","Cannot open the saved index.");
         raw.sqlite3_busy_timeout(db,5000);
         raw.sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;");
-        const string query = """
+        const string query = $"""
             SELECT (SELECT user_version FROM pragma_user_version),
                 (SELECT application_id FROM pragma_application_id),
                 (SELECT value FROM meta WHERE key='schema_version'),
@@ -34,7 +34,8 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
                 (SELECT value FROM meta WHERE key='edge_count'),
                 (SELECT value FROM meta WHERE key='options_hash'),
                 (SELECT value FROM meta WHERE key='manifest_files'),
-                (SELECT value FROM meta WHERE key='inputs')
+                (SELECT value FROM meta WHERE key='inputs'),
+                ({IndexDatabase.DocumentCatalogValid})
             """;
         result = raw.sqlite3_prepare_v2(db,query,out var statement);
         using var command = statement;
@@ -51,7 +52,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         if (!long.TryParse(Text(4), out var generation) || generation < 0)
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Invalid generation.");
         if (generation == 0) throw new IndexStoreException("INDEX_NO_SNAPSHOT","No committed snapshot.");
-        if (!int.TryParse(Text(6), out var coverage) || !Enum.IsDefined((HarnessCoverage)coverage) ||
+        if (Number(12) != 1 || !int.TryParse(Text(6), out var coverage) || !Enum.IsDefined((HarnessCoverage)coverage) ||
             !int.TryParse(Text(7), out var nodes) || nodes is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
             !int.TryParse(Text(8), out var edges) || edges is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
             string.IsNullOrWhiteSpace(Text(5)))

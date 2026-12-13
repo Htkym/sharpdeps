@@ -141,7 +141,12 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         if (cache.Catalog is null)
         {
             using var cmd = reader.Command("SELECT blob FROM exact_catalog WHERE id=1");
-            cache.Catalog = JsonSerializer.Deserialize<Dictionary<string,int[]>>(IndexDatabase.Expand((byte[])cmd.ExecuteScalar()!))!;
+            var catalog = JsonSerializer.Deserialize<Dictionary<string,int[]>>(IndexDatabase.Expand((byte[])cmd.ExecuteScalar()!))!;
+            using var docs = reader.Command("SELECT value FROM meta WHERE key='document_names'");
+            if (docs.ExecuteScalar() is byte[] bytes)
+                foreach (var (name, matches) in JsonSerializer.Deserialize<Dictionary<string,int[]>>(IndexDatabase.Expand(bytes))!)
+                    catalog[name] = catalog.TryGetValue(name, out var code) ? [.. code, .. matches] : matches;
+            cache.Catalog = catalog;
         }
         var ids = cache.Catalog.GetValueOrDefault(query.ToLowerInvariant());
         if (ids != null)

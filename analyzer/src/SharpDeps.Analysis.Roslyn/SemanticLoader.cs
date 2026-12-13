@@ -236,22 +236,14 @@ public static class SemanticLoader
         var targetPath = Path.GetFullPath(options.TargetPath);
         var limitations = new List<ProbeLimitation>();
         var addedReferences = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var errors = new ConcurrentDictionary<string, Diagnostic[]>(StringComparer.OrdinalIgnoreCase);
         var compilations = await BuildCompilationsAsync(
             solution,
             options,
             addedReferences,
+            errors,
             limitations,
             cancellationToken);
-
-        var errors = new ConcurrentDictionary<string, Diagnostic[]>(StringComparer.OrdinalIgnoreCase);
-        using (PhaseMetrics.Measure("semantic.diagnostics"))
-        {
-            await Parallel.ForEachAsync(compilations, cancellationToken, (pair, token) =>
-            {
-                errors[pair.Key] = pair.Value.GetDiagnostics(token).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
-                return ValueTask.CompletedTask;
-            });
-        }
 
         var variants = new List<ProjectVariantInfo>();
         var references = new List<ReferenceEdgeInfo>();
@@ -651,48 +643,90 @@ public static class SemanticLoader
         Solution solution,
         SemanticLoadOptions options,
         Dictionary<string, int> addedReferences,
+        ConcurrentDictionary<string, Diagnostic[]> errors,
         List<ProbeLimitation> limitations,
         CancellationToken cancellationToken)
     {
         var pending = solution.Projects.Where(p => p.Language == LanguageNames.CSharp).ToDictionary(p => p.Id);
-        var built = new ConcurrentDictionary<ProjectId, Compilation>();
+        var builds = new Dictionary<ProjectId, Task<Compilation?>>(pending.Count);
         var result = new ConcurrentDictionary<string, Compilation>(StringComparer.OrdinalIgnoreCase);
         var transitive = new ConcurrentDictionary<string, int>();
-        while (pending.Count > 0)
+        var diagnostics = new List<Task>(pending.Count);
+        using var slots = new SemaphoreSlim(Environment.ProcessorCount);
+        try
         {
-            var wave = pending.Values.Where(p => p.ProjectReferences.All(r => !pending.ContainsKey(r.ProjectId))).ToArray();
-            if (wave.Length == 0)
+            while (pending.Count > 0)
             {
-                limitations.Add(new("semantic.projectReferenceCycle", "Project reference cycle detected.", pending.Count));
-                wave = pending.Values.ToArray();
-            }
-            await Parallel.ForEachAsync(wave, cancellationToken, async (project, token) =>
-            {
-                using var metrics = PhaseMetrics.Measure("semantic.compilation-get");
-                var compilation = await project.GetCompilationAsync(token);
-                if (compilation is null)
-                    return;
-
-                var direct = project.ProjectReferences.Select(r => r.ProjectId).ToHashSet();
-                var additions = TransitiveClosure(solution, direct)
-                    .Where(id => !direct.Contains(id) && !pending.ContainsKey(id) && built.ContainsKey(id))
-                    .Select(id => built[id].ToMetadataReference()).ToArray();
-                var key = VariantKeyFor(project, options);
-                if (additions.Length != 0)
+                cancellationToken.ThrowIfCancellationRequested();
+                var wave = pending.Values.Where(p => p.ProjectReferences.All(r => !pending.ContainsKey(r.ProjectId))).ToArray();
+                if (wave.Length == 0)
                 {
-                    compilation = compilation.AddReferences(additions);
-                    transitive[key] = additions.Length;
+                    limitations.Add(new("semantic.projectReferenceCycle", "Project reference cycle detected.", pending.Count));
+                    wave = pending.Values.ToArray();
                 }
-                built[project.Id] = compilation;
-                result[key] = compilation;
-            });
-            foreach (var project in wave)
-                pending.Remove(project.Id);
+                foreach (var project in wave)
+                {
+                    var key = VariantKeyFor(project, options);
+                    var direct = project.ProjectReferences.Select(r => r.ProjectId).ToHashSet();
+                    var parents = direct.Where(Scheduled).Select(id => builds[id]).ToArray();
+                    var indirect = TransitiveClosure(solution, direct).Where(Scheduled).Select(id => builds[id]).ToArray();
+                    var build = CompileAsync(project, key, parents, indirect);
+                    builds.Add(project.Id, build);
+                    diagnostics.Add(DiagnoseAsync(key, build));
+                }
+                foreach (var project in wave) pending.Remove(project.Id);
+            }
+        }
+        finally
+        {
+            await Task.WhenAll(diagnostics);
         }
         foreach (var (key, count) in transitive.OrderBy(k => k.Key, StringComparer.Ordinal))
             addedReferences[key] = count;
 
         return result;
+
+        bool Scheduled(ProjectId id) => !pending.ContainsKey(id) && builds.ContainsKey(id);
+
+        async Task<Compilation?> CompileAsync(Project project, string key, Task<Compilation?>[] parents,
+            Task<Compilation?>[] indirect)
+        {
+            await Task.WhenAll(parents);
+            var dependencies = await Task.WhenAll(indirect);
+            await slots.WaitAsync(cancellationToken);
+            try
+            {
+                return await Task.Run(async () =>
+                {
+                    using var metrics = PhaseMetrics.Measure("semantic.compilation-get");
+                    var compilation = await project.GetCompilationAsync(cancellationToken);
+                    if (compilation is null) return null;
+                    var additions = dependencies.OfType<Compilation>().Select(c => c.ToMetadataReference()).ToArray();
+                    if (additions.Length != 0)
+                    {
+                        compilation = compilation.AddReferences(additions);
+                        transitive[key] = additions.Length;
+                    }
+                    result[key] = compilation;
+                    return compilation;
+                }, cancellationToken);
+            }
+            finally
+            {
+                slots.Release();
+            }
+        }
+
+        async Task DiagnoseAsync(string key, Task<Compilation?> build)
+        {
+            if (await build is not { } compilation) return;
+            await Task.Run(() =>
+            {
+                using var metrics = PhaseMetrics.Measure("semantic.diagnostics");
+                errors[key] = compilation.GetDiagnostics(cancellationToken)
+                    .Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+            }, cancellationToken);
+        }
     }
 
     /// <summary>Breadth-first closure of the referenced projects, excluding the roots.</summary>

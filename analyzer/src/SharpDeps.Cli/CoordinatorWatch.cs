@@ -106,6 +106,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                         while (await wake.WaitAsync(TimeSpan.FromMilliseconds(250), stopped.Token)) { }
                     var captured = Volatile.Read(ref revision);
                     var update = selection with { Full = false, Options = selection.Options with { AllowSemanticReuse = true } };
+                    update = IncrementalSyncPlanner.Plan(update, stopped.Token);
                     CoordinatorReply reply;
                     using (PhaseMetrics.Measure("watch.update-wait"))
                     {

@@ -76,6 +76,23 @@ public static class MarkdownSymbolResolver
         MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope = null, CancellationToken cancellationToken = default)
         => ResolvePrepared(projection, prepared, catalog, null, scope, cancellationToken);
 
+    internal static HashSet<string> LookupNames(MarkdownPreparedInput input, CancellationToken token)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var facts = input.Facts;
+        foreach (var text in facts.TextRegions.Select(r => r.Content.Text)
+            .Concat(facts.Headings.Select(h => h.Text.Text)).Concat(facts.Fences.Select(f => f.Content.Text)))
+        {
+            if (text == null) continue;
+            foreach (Match match in Names.Matches(text))
+            {
+                token.ThrowIfCancellationRequested();
+                keys.Add(match.Value.StartsWith("global::", StringComparison.Ordinal) ? match.Value[8..] : match.Value);
+            }
+        }
+        return keys;
+    }
+
     internal sealed class CatalogIndex(HarnessGraphEnvelope graph, IReadOnlyList<MarkdownSymbolCandidate> symbols, CancellationToken token)
     {
         private readonly HashSet<string?> sources = ValidateCatalog(new(graph, symbols), graph.WorkspaceId, token);

@@ -132,7 +132,8 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
                 semanticSession.Clear();
                 return reused;
             }
-            previous = reader.ForUpdate(false, token);
+            previous = !full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } codePlan
+                && codePlan.Generation == reader.Generation ? reader.ForCodeUpdate(token) : reader.ForUpdate(false, token);
         }
         catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { }
         if (full)
@@ -166,7 +167,7 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
         {
             var build = markdownReader is null
                 ? await CliIndexer.BuildForPublicationAsync(options, previous, token, null, null, candidate, semanticSession)
-                : await CliIndexer.BuildMarkdownDeltaAsync(options, markdownReader, candidate, token);
+                : await CliIndexer.BuildForPublicationAsync(options, null, token, null, preparedCache: candidate, markdownReader: markdownReader);
             var adopted = false;
             return build with
             {

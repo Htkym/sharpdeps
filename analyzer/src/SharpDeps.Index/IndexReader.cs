@@ -11,6 +11,7 @@ public sealed partial class IndexReader : IDisposable
     private readonly SqliteConnection connection;
     private readonly SqliteTransaction transaction;
     private IndexSnapshot? snapshot;
+    private IReadOnlyList<IndexFile>? manifest;
     private bool disposed;
     private IndexReader(SqliteConnection connection, SqliteTransaction transaction, string path)
     {
@@ -63,7 +64,8 @@ public sealed partial class IndexReader : IDisposable
     public IReadOnlyList<IndexFile> Files(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        return SyncInputs.Manifest((byte[])Meta("manifest_files"));
+        ObjectDisposedException.ThrowIf(disposed, this);
+        return manifest ??= Array.AsReadOnly(SyncInputs.Manifest((byte[])Meta("manifest_files")).ToArray());
     }
 
     public IndexSnapshot Snapshot(CancellationToken token = default)
@@ -73,14 +75,37 @@ public sealed partial class IndexReader : IDisposable
         return snapshot ??= ReadSnapshot(false, false, token);
     }
 
+    internal IndexSnapshot ForCodeUpdate(CancellationToken token)
+    {
+        if (IndexDatabase.Scalar(connection, transaction, """
+            SELECT count(*) FROM meta WHERE key IN ('markdown_unscoped','code_terms_recoverable') AND value='1'
+            """) is not 2L)
+            return ForUpdate(false, token);
+
+        var header = ReadSourceHeader(token);
+        var docs = SavedEvidence.Decode((byte[])Meta("markdown"), token);
+        if (docs.Graph.WorkspaceId != header.Graph.WorkspaceId || docs.Graph.SnapshotId != (string)Meta("markdown_snapshot_id")
+            || docs.Graph.Generation > Generation || docs.Graph.Generation != Generation && ReadMap("rebound_sources") == null)
+            throw Invalid();
+        var prior = header with
+        {
+            Graph = header.Graph with
+            {
+                Nodes = header.Graph.Nodes.Concat(docs.Graph.Nodes).ToArray(), Markdown = docs.Graph.Markdown
+            },
+            Documents = docs.Documents, SearchText = docs.SearchText, ReboundSources = ReadMap("rebound_sources")
+        };
+        return ReadSnapshot(true, false, token, selected: prior);
+    }
+
     internal IndexSnapshot ForUpdate(bool markdownOnly, CancellationToken token)
         => ReadSnapshot(true, markdownOnly, token);
 
-    private IndexSnapshot ReadSnapshot(bool forUpdate, bool markdownOnly, CancellationToken token, bool sourceOnly = false)
+    private IndexSnapshot ReadSnapshot(bool forUpdate, bool markdownOnly, CancellationToken token, bool sourceOnly = false, IndexSnapshot? selected = null)
     {
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed,this);
-        var saved = sourceOnly ? ReadSourceHeader(token) : ReadEvidence(forUpdate, markdownOnly, token);
+        var saved = selected ?? (sourceOnly ? ReadSourceHeader(token) : ReadEvidence(forUpdate, markdownOnly, token));
         var projects = new List<IndexProject>();
         var remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
         if (!markdownOnly || saved.DeferredCodeEdges is null)
@@ -148,7 +173,7 @@ public sealed partial class IndexReader : IDisposable
         var query = SearchTokenizer.Match(term);
         if (query.Length == 0) return [];
         using var progress = new ReadCancellation(connection,token);
-        var ids = Unpack<Dictionary<string,int>>("symbol_ids").ToDictionary(k => k.Value, k => k.Key);
+        var ids = IndexDatabase.SymbolIds(connection,transaction,out _).ToDictionary(k => k.Value, k => k.Key);
         var results = new List<IndexSearchHit>();
         using var command = Command("""
             SELECT rowid,bm25(search_fts,0,0,0,10,1) FROM search_fts WHERE search_fts MATCH $query

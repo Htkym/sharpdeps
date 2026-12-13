@@ -16,6 +16,9 @@ public sealed class McpTests
         Assert.InRange(wire.Length + Encoding.UTF8.GetByteCount(McpHost.Instructions), 1, 5000);
         foreach (var tool in tools)
         {
+            var readOnly = tool.TryGetProperty("annotations", out var annotations) &&
+                annotations.TryGetProperty("readOnlyHint", out var hint) && hint.GetBoolean();
+            Assert.Equal(tool.GetProperty("name").GetString() is "inspect" or "relations" or "read", readOnly);
             var properties = tool.GetProperty("inputSchema").GetProperty("properties");
             foreach (var forbidden in new[] { "root", "index", "trusted", "allowMutations", "worktreeReadonly" })
                 Assert.False(properties.TryGetProperty(forbidden, out _));

@@ -28,6 +28,88 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
     public bool SupportsLiteralReuse { get; init; }
     public string? GeneratorBaseDirectory { get; init; }
     public string? RazorDeclarations { get; init; }
+    public byte[]? BindingFilter { get; init; }
+
+    internal ProjectBuildRecipe WithSyntaxInputs(Compilation compilation,
+        IReadOnlyCollection<GeneratedSourceDocumentInfo> generated, CancellationToken token)
+        => this with
+        {
+            RazorDeclarations = DeclarationHash(compilation, token),
+            BindingFilter = CaptureBindings(compilation, generated, token)
+        };
+
+    private byte[]? CaptureBindings(Compilation compilation, IReadOnlyCollection<GeneratedSourceDocumentInfo> generated,
+        CancellationToken token)
+    {
+        const string interop = "Microsoft.Interop.LibraryImportGenerator/Microsoft.Interop.LibraryImportGenerator";
+        const string regex = "System.Text.RegularExpressions.Generator/System.Text.RegularExpressions.Generator.RegexGenerator";
+        if (ProjectReferences.Length == 0 || !SupportsLiteralReuse || Variant.ErrorDiagnosticCount != 0 ||
+            generated.Count != Variant.GeneratedDocumentCount ||
+            generated.Any(d => d.GeneratorIdentity is not (interop or regex))) return null;
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var imports = false;
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            var root = tree.GetCompilationUnitRoot(token);
+            if (root.ContainsDiagnostics || root.Members.Any(m => m is GlobalStatementSyntax)) return null;
+            foreach (var node in root.DescendantNodes(n => n is not (BlockSyntax or ArrowExpressionClauseSyntax)))
+                if (node is BaseTypeSyntax or UsingDirectiveSyntax)
+                    foreach (var part in node.DescendantTokens().Where(t => t.IsKind(SyntaxKind.IdentifierToken)))
+                        names.Add(":" + part.ValueText);
+            foreach (var identifier in root.DescendantTokens(descendIntoTrivia: true))
+            {
+                if (!identifier.IsKind(SyntaxKind.IdentifierToken)) continue;
+                var name = identifier.ValueText;
+                var key = name.EndsWith("Attribute", StringComparison.Ordinal) ? name[..^9] : name;
+                if (key is "LibraryImport")
+                {
+                    if (identifier.Parent?.FirstAncestorOrSelf<AttributeSyntax>()?.Parent?.Parent is not MethodDeclarationSyntax method ||
+                        compilation.GetSemanticModel(tree).GetDeclaredSymbol(method, token) is not IMethodSymbol symbol ||
+                        !BuiltinImport(symbol, compilation)) return null;
+                    imports = true;
+                }
+                if (key is "GeneratedComInterface" or "GeneratedComClass" or "JSImport" or "JSExport" or "VirtualMethodIndex"
+                    or "JsonSerializable" or "OptionsValidator" or "LoggerMessage" or "AddValidation") return null;
+                names.Add(name);
+            }
+        }
+        if (generated.Any(d => d.GeneratorIdentity == interop) && !imports) return null;
+        var bits = new byte[Math.Clamp(names.Count * 2, 64, 16384)];
+        foreach (var name in names) CheckBinding(bits, name, add: true);
+        return bits;
+    }
+
+    private static bool BuiltinImport(IMethodSymbol method, Compilation compilation)
+    {
+        var core = compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly;
+        return Builtin(method.ReturnType) && method.Parameters.All(p => Builtin(p.Type) && p.GetAttributes().All(a =>
+                a.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.MarshalAsAttribute" &&
+                a.NamedArguments.Length == 0))
+            && method.GetReturnTypeAttributes().Length == 0
+            && method.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.LibraryImportAttribute"
+                && a.NamedArguments.All(pair => pair.Key is "EntryPoint" or "SetLastError"));
+
+        bool Builtin(ITypeSymbol type) => SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, core)
+            && (type.SpecialType is SpecialType.System_Int32 or SpecialType.System_String or SpecialType.System_IntPtr
+                or SpecialType.System_UIntPtr || type is INamedTypeSymbol { TypeArguments: [{ SpecialType: SpecialType.System_Byte }] } span
+                && SymbolEqualityComparer.Default.Equals(span.OriginalDefinition, compilation.GetTypeByMetadataName("System.Span`1")));
+    }
+
+    internal static bool CheckBinding(byte[] bits, string name, bool add = false)
+    {
+        uint hash = 2166136261;
+        foreach (var ch in name) hash = unchecked((hash ^ ch) * 16777619);
+        var step = (hash >> 16) | 1;
+        for (var i = 0; i < 5; i++, hash = unchecked(hash + step))
+        {
+            var index = (int)(hash % (bits.Length * 8));
+            var mask = (byte)(1 << (index & 7));
+            if (add) bits[index >> 3] |= mask;
+            else if ((bits[index >> 3] & mask) == 0) return false;
+        }
+        return true;
+    }
 
     internal string? DeclarationHash(Compilation compilation, CancellationToken token)
     {
@@ -100,7 +182,7 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
         var graph = recipes.ToDictionary(recipe => recipe.Variant.VariantKey, StringComparer.Ordinal);
         var direct = recipes.Where(r => r.Sources.Concat(r.Additional).Any(paths.Contains))
             .Select(r => r.Variant.VariantKey).ToHashSet(StringComparer.Ordinal);
-        if (direct.Count == 0 || paths.Any(path => !recipes.Any(r => r.Sources.Contains(path) || r.Additional.Contains(path))))
+        if (paths.Any(path => !recipes.Any(r => r.Sources.Contains(path) || r.Additional.Contains(path))))
             throw new InvalidDataException("A changed source is outside the compiler recipe.");
 
         var dependencies = graph.ToDictionary(pair => pair.Key, pair => Closure(pair.Value));
@@ -118,6 +200,7 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
         var variants = new ConcurrentDictionary<string, ProjectVariantInfo>(StringComparer.Ordinal);
         var generated = new ConcurrentBag<GeneratedSourceDocumentInfo>();
         var limitations = new ConcurrentBag<ProbeLimitation>();
+        var verifyGenerated = new HashSet<string>(StringComparer.Ordinal);
         await Compile(direct);
         var changed = direct.Where(key => !PublicApiHashBuilder.Compute(built[key], token).AsSpan()
             .SequenceEqual(previousApi[key])).ToHashSet(StringComparer.Ordinal);
@@ -128,9 +211,12 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
             if (graph[key].Variant.ErrorDiagnosticCount == 0 && variants[key].ErrorDiagnosticCount == 0 &&
                 PublicApiHashBuilder.NewStaticProperties(built[key], previousApi[key], await memberNames(key), token) is { } names)
             {
-                var required = cascade.AsParallel().WithCancellation(token)
-                    .Where(id => MayBind(graph[id], names, savedGenerated(id), token)).ToHashSet(StringComparer.Ordinal);
+                var impacts = cascade.AsParallel().WithCancellation(token)
+                    .ToDictionary(id => id, id => Impact(graph[id], names, savedGenerated(id), token));
+                var required = impacts.Where(p => p.Value != ApiImpact.None).Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
                 cascade.RemoveWhere(id => !required.Contains(id) && !dependencies[id].Overlaps(required));
+                verifyGenerated.UnionWith(cascade.Where(id => impacts[id] != ApiImpact.Binding));
+                verifyGenerated.ExceptWith(await evidenceOwners(direct));
             }
         }
         var refreshed = direct.Concat(cascade).ToHashSet(StringComparer.Ordinal);
@@ -200,10 +286,13 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
                         compilation = compilation.AddReferences(indirect.Select(key => built[key].ToMetadataReference()));
                     built[id] = compilation;
                     if (state is null) return ValueTask.CompletedTask;
+                    var outputs = state.Driver.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray();
+                    if (verifyGenerated.Contains(id) && !dependencies[id].Any(d => !direct.Contains(d) && variants.ContainsKey(d))
+                        && state.Retained.Length == 0 && OutputsMatch(outputs, savedGenerated(id)))
+                        return ValueTask.CompletedTask;
                     var errors = compilation.GetDiagnostics(cancellation).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
                     if (errors.Length > 0)
                         limitations.Add(new("semantic.compilationErrors", errors[0].GetMessage(), errors.Length));
-                    var outputs = state.Driver.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray();
                     foreach (var retained in state.Retained) generated.Add(retained);
                     var issues = new List<ProbeLimitation>();
                     foreach (var output in outputs)
@@ -225,37 +314,54 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
         }
     }
 
-    private static bool MayBind(ProjectBuildRecipe recipe, HashSet<string> names,
+    private static bool OutputsMatch(GeneratedSourceResult[] outputs, GeneratedSourceDocumentInfo[] saved)
+    {
+        if (outputs.Length != saved.Length) return false;
+        var byPath = saved.ToDictionary(d => d.FilePath!, StringComparer.Ordinal);
+        return outputs.All(output => byPath.Remove(output.SyntaxTree.FilePath, out var prior) &&
+            prior.HintName == output.HintName && prior.Text == output.SourceText.ToString());
+    }
+
+    private enum ApiImpact { None, Generation, Binding }
+
+    private static ApiImpact Impact(ProjectBuildRecipe recipe, PublicApiHashBuilder.AddedProperties names,
         GeneratedSourceDocumentInfo[] generated, CancellationToken token)
     {
         const string regex = "System.Text.RegularExpressions.Generator/System.Text.RegularExpressions.Generator.RegexGenerator";
-        if (!recipe.SupportsLiteralReuse || recipe.Variant.ErrorDiagnosticCount != 0 ||
-            generated.Length != recipe.Variant.GeneratedDocumentCount || recipe.Usings.Any(u => names.Any(u.Contains)))
-            return true;
+        if (recipe.Variant.ErrorDiagnosticCount != 0 || generated.Length != recipe.Variant.GeneratedDocumentCount ||
+            recipe.Usings.Any(u => names.Members.Any(u.Contains) || names.BaseTypes.Any(u.Contains)))
+            return ApiImpact.Binding;
+        if (recipe.BindingFilter is { Length: >= 64 and <= 16384 } bits &&
+            !names.Members.Any(n => ProjectBuildRecipe.CheckBinding(bits, n)) &&
+            !names.BaseTypes.Any(n => ProjectBuildRecipe.CheckBinding(bits, ":" + n))) return ApiImpact.None;
+        var generate = !recipe.SupportsLiteralReuse;
         var parse = new CSharpParseOptions(recipe.LanguageVersion, recipe.DocumentationMode, preprocessorSymbols: recipe.Defines);
         foreach (var source in generated)
         {
-            if (source.GeneratorIdentity != regex || source.Text == null ||
-                ReferencesChange(CSharpSyntaxTree.ParseText(source.Text, parse, cancellationToken: token))) return true;
+            if (source.GeneratorIdentity != regex) generate = true;
+            if (source.Text == null || ReferencesChange(CSharpSyntaxTree.ParseText(source.Text, parse, cancellationToken: token)))
+                return ApiImpact.Binding;
         }
         foreach (var path in recipe.Sources)
             if (ReferencesChange(CSharpSyntaxTree.ParseText(Read(path, recipe.ChecksumAlgorithm, token), parse, path, token)))
-                return true;
-        return false;
+                return ApiImpact.Binding;
+        return generate ? ApiImpact.Generation : ApiImpact.None;
 
         bool ReferencesChange(SyntaxTree tree)
         {
             var root = tree.GetCompilationUnitRoot(token);
-            if (root.ContainsDiagnostics || root.Members.Any(member => member is GlobalStatementSyntax)) return true;
+            if (root.ContainsDiagnostics) return true;
+            if (root.Members.Any(member => member is GlobalStatementSyntax)) generate = true;
             foreach (var identifier in root.DescendantTokens(descendIntoTrivia: true))
             {
                 if (!identifier.IsKind(SyntaxKind.IdentifierToken)) continue;
                 var name = identifier.ValueText;
-                if (names.Contains(name)) return true;
+                if (names.Members.Contains(name) || names.BaseTypes.Contains(name) &&
+                    identifier.Parent!.AncestorsAndSelf().Any(n => n is BaseTypeSyntax or UsingDirectiveSyntax)) return true;
                 var key = name.EndsWith("Attribute", StringComparison.Ordinal) ? name[..^9] : name;
                 if (key is "LibraryImport" or "GeneratedComInterface" or "GeneratedComClass" or "JSImport" or "JSExport"
                     or "VirtualMethodIndex" or "JsonSerializable" or "OptionsValidator" or "LoggerMessage" or "AddValidation")
-                    return true;
+                    generate = true;
             }
             return false;
         }
@@ -344,7 +450,9 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
             file.AnalyzerLoadFailed += Check;
             try
             {
-                if (!file.GetGenerators(LanguageNames.CSharp).All(KnownSdkGenerator) || failed) return false;
+                if (!file.GetGenerators(LanguageNames.CSharp).All(g => KnownSdkGenerator(g) ||
+                    g.GetGeneratorType().FullName == "Microsoft.NET.Sdk.Razor.SourceGenerators.RazorSourceGenerator"
+                    && SdkRazorCompiler([file.FullPath]) == file.FullPath) || failed) return false;
             }
             finally { file.AnalyzerLoadFailed -= Check; }
         }
@@ -371,7 +479,7 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
         };
     }
 
-    private static string? SdkRazorCompiler(string[] analyzers)
+    internal static string? SdkRazorCompiler(string[] analyzers)
     {
         var path = analyzers.FirstOrDefault(p => Path.GetFileName(p) == "Microsoft.CodeAnalysis.Razor.Compiler.dll");
         if (path == null || !path.Replace('\\', '/').EndsWith("/Sdks/Microsoft.NET.Sdk.Razor/source-generators/Microsoft.CodeAnalysis.Razor.Compiler.dll", StringComparison.Ordinal))

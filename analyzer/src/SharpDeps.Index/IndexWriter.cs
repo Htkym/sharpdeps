@@ -5,6 +5,7 @@ using SharpDeps.Analysis.Core.Diagnostics;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 
@@ -93,7 +94,7 @@ public sealed class IndexWriter : IDisposable
                 throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "Staging belongs to a different workspace.");
             var markdownOnly = snapshot.DeferredCodeEdges.HasValue && !snapshot.ContentOnly;
             if (markdownOnly && (changed == null || previous == null || previous.DeferredCodeEdges != snapshot.DeferredCodeEdges ||
-                previous.DeferredSearchLength != snapshot.DeferredSearchLength || !ReferenceEquals(previous.Projects, snapshot.Projects)))
+                previous.OmittedCodeNodes != snapshot.OmittedCodeNodes || previous.DeferredSearchLength != snapshot.DeferredSearchLength || !ReferenceEquals(previous.Projects, snapshot.Projects)))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A partial update requires the same semantic snapshot.");
             if (snapshot.ContentOnly && (changed == null || previous == null || previous.SourceLayouts == null ||
                 previous.DeferredCodeEdges != snapshot.DeferredCodeEdges || !previous.Projects.Select(p => p.Path)
@@ -110,7 +111,7 @@ public sealed class IndexWriter : IDisposable
                     (id,text) => sourceLines[id] = GraphProjection.LineStarts(text));
             using var transaction=connection.BeginTransaction();
             var encoding = Task.Run(() => EvidenceParts.Encode(snapshot, sourceLines, cancellationToken), cancellationToken);
-            var statements = new Dictionary<string, SqliteCommand>(StringComparer.Ordinal);
+            var statements = new Dictionary<string, sqlite3_stmt>(StringComparer.Ordinal);
             try
             {
                 var prior = Convert.ToInt64(Scalar("SELECT value FROM meta WHERE key='state_epoch'"));
@@ -149,8 +150,9 @@ public sealed class IndexWriter : IDisposable
 
                 void ProjectGraph()
                 {
-                    var previousIds = changed is null ? null : JsonSerializer.Deserialize<Dictionary<string,int>>(
-                        IndexDatabase.Expand((byte[])Scalar("SELECT value FROM meta WHERE key='symbol_ids'")!));
+                    var loaded = markdownOnly ? previous!.MarkdownIds : null;
+                    var priorDocuments = loaded?.Documents;
+                    var previousIds = changed is null ? null : loaded?.All ?? IndexDatabase.SymbolIds(connection, transaction, out priorDocuments);
                     var contentless = Scalar("SELECT value FROM meta WHERE key='fts_storage'") is "contentless";
                     var previousSearch = previous?.SearchText;
                     if (changed != null && contentless && previousSearch == null)
@@ -165,7 +167,7 @@ public sealed class IndexWriter : IDisposable
                     }
                     var oldTerms = contentless ? previousSearch?.ToDictionary(t => t.NodeId) : null;
                     SortedDictionary<string,List<int>>? retainedNames = null;
-                    if (markdownOnly)
+                    if (markdownOnly && priorDocuments == null)
                     {
                         var oldCatalog = JsonSerializer.Deserialize<Dictionary<string,List<int>>>(
                             IndexDatabase.Expand((byte[])Scalar("SELECT blob FROM exact_catalog WHERE id=1")!))!;
@@ -182,7 +184,7 @@ public sealed class IndexWriter : IDisposable
                         }
                     }
                     GraphProjection.Write(snapshot, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
-                        contentless, RemoveTerms, previous?.Projects, retainedNames,
+                        contentless, RemoveTerms, previous?.Projects, retainedNames, markdownOnly ? priorDocuments : null,
                         () => IndexDatabase.Command(connection, transaction,
                             "SELECT src_sid,dst_sid,kind_id,site_file_id,first_line,hit_count,certainty FROM edges"));
 
@@ -194,10 +196,13 @@ public sealed class IndexWriter : IDisposable
                             return true;
                         }
                         using var command = IndexDatabase.Command(connection, transaction,
-                            "SELECT name, full_name, path FROM symbols JOIN files USING(file_id) WHERE sid=$sid", ("$sid", sid));
+                            "SELECT name, full_name, path, symbols.kind, signature FROM symbols JOIN files USING(file_id) WHERE sid=$sid", ("$sid", sid));
                         using var row = command.ExecuteReader();
                         if (!row.Read()) throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing prior symbol.");
-                        var terms = GraphProjection.Terms(row.GetString(0), row.GetString(1), row.GetString(2), oldTerms!.GetValueOrDefault(nodeId));
+                        var metadata = oldTerms!.GetValueOrDefault(nodeId);
+                        if (metadata == null && previous?.DeferredNodeCount != null)
+                            metadata = new(nodeId, row.GetString(row.GetInt32(3) <= 5 ? 1 : 0), row.GetString(4), "", "", row.GetString(2));
+                        var terms = GraphProjection.Terms(row.GetString(0), row.GetString(1), row.GetString(2), metadata);
                         if (nextTerms == terms) return false;
                         row.Close();
                         Execute("INSERT INTO search_fts(search_fts,rowid,title_tokens,body_tokens) VALUES('delete',$sid,$title,$body)",
@@ -217,7 +222,7 @@ public sealed class IndexWriter : IDisposable
                 Meta("edge_count", snapshot.TotalEdges);
                 Meta("options_hash", snapshot.OptionsHash ?? "");
                 Meta("inputs", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(snapshot.ExternalInputs)));
-                Meta("manifest_files", IndexDatabase.Compress(SyncInputs.EncodeManifest(snapshot.Files)));
+                Meta("manifest_files", IndexDatabase.CompressCache(SyncInputs.EncodeManifest(snapshot.Files), quality: 4));
                 var parts = encoding.GetAwaiter().GetResult();
                 if (snapshot.DeferredNodeCount.HasValue || parts.Markdown != null &&
                     (parts.MarkdownInputs != null || Scalar("SELECT 1 FROM meta WHERE key='markdown_inputs'") != null))
@@ -244,6 +249,7 @@ public sealed class IndexWriter : IDisposable
                 {
                     Meta("markdown", parts.Markdown);
                     Meta("markdown_snapshot_id", graph.SnapshotId);
+                    Meta("markdown_unscoped", parts.Unscoped ? 1 : 0);
                     if (parts.Relations != null)
                     {
                         Meta("relations", parts.Relations);
@@ -266,14 +272,37 @@ public sealed class IndexWriter : IDisposable
                 void Execute(string sql, params (string Name, object? Value)[] values)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (values.Length == 0 || sql.Contains(';'))
+                    {
+                        IndexDatabase.Execute(connection, transaction, sql, values);
+                        return;
+                    }
+                    var handle = connection.Handle!;
                     if (!statements.TryGetValue(sql, out var command))
                     {
-                        command = IndexDatabase.Command(connection, transaction, sql, values);
+                        SqliteException.ThrowExceptionForRC(raw.sqlite3_prepare_v2(handle, sql, out command), handle);
                         statements.Add(sql, command);
+                        if (raw.sqlite3_bind_parameter_count(command) != values.Length ||
+                            values.Where((pair, i) => raw.sqlite3_bind_parameter_index(command, pair.Name) != i + 1).Any())
+                            throw new InvalidDataException("Projection parameter order mismatch.");
                     }
-                    else
-                        for (var i = 0; i < values.Length; i++) command.Parameters[i].Value = values[i].Value ?? DBNull.Value;
-                    command.ExecuteNonQuery();
+                    for (var i = 0; i < values.Length; i++)
+                    {
+                        var index = i + 1;
+                        var rc = values[i].Value switch
+                        {
+                            null => raw.sqlite3_bind_null(command, index),
+                            int n => raw.sqlite3_bind_int(command, index, n),
+                            long n => raw.sqlite3_bind_int64(command, index, n),
+                            bool b => raw.sqlite3_bind_int(command, index, b ? 1 : 0),
+                            string text => raw.sqlite3_bind_text(command, index, text),
+                            byte[] blob => raw.sqlite3_bind_blob(command, index, blob),
+                            _ => throw new InvalidDataException("Unknown projection field.")
+                        };
+                        SqliteException.ThrowExceptionForRC(rc, handle);
+                    }
+                    SqliteException.ThrowExceptionForRC(raw.sqlite3_step(command), handle);
+                    SqliteException.ThrowExceptionForRC(raw.sqlite3_reset(command), handle);
                 }
             }
             finally

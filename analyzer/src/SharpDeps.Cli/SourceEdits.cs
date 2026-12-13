@@ -60,6 +60,16 @@ public static partial class CliIndexer
                         foreach (var statement in method.Body.Statements.OfType<ReturnStatementSyntax>())
                             if (statement.Expression != null) Collect(statement.Expression);
                 }
+                foreach (var property in root.DescendantNodes(n => n is not (MethodDeclarationSyntax or PropertyDeclarationSyntax))
+                    .OfType<PropertyDeclarationSyntax>())
+                {
+                    if (property.Type is not PredefinedTypeSyntax type || !type.Keyword.IsKind(SyntaxKind.IntKeyword)
+                        || property.ExpressionBody?.Expression is not LiteralExpressionSyntax literal
+                        || !literal.IsKind(SyntaxKind.NumericLiteralExpression) || literal.Token.Text.Length is < 1 or > 9
+                        || literal.Token.Text.AsSpan().ContainsAnyExceptInRange('0', '9')) continue;
+                    ranges.Add(offset + literal.SpanStart);
+                    ranges.Add(-literal.Span.Length);
+                }
                 if (ranges.Count == 0) continue;
                 var spans = ranges.ToArray();
                 if (MaskedHash(source.Text, spans) is { } hash) result.Add(source.File.SourceId, new(hash, spans));
@@ -97,10 +107,11 @@ public static partial class CliIndexer
         var masked = text.ToCharArray();
         for (var i = 0; i < ranges.Length; i += 2)
         {
-            int start = ranges[i], length = ranges[i + 1];
+            int start = ranges[i], width = ranges[i + 1];
+            var length = width < 0 ? -width : width;
             if (length < 1 || start < 0 || start > text.Length - length) return null;
             var span = masked.AsSpan(start, length);
-            if (!PlainText(span)) return null;
+            if (width < 0 ? span.ContainsAnyExceptInRange('0', '9') : !PlainText(span)) return null;
             span.Fill('\0');
         }
         return Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes(masked.AsSpan())));

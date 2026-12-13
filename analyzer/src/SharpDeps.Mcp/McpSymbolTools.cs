@@ -8,21 +8,25 @@ public sealed partial class McpQueryAdapter
 {
     internal static readonly JsonElement Tools = JsonElement.Parse("""
         [
-            {"name": "locate", "description": "Search repository code and Markdown for C# names, Razor routes or Japanese and English concepts. Returns file locations.",
+            {"name": "locate", "title": "Search repository code and docs",
+             "description": "リポジトリのコードと文書をシェルなしで検索。Search the connected .NET repository by keyword, symbol, file name or URL route, including Blazor and Razor components. Japanese Markdown matches can link to C# declarations. Returns paths, lines and #IDs.",
              "inputSchema": {"type": "object", "properties": {
                 "queries": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
-                "scope": {"type": "string", "enum": ["all", "code", "docs"]},
+                "scope": {"type": "string", "enum": ["all", "code", "docs"], "description": "Defaults to all. docs may refresh the trusted Markdown index."},
                 "includeTests": {"type": "boolean"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "inspect", "description": "Find declarations, interface implementations, DI registrations, callers and linked docs by symbol name or #ID.",
+            {"name": "inspect", "title": "Inspect .NET symbols and dependencies",
+             "description": "型やメソッドの宣言、実装、呼び出し元、DI 登録を調べます。Look up a C# symbol or #ID in the connected repository without shell access. For service interfaces, check implementations, dependency injection lifetimes and registration sites with file paths and line numbers.",
+             "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "queries": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "includeBody": {"type": "boolean"},
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "relations", "description": "Trace calls, HTTP routes, SignalR and dependency injection. Set to for a shortest path between symbols.",
+            {"name": "relations", "description": "Trace the dependency graph in this repository. For a shortest path across methods, HTTP endpoints or SignalR hubs, pass symbol and to. For neighbors, use edgeKinds and depth (1 or 2).",
+             "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "symbol": {"type": "string", "minLength": 1, "maxLength": 1024},
                 "direction": {"type": "string", "enum": ["both", "incoming", "outgoing"]},
@@ -32,7 +36,8 @@ public sealed partial class McpQueryAdapter
                 "includeTests": {"type": "boolean"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 256}
             }, "additionalProperties": false, "required": ["symbol"]}},
-            {"name": "read", "description": "Read names or #IDs in a trusted workspace.",
+            {"name": "read", "description": "Read source code by symbol or #ID from the connected repository, with file paths and line numbers. Requires a trusted workspace.",
+             "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "targets": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "startLine": {"type": "integer", "minimum": 1, "maximum": 2147483647},

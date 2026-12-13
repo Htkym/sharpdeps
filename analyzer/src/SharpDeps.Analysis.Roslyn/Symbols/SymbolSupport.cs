@@ -70,8 +70,6 @@ public sealed partial class SourceDocumentRegistry
             return existing;
         }
 
-        var relativePath = Identity.NormalizeRelativePath(Path.GetRelativePath(_rootDirectory, normalized));
-        var id = Identity.DocumentId(_rootId, relativePath, "userSource");
         byte[] bytes;
         try
         {
@@ -86,9 +84,17 @@ public sealed partial class SourceDocumentRegistry
             ? "unavailable"
             : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
 
-        var document = new SourceDocument(id, relativePath, "userSource", hash, bytes.LongLength, null);
         if (normalized.EndsWith(".razor", StringComparison.OrdinalIgnoreCase))
             _razor[normalized] = Microsoft.CodeAnalysis.Text.SourceText.From(new MemoryStream(bytes));
+        return RegisterCaptured(normalized, hash, bytes.LongLength);
+    }
+
+    internal SourceDocument RegisterCaptured(string normalized, string hash, long length)
+    {
+        if (_byPath.TryGetValue(normalized, out var existing)) return existing;
+        var relativePath = Identity.NormalizeRelativePath(Path.GetRelativePath(_rootDirectory, normalized));
+        var id = Identity.DocumentId(_rootId, relativePath, "userSource");
+        var document = new SourceDocument(id, relativePath, "userSource", length == 0 ? "unavailable" : hash, length, null);
         _byPath[normalized] = document;
         return document;
     }

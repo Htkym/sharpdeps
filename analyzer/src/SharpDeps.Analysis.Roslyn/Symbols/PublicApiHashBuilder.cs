@@ -24,10 +24,13 @@ public static class PublicApiHashBuilder
     public static byte[] Compute(Compilation compilation, CancellationToken cancellationToken = default)
         => Compute(compilation, null, cancellationToken);
 
-    internal static HashSet<string>? NewStaticProperties(Compilation compilation, byte[] priorHash,
+    internal sealed record AddedProperties(HashSet<string> Members, HashSet<string> BaseTypes);
+
+    internal static AddedProperties? NewStaticProperties(Compilation compilation, byte[] priorHash,
         IReadOnlySet<string> priorNames, CancellationToken token)
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
+        var baseTypes = new HashSet<string>(StringComparer.Ordinal);
         var skipped = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         var types = SymbolIndexBuilder.EnumerateTypes(compilation.Assembly.GlobalNamespace).ToArray();
         foreach (var type in types)
@@ -49,7 +52,7 @@ public static class PublicApiHashBuilder
                 if (!type.IsStatic && !type.IsSealed)
                 {
                     if (types.Any(t => SymbolEqualityComparer.Default.Equals(t.BaseType?.OriginalDefinition, type))) continue;
-                    names.Add(type.Name);
+                    baseTypes.Add(type.Name);
                 }
                 names.Add(property.Name);
                 names.Add(property.GetMethod.Name);
@@ -58,7 +61,7 @@ public static class PublicApiHashBuilder
             }
         }
         return skipped.Count > 0 && Compute(compilation, skipped, token).AsSpan().SequenceEqual(priorHash)
-            ? names : null;
+            ? new(names, baseTypes) : null;
     }
 
     private static byte[] Compute(Compilation compilation, HashSet<ISymbol>? skipped, CancellationToken cancellationToken)

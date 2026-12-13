@@ -34,7 +34,7 @@ internal static class GraphProjection
     internal static void Write(IndexSnapshot snapshot, string root, IReadOnlyDictionary<string, int[]> sourceLines, Insert insert,
         HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token,
         bool contentless, Func<string, int, (string Title, string Body)?, bool> removeTerms, IReadOnlyList<IndexProject>? priorProjects,
-        SortedDictionary<string,List<int>>? retainedNames, Func<SqliteCommand> readEdges)
+        SortedDictionary<string,List<int>>? retainedNames, Dictionary<string,int>? priorDocuments, Func<SqliteCommand> readEdges)
     {
         var markdownOnly = snapshot.DeferredCodeEdges.HasValue;
         if (markdownOnly)
@@ -70,6 +70,7 @@ internal static class GraphProjection
         var files = snapshot.Files.ToDictionary(f => f.SourceId);
         var fileIds = new Dictionary<string,int>();
         var ids = new Dictionary<string,int>();
+        var documentIds = new Dictionary<string,int>();
         var next = previous?.Values.DefaultIfEmpty().Max() ?? 0;
         int Id(string key) => previous?.GetValueOrDefault(key) is > 0 and var existing ? existing : ++next;
         foreach (var file in files.Values.Where(f => !f.Deleted))
@@ -77,6 +78,7 @@ internal static class GraphProjection
             var path = file.RelativePath;
             var id = Id(":" + path);
             ids.Add(":" + path, id);
+            if (file.Kind == "markdown") documentIds.Add(":" + path, id);
             fileIds.Add(file.SourceId, id);
             var stored = file.Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource;
             var kind = stored ? 4 : Path.GetExtension(path).ToLowerInvariant() switch
@@ -100,7 +102,9 @@ internal static class GraphProjection
                 ("$hash",Convert.FromHexString(files[source].ContentHash)), ("$body",IndexDatabase.Compress(Encoding.UTF8.GetBytes(body))));
         var declarations = graph.SymbolOccurrences.ToLookup(o => o.LogicalSymbolId);
         var publicTypes = new List<int>();
-        var catalog = retainedNames ?? new SortedDictionary<string,List<int>>(StringComparer.Ordinal);
+        var codeNames = retainedNames ?? new SortedDictionary<string,List<int>>(StringComparer.Ordinal);
+        var recoverable = true;
+        var documentNames = new SortedDictionary<string,List<int>>(StringComparer.Ordinal);
         var positions = new Dictionary<string,Position>();
         var nodes = graph.Nodes.ToDictionary(n => n.Id);
         var variants = graph.Variants.ToDictionary(v => v.Id);
@@ -132,6 +136,9 @@ internal static class GraphProjection
             var primary = positions[node.Id] = locations[0];
             var sid = Id(node.Id);
             ids.Add(node.Id, sid);
+            var isDocument = files[primary.Source].Kind == "markdown";
+            var catalog = isDocument ? documentNames : codeNames;
+            if (isDocument) documentIds.Add(node.Id, sid);
             var metadata = search.GetValueOrDefault(node.Id);
             var fullName = node.Kind == HarnessNodeKind.Member && node.ParentId is {} parent
                 ? nodes[parent].Name + "." + node.Name : node.Kind == HarnessNodeKind.Document && node.Location is {} document
@@ -149,6 +156,8 @@ internal static class GraphProjection
                     "field" => 8, "event" => 9, _ => metadata?.IsInterface == true ? 1 : node.Kind == HarnessNodeKind.Member ? 6 : 2
                 }
             };
+            if (!isDocument && (metadata is not { Heading.Length: 0, Body.Length: 0 } ||
+                metadata.Name != (kind <= 5 ? fullName : name))) recoverable = false;
             if (kind <= 5 && metadata?.IsPublic == true) publicTypes.Add(sid);
             foreach (var key in new[] {name.ToLowerInvariant(), fullName.ToLowerInvariant()}.Distinct())
             {
@@ -175,19 +184,34 @@ internal static class GraphProjection
                 ("$sid",sid), ("$file",file), ("$scope",kind is 10 or 11 ? "docs" : "code"),
                 ("$title",terms.Title), ("$body",terms.Body));
         }
-        if (previous != null)
+        if ((priorDocuments ?? previous) is { } removedCandidates)
         {
-            foreach (var (key,id) in previous)
+            foreach (var (key,id) in removedCandidates)
                 if (!key.StartsWith(':') && !ids.ContainsKey(key)) RemoveSymbol(key, id);
-            foreach (var (key,id) in previous)
+            foreach (var (key,id) in removedCandidates)
                 if (key.StartsWith(':') && !ids.ContainsKey(key)) insert("DELETE FROM files WHERE file_id=$id", ("$id",id));
         }
-        insert("DELETE FROM generated_bodies WHERE content_hash NOT IN (SELECT sha256 FROM files WHERE kind=4)");
-        insert("INSERT OR REPLACE INTO exact_catalog VALUES(1,$blob)", ("$blob",IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(catalog))));
-        if (markdownOnly)
-            insert("INSERT OR REPLACE INTO meta VALUES('symbol_ids',$ids)", ("$ids",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(ids))));
-        else insert("INSERT OR REPLACE INTO meta VALUES('symbol_ids',$ids),('public_types',$public)",
-            ("$ids",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(ids))), ("$public",JsonSerializer.Serialize(publicTypes)));
+        insert("INSERT OR REPLACE INTO meta VALUES('document_ids',$ids),('document_names',$names)",
+            ("$ids",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentIds))),
+            ("$names",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentNames))));
+        if (!markdownOnly || retainedNames != null)
+        {
+            var codeIds = ids.Where(pair => !documentIds.ContainsKey(pair.Key)).ToDictionary();
+            insert("INSERT OR REPLACE INTO exact_catalog VALUES(1,$blob)",
+                ("$blob",IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(codeNames))));
+            insert("INSERT OR REPLACE INTO meta VALUES('symbol_ids',$ids)",
+                ("$ids",IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(codeIds), quality: 4)));
+        }
+        if (!markdownOnly)
+        {
+            insert("INSERT OR REPLACE INTO meta VALUES('code_terms_recoverable',$recoverable)", ("$recoverable",recoverable ? 1 : 0));
+            if (snapshot.OptionsHash != null)
+                insert("INSERT OR REPLACE INTO meta VALUES('markdown_bindings',$bindings)",
+                    ("$bindings", MarkdownBindings.Encode(snapshot, ids, nodes, token)));
+            else insert("DELETE FROM meta WHERE key='markdown_bindings'");
+            insert("DELETE FROM generated_bodies WHERE content_hash NOT IN (SELECT sha256 FROM files WHERE kind=4)");
+            insert("INSERT OR REPLACE INTO meta VALUES('public_types',$public)", ("$public",JsonSerializer.Serialize(publicTypes)));
+        }
         bool RemoveSymbol(string key, int sid, (string Title, string Body)? nextTerms = null)
         {
             var removed = removeTerms(key, sid, nextTerms);

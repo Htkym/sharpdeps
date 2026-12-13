@@ -14,8 +14,12 @@
     <PackageTags>dotnet;csharp;code-search;call-graph;dependency-analysis;static-analysis;cli</PackageTags>
     <PackageProjectUrl>https://github.com/Htkym/sharpdeps</PackageProjectUrl>
     <UseAppHost>false</UseAppHost>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <GarbageCollectionAdaptationMode>0</GarbageCollectionAdaptationMode>
+    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
   <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="8" />
     <ProjectReference Include="..\SharpDeps.Mcp\SharpDeps.Mcp.csproj" />
     <InternalsVisibleTo Include="SharpDeps.Mcp.Tests" />
     <Reference Include="Microsoft.Build" HintPath="$(MSBuildBinPath)/Microsoft.Build.dll" Private="false" />
