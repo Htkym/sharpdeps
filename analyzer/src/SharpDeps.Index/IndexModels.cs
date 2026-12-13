@@ -12,7 +12,10 @@ public sealed record IndexFile(string SourceId, string RelativePath, string Kind
 }
 public sealed record IndexProject(string Name, string Path, string Tfm, byte[] CsprojHash, byte[] AssetsHash,
     byte[] ApiHash, byte[] BuildCache);
-public sealed record DeltaPatch(IndexSnapshot Snapshot, IReadOnlyList<string> ChangedPaths);
+public sealed record DeltaPatch(IndexSnapshot Snapshot, IReadOnlyList<string> ChangedPaths)
+{
+    internal IndexSnapshot? Previous { get; init; }
+}
 public sealed record IndexReuseSymbol(string NodeId, string FullName, string ShortName,
     string? DocumentationId, string? Project, string? Namespace, string? VariantId, string? SourceId);
 public sealed record IndexSectionIdentity(string LocalKey, string Token, string? HeadingKey, string? BodyHash);

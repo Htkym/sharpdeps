@@ -363,6 +363,18 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void SyncAndQueryRejectNoncanonicalSchemaMetadata()
+    {
+        using var fixture = new StoreFixture();
+        using (var writer = fixture.Writer())
+            writer.WriteFull(fixture.Snapshot(1, "Before"), TestContext.Current.CancellationToken);
+        using (var db = IndexDatabase.Open(fixture.IndexPath, false))
+            IndexDatabase.Execute(db, null, "UPDATE meta SET value='5invalid' WHERE key='schema_version'");
+        AssertCode("INDEX_SCHEMA_UNSUPPORTED", () => SyncInputs.Load(fixture.IndexPath, fixture.Workspace));
+        AssertCode("INDEX_SCHEMA_UNSUPPORTED", () => fixture.Reader());
+    }
+
+    [Fact]
     public void SavedReadsAndTrustOrSchemaRejectionsLeaveExistingSourceAndDatabaseIntact()
     {
         using var fixture = new StoreFixture();
@@ -514,7 +526,7 @@ public sealed class IndexStoreTests
         var token = TestContext.Current.CancellationToken;
         Gen.Int[0,143].Array[26].Sample(input =>
         {
-            var edges = input.Select(n => new CsrGraphCache.Edge(n/12+1,n%12+1,4,1,1,1)).ToArray();
+            var edges = input.Select(n => new CsrGraphCache.Edge(n/12+1,n%12+1,4)).ToArray();
             var graph = new CsrGraphCache(edges);
             var queue = new Queue<int>();
             var distance = new Dictionary<int,int> { [1] = 0 };

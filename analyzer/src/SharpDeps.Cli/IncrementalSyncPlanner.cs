@@ -11,6 +11,14 @@ internal sealed record SyncPlan(long Generation, string[] Inputs, string[] Chang
 
 internal static class IncrementalSyncPlanner
 {
+    internal static string OptionsHash(CliIndexOptions options, string root, string target)
+    {
+        var projects = (options.ProjectPaths ?? []).Select(path => CliPaths.InRoot(root, path)).Order(StringComparer.Ordinal);
+        string[] values = [root, target, options.WorkspaceUuid.ToString("N"), Environment.GetEnvironmentVariable("NUGET_PACKAGES") ?? "",
+            options.Configuration, options.Platform ?? "", options.TargetFramework ?? "", .. projects];
+        return Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('\0', values))));
+    }
+
     internal static long Timestamp(string path)
         => (File.GetLastWriteTimeUtc(path).Ticks - DateTime.UnixEpoch.Ticks) * 100;
 
@@ -30,32 +38,39 @@ internal static class IncrementalSyncPlanner
         return valid;
     }
 
-    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token)
+    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token, Task<string[]>? discovery = null)
     {
         var options = update.Options;
         try
         {
-            using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
-            var summary = reader.ReadSummary();
-            var files = reader.Files(token);
-            var plan = Scan(options, files, summary.Generation, reader.OptionsHash, reader.ExternalInputs, token);
+            token.ThrowIfCancellationRequested();
+            discovery ??= Task.Run(() => CliIndexer.WalkInputs(options.Root, options.IndexPath, token, null).ToArray(), token);
+            SyncInputs reader;
+            SyncPlan plan;
+            try
+            {
+                reader = SyncInputs.Load(options.IndexPath, options.WorkspaceUuid);
+                plan = Scan(options, reader.Files, reader.Generation, reader.OptionsHash, reader.ExternalInputs, token, discovery);
+            }
+            finally { discovery.GetAwaiter().GetResult(); }
             return update with
             {
                 Options = options with { Plan = plan },
                 Noop = !plan.Rebuild && plan.Changed.Length == 0
-                    ? new(summary.Workspace, summary.Snapshot, summary.Generation, summary.Coverage.ToString(),
-                        "noop", files.Count, reader.NodeCount, reader.EdgeCount) : null
+                    ? new(reader.WorkspaceId, reader.SnapshotId, reader.Generation, reader.Coverage.ToString(),
+                        "noop", reader.Files.Count, reader.NodeCount, reader.EdgeCount) : null
             };
         }
         catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { return update; }
     }
 
     internal static SyncPlan Scan(CliIndexOptions options, IReadOnlyList<IndexFile> files, long generation,
-        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token)
+        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token, Task<string[]>? discovery = null)
     {
         var root = options.Root;
-        var inputs = CliIndexer.WalkInputs(root, options.IndexPath, token, null).ToArray();
-        if (CliIndexer.OptionsHash(options, root, options.Target) != optionsHash || !ExternalUnchanged(external))
+        var rebuild = OptionsHash(options, root, options.Target) != optionsHash || !ExternalUnchanged(external);
+        var inputs = discovery?.GetAwaiter().GetResult() ?? CliIndexer.WalkInputs(root, options.IndexPath, token, null).ToArray();
+        if (rebuild)
             return new(generation, inputs, [], true);
         var previous = files.Where(f => !f.Deleted && !SharpDeps.Query.QueryWorkspace.IsStored(f))
             .ToDictionary(f => f.RelativePath, StringComparer.Ordinal);
@@ -78,7 +93,7 @@ internal static class IncrementalSyncPlanner
                 changed.Add(file.RelativePath);
         });
         var paths = changed.Concat(discovered.Except(previous.Keys)).Order(StringComparer.Ordinal).ToArray();
-        var rebuild = files.Any(file => file.Kind == IndexFileKinds.PackageSource)
+        rebuild = files.Any(file => file.Kind == IndexFileKinds.PackageSource)
             && !external.Keys.Any(path => path.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase)) || paths.Any(path => !CliIndexer.IsMarkdown(path)
             && (!previous.TryGetValue(path, out var file) || file.Kind is not ("source" or "razor")
                 || !File.Exists(Path.Combine(root, path))));

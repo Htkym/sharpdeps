@@ -210,9 +210,10 @@ public sealed class DeclarationDependencyCollector
             || _resolver.ResolveTypeId(targetType, input.VariantId) is not { } targetTypeId
             || _resolver.ResolveCanonicalTargetMemberId(target, input.VariantId) is not { } targetMemberId)
             return;
+        var ownerVariant = _typesById[sourceTypeId].ProjectVariantId;
         var tree = declaration.SyntaxTree;
         if (string.IsNullOrEmpty(tree.FilePath) || writtenSpan.IsEmpty) return;
-        var document = _documents.ResolveTreeDocument(input.VariantId, tree)
+        var document = _documents.ResolveTreeDocument(ownerVariant, tree)
             ?? throw new InvalidOperationException("An evidence tree with a file path must resolve to a document.");
         var span = tree.GetLineSpan(writtenSpan);
         var physicalSpan = new PhysicalSpan(writtenSpan.Start, writtenSpan.Length,
@@ -229,7 +230,7 @@ public sealed class DeclarationDependencyCollector
                 sourceTypeId, sourceMemberId, targetTypeId, targetMemberId, kind, document.Origin,
                 document.Id, physicalSpan, null, contentHash, "resolved",
                 PublicSurface.IsExternallyVisible(source), null),
-            SourceVariantId: input.VariantId,
+            SourceVariantId: ownerVariant,
             SourceNamespaceId: NamespaceOf(sourceTypeId),
             TargetVariantId: TargetVariantOf(targetTypeId),
             TargetNamespaceId: NamespaceOf(targetTypeId),

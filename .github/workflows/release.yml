@@ -52,7 +52,7 @@ jobs:
         uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: |
-            11.0.100
+            11.0.101
             10.0.404
           skip-lts-prepass: true
 
@@ -146,7 +146,7 @@ jobs:
         run: ./scripts/Test-MainRelease.ps1 -CiWorkflow ci.yml -ReleaseTag $env:GITHUB_REF_NAME -RequireTag
       - uses: actions/setup-dotnet@v6.1.0
         with:
-          dotnet-version: 11.0.100
+          dotnet-version: 11.0.101
           skip-lts-prepass: true
       - uses: actions/setup-node@v7.2.0
         with:

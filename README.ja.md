@@ -8,6 +8,8 @@ SharpDeps は C# のコード検索と依存関係の調査に使えるローカ
 
 .NET 11 SDK でツールをインストールします。初回の同期前に、対象の SDK で依存関係を復元してください。`Shop.slnx` は手元のソリューション名かプロジェクト名に置き換えます。同期時にビルド処理やソースジェネレーターが実行されるため、`--trusted` は信頼できるプロジェクトだけに指定してください。
 
+C# と Razor の索引作成には、.NET 11 SDK に含まれる `dotnet-format` の Roslyn を使います。対象プロジェクトが別の SDK に固定されている場合も、同じ `dotnet` から .NET 11 SDK を利用できるようにしてください。対応環境は Windows、Linux（musl を含む）、macOS の x64 と Arm64 です。
+
 ```sh
 dotnet tool install --global SharpDeps --version 1.0.0
 dotnet restore Shop.slnx

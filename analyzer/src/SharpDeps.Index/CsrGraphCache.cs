@@ -1,79 +1,168 @@
 namespace SharpDeps.Index;
 
+using System.Collections;
+using System.Runtime.InteropServices;
+
 internal sealed class CsrGraphCache
 {
-    internal readonly record struct Edge(int Source, int Target, int Kind, int File, int Line, int Hits, int Certainty = 1)
+    internal readonly record struct Edge(int Source, int Target, int Kind, int Hits = 1, int Certainty = 1)
     {
         internal int Other(int sid) => Source == sid ? Target : Source;
         internal string Name => GraphProjection.Kinds[Kind];
     }
 
-    private readonly Edge[] edges;
-    private readonly HashSet<int> tests = [];
-    internal bool IsTest(int sid) => tests.Contains(sid);
-    private readonly (int[] Offsets, int[] Indices) forward, reverse;
-    private static readonly object Gate = new();
-    private static (string Path, long Version, long Epoch, string Snapshot, CsrGraphCache Graph) cached;
+    private const int IdBits = 23;
+    private const int IdMask = (1 << IdBits) - 1;
+    private const int KindShift = IdBits * 2;
+    private const int KindMask = 31;
+    private const int CertaintyShift = KindShift + 5;
+    private const int HitsShift = CertaintyShift + 1;
+    private const int HitsLimit = 1 << (64 - HitsShift);
+    private readonly byte[] data;
+    private ReadOnlySpan<ulong> Edges => MemoryMarshal.Cast<byte,ulong>(data.AsSpan(sizeof(int), incoming.Length * sizeof(ulong)));
+    private readonly Dictionary<int,int>? largeCounts;
+    private readonly BitArray tests;
+    private readonly int[] forward, reverse, incoming;
+    internal bool IsTest(int sid) => sid >= 0 && sid < tests.Length && tests[sid];
 
     internal static CsrGraphCache Load(IndexReader reader, CancellationToken token)
     {
-        using var version = reader.Command("PRAGMA data_version");
-        var dataVersion = Convert.ToInt64(version.ExecuteScalar());
-        var snapshot = (string)reader.Meta("snapshot_id");
-        lock (Gate)
+        using var command = reader.Command("SELECT value FROM meta WHERE key='csr_v1' AND length(value)<=$limit",
+            ("$limit", MaximumEdges * 12 + sizeof(int)));
+        var graph = new CsrGraphCache(command.ExecuteScalar() as byte[] ?? ReadRows(), token);
+        using var testQuery = reader.Command("SELECT sid FROM symbols WHERE is_test=1");
+        using var testRows = testQuery.ExecuteReader();
+        while (testRows.Read())
         {
-            if (cached.Path == reader.IndexPath && cached.Version == dataVersion && cached.Epoch == reader.Generation &&
-                cached.Snapshot == snapshot) return cached.Graph;
-            using var command = reader.Command("SELECT src_sid,dst_sid,kind_id,site_file_id,first_line,hit_count,certainty FROM edges");
+            token.ThrowIfCancellationRequested();
+            var sid = testRows.GetInt32(0);
+            if (sid > 0 && sid < graph.tests.Length) graph.tests[sid] = true;
+        }
+        return graph;
+
+        byte[] ReadRows()
+        {
+            using var count = reader.Command("SELECT COUNT(*) FROM edges");
+            var length = (long)count.ExecuteScalar()!;
+            if (length > MaximumEdges) throw Invalid();
+            return Pack((int)length, ReadEdges());
+        }
+
+        IEnumerable<Edge> ReadEdges()
+        {
+            using var command = reader.Command("SELECT src_sid,dst_sid,kind_id,hit_count,certainty FROM edges");
             using var rows = command.ExecuteReader();
-            var data = new List<Edge>();
             while (rows.Read())
             {
                 token.ThrowIfCancellationRequested();
-                var edge = new Edge(rows.GetInt32(0),rows.GetInt32(1),rows.GetInt32(2),rows.GetInt32(3),
-                    rows.GetInt32(4),rows.GetInt32(5),rows.GetInt32(6));
-                if (edge.Kind < 1 || edge.Kind >= GraphProjection.Kinds.Length || edge.Source < 1 || edge.Target < 1
-                    || Math.Max(edge.Source,edge.Target) > 8_000_000 || data.Count >= IndexSnapshotValidator.MaximumCollectionItems * 2)
-                    throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Invalid graph reference.");
-                data.Add(edge);
+                yield return new(rows.GetInt32(0),rows.GetInt32(1),rows.GetInt32(2),rows.GetInt32(3),rows.GetInt32(4));
             }
-            var graph = new CsrGraphCache(data.ToArray());
-            using var testQuery = reader.Command("SELECT sid FROM symbols WHERE is_test=1");
-            using var testRows = testQuery.ExecuteReader();
-            while (testRows.Read()) graph.tests.Add(testRows.GetInt32(0));
-            cached = (reader.IndexPath,dataVersion,reader.Generation,snapshot,graph);
-            return graph;
         }
     }
 
-    internal CsrGraphCache(Edge[] edges)
-    {
-        this.edges = edges;
-        var count = edges.Length == 0 ? 0 : edges.Max(e => Math.Max(e.Source,e.Target));
-        forward = Build(e => e.Source);
-        reverse = Build(e => e.Target);
+    private const int MaximumEdges = IndexSnapshotValidator.MaximumCollectionItems * 2;
+    private static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid graph reference.");
 
-        (int[],int[]) Build(Func<Edge,int> key)
+    internal static byte[] Pack(int length, IEnumerable<Edge> input)
+    {
+        if (length > MaximumEdges) throw Invalid();
+        var data = new byte[sizeof(int) + sizeof(ulong) * length];
+        MemoryMarshal.Write(data, in length);
+        var edges = MemoryMarshal.Cast<byte,ulong>(data.AsSpan(sizeof(int)));
+        List<int>? large = null;
+        var index = 0;
+        foreach (var edge in input.OrderBy(e => e.Source).ThenBy(e => e.Target).ThenBy(e => e.Kind))
         {
-            var offsets = new int[count+2];
-            foreach (var edge in edges) offsets[key(edge)+1]++;
-            for (var i = 1; i < offsets.Length; i++) offsets[i] += offsets[i-1];
-            var next = (int[])offsets.Clone();
-            var indices = new int[edges.Length];
-            for (var i = 0; i < edges.Length; i++) indices[next[key(edges[i])]++] = i;
-            return (offsets,indices);
+            if (edge.Kind < 1 || edge.Kind > KindMask || edge.Kind >= GraphProjection.Kinds.Length ||
+                edge.Source is < 1 or > 8_000_000 || edge.Target is < 1 or > 8_000_000 ||
+                edge.Hits < 1 || edge.Certainty is not (1 or 2))
+                throw Invalid();
+            var hits = edge.Hits;
+            if (hits >= HitsLimit)
+            {
+                (large ??= []).Add(hits);
+                hits = 0;
+            }
+            edges[index++] = (uint)edge.Source | ((ulong)edge.Target << IdBits) | ((ulong)edge.Kind << KindShift)
+                | ((ulong)(edge.Certainty - 1) << CertaintyShift) | ((ulong)hits << HitsShift);
         }
+        if (large != null)
+        {
+            var offset = data.Length;
+            Array.Resize(ref data, offset + large.Count * sizeof(int));
+            CollectionsMarshal.AsSpan(large).CopyTo(MemoryMarshal.Cast<byte,int>(data.AsSpan(offset)));
+        }
+        return data;
+    }
+
+    internal CsrGraphCache(Edge[] input) : this(Pack(input.Length, input), default) { }
+
+    private CsrGraphCache(byte[] data, CancellationToken token)
+    {
+        this.data = data;
+        if (data.Length < sizeof(int) || data.Length % sizeof(int) != 0) throw Invalid();
+        var length = MemoryMarshal.Read<int>(data);
+        if (length is < 0 or > MaximumEdges || data.Length < sizeof(int) + sizeof(ulong) * length) throw Invalid();
+        incoming = new int[length];
+        var edges = Edges;
+        var extra = MemoryMarshal.Cast<byte,int>(data.AsSpan(sizeof(int) + sizeof(ulong) * length));
+        var max = 0;
+        var previous = 0;
+        for (var i = 0; i < length; i++)
+        {
+            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+            var edge = edges[i];
+            var source = Source(edge);
+            var target = Target(edge);
+            var kind = (int)(edge >> KindShift) & KindMask;
+            if (source < previous || source is < 1 or > 8_000_000 || target is < 1 or > 8_000_000 ||
+                kind < 1 || kind >= GraphProjection.Kinds.Length) throw Invalid();
+            if ((edge >> HitsShift) == 0)
+            {
+                if (extra.IsEmpty || extra[0] < HitsLimit) throw Invalid();
+                (largeCounts ??= []).Add(i, extra[0]);
+                extra = extra[1..];
+            }
+            previous = source;
+            max = Math.Max(max, Math.Max(source, target));
+        }
+        if (!extra.IsEmpty) throw Invalid();
+        tests = new BitArray(max + 1);
+        forward = new int[max + 2];
+        reverse = new int[max + 2];
+        foreach (var edge in edges)
+        {
+            forward[Source(edge) + 1]++;
+            reverse[Target(edge)]++;
+        }
+        for (var i = 1; i < forward.Length; i++)
+        {
+            forward[i] += forward[i - 1];
+            reverse[i] += reverse[i - 1];
+        }
+        for (var i = length - 1; i >= 0; i--) incoming[--reverse[Target(edges[i])]] = i;
+    }
+
+    private static int Source(ulong edge) => (int)edge & IdMask;
+    private static int Target(ulong edge) => (int)(edge >> IdBits) & IdMask;
+
+    private Edge Get(int index)
+    {
+        var edge = Edges[index];
+        var hits = (int)(edge >> HitsShift);
+        return new(Source(edge), Target(edge), (int)(edge >> KindShift) & KindMask,
+            hits == 0 ? largeCounts![index] : hits, 1 + ((int)(edge >> CertaintyShift) & 1));
     }
 
     internal IEnumerable<Edge> Adjacent(int sid, string direction = "both")
     {
-        if (sid < 1 || sid + 1 >= forward.Offsets.Length) yield break;
+        if (sid < 1 || sid + 1 >= forward.Length) yield break;
         if (direction != "incoming")
-            for (var i = forward.Offsets[sid]; i < forward.Offsets[sid+1]; i++) yield return edges[forward.Indices[i]];
+            for (var i = forward[sid]; i < forward[sid+1]; i++) yield return Get(i);
         if (direction != "outgoing")
-            for (var i = reverse.Offsets[sid]; i < reverse.Offsets[sid+1]; i++)
+            for (var i = reverse[sid]; i < reverse[sid+1]; i++)
             {
-                var edge = edges[reverse.Indices[i]];
+                var edge = Get(incoming[i]);
                 if (edge.Source != sid || direction == "incoming") yield return edge;
             }
     }

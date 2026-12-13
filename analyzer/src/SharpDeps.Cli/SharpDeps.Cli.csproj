@@ -29,9 +29,12 @@
     <ProjectReference Include="..\SharpDeps.Analysis.Roslyn\SharpDeps.Analysis.Roslyn.csproj" />
     <ProjectReference Include="..\SharpDeps.Analysis.Markdown\SharpDeps.Analysis.Markdown.csproj" />
   </ItemGroup>
-  <Target Name="ExcludeMobileToolRuntimes" AfterTargets="PackTool">
+  <Target Name="SelectToolPayload" AfterTargets="PackTool">
     <ItemGroup>
-      <TfmSpecificPackageFile Remove="$(PublishDir)/runtimes/android-*/**;$(PublishDir)/runtimes/ios*/**;$(PublishDir)/runtimes/maccatalyst-*/**;$(PublishDir)/runtimes/browser-wasm/**" />
+      <TfmSpecificPackageFile Remove="$(PublishDir)/**/*.pdb;$(PublishDir)/BuildHost-*/**;$(PublishDir)/**/Microsoft.CodeAnalysis*.dll" />
+      <_UnsupportedRuntime Include="$(PublishDir)/runtimes/**"
+                           Exclude="$(PublishDir)/runtimes/win/**;$(PublishDir)/runtimes/win-x64/**;$(PublishDir)/runtimes/win-arm64/**;$(PublishDir)/runtimes/linux-x64/**;$(PublishDir)/runtimes/linux-arm64/**;$(PublishDir)/runtimes/linux-musl-x64/**;$(PublishDir)/runtimes/linux-musl-arm64/**;$(PublishDir)/runtimes/osx-x64/**;$(PublishDir)/runtimes/osx-arm64/**" />
+      <TfmSpecificPackageFile Remove="@(_UnsupportedRuntime)" />
     </ItemGroup>
   </Target>
 </Project>

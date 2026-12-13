@@ -122,6 +122,9 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
         try
         {
             using var reader = IndexReader.Open(writer.IndexPath, writer.WorkspaceUuid, token);
+            if (!full && options.AllowSemanticReuse && options.Plan is { MarkdownOnly: true } plan
+                && plan.Generation == reader.Generation)
+                return await BuildCandidateAsync(options, null, null, directory, token, reader);
             previous = reader.Snapshot(token);
         }
         catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { }
@@ -145,10 +148,18 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
             selection ??= current;
         }
 
+        return await BuildCandidateAsync(options, previous, current, directory, token);
+    }
+
+    private async Task<CliIndexBuild> BuildCandidateAsync(CliIndexOptions options, IndexSnapshot? previous,
+        CliSdkSelection? current, string directory, CancellationToken token, IndexReader? markdownReader = null)
+    {
         var candidate = preparedCache.BeginUpdate();
         try
         {
-            var build = await CliIndexer.BuildForPublicationAsync(options, previous, token, null, null, candidate, semanticSession);
+            var build = markdownReader is null
+                ? await CliIndexer.BuildForPublicationAsync(options, previous, token, null, null, candidate, semanticSession)
+                : await CliIndexer.BuildMarkdownDeltaAsync(options, markdownReader, candidate, token);
             var adopted = false;
             return build with
             {

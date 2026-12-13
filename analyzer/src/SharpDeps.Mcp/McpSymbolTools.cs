@@ -1,69 +1,66 @@
 namespace SharpDeps.Mcp;
 
 using System.Text.Json;
-using System.Text.Json.Nodes;
-using ModelContextProtocol;
-using ModelContextProtocol.Protocol;
+
+public sealed class McpArgumentException(string message) : ArgumentException("MCP_ARGUMENT_INVALID: " + message);
 
 public sealed partial class McpQueryAdapter
 {
-    private static readonly Dictionary<string, Tool> Tools = SymbolTools().ToDictionary(t => t.Name);
+    internal static readonly JsonElement Tools = JsonElement.Parse("""
+        [
+            {"name": "locate", "description": "Find names, concepts or routes.",
+             "inputSchema": {"type": "object", "properties": {
+                "queries": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
+                "scope": {"type": "string", "enum": ["all", "code", "docs"]},
+                "includeTests": {"type": "boolean"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100}
+            }, "additionalProperties": false, "required": ["queries"]}},
+            {"name": "inspect", "description": "Outline, implementation bridge, callers and docs.",
+             "inputSchema": {"type": "object", "properties": {
+                "queries": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
+                "includeBody": {"type": "boolean"},
+                "includeTests": {"type": "boolean"},
+                "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
+            }, "additionalProperties": false, "required": ["queries"]}},
+            {"name": "relations", "description": "Expand edges or find shortest paths to a symbol.",
+             "inputSchema": {"type": "object", "properties": {
+                "symbol": {"type": "string", "minLength": 1, "maxLength": 1024},
+                "direction": {"type": "string", "enum": ["both", "incoming", "outgoing"]},
+                "edgeKinds": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "enum": ["implements", "inherits", "overrides", "calls", "instantiates", "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains"]}},
+                "depth": {"type": "integer", "minimum": 1, "maximum": 2},
+                "to": {"type": "string", "minLength": 1, "maxLength": 1024},
+                "includeTests": {"type": "boolean"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 256}
+            }, "additionalProperties": false, "required": ["symbol"]}},
+            {"name": "read", "description": "Read names or #IDs in a trusted workspace.",
+             "inputSchema": {"type": "object", "properties": {
+                "targets": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
+                "startLine": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                "endLine": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                "includeGenerated": {"type": "boolean"},
+                "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
+            }, "additionalProperties": false, "required": ["targets"]}},
+            {"name": "check_docs", "description": "Check Markdown links and symbols.",
+             "inputSchema": {"type": "object", "properties": {
+                "pathPrefix": {"type": "string", "minLength": 1, "maxLength": 1024},
+                "checkUnlinkedPublicTypes": {"type": "boolean"}
+            }, "additionalProperties": false}},
+            {"name": "sync", "description": "Check freshness or run a trusted build.",
+             "inputSchema": {"type": "object", "properties": {
+                "full": {"type": "boolean"},
+                "checkOnly": {"type": "boolean"}
+            }, "additionalProperties": false}}
+        ]
+        """u8);
 
-    private static IEnumerable<Tool> SymbolTools()
-    {
-        yield return Tool("locate", "Find names, concepts or routes.", new()
-        {
-            ["queries"] = Strings(16), ["scope"] = Choice("all", "code", "docs"),
-            ["includeTests"] = Flag(), ["limit"] = Integer(100)
-        }, "queries");
-        yield return Tool("inspect", "Outline, implementation bridge, callers and docs.", new()
-        {
-            ["queries"] = Strings(4), ["includeBody"] = Flag(), ["includeTests"] = Flag(), ["maxChars"] = Integer(100000)
-        }, "queries");
-        yield return Tool("relations", "Expand edges or find shortest paths to a symbol.", new()
-        {
-            ["symbol"] = Text(), ["direction"] = Choice("both", "incoming", "outgoing"),
-            ["edgeKinds"] = Strings(20, Choice("implements", "inherits", "overrides", "calls", "instantiates",
-                "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted",
-                "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component",
-                "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains")),
-            ["depth"] = Integer(2), ["to"] = Text(), ["includeTests"] = Flag(), ["limit"] = Integer(256)
-        }, "symbol");
-        yield return Tool("read", "Read names or #IDs in a trusted workspace.", new()
-        {
-            ["targets"] = Strings(8), ["startLine"] = Integer(int.MaxValue), ["endLine"] = Integer(int.MaxValue),
-            ["includeGenerated"] = Flag(), ["maxChars"] = Integer(100000)
-        }, "targets");
-        yield return Tool("check_docs", "Check Markdown links and symbols.", new()
-        {
-            ["pathPrefix"] = Text(), ["checkUnlinkedPublicTypes"] = Flag()
-        });
-        yield return Tool("sync", "Check freshness or run a trusted build.", new()
-        {
-            ["full"] = Flag(), ["checkOnly"] = Flag()
-        });
-
-        static JsonObject Text() => new() { ["type"] = "string", ["minLength"] = 1, ["maxLength"] = 1024 };
-        static JsonObject Choice(params string[] choices) => new() { ["type"] = "string", ["enum"] = JsonSerializer.SerializeToNode(choices) };
-        static JsonObject Integer(int max) => new() { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = max };
-        static JsonObject Flag() => new() { ["type"] = "boolean" };
-        static JsonObject Strings(int max, JsonObject? item = null) => new()
-        {
-            ["type"] = "array", ["minItems"] = 1, ["maxItems"] = max, ["items"] = item ?? Text()
-        };
-        static Tool Tool(string name, string description, JsonObject properties, string? required = null)
-        {
-            var schema = new JsonObject { ["type"] = "object", ["properties"] = properties, ["additionalProperties"] = false };
-            if (required is not null) schema["required"] = new JsonArray(required);
-            return new Tool { Name = name, Description = description, InputSchema = JsonSerializer.SerializeToElement(schema) };
-        }
-    }
+    private static readonly Dictionary<string,JsonElement> Schemas = Tools.EnumerateArray()
+        .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("inputSchema"));
 
     public static void ValidateArguments(string operation, JsonElement request)
     {
-        if (!Tools.TryGetValue(operation, out var tool))
+        if (!Schemas.TryGetValue(operation, out var schema))
             throw Invalid("Use locate, inspect, relations, read, check_docs or sync.");
-        var schema = tool.InputSchema;
+        if (request.ValueKind != JsonValueKind.Object) throw Invalid("Expected an arguments object.");
         var fields = schema.GetProperty("properties");
         foreach (var argument in request.EnumerateObject())
         {
@@ -81,7 +78,7 @@ public sealed partial class McpQueryAdapter
             && request.TryGetProperty("checkOnly", out var check) && check.GetBoolean())
             throw Invalid("Choose either full or checkOnly.");
 
-        static McpProtocolException Invalid(string message) => new("MCP_ARGUMENT_INVALID: " + message, McpErrorCode.InvalidParams);
+        static McpArgumentException Invalid(string message) => new(message);
 
         static bool Matches(JsonElement value, JsonElement field) => field.GetProperty("type").GetString() switch
         {

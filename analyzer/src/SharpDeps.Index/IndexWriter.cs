@@ -3,7 +3,6 @@ namespace SharpDeps.Index;
 using SharpDeps.Analysis.Core.Diagnostics;
 
 using System.Diagnostics;
-using System.IO.Compression;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SharpDeps.Analysis.Contracts.Harness;
@@ -76,9 +75,10 @@ public sealed class IndexWriter : IDisposable
         => Publish(snapshot, null, token, verifySelection);
 
     public void ApplyDelta(DeltaPatch patch, CancellationToken token = default, Action? verifySelection = null)
-        => Publish(patch.Snapshot, patch.ChangedPaths.ToHashSet(StringComparer.Ordinal), token, verifySelection);
+        => Publish(patch.Snapshot, patch.ChangedPaths.ToHashSet(StringComparer.Ordinal), token, verifySelection, patch.Previous);
 
-    private void Publish(IndexSnapshot snapshot, HashSet<string>? changed, CancellationToken cancellationToken, Action? verifySelection)
+    private void Publish(IndexSnapshot snapshot, HashSet<string>? changed, CancellationToken cancellationToken, Action? verifySelection,
+        IndexSnapshot? previous = null)
     {
         if (!Monitor.TryEnter(gate)) throw new IndexStoreException("INDEX_BUSY", "This writer already has an operation in progress.");
         try
@@ -96,6 +96,7 @@ public sealed class IndexWriter : IDisposable
                 IndexPaths.VerifyInputs(CanonicalRoot,snapshot.Files,cancellationToken,storedBodies,
                     (id,text) => sourceLines[id] = GraphProjection.LineStarts(text));
             using var transaction=connection.BeginTransaction();
+            var encoding = Task.Run(() => SavedEvidence.Encode(snapshot, cancellationToken), cancellationToken);
             var statements = new Dictionary<string, SqliteCommand>(StringComparer.Ordinal);
             try
             {
@@ -104,7 +105,34 @@ public sealed class IndexWriter : IDisposable
                     throw new IndexStoreException("INDEX_GENERATION_CONFLICT", "The new snapshot must advance the current epoch.");
                 var previousIds = changed is null ? null : JsonSerializer.Deserialize<Dictionary<string,int>>(
                     IndexDatabase.Expand((byte[])Scalar("SELECT value FROM meta WHERE key='symbol_ids'")!));
-                GraphProjection.Write(snapshot, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken);
+                var contentless = Scalar("SELECT value FROM meta WHERE key='fts_storage'") is "contentless";
+                if (previous != null && (previous.Graph.Generation != prior || previous.Graph.SnapshotId != (string?)Scalar("SELECT value FROM meta WHERE key='snapshot_id'")))
+                    throw new IndexStoreException("INDEX_GENERATION_CONFLICT", "The previous snapshot no longer matches the index.");
+                var previousSearch = previous?.SearchText;
+                if (changed != null && contentless && previousSearch == null)
+                    previousSearch = SavedEvidence.Decode((byte[])Scalar("SELECT value FROM meta WHERE key='evidence'")!, cancellationToken).SearchText;
+                var oldTerms = contentless ? previousSearch?.ToDictionary(t => t.NodeId) : null;
+                GraphProjection.Write(snapshot, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
+                    contentless, RemoveTerms, ReferenceEquals(previous?.Projects, snapshot.Projects));
+
+                bool RemoveTerms(string nodeId, int sid, (string Title, string Body)? nextTerms)
+                {
+                    if (!contentless)
+                    {
+                        Execute("DELETE FROM search_fts WHERE rowid=$sid", ("$sid", sid));
+                        return true;
+                    }
+                    using var command = IndexDatabase.Command(connection, transaction,
+                        "SELECT name, full_name, path FROM symbols JOIN files USING(file_id) WHERE sid=$sid", ("$sid", sid));
+                    using var row = command.ExecuteReader();
+                    if (!row.Read()) throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing prior symbol.");
+                    var terms = GraphProjection.Terms(row.GetString(0), row.GetString(1), row.GetString(2), oldTerms!.GetValueOrDefault(nodeId));
+                    if (nextTerms == terms) return false;
+                    row.Close();
+                    Execute("INSERT INTO search_fts(search_fts,rowid,title_tokens,body_tokens) VALUES('delete',$sid,$title,$body)",
+                        ("$sid", sid), ("$title", terms.Title), ("$body", terms.Body));
+                    return true;
+                }
                 var variants = graph.Variants.Select(v => v.Id).Order(StringComparer.Ordinal).ToArray();
                 Meta("workspace_root", CanonicalRoot);
                 Meta("updated_utc", DateTimeOffset.UtcNow.ToString("o"));
@@ -118,9 +146,7 @@ public sealed class IndexWriter : IDisposable
                 Meta("options_hash", snapshot.OptionsHash ?? "");
                 Meta("inputs", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(snapshot.ExternalInputs)));
                 Meta("manifest_files", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(snapshot.Files)));
-                var evidence = snapshot with { Files = [], Projects = [], GeneratedBodies = null, PackageBodies = null,
-                    ExternalInputs = new Dictionary<string,long>() };
-                Meta("evidence", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(evidence, IndexReadJsonContext.Default.IndexSnapshot), CompressionLevel.Optimal));
+                Meta("evidence", encoding.GetAwaiter().GetResult());
                 BeforePublish?.Invoke();
                 verifySelection?.Invoke();
                 IndexPaths.VerifyInputs(CanonicalRoot, snapshot.Files, cancellationToken, storedBodies);
@@ -145,7 +171,11 @@ public sealed class IndexWriter : IDisposable
                     command.ExecuteNonQuery();
                 }
             }
-            finally { foreach (var command in statements.Values) command.Dispose(); }
+            finally
+            {
+                foreach (var command in statements.Values) command.Dispose();
+                encoding.GetAwaiter().GetResult();
+            }
         }
         catch (SqliteException error) { throw new IndexStoreException(error.SqliteErrorCode is 5 or 6 ? "INDEX_BUSY" : "INDEX_WRITE_FAILED", "The staged index transaction was not published.",error); }
         finally { Monitor.Exit(gate); }

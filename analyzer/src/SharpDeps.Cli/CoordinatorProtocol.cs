@@ -128,6 +128,18 @@ internal static class CoordinatorProtocol
     internal static async Task<CoordinatorReply?> TrySendAsync(CoordinatorOwner owner,
         CoordinatorRequest request, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        if (owner.ProcessId != Environment.ProcessId)
+        {
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(owner.ProcessId);
+                if (process.HasExited) return null;
+            }
+            catch (ArgumentException) { return null; }
+            catch (InvalidOperationException) { return null; }
+            catch (System.ComponentModel.Win32Exception) { }
+        }
         using var pipe = new NamedPipeClientStream(".", owner.Endpoint, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         try { await pipe.ConnectAsync(750, token); }

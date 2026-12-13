@@ -6,7 +6,7 @@ using SharpDeps.Index;
 using Xunit;
 
 [Collection("markdown-index")]
-public sealed class IncrementalSyncTests
+public sealed partial class IncrementalSyncTests
 {
     [Fact(DisplayName = "Generated C# body, public API and Markdown edits preserve the full graph")]
     public async Task IncrementalGraphMatchesColdAfterEdits()
@@ -58,6 +58,56 @@ public sealed class IncrementalSyncTests
             delta.Publish(writer, token);
             var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
             var cold = await CliIndexer.BuildForPublicationAsync(oracle, previous, token);
+            using var independent = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
+            independent.WriteFull(cold.Snapshot, token, cold.VerifySelection);
+            Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));
+        }
+    }
+
+    [Fact(DisplayName = "Razor generated sources and call sites match a cold build after C# and markup edits")]
+    public async Task RazorGraphMatchesColdAfterEdits()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var app = Path.Combine(fixture.Root, "App");
+        File.WriteAllText(Path.Combine(app, "App.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk.Razor">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+              <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup>
+            </Project>
+            """);
+        var source = Path.Combine(app, "App.cs");
+        var markup = Path.Combine(app, "Page.razor");
+        File.WriteAllText(source, """namespace App; public partial class Page { public string Label() => "one"; }""");
+        File.WriteAllText(markup, """
+            @page "/editor"
+            <b>@Label()</b>
+            """);
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        Assert.Contains(full.Snapshot.StoredGeneratedBodies, b => b.Body.Contains("/editor"));
+        File.WriteAllText(source, """namespace App; public partial class Page { public string Label() => "one".Trim(); }""");
+        await Compare("/editor");
+        File.WriteAllText(markup, """
+            @page "/new"
+            <em>@Label()</em>
+            """);
+        await Compare("/new");
+
+        async Task Compare(string route)
+        {
+            using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            var previous = reader.Snapshot(token);
+            var delta = await CliIndexer.BuildForPublicationAsync(options, previous, token);
+            Assert.Equal("tier1a-local", delta.SyncMode);
+            Assert.Contains(delta.Snapshot.StoredGeneratedBodies, b => b.Body.Contains(route));
+            delta.Publish(writer, token);
+            var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
+            var cold = await CliIndexer.BuildForPublicationAsync(oracle, previous, token);
+            Assert.Equal(cold.Snapshot.StoredGeneratedBodies.Select(b => b.Body).Order(), delta.Snapshot.StoredGeneratedBodies.Select(b => b.Body).Order());
             using var independent = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
             independent.WriteFull(cold.Snapshot, token, cold.VerifySelection);
             Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));

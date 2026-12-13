@@ -1,0 +1,176 @@
+namespace SharpDeps.Index;
+
+using System.Text.Json;
+using SharpDeps.Analysis.Contracts.Harness;
+using SharpDeps.Analysis.Core.Identity;
+
+internal static class SavedEvidence
+{
+    internal static byte[] Encode(IndexSnapshot snapshot, CancellationToken token)
+    {
+        using var output = new MemoryStream();
+        using var w = new SnapshotEncoder(output);
+        var g = snapshot.Graph;
+        var workspace = Guid.ParseExact(g.WorkspaceId[3..], "N");
+        w.Write((byte)2);
+        w.Text(g.WorkspaceId); w.Text(g.SnapshotId); w.Write(g.Generation); w.Write((int)g.Coverage);
+        w.Items(g.Variants, v =>
+        {
+            w.Text(v.Id); w.Text(v.ProjectId); w.Text(v.TargetFramework); w.Text(v.Configuration);
+            w.Text(v.Platform); w.Text(v.RuntimeIdentifier); w.Text(v.AnalysisFingerprint);
+        });
+        w.Items(g.Nodes, n =>
+        {
+            w.Text(n.Id); w.Write7BitEncodedInt((int)n.Kind); w.Text(n.Name); w.Text(n.ParentId);
+            Location(n.Location); w.Text(n.Signature); w.Text(n.SymbolKind); w.Text(n.Outline);
+        });
+        w.Items(g.SymbolOccurrences, o =>
+        {
+            w.Text(o.LogicalSymbolId); w.Text(o.VariantId); Location(o.Location); w.Items(o.Declarations, Location);
+        });
+        var occurrences = g.SymbolOccurrences.Select((o, index) => (o.Id, index)).ToDictionary(x => x.Id, x => x.index + 1);
+        w.Items(g.Edges, e =>
+        {
+            token.ThrowIfCancellationRequested();
+            Endpoint(e.SourceNodeId, e.SourceOccurrenceId); Endpoint(e.TargetNodeId, e.TargetOccurrenceId);
+            if (e.SourceOccurrenceId is null) w.Text(e.VariantId);
+            w.Text(e.Kind); w.Write7BitEncodedInt((int)e.Certainty); w.Text(e.Producer); Location(e.Evidence);
+            w.Text(e.Origin); w.Binding(e.ExtensionBinding); w.Http(e.HttpGetDeclaration);
+            var derived = EdgeId(workspace, e);
+            if (!w.Present(e.Id == derived ? null : e.Id)) return;
+            w.Write(e.Id);
+        });
+        w.Items(g.LegacyReferences, l =>
+        {
+            w.Text(l.LegacyId); Endpoint(l.NodeId, l.OccurrenceId);
+        });
+        if (w.Present(g.Markdown) && g.Markdown is { } m)
+        {
+            w.Text(m.ComponentVersion); w.Text(m.CanonicalSourceHash); w.Text(m.ParserVersion);
+            w.Text(m.ContractVersion); w.Text(m.ProfileId); w.Text(m.OptionsHash);
+        }
+        w.Items(g.Diagnostics, d => { w.Text(d.Code); w.Write7BitEncodedInt(d.Count); });
+        w.Items(snapshot.Documents, d =>
+        {
+            w.Write(d.DocumentUuid.ToByteArray()); w.Text(d.RelativePath); w.Text(d.ExplicitId); w.Text(d.ContentHash);
+            w.Text(d.ScopeId); w.Text(d.ParserVersion); w.Text(d.ContractVersion); w.Text(d.ProfileId); w.Text(d.OptionsHash);
+            w.Items(d.Sections, s => { w.Text(s.LocalKey); w.Text(s.Token); w.Text(s.HeadingKey); w.Text(s.BodyHash); });
+            w.Items(d.Diagnostics, w.Text);
+        });
+        w.Items(snapshot.Aliases, a =>
+        {
+            w.Text(a.Kind); w.Text(a.OldId); w.Text(a.NewId); w.Text(a.Reason); w.Write7BitEncodedInt((int)a.Certainty);
+        });
+        w.Items(snapshot.SearchText, t =>
+        {
+            w.Text(t.NodeId); w.Text(t.Name); w.Text(t.Signature); w.Text(t.Heading); w.Text(t.Body); w.Text(t.Path);
+            w.Write(t.IsTest); w.Write(t.IsInterface); w.Write(t.IsPublic);
+        });
+        w.Items(snapshot.Catalog, c =>
+        {
+            w.Text(c.NodeId); w.Text(c.FullName); w.Text(c.ShortName); w.Text(c.DocumentationId);
+            w.Text(c.Project); w.Text(c.Namespace); w.Text(c.VariantId); w.Text(c.SourceId);
+        });
+        w.Text(snapshot.OptionsHash);
+        return IndexDatabase.CompressCache(output.GetBuffer().AsSpan(0, (int)output.Length));
+
+        void Endpoint(string node, string? occurrence)
+        {
+            w.Write7BitEncodedInt(occurrence is null ? 0 : occurrences[occurrence]);
+            if (occurrence is null) w.Text(node);
+        }
+        void Location(HarnessLocation? location)
+        {
+            if (!w.Present(location)) return;
+            w.Text(location!.SourceId); w.Text(location.SourceVersion); w.Text(location.ContentHash); w.Span(location.RawSpan);
+        }
+    }
+
+    private static string? EdgeId(Guid workspace, HarnessEdge e)
+    {
+        if (e.Kind.Length > 128 || e.Producer.Length > 256 || e.Evidence?.SourceId.Length > 2048 ||
+            e.Evidence?.ContentHash?.Length > 64) throw new InvalidDataException();
+        return e is { SourceOccurrenceId: { } source, TargetOccurrenceId: { } target, Evidence.ContentHash: { } hash }
+            ? HarnessIdentity.EdgeId(workspace, source, target, e.Kind, e.Evidence.SourceId, hash, e.Evidence.RawSpan, e.Producer)
+            : null;
+    }
+
+    internal static IndexSnapshot Decode(byte[] bytes, CancellationToken token)
+    {
+        try
+        {
+            var data = IndexDatabase.Expand(bytes, 1L << 30);
+            if (data.Length > 0 && data[0] == '{')
+                return JsonSerializer.Deserialize(data, IndexReadJsonContext.Default.IndexSnapshot) ?? throw new InvalidDataException();
+            using var input = new MemoryStream(data);
+            using var r = new SnapshotDecoder(input, token);
+            if (r.ReadByte() != 2) throw new InvalidDataException();
+            var id = r.Required();
+            var workspace = Guid.ParseExact(id[3..], "N");
+            var snapshot = r.Required();
+            var generation = r.ReadInt64();
+            var coverage = (HarnessCoverage)r.ReadInt32();
+            var variants = r.RequiredItems(() => new HarnessVariant(r.Required(), r.Required(), r.Required(),
+                r.Required(), r.Text(), r.Text(), r.Text()));
+            var nodes = r.RequiredItems(() => new HarnessNode(r.Required(), (HarnessNodeKind)r.Read7BitEncodedInt(),
+                r.Required(), r.Text(), Location(), r.Text(), r.Text(), r.Text()));
+            var occurrences = r.RequiredItems(() =>
+            {
+                var symbol = r.Required();
+                var variant = r.Required();
+                return new HarnessSymbolOccurrence(HarnessIdentity.SymbolOccurrenceId(workspace, symbol, variant),
+                    symbol, variant, Location(), r.Items(() => Location() ?? throw new InvalidDataException()));
+            });
+            var edges = r.RequiredItems(() =>
+            {
+                token.ThrowIfCancellationRequested();
+                var source = Endpoint(out var from);
+                var target = Endpoint(out var to);
+                var variant = source is null ? r.Text() : source.VariantId;
+                var edge = new HarnessEdge("", from, to, source?.Id, target?.Id, variant, r.Required(),
+                    (HarnessCertainty)r.Read7BitEncodedInt(), r.Required(), Location(), r.Text(), r.Binding(), r.Http());
+                return edge with { Id = r.ReadBoolean() ? r.ReadString() : EdgeId(workspace, edge) ?? throw new InvalidDataException() };
+            });
+            var legacy = r.RequiredItems(() =>
+            {
+                var key = r.Required();
+                var occurrence = Endpoint(out var node);
+                return new HarnessLegacyReference(2, key, node, occurrence?.Id);
+            });
+            var markdown = r.ReadBoolean() ? new HarnessMarkdownIdentity(r.Required(), r.Required(), r.Required(),
+                r.Required(), r.Required(), r.Required()) : null;
+            var diagnostics = r.Items(() => new HarnessGraphDiagnostic(r.Required(), r.Read7BitEncodedInt()));
+            var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
+                HarnessGraphContract.IdentityVersion, id, snapshot, generation, coverage, variants, nodes, occurrences,
+                edges, legacy, markdown, diagnostics);
+            var documents = r.RequiredItems(() => new IndexDocumentIdentity(new Guid(r.ReadBytes(16)), r.Required(),
+                r.Text(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(),
+                r.RequiredItems(() => new IndexSectionIdentity(r.Required(), r.Required(), r.Text(), r.Text())))
+                { Diagnostics = r.RequiredItems(r.Required) });
+            var aliases = r.RequiredItems(() => new IndexAlias(r.Required(), r.Required(), r.Required(),
+                r.Required(), (HarnessCertainty)r.Read7BitEncodedInt()));
+            var search = r.RequiredItems(() => new IndexSearchText(r.Required(), r.Required(), r.Required(),
+                r.Required(), r.Required(), r.Required())
+                { IsTest = r.ReadBoolean(), IsInterface = r.ReadBoolean(), IsPublic = r.ReadBoolean() });
+            var catalog = r.RequiredItems(() => new IndexReuseSymbol(r.Required(), r.Required(), r.Required(),
+                r.Text(), r.Text(), r.Text(), r.Text(), r.Text()));
+            var options = r.Text();
+            if (input.Position != input.Length) throw new InvalidDataException();
+            return new(graph, [], documents, aliases, search) { Catalog = catalog, OptionsHash = options };
+
+            HarnessLocation? Location() => r.ReadBoolean() ? new(r.Required(), r.Text(), r.Text(), r.Span()) : null;
+            HarnessSymbolOccurrence? Endpoint(out string node)
+            {
+                var index = r.Read7BitEncodedInt();
+                var occurrence = index == 0 ? null : occurrences[index - 1];
+                node = occurrence?.LogicalSymbolId ?? r.Required();
+                return occurrence;
+            }
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or OverflowException
+            or IndexOutOfRangeException or FormatException or JsonException)
+        {
+            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid saved evidence.", error);
+        }
+    }
+}

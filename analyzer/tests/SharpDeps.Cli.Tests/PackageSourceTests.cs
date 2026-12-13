@@ -30,6 +30,8 @@ public sealed class PackageSourceTests
             File.WriteAllText(Path.Combine(fixture.Root, "Directory.Build.props"),
                 "<Project><PropertyGroup><BaseIntermediateOutputPath>.obj/custom/</BaseIntermediateOutputPath></PropertyGroup></Project>");
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var source = Path.Combine(fixture.Root, "Consumer.cs");
+        File.WriteAllText(source, "public class Consumer { public int Id() => 1; }");
         await fixture.RestoreProject(deadline.Token, customIntermediate);
         var workspace = Guid.NewGuid();
         var index = Path.Combine(fixture.Root, ".sharpdeps", "index.sqlite");
@@ -58,7 +60,12 @@ public sealed class PackageSourceTests
 
         var update = new CoordinatorUpdate(options, false);
         Assert.NotNull(IncrementalSyncPlanner.Plan(update, deadline.Token).Noop);
-        var pending = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false }, first.Snapshot, deadline.Token);
+        File.WriteAllText(source, "public class Consumer { public int Id() => 2; }");
+        var pending = await CliIndexer.BuildForPublicationAsync(options, first.Snapshot, deadline.Token);
+        Assert.Equal("tier1a-local", pending.SyncMode);
+        Assert.Equal(first.Snapshot.StoredPackageBodies, pending.Snapshot.StoredPackageBodies);
+        Assert.Contains(pending.Snapshot.Graph.Edges, edge => edge.Id == httpGet.Id);
+        var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false }, first.Snapshot, deadline.Token);
         var assetsPath = Path.Combine(fixture.Root, customIntermediate ? ".obj/custom" : "obj", "project.assets.json");
         var originalAssets = File.ReadAllText(assetsPath);
         File.AppendAllText(assetsPath, "\n");
@@ -66,11 +73,13 @@ public sealed class PackageSourceTests
         var changed = Assert.Throws<CliIndexException>(() => writer.Commit(IndexStage.Create(pending.Snapshot),
             deadline.Token, pending.VerifySelection));
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", changed.Code);
+        Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<CliIndexException>(cold.VerifySelection).Code);
         File.WriteAllText(assetsPath, originalAssets);
         File.WriteAllText(fixture.SourcePath, PackageFixture.Text + "// changed after staging");
         changed = Assert.Throws<CliIndexException>(() => writer.Commit(IndexStage.Create(pending.Snapshot),
             deadline.Token, pending.VerifySelection));
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", changed.Code);
+        Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<CliIndexException>(cold.VerifySelection).Code);
         await Assert.ThrowsAsync<CliIndexException>(() => CliIndexer.BuildAsync(options, first.Snapshot, deadline.Token));
         using var reader = IndexReader.Open(index, workspace);
         Assert.Equal(1, reader.Snapshot().Graph.Generation);

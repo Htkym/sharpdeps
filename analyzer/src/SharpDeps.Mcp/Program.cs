@@ -1,10 +1,12 @@
 namespace SharpDeps.Mcp;
 
+using System.Buffers;
 using System.Reflection;
-using ModelContextProtocol.Protocol;
-using ModelContextProtocol.Server;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 
-public static class McpHost
+public sealed class McpHost
 {
     internal const string Instructions = """
         SharpDeps indexes C#, Razor, interfaces, DI, HTTP/SignalR routes and Markdown in this .NET workspace.
@@ -15,28 +17,268 @@ public static class McpHost
         Use sync with checkOnly for freshness. Building requires explicit permission.
         """;
 
+    private const string Modern = "2026-07-28";
+    private static readonly string Version = Assembly.GetEntryAssembly()!
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
+    private static readonly JsonElement Empty = JsonElement.Parse("{}"u8);
+    private readonly ArrayBufferWriter<byte> buffer = new(4096);
+    private readonly Stream output;
+    private bool modernSession;
+
+    internal McpHost(Stream output) => this.output = output;
+
     public static async Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token)
     {
-        var options = new McpServerOptions
-        {
-            ServerInfo = new() { Name = "sharpdeps", Version = Assembly.GetEntryAssembly()!
-                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0] },
-            Capabilities = new() { Tools = new() { ListChanged = false } },
-            ServerInstructions = Instructions,
-            Handlers = new()
-            {
-                ListToolsHandler = (_, token) =>
-                {
-                    token.ThrowIfCancellationRequested();
-                    return ValueTask.FromResult(new ListToolsResult { Tools = adapter.ListTools() });
-                },
-                CallToolHandler = (request, token) => adapter.CallAsync(request.Params, token)
-            }
-        };
         using var input = new BoundedMcpInput(Console.OpenStandardInput());
-        await using var transport = new StreamServerTransport(input, Console.OpenStandardOutput(), "sharpdeps");
-        await using var server = McpServer.Create(transport, options);
-        await server.RunAsync(token);
+        using var output = Console.OpenStandardOutput();
+        await new McpHost(output).ServeAsync(input, adapter, token);
         return 0;
+    }
+
+    internal async Task ServeAsync(Stream input, McpQueryAdapter adapter, CancellationToken token)
+    {
+        using var reader = new StreamReader(input, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+        using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var calls = new Dictionary<string,(Task Task,CancellationTokenSource Cancellation)>();
+        try
+        {
+            while (await reader.ReadLineAsync(session.Token) is { } line)
+            {
+                JsonElement request;
+                try
+                {
+                    request = JsonElement.Parse(line, new() { AllowDuplicateProperties = false });
+                    if (line.Contains("\\u", StringComparison.Ordinal)) ValidateEscapes(request);
+                }
+                catch (Exception error) when (error is JsonException or InvalidOperationException)
+                {
+                    Error(default, -32700, "Parse error");
+                    continue;
+                }
+
+                if (request.ValueKind != JsonValueKind.Object || Text(request,"jsonrpc") != "2.0"
+                    || Text(request,"method") is not { } method)
+                {
+                    Error(default, -32600, "Invalid request");
+                    continue;
+                }
+
+                var args = request.TryGetProperty("params", out var parameters) ? parameters : Empty;
+                if (!request.TryGetProperty("id", out var id))
+                {
+                    if (method == "notifications/cancelled" && args.ValueKind == JsonValueKind.Object
+                        && args.TryGetProperty("requestId",out var cancelled) && Key(cancelled) is { } cancelKey)
+                        calls.GetValueOrDefault(cancelKey).Cancellation?.Cancel();
+                    continue;
+                }
+                if (Key(id) is not { } key)
+                {
+                    Error(default, -32600, "Request id must be a string or integer.");
+                    continue;
+                }
+                if (args.ValueKind != JsonValueKind.Object)
+                {
+                    Error(id, -32602, "Expected a params object.");
+                    continue;
+                }
+
+                var meta = args.TryGetProperty("_meta", out var value) ? value : Empty;
+                var version = Text(meta, "io.modelcontextprotocol/protocolVersion");
+                if (version != null && version != Modern)
+                {
+                    Error(id, -32022, "Unsupported protocol version", version);
+                    continue;
+                }
+                if (version == null && (modernSession || method == "server/discover"))
+                {
+                    Error(id, -32602, "Include _meta.io.modelcontextprotocol/protocolVersion.");
+                    continue;
+                }
+                var modern = version == Modern;
+                if (modern && (!meta.TryGetProperty("io.modelcontextprotocol/clientCapabilities", out var caps)
+                    || caps.ValueKind != JsonValueKind.Object))
+                {
+                    Error(id, -32602, "Include _meta.io.modelcontextprotocol/clientCapabilities.");
+                    continue;
+                }
+                modernSession = modern;
+                if (method == "tools/call")
+                {
+                    if (Text(args, "name") is not { } name)
+                    {
+                        Error(id, -32602, "Expected a tool name.");
+                        continue;
+                    }
+                    foreach (var completed in calls.Where(pair => pair.Value.Task.IsCompleted).ToArray())
+                    {
+                        calls.Remove(completed.Key);
+                        completed.Value.Cancellation.Dispose();
+                        await completed.Value.Task;
+                    }
+                    if (calls.Count >= 256 || calls.ContainsKey(key))
+                    {
+                        Error(id, -32600, "Too many pending calls or a duplicate request id.");
+                        continue;
+                    }
+                    var cancellation = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+                    var arguments = args.TryGetProperty("arguments",out var supplied) ? supplied : Empty;
+                    var task = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var result = await adapter.CallAsync(name,arguments,cancellation.Token);
+                            Reply(id,modern,w =>
+                            {
+                                w.WriteStartArray("content");
+                                w.WriteStartObject();
+                                w.WriteString("type","text");
+                                w.WriteString("text",result.Text);
+                                w.WriteEndObject();
+                                w.WriteEndArray();
+                                w.WriteBoolean("isError",result.Error);
+                            },cancellation.Token);
+                        }
+                        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+                        catch (McpArgumentException error) { Error(id,-32602,error.Message, token:cancellation.Token); }
+                        catch (Exception error) when (error is not OutOfMemoryException)
+                        { Error(id,-32603,"Tool call failed.", token:cancellation.Token); }
+                    });
+                    calls.Add(key, (task,cancellation));
+                }
+                else if (method == "tools/list")
+                    Reply(id,modern,w =>
+                    {
+                        w.WritePropertyName("tools");
+                        McpQueryAdapter.Tools.WriteTo(w);
+                        if (modern) WriteCache(w);
+                    });
+                else if (method == "server/discover" || !modern && method == "initialize" && Text(args,"protocolVersion") != Modern)
+                    Reply(id,modern,w =>
+                    {
+                        if (modern)
+                        {
+                            w.WriteStartArray("supportedVersions");
+                            w.WriteStringValue(Modern);
+                            w.WriteEndArray();
+                            WriteCache(w);
+                        }
+                        else
+                        {
+                            w.WriteString("protocolVersion", Text(args,"protocolVersion") switch
+                            {
+                                "2024-11-05" or "2025-03-26" or "2025-06-18" => Text(args,"protocolVersion"),
+                                _ => "2025-11-25"
+                            });
+                            WriteInfo(w,"serverInfo");
+                        }
+                        w.WriteStartObject("capabilities");
+                        w.WriteStartObject("tools");
+                        w.WriteBoolean("listChanged",false);
+                        w.WriteEndObject();
+                        w.WriteEndObject();
+                        w.WriteString("instructions",Instructions);
+                    });
+                else if (!modern && method == "ping")
+                    Reply(id,false,_ => { });
+                else
+                    Error(id,-32601,"Method not found.");
+            }
+        }
+        finally
+        {
+            await session.CancelAsync();
+            try { await Task.WhenAll(calls.Values.Select(call => call.Task)); }
+            finally { foreach (var call in calls.Values) call.Cancellation.Dispose(); }
+        }
+    }
+
+    private static void ValidateEscapes(JsonElement value)
+    {
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.String:
+                _ = value.GetString();
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in value.EnumerateArray()) ValidateEscapes(item);
+                break;
+            case JsonValueKind.Object:
+                foreach (var item in value.EnumerateObject())
+                {
+                    _ = item.Name;
+                    ValidateEscapes(item.Value);
+                }
+                break;
+        }
+    }
+
+    private static string? Text(JsonElement obj,string key) => obj.ValueKind == JsonValueKind.Object &&
+        obj.TryGetProperty(key,out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+
+    private static string? Key(JsonElement id) => id.ValueKind switch
+    {
+        JsonValueKind.Number when id.TryGetInt64(out _) => id.GetRawText(),
+        JsonValueKind.String => ":" + id.GetString(),
+        _ => null
+    };
+
+    private static void WriteInfo(Utf8JsonWriter writer,string key)
+    {
+        writer.WriteStartObject(key);
+        writer.WriteString("name","sharpdeps");
+        writer.WriteString("version",Version);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteCache(Utf8JsonWriter writer)
+    {
+        writer.WriteNumber("ttlMs",0);
+        writer.WriteString("cacheScope","private");
+    }
+
+    private void Error(JsonElement id,int code,string message,string? requested = null,CancellationToken token = default) =>
+        Reply(id,false,w =>
+        {
+            w.WriteNumber("code",code);
+            w.WriteString("message",message);
+            if (requested != null)
+            {
+                w.WriteStartObject("data");
+                w.WriteString("requested",requested);
+                w.WriteStartArray("supported");
+                w.WriteStringValue(Modern);
+                w.WriteEndArray();
+                w.WriteEndObject();
+            }
+        },token,error:true);
+
+    private void Reply(JsonElement id,bool modern,Action<Utf8JsonWriter> write,CancellationToken token = default,bool error = false)
+    {
+        lock (buffer)
+        {
+            if (token.IsCancellationRequested) return;
+            buffer.ResetWrittenCount();
+            using var writer = new Utf8JsonWriter(buffer,new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+            writer.WriteStartObject();
+            writer.WriteString("jsonrpc","2.0");
+            writer.WritePropertyName("id");
+            if (id.ValueKind == JsonValueKind.Undefined) writer.WriteNullValue(); else id.WriteTo(writer);
+            writer.WriteStartObject(error ? "error" : "result");
+            write(writer);
+            if (modern)
+            {
+                writer.WriteString("resultType","complete");
+                writer.WriteStartObject("_meta");
+                WriteInfo(writer,"io.modelcontextprotocol/serverInfo");
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            writer.Flush();
+            buffer.GetSpan(1)[0] = (byte)'\n';
+            buffer.Advance(1);
+            output.Write(buffer.WrittenSpan);
+            output.Flush();
+        }
     }
 }

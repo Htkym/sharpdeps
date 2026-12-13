@@ -8,6 +8,8 @@ SharpDeps is a local Model Context Protocol (MCP) server for C# code search and 
 
 Install the tool with the .NET 11 SDK. Restore your solution with its target SDK before the first sync. Replace `Shop.slnx` with your solution or project. Use `--trusted` only for projects you trust. Sync can run build targets and source generators.
 
+C# and Razor indexing loads Roslyn from `dotnet-format` in the .NET 11 SDK. Keep that SDK available to the same `dotnet` host even if the solution pins another SDK. The tool supports x64 and Arm64 on Windows, Linux (including musl), and macOS.
+
 ```sh
 dotnet tool install --global SharpDeps --version 1.0.0
 dotnet restore Shop.slnx

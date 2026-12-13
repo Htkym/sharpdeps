@@ -195,12 +195,14 @@ async function checkCli(file, version, definition = checkDefinitions()) {
     'SharpDeps.Cli.runtimeconfig.json',
     'SharpDeps.Cli.deps.json',
     'SharpDeps.Mcp.dll',
-    'ModelContextProtocol.Core.dll',
     'SharpDeps.Index.dll',
     'Syntamark.dll',
-    'runtimes/win-x64/native/e_sqlite3.dll',
-    'runtimes/linux-x64/native/libe_sqlite3.so',
-    'runtimes/osx-arm64/native/libe_sqlite3.dylib'
+    ...['x64', 'arm64'].flatMap((arch) => [
+      `runtimes/win-${arch}/native/e_sqlite3.dll`,
+      `runtimes/linux-${arch}/native/libe_sqlite3.so`,
+      `runtimes/linux-musl-${arch}/native/libe_sqlite3.so`,
+      `runtimes/osx-${arch}/native/libe_sqlite3.dylib`
+    ])
   ];
   const entries = await readArchive(
     file,
@@ -266,6 +268,7 @@ async function withTool(file, version, verify) {
       'Wrong package installed'
     );
     const installedBytes = files.reduce((total, name) => total + fs.statSync(name).size, 0);
+    assert.ok(installedBytes <= 40_000_000, `SharpDeps installed payload: ${installedBytes} bytes`);
     return { ...identity, installedBytes, ...(await verify(executable, scratch)) };
   } finally {
     assert.equal(path.dirname(scratch), fs.realpathSync(os.tmpdir()));

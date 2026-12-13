@@ -243,6 +243,16 @@ public static class SemanticLoader
             limitations,
             cancellationToken);
 
+        var errors = new ConcurrentDictionary<string, Diagnostic[]>(StringComparer.OrdinalIgnoreCase);
+        using (PhaseMetrics.Measure("semantic.diagnostics"))
+        {
+            await Parallel.ForEachAsync(compilations, cancellationToken, (pair, token) =>
+            {
+                errors[pair.Key] = pair.Value.GetDiagnostics(token).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+                return ValueTask.CompletedTask;
+            });
+        }
+
         var variants = new List<ProjectVariantInfo>();
         var references = new List<ReferenceEdgeInfo>();
         var unresolvedReferences = 0;
@@ -317,35 +327,16 @@ public static class SemanticLoader
                 documentPaths.Add(ToProjectRelativePath(project, document.FilePath));
             }
 
-            var compilationObtained = compilations.TryGetValue(variantKey, out var compilation);
-            var errorDiagnostics = 0;
-            string? firstCompilerErrorCode = null;
-            var sampleErrors = new List<string>();
-            if (compilation is not null)
+            var compilationObtained = errors.TryGetValue(variantKey, out var diagnosticsForProject);
+            var errorDiagnostics = diagnosticsForProject?.Length ?? 0;
+            string? firstCompilerErrorCode = diagnosticsForProject?.FirstOrDefault()?.Id;
+            if (diagnosticsForProject is { Length: > 0 })
             {
-                foreach (var diagnostic in compilation.GetDiagnostics(cancellationToken))
-                {
-                    if (diagnostic.Severity != DiagnosticSeverity.Error)
-                    {
-                        continue;
-                    }
-
-                    errorDiagnostics++;
-                    firstCompilerErrorCode ??= diagnostic.Id;
-                    if (sampleErrors.Count < 3)
-                    {
-                        sampleErrors.Add(diagnostic.Id + ": " + diagnostic.GetMessage());
-                    }
-
+                foreach (var diagnostic in diagnosticsForProject)
                     if (ErrorHints.TryGetValue(diagnostic.Id, out var hint))
-                    {
                         errorHints.Add((project.Name, hint, diagnostic.Id, diagnostic.GetMessage()));
-                    }
-                }
-            }
 
-            if (errorDiagnostics > 0)
-            {
+                var sampleErrors = diagnosticsForProject.Take(3).Select(d => d.Id + ": " + d.GetMessage());
                 limitations.Add(
                     new ProbeLimitation(
                         "semantic.compilationErrors",
@@ -545,31 +536,7 @@ public static class SemanticLoader
         try
         {
             var text = await document.GetTextAsync(cancellationToken);
-            var content = text.ToString();
-            var byteLength = System.Text.Encoding.UTF8.GetByteCount(content);
-            var hash = Convert.ToHexString(
-                System.Security.Cryptography.SHA256.HashData(
-                    System.Text.Encoding.UTF8.GetBytes(content))).ToLowerInvariant();
-            var truncated = content.Length > MaxGeneratedDocumentChars;
-            if (truncated)
-            {
-                limitations.Add(new ProbeLimitation(
-                    "semantic.generatedDocumentTooLarge",
-                    $"The generated document '{hintName}' in '{projectName}' exceeds the retained-content budget; "
-                    + "the analysis keeps its hash only.",
-                    1));
-            }
-
-            return new GeneratedSourceDocumentInfo(
-                variantKey,
-                projectName,
-                hintName,
-                document.FilePath,
-                hash,
-                byteLength,
-                truncated ? null : content,
-                truncated,
-                GeneratorIdentityOf(document.FilePath, hintName));
+            return DescribeGeneratedDocument(text.ToString(), hintName, document.FilePath, variantKey, projectName, limitations);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -589,6 +556,35 @@ public static class SemanticLoader
                 false,
                 GeneratorIdentityOf(document.FilePath, hintName));
         }
+    }
+
+    internal static GeneratedSourceDocumentInfo DescribeGeneratedDocument(string content, string hintName,
+        string? path, string variantKey, string projectName, List<ProbeLimitation> limitations)
+    {
+        var byteLength = System.Text.Encoding.UTF8.GetByteCount(content);
+        var hash = Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(content))).ToLowerInvariant();
+        var truncated = content.Length > MaxGeneratedDocumentChars;
+        if (truncated)
+        {
+            limitations.Add(new ProbeLimitation(
+                "semantic.generatedDocumentTooLarge",
+                $"The generated document '{hintName}' in '{projectName}' exceeds the retained-content budget; "
+                + "the analysis keeps its hash only.",
+                1));
+        }
+
+        return new GeneratedSourceDocumentInfo(
+            variantKey,
+            projectName,
+            hintName,
+            path,
+            hash,
+            byteLength,
+            truncated ? null : content,
+            truncated,
+            GeneratorIdentityOf(path, hintName));
     }
 
     /// <summary>
@@ -800,8 +796,11 @@ public static class SemanticLoader
                 TryGetTargetFramework(project)))
             .ToArray();
 
-        // The hash covers the inputs that change the analysis: configuration, platform,
-        // and the per-project TFM selection.
+        return BuildProfile(variants, options);
+    }
+
+    internal static SemanticProfileInfo BuildProfile(SemanticVariantInfo[] variants, SemanticLoadOptions options)
+    {
         var profileHash = Identity.ProfileHash(
             options.Configuration,
             options.Platform,

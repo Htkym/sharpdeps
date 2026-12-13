@@ -5,7 +5,7 @@ using SharpDeps.Analysis.Core.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using ModelContextProtocol;
+using SharpDeps.Mcp;
 using SharpDeps.Index;
 using SharpDeps.Query;
 
@@ -99,7 +99,7 @@ public static partial class CliApplication
         "TIMEOUT" => ": check sharpdeps status before retrying.",
         "SYMBOL_AMBIGUOUS" or "SYMBOL_NOT_FOUND" or "QUERY_ARGUMENT_INVALID" when error is IndexStoreException => ": " + error.Message,
         "SOURCE_CHANGED_SINCE_STAGING" => ": source changed. Run sharpdeps sync --trusted to refresh.",
-        _ when error is McpProtocolException => ": " + error.Message,
+        _ when error is McpArgumentException => ": " + error.Message,
         _ when error is IndexStoreException && code.Contains("SCHEMA", StringComparison.Ordinal) => ": " + error.Message,
         _ => ""
     });
@@ -117,11 +117,21 @@ public static partial class CliApplication
             // A missing identity on an existing index is never silently replaced.
             var existed = File.Exists(indexPath);
             if (mutation == "update" && !existed) throw new CliFailure("INDEX_MISSING", 3);
-            var state = CliWorkspaceState.Open(root, create: !existed);
+            var discovery = existed && !update.Full
+                ? Task.Run(() => CliIndexer.WalkInputs(root, indexPath, operation.Token, null).ToArray(), operation.Token)
+                : null;
+            CliWorkspaceState state;
+            try { state = CliWorkspaceState.Open(root, create: !existed); }
+            catch
+            {
+                operation.Cancel();
+                if (discovery != null) await ((Task)discovery).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                throw;
+            }
             update = update with { Options = update.Options with { WorkspaceUuid = state.WorkspaceUuid } };
             if (existed && !update.Full)
             {
-                update = IncrementalSyncPlanner.Plan(update, operation.Token);
+                update = IncrementalSyncPlanner.Plan(update, operation.Token, discovery);
                 if (update.Noop is { } noop) return await SyncReply(stdout, options, noop, mutation);
             }
             if (timeout == 0) return await IndexExclusiveAsync(options, update, stdout, stderr, token, mutation);
@@ -157,10 +167,25 @@ public static partial class CliApplication
         var epoch = result.Generation;
         await output.WriteLineAsync(mutation is not null ? JsonSerializer.Serialize(new { apiVersion = "1", command = mutation,
             requestId = options.RequestId, result, errors = Array.Empty<QueryIssue>() }, QueryJson.Options)
-            : options.Has("json") ? JsonSerializer.Serialize(new { syncMode, epoch, result.Files, result.Nodes, result.Edges },
-                QueryJson.Options)
+            : options.Has("json") ? SyncJson(result)
             : $"{syncMode} (epoch: {epoch}) {result.Files} files, {result.Nodes} symbols, {result.Edges} edges");
         return 0;
+    }
+
+    private static string SyncJson(CoordinatorResult result)
+    {
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream))
+        {
+            json.WriteStartObject();
+            json.WriteString("syncMode", result.UpdateMode);
+            json.WriteNumber("epoch", result.Generation);
+            json.WriteNumber("files", result.Files);
+            json.WriteNumber("nodes", result.Nodes);
+            json.WriteNumber("edges", result.Edges);
+            json.WriteEndObject();
+        }
+        return System.Text.Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

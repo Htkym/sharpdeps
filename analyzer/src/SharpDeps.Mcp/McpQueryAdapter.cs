@@ -1,8 +1,6 @@
 namespace SharpDeps.Mcp;
 
 using System.Text.Json;
-using ModelContextProtocol;
-using ModelContextProtocol.Protocol;
 
 public sealed partial class McpQueryAdapter(
     Func<string, JsonElement, CancellationToken, Task<(string Text, bool Error)>> execute) : IAsyncDisposable
@@ -12,17 +10,13 @@ public sealed partial class McpQueryAdapter(
     private readonly CancellationTokenSource stop = new();
     private readonly Dictionary<bool, Task<(string, bool)>> pending = [];
 
-    public IList<Tool> ListTools() => [.. Tools.Values];
-
-    public async ValueTask<CallToolResult> CallAsync(CallToolRequestParams request, CancellationToken token = default)
+    public async ValueTask<(string Text, bool Error)> CallAsync(string name, JsonElement input, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var input = JsonSerializer.SerializeToElement(request.Arguments ?? new Dictionary<string, JsonElement>());
-        ValidateArguments(request.Name, input);
-        (string text, bool error) = request.Name == "sync" && !Flag("checkOnly")
+        ValidateArguments(name, input);
+        return name == "sync" && !Flag("checkOnly")
             ? await SyncAsync(Flag("full"), input).WaitAsync(token)
-            : await QueryAsync(request.Name, input, token);
-        return new() { Content = [new TextContentBlock { Text = text }], IsError = error };
+            : await QueryAsync(name, input, token);
 
         bool Flag(string name) => input.TryGetProperty(name, out var flag) && flag.GetBoolean();
     }
@@ -30,7 +24,7 @@ public sealed partial class McpQueryAdapter(
     private async Task<(string, bool)> QueryAsync(string name, JsonElement input, CancellationToken token)
     {
         if (!await slots.WaitAsync(TimeSpan.FromSeconds(10), token))
-            throw new McpProtocolException("Query queue timed out. Retry with a smaller batch.", McpErrorCode.InternalError);
+            throw new TimeoutException("Query queue timed out. Retry with a smaller batch.");
         try { return await execute(name, input, token); }
         finally { slots.Release(); }
     }

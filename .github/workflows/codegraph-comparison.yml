@@ -47,7 +47,7 @@ jobs:
         uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: |
-            11.0.100
+            11.0.101
             10.0.404
           skip-lts-prepass: true
 
@@ -97,7 +97,7 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/small-index-dotnet
         with:
           dotnet-version: |
-            11.0.100
+            11.0.101
             10.0.403
           skip-lts-prepass: true
       - uses: actions/setup-python@v7.1.0

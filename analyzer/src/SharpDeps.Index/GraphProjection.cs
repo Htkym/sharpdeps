@@ -26,21 +26,33 @@ internal static class GraphProjection
         "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service",
         "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute"];
 
+    internal static (string Title, string Body) Terms(string name, string fullName, string path, IndexSearchText? metadata)
+        => (SearchTokenizer.Index($"{name} {fullName} {metadata?.Heading} {metadata?.Name}"),
+            SearchTokenizer.Index($"{metadata?.Signature} {metadata?.Body} {path}"));
+
     internal static void Write(IndexSnapshot snapshot, string root, Dictionary<string, int[]> sourceLines, Insert insert,
-        HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token)
+        HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token,
+        bool contentless, Func<string, int, (string Title, string Body)?, bool> removeTerms, bool reuseProjects)
     {
         if (changed == null)
-            insert("DELETE FROM search_fts; DELETE FROM symbol_partials; DELETE FROM symbols; DELETE FROM files; DELETE FROM edges");
-        insert("DELETE FROM doc_links; DELETE FROM projects");
+        {
+            insert(contentless ? "INSERT INTO search_fts(search_fts) VALUES('delete-all')" : "DELETE FROM search_fts");
+            insert("DELETE FROM symbol_partials; DELETE FROM symbols; DELETE FROM files; DELETE FROM edges");
+        }
+        insert("DELETE FROM doc_links");
+        if (!reuseProjects) insert("DELETE FROM projects");
+        var compressed = reuseProjects ? null : snapshot.Projects.AsParallel().AsOrdered()
+            .WithCancellation(token).Select(p => IndexDatabase.CompressCache(p.BuildCache)).ToArray();
         var projectIds = new Dictionary<string,int>();
         foreach (var project in snapshot.Projects)
         {
             var id = projectIds.Count + 1;
             projectIds.Add(project.Path, id);
+            if (reuseProjects) continue;
             insert("INSERT INTO projects VALUES($id,$name,$path,$tfm,$csproj,$assets,$api,$cache)",
                 ("$id",id), ("$name",project.Name), ("$path",project.Path), ("$tfm",project.Tfm),
                 ("$csproj",project.CsprojHash), ("$assets",project.AssetsHash), ("$api",project.ApiHash),
-                ("$cache",IndexDatabase.Compress(project.BuildCache)));
+                ("$cache",compressed![id - 1]));
         }
         var graph = snapshot.Graph;
         var files = snapshot.Files.ToDictionary(f => f.SourceId);
@@ -126,7 +138,8 @@ internal static class GraphProjection
             }
             if (changed != null && previous!.ContainsKey(node.Id) &&
                 !locations.Any(p => changed.Contains(p.Path) || Role(p) == 4)) continue;
-            if (changed != null) RemoveSymbol(sid);
+            var terms = Terms(name, fullName, primary.Path, metadata);
+            var updateTerms = previous?.ContainsKey(node.Id) != true || RemoveSymbol(node.Id, sid, terms);
             var file = fileIds[primary.Source];
             insert("""
                 INSERT INTO symbols SELECT $sid,project_id,file_id,$kind,$name,$full,$signature,$route,$start,$end,0,$test,$generated,$outline
@@ -138,23 +151,28 @@ internal static class GraphProjection
             foreach (var pos in locations.Skip(1))
                 insert("INSERT INTO symbol_partials VALUES($sid,$file,$role,$start,$end)",
                     ("$sid",sid), ("$file",fileIds[pos.Source]), ("$role",Role(pos)), ("$start",pos.First), ("$end",pos.Last));
+            if (!updateTerms) continue;
             insert("INSERT INTO search_fts(rowid,sid,file_id,scope,title_tokens,body_tokens) VALUES($sid,$sid,$file,$scope,$title,$body)",
                 ("$sid",sid), ("$file",file), ("$scope",kind is 10 or 11 ? "docs" : "code"),
-                ("$title",SearchTokenizer.Index($"{name} {fullName} {metadata?.Heading} {metadata?.Name}")),
-                ("$body",SearchTokenizer.Index($"{metadata?.Signature} {metadata?.Body} {primary.Path}")));
+                ("$title",terms.Title), ("$body",terms.Body));
         }
         if (previous != null)
+        {
             foreach (var (key,id) in previous)
-                if (!ids.ContainsKey(key))
-                {
-                    if (key.StartsWith(':')) insert("DELETE FROM files WHERE file_id=$id", ("$id",id));
-                    else RemoveSymbol(id);
-                }
+                if (!key.StartsWith(':') && !ids.ContainsKey(key)) RemoveSymbol(key, id);
+            foreach (var (key,id) in previous)
+                if (key.StartsWith(':') && !ids.ContainsKey(key)) insert("DELETE FROM files WHERE file_id=$id", ("$id",id));
+        }
         insert("DELETE FROM generated_bodies WHERE content_hash NOT IN (SELECT sha256 FROM files WHERE kind=4)");
-        insert("INSERT OR REPLACE INTO exact_catalog VALUES(1,$blob)", ("$blob",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(catalog))));
+        insert("INSERT OR REPLACE INTO exact_catalog VALUES(1,$blob)", ("$blob",IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(catalog))));
         insert("INSERT OR REPLACE INTO meta VALUES('symbol_ids',$ids),('public_types',$public)",
             ("$ids",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(ids))), ("$public",JsonSerializer.Serialize(publicTypes)));
-        void RemoveSymbol(int sid) => insert("DELETE FROM search_fts WHERE rowid=$sid; DELETE FROM symbols WHERE sid=$sid; DELETE FROM symbol_partials WHERE sid=$sid", ("$sid",sid));
+        bool RemoveSymbol(string key, int sid, (string Title, string Body)? nextTerms = null)
+        {
+            var removed = removeTerms(key, sid, nextTerms);
+            insert("DELETE FROM symbols WHERE sid=$sid; DELETE FROM symbol_partials WHERE sid=$sid", ("$sid",sid));
+            return removed;
+        }
         int Role(Position pos) => pos.Path.EndsWith(".razor",StringComparison.OrdinalIgnoreCase) ? 1 :
             pos.Path.EndsWith(".razor.cs",StringComparison.OrdinalIgnoreCase) ? 2 :
             files[pos.Source].Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource ? 4 : 3;
@@ -230,6 +248,19 @@ internal static class GraphProjection
                 INSERT OR REPLACE INTO edges SELECT * FROM next_edges EXCEPT SELECT * FROM edges;
                 DROP TABLE next_edges;
                 """);
+        if (edges.Count >= 1024)
+        {
+            insert("""
+                DROP INDEX IF EXISTS idx_edges_file;
+                CREATE INDEX IF NOT EXISTS idx_symbols_test ON symbols(sid) WHERE is_test=1;
+                CREATE TRIGGER IF NOT EXISTS csr_insert AFTER INSERT ON edges BEGIN DELETE FROM meta WHERE key='csr_v1'; END;
+                CREATE TRIGGER IF NOT EXISTS csr_update AFTER UPDATE ON edges BEGIN DELETE FROM meta WHERE key='csr_v1'; END;
+                CREATE TRIGGER IF NOT EXISTS csr_delete AFTER DELETE ON edges BEGIN DELETE FROM meta WHERE key='csr_v1'; END;
+                """);
+            var packed = CsrGraphCache.Pack(edges.Count, edges.Select(pair => new CsrGraphCache.Edge(
+                pair.Key.Source, pair.Key.Target, pair.Key.Kind, pair.Value.Hits, pair.Value.Certainty)));
+            insert("INSERT OR REPLACE INTO meta VALUES('csr_v1',$data)", ("$data",packed));
+        }
         insert("""
             WITH degree AS MATERIALIZED (
               SELECT dst_sid, COUNT(*) AS n FROM edges e JOIN symbols s ON s.sid=e.src_sid

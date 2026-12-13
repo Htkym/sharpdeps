@@ -440,6 +440,20 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         }
     }
 
+    [Fact]
+    public void InheritedImplementationUsesDeclaringProject()
+    {
+        var sample = Collect("public interface IService { void Save(); } public class Service : Base, IService { }",
+            includeDeclarations: true, referencedSource: "public class Base { public void Save() { } }");
+        var graph = Project(sample);
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var edge = Assert.Single(graph.Edges, e => e.Kind == "implements" && nodes[e.SourceNodeId].Name == "Save");
+        Assert.Equal("Base", nodes[nodes[edge.SourceNodeId].ParentId!].Name);
+        Assert.Equal("IService", nodes[nodes[edge.TargetNodeId].ParentId!].Name);
+        Assert.Equal(sample.Projects.Single(p => p.Key == "library10").ProjectId,
+            graph.Variants.Single(v => v.Id == edge.VariantId).ProjectId);
+    }
+
     [Fact(DisplayName = "Implicit methods, properties and events resolve to their interface members")]
     public void ImplicitImplementations()
     {

@@ -95,8 +95,8 @@ exports.run = async function () {
         .map((entry) => JSON.parse(fs.readFileSync(path.join(runs, entry), 'utf8')));
       assert.equal(probes.length, 1);
       const probe = probes[0];
-      assert.equal(probe.environment.sdkVersion, '11.0.100');
-      assert.equal(path.basename(probe.environment.msBuildPath), '11.0.100');
+      assert.equal(probe.environment.sdkVersion, '11.0.101');
+      assert.equal(path.basename(probe.environment.msBuildPath), '11.0.101');
       assert(probe.environment.msBuildVersion);
       assert(
         probe.variants.some(

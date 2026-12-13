@@ -3,4 +3,4 @@ using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("SharpDeps.Query")]
 [assembly: InternalsVisibleTo("SharpDeps.Mcp")]
-[assembly: InternalsVisibleTo("sharpdeps-mcp")]
+[assembly: InternalsVisibleTo("SharpDeps.Cli")]

@@ -1,7 +1,6 @@
 namespace SharpDeps.Cli;
 
 using System.Security.Cryptography;
-using System.Text.Json;
 using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Analysis.Roslyn.Evidence;
 using SharpDeps.Analysis.Roslyn.Symbols;
@@ -16,15 +15,18 @@ internal static class CliProjectReuse
     internal sealed record Symbols(IndexedNamespace[] Namespaces, IndexedType[] Types,
         IndexedMember[] Members, bool HasTopLevelStatements);
     internal sealed record Extraction(Symbols Symbols, CollectedEvidence[] Evidence, OperationCollectionStats Stats);
+    internal sealed record PackageInput(string Path, string SourceId, string EvidenceHash, int Offset);
     internal sealed record Cached(ProjectBuildRecipe Recipe, byte[] ApiHash,
-        GeneratedSourceDocumentInfo[] Generated, Extraction Extraction);
+        GeneratedSourceDocumentInfo[] Generated, Extraction Extraction,
+        CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages);
 
-    internal static Cached[] Read(IndexSnapshot previous, string root)
+    internal static Cached[] Read(IndexSnapshot previous, string root, CancellationToken token)
     {
         var saved = new List<Cached>();
-        foreach (var project in previous.Projects)
+        var decoded = previous.Projects.AsParallel().AsOrdered().WithCancellation(token)
+            .Select(p => (Project: p, Variants: ProjectCache.Decode(p.BuildCache, token)));
+        foreach (var (project, variants) in decoded)
         {
-            var variants = JsonSerializer.Deserialize<Cached[]>(project.BuildCache);
             if (variants is not { Length: > 0 })
                 throw new InvalidDataException("Missing project recipe.");
             var path = CliPaths.InRoot(root, project.Path);
@@ -37,13 +39,15 @@ internal static class CliProjectReuse
                 saved.Add(variant);
             }
         }
-        if (saved.Count != previous.Graph.Variants.Count)
+        if (saved.Count != previous.Graph.Variants.Count ||
+            !saved.SelectMany(c => c.Packages).Select(p => p.SourceId).Order(StringComparer.Ordinal)
+                .SequenceEqual(previous.StoredPackageBodies.Select(b => b.SourceId).Order(StringComparer.Ordinal)))
             throw new InvalidDataException("Incomplete project recipe.");
         return saved.ToArray();
     }
 
     internal static IndexProject[] Store(IEnumerable<Cached> projects, string root)
-        => projects.GroupBy(c => c.Recipe.Variant.ProjectPath).Select(group =>
+        => projects.GroupBy(c => c.Recipe.Variant.ProjectPath).AsParallel().AsOrdered().Select(group =>
         {
             var variants = group.OrderBy(c => c.Recipe.Variant.VariantKey, StringComparer.Ordinal).ToArray();
             var api = variants.Length == 1 ? variants[0].ApiHash : SHA256.HashData(variants.SelectMany(v => v.ApiHash).ToArray());
@@ -52,7 +56,7 @@ internal static class CliProjectReuse
                 Path.GetRelativePath(root, group.Key).Replace('\\', '/'),
                 string.Join(";", variants.Select(v => v.Recipe.Variant.TargetFramework)),
                 SHA256.HashData(File.ReadAllBytes(group.Key)), File.Exists(assets) ? SHA256.HashData(File.ReadAllBytes(assets)) : [],
-                api, JsonSerializer.SerializeToUtf8Bytes(variants));
+                api, ProjectCache.Encode(variants));
         }).ToArray();
 
     internal static Symbols CaptureSymbols(SymbolIndex symbols) => new(

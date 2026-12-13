@@ -1,6 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <InternalsVisibleTo Include="SharpDeps.Mcp.Tests" />
-    <PackageReference Include="ModelContextProtocol.Core" />
   </ItemGroup>
 </Project>

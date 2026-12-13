@@ -12,28 +12,31 @@ public static class IndexTools
         bool json = false, CancellationToken cancellationToken = default)
     {
         using var reader = IndexReader.Open(indexPath,arguments.GetProperty("workspaceUuid").GetGuid(),cancellationToken);
-        return new GraphQuery(reader,IndexPaths.Absolute(root),arguments,cancellationToken).Run(tool,json);
+        return new GraphQuery(reader,IndexPaths.Absolute(root),arguments,cancellationToken,new()).Run(tool,json);
     }
 }
 
-internal sealed class GraphQuery(IndexReader reader, string root, JsonElement args, CancellationToken token)
+internal sealed class GraphQuery(IndexReader reader, string root, JsonElement args, CancellationToken token, GraphQuery.Cache cache)
 {
     private static readonly string[] Names = ["", "interface","class","struct","record","enum","method",
         "property","field","event","document","section","route","file"];
-    private sealed record Symbol(int Sid, string Name, string FullName, string Kind, string Path, int StartLine,
+    internal sealed record Symbol(int Sid, string Name, string FullName, string Kind, string Path, int StartLine,
         int EndLine, bool IsTest, int Degree)
     {
         public override string ToString() => $"{Kind} {FullName} [#{Sid}] at {Path}:{StartLine}-{EndLine}";
     }
 
-    private readonly Dictionary<int,Symbol> symbols = [];
-    private readonly Dictionary<int,string> paths = [];
+    internal sealed class Cache
+    {
+        internal readonly Dictionary<int,Symbol> Symbols = [];
+        internal readonly Dictionary<Edge,string> Sites = [];
+        internal CsrGraphCache? Graph;
+        internal Dictionary<string,int[]>? Catalog;
+    }
+
     private readonly StringBuilder output = new();
     private readonly List<Symbol> results = [];
-    private CsrGraphCache? graph;
-    private CsrGraphCache Graph => graph ??= CsrGraphCache.Load(reader,token);
-    private static readonly object Gate = new();
-    private static (string Path,long Epoch,string Snapshot, Dictionary<string,int[]> Lookup) catalog;
+    private CsrGraphCache Graph => cache.Graph ??= CsrGraphCache.Load(reader,token);
     private bool Flag(string name) => args.TryGetProperty(name,out var v) && v.GetBoolean();
     private int Number(string name,int fallback) => args.TryGetProperty(name,out var v) ? v.GetInt32() : fallback;
     private string Text(string name,string fallback = "") => args.TryGetProperty(name,out var v) ? v.GetString()! : fallback;
@@ -113,14 +116,14 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
 
     private Symbol Get(int sid)
     {
-        if (symbols.TryGetValue(sid,out var saved)) return saved;
+        if (cache.Symbols.TryGetValue(sid,out var saved)) return saved;
         using var cmd = reader.Command("""
             SELECT s.name,full_name,s.kind,f.path,start_line,end_line,s.is_test,in_degree
             FROM symbols s JOIN files f USING(file_id) WHERE sid=$id
             """, ("$id",sid));
         using var rows = cmd.ExecuteReader();
         if (!rows.Read()) throw new IndexStoreException("SYMBOL_NOT_FOUND","Unknown #sid. Use locate first.");
-        return symbols[sid] = new(sid,rows.GetString(0),rows.GetString(1),Names[rows.GetInt32(2)],rows.GetString(3),
+        return cache.Symbols[sid] = new(sid,rows.GetString(0),rows.GetString(1),Names[rows.GetInt32(2)],rows.GetString(3),
             rows.GetInt32(4),rows.GetInt32(5),rows.GetBoolean(6),rows.GetInt32(7));
     }
 
@@ -135,18 +138,12 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             if (Match(symbol)) yield return symbol;
             yield break;
         }
-        int[]? ids;
-        lock (Gate)
+        if (cache.Catalog is null)
         {
-            var snapshot = (string)reader.Meta("snapshot_id");
-            if (catalog.Path != reader.IndexPath || catalog.Epoch != reader.Generation || catalog.Snapshot != snapshot)
-            {
-                using var cmd = reader.Command("SELECT blob FROM exact_catalog WHERE id=1");
-                catalog = (reader.IndexPath,reader.Generation,snapshot,
-                    JsonSerializer.Deserialize<Dictionary<string,int[]>>(IndexDatabase.Expand((byte[])cmd.ExecuteScalar()!))!);
-            }
-            ids = catalog.Lookup.GetValueOrDefault(query.ToLowerInvariant());
+            using var cmd = reader.Command("SELECT blob FROM exact_catalog WHERE id=1");
+            cache.Catalog = JsonSerializer.Deserialize<Dictionary<string,int[]>>(IndexDatabase.Expand((byte[])cmd.ExecuteScalar()!))!;
         }
+        var ids = cache.Catalog.GetValueOrDefault(query.ToLowerInvariant());
         if (ids != null)
         {
             var exact = ids.Select(Get).Where(Match).OrderBy(x => x.IsTest).ThenByDescending(x => x.Degree).Take(limit).ToArray();
@@ -159,7 +156,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             SELECT s.sid,bm25(search_fts,0,0,0,10,1) * (1+log2(1+s.in_degree)+
                 CASE WHEN s.kind=1 OR s.name LIKE '%Service' THEN 1 ELSE 0 END) AS score
             FROM search_fts JOIN symbols s ON s.sid=search_fts.rowid
-            WHERE search_fts MATCH $q AND ($scope='all' OR scope=$scope) AND ($tests OR s.is_test=0)
+            WHERE search_fts MATCH $q AND ($scope='all' OR CASE WHEN s.kind IN (10,11) THEN 'docs' ELSE 'code' END=$scope) AND ($tests OR s.is_test=0)
             ORDER BY score,s.sid LIMIT $limit
             """, ("$q",pattern), ("$scope",scope), ("$tests",Flag("includeTests")), ("$limit",limit));
         using var rows = command.ExecuteReader();
@@ -177,12 +174,17 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
 
     private string Site(Edge edge)
     {
-        if (!paths.TryGetValue(edge.File,out var path))
-        {
-            using var command = reader.Command("SELECT path FROM files WHERE file_id=$file",("$file",edge.File));
-            paths[edge.File] = path = (string)command.ExecuteScalar()!;
-        }
-        return $"{path}:{edge.Line}" + (edge.Hits == 1 ? "" : $" (x{edge.Hits})");
+        if (cache.Sites.TryGetValue(edge, out var site)) return site;
+        using var command = reader.Command("""
+            SELECT f.path,e.first_line FROM edges e JOIN files f ON e.site_file_id=f.file_id
+            WHERE e.src_sid=$src AND e.dst_sid=$dst AND e.kind_id=$kind
+            """, ("$src",edge.Source), ("$dst",edge.Target), ("$kind",edge.Kind));
+        using var rows = command.ExecuteReader();
+        if (!rows.Read()) throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing edge location.");
+        site = $"{rows.GetString(0)}:{rows.GetInt32(1)}" + (edge.Hits == 1 ? "" : $" (x{edge.Hits})");
+        if (cache.Sites.Count >= 1024) cache.Sites.Clear();
+        cache.Sites.Add(edge, site);
+        return site;
     }
 
     private bool Visible(Edge e) => Flag("includeTests") || !Graph.IsTest(e.Source) && !Graph.IsTest(e.Target);

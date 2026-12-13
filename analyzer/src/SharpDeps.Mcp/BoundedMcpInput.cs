@@ -2,7 +2,6 @@ namespace SharpDeps.Mcp;
 
 using System.Text;
 
-/// <summary>Bounds each UTF-8 stdio message before the SDK allocates a complete JSON line.</summary>
 public sealed class BoundedMcpInput(Stream inner) : Stream
 {
     public const int MaximumMessageBytes = 64 * 1024;

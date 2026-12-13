@@ -74,7 +74,7 @@ internal static class OracleProcess
     {
         if (run.ExactSdkVersion is not { } version)
             return;
-        if (version is not ("10.0.403" or "10.0.404" or "11.0.100"))
+        if (version is not ("10.0.403" or "10.0.404" or "11.0.100" or "11.0.101"))
             throw new InvalidDataException("oracle-sdk-request-unsupported: " + version);
         var expected = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
             "..", "..", "..", "sdk", version));

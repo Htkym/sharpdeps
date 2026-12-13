@@ -46,11 +46,12 @@ public sealed record CliIndexBuild(IndexSnapshot Snapshot, Action VerifySelectio
         else if (SyncMode == "tier2-full")
             writer.WriteFull(Snapshot, token, Verify);
         else
-            writer.ApplyDelta(new(Snapshot, ChangedPaths), token, Verify);
+            writer.ApplyDelta(new(Snapshot, ChangedPaths) { Previous = PreviousSnapshot }, token, Verify);
     }
     internal Func<CancellationToken, QueryInputInventory>? VerifyQueryInputs { get; init; }
     internal Action? AdoptCommittedState { get; init; }
     internal Action? DiscardPreparedState { get; init; }
+    internal IndexSnapshot? PreviousSnapshot { get; init; }
     internal int MarkdownPrepareCalls { get; init; }
     internal int MarkdownPreparedCacheHits { get; init; }
 }
@@ -68,7 +69,7 @@ public sealed class CliIndexException : Exception
     public int ExitCode { get; }
 }
 
-public static class CliIndexer
+public static partial class CliIndexer
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly HashSet<string> ExcludedDirectories = new(StringComparer.OrdinalIgnoreCase)
@@ -85,14 +86,15 @@ public static class CliIndexer
 
     internal static async Task<CliIndexBuild> BuildForPublicationAsync(CliIndexOptions options, IndexSnapshot? previous,
         CancellationToken token, Action<int, int>? afterPartialExtraction, Func<Guid>? allocateIdentity = null,
-        MarkdownPreparedCache.Candidate? preparedCache = null, CliSemanticSession? session = null)
+        MarkdownPreparedCache.Candidate? preparedCache = null, CliSemanticSession? session = null,
+        Task<IndexSnapshot>? pendingSnapshot = null)
     {
         var stage = "selection";
         string? completed = null;
         try
         {
             return await BuildCoreAsync(options, previous, token, afterPartialExtraction, allocateIdentity,
-                preparedCache, session, next => { completed = stage; stage = next; });
+                preparedCache, session, pendingSnapshot, next => { completed = stage; stage = next; });
         }
         catch (Exception error)
         {
@@ -112,7 +114,7 @@ public static class CliIndexer
     private static async Task<CliIndexBuild> BuildCoreAsync(CliIndexOptions options, IndexSnapshot? previous,
         CancellationToken token, Action<int, int>? afterPartialExtraction, Func<Guid>? allocateIdentity,
         MarkdownPreparedCache.Candidate? preparedCache,
-        CliSemanticSession? session, Action<string> enterStage)
+        CliSemanticSession? session, Task<IndexSnapshot>? pendingSnapshot, Action<string> enterStage)
     {
         using var buildMetrics = PhaseMetrics.Measure("index.build");
         ArgumentNullException.ThrowIfNull(options);
@@ -121,12 +123,6 @@ public static class CliIndexer
             || string.IsNullOrWhiteSpace(options.Configuration))
             throw new CliIndexException("CLI_INVALID_INDEX_OPTIONS");
         var workspaceId = HarnessIdentity.WorkspaceId(options.WorkspaceUuid);
-        if (previous is not null)
-        {
-            IndexSnapshotValidator.Validate(previous, token);
-            if (previous.Graph.WorkspaceId != workspaceId)
-                throw new CliIndexException("CLI_WORKSPACE_MISMATCH");
-        }
         var target = InsideRoot(root, options.Target);
         if (!File.Exists(target) || !new[] { ".csproj", ".sln", ".slnx", ".slnf" }
                 .Contains(Path.GetExtension(target), StringComparer.OrdinalIgnoreCase))
@@ -142,7 +138,6 @@ public static class CliIndexer
             timeout.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
         token = timeout.Token;
         var snapshotId = (allocateIdentity?.Invoke() ?? Guid.NewGuid()).ToString("N");
-        var generation = previous is null ? 1 : checked(previous.Graph.Generation + 1);
         enterStage("input-scan");
         var manifest = new Dictionary<string, InputText>(StringComparer.OrdinalIgnoreCase);
         var referenceFiles = new Dictionary<string, (IndexFile File, Guid ModuleVersion)>(PathComparer);
@@ -150,6 +145,35 @@ public static class CliIndexer
         var packageVerifiers = new List<Action<CancellationToken>>();
         long inputBytes = 0;
 
+        var adapter = new LithoSharpMarkdownAdapter();
+        var prepareCalls = 0;
+        var preparedCacheHits = 0;
+        InputText? stagedInput = null;
+        MarkdownPreparedInput? stagedMarkdown = null;
+        if (pendingSnapshot is not null)
+        {
+            var offeredPlan = options.Plan!;
+            var changed = offeredPlan.Changed.ToHashSet(StringComparer.Ordinal);
+            foreach (var path in offeredPlan.Inputs)
+            {
+                if (!IsMarkdown(path) || !changed.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
+                    continue;
+                stagedInput = await Capture(path, "markdown");
+                enterStage("markdown-extraction");
+                stagedMarkdown = PrepareInput(stagedInput, checked(offeredPlan.Generation + 1));
+                break;
+            }
+            previous = await pendingSnapshot;
+            if (previous.Graph.Generation != offeredPlan.Generation)
+                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+        }
+        if (previous is not null)
+        {
+            IndexSnapshotValidator.Validate(previous, token);
+            if (previous.Graph.WorkspaceId != workspaceId)
+                throw new CliIndexException("CLI_WORKSPACE_MISMATCH");
+        }
+        var generation = previous is null ? 1 : checked(previous.Graph.Generation + 1);
         var plan = !options.AllowSemanticReuse || previous is null ? null
             : options.Plan is { } offered && offered.Generation == previous.Graph.Generation ? offered
             : IncrementalSyncPlanner.Scan(options, previous.Files, previous.Graph.Generation,
@@ -159,7 +183,7 @@ public static class CliIndexer
         var markdownOnly = plan?.MarkdownOnly == true;
         var syncMode = markdownOnly ? "markdown-delta" : "tier2-full";
         var deltaPaths = (plan?.Changed ?? []).ToHashSet(StringComparer.Ordinal);
-        var optionsHash = markdownOnly ? previous!.OptionsHash : OptionsHash(options, root, target);
+        var optionsHash = markdownOnly ? previous!.OptionsHash : IncrementalSyncPlanner.OptionsHash(options, root, target);
         IReadOnlyList<IndexProject> recipes = markdownOnly ? previous!.Projects : [];
         IReadOnlyDictionary<string, long> external = markdownOnly ? previous!.ExternalInputs : new Dictionary<string, long>();
         var semanticTarget = target;
@@ -222,7 +246,15 @@ public static class CliIndexer
             diagnostics["cli.semanticGraphReused"] = 1;
         }
         else
+            (classification, graph, catalogSymbols, diagnostics) = await AnalyzeCodeAsync();
+
+        async Task<(Dictionary<string, SearchSymbol>, HarnessGraphEnvelope,
+            IReadOnlyList<MarkdownSymbolCandidate>, Dictionary<string, int>)> AnalyzeCodeAsync()
         {
+            Dictionary<string, SearchSymbol> classification;
+            HarnessGraphEnvelope graph;
+            IReadOnlyList<MarkdownSymbolCandidate> catalogSymbols;
+            Dictionary<string, int> diagnostics;
             IReadOnlyList<ProjectVariantSelection>? selections = null;
             if (selectedPaths.Count == 0 && !string.IsNullOrWhiteSpace(options.TargetFramework))
             {
@@ -239,18 +271,32 @@ public static class CliIndexer
                 SelectedTargetFramework = options.TargetFramework
             };
             var cached = new Dictionary<string, CliProjectReuse.Cached>();
+            var savedGeneratedBodies = new Lazy<Dictionary<string, string>>(() =>
+            {
+                var generated = previous!.StoredGeneratedBodies.ToDictionary(body => body.SourceId);
+                return previous.Files.Where(f => f.Kind == IndexFileKinds.GeneratedSource)
+                    .GroupBy(f => f.ContentHash).ToDictionary(g => g.Key, g => generated[g.First().SourceId].Body);
+            });
+            GeneratedSourceDocumentInfo RestoreGenerated(GeneratedSourceDocumentInfo document)
+                => document with { Text = savedGeneratedBodies.Value[document.ContentHash] };
             SemanticLoadResult? warmed = null;
             if (plan is { Rebuild: false } && previous is { Projects.Count: > 0 }
-                && !scoped && previous.StoredPackageBodies.Count == 0)
+                && !scoped)
             {
                 using var local = session is null ? new ProjectBuildRecipeCache() : null;
                 var cache = session?.Acquire(previous.Graph.Generation) ?? local!;
                 try
                 {
-                    cached = CliProjectReuse.Read(previous, root).ToDictionary(c => c.Recipe.Variant.VariantKey);
+                    cached = CliProjectReuse.Read(previous, root, token).ToDictionary(c => c.Recipe.Variant.VariantKey);
                     var changed = plan.Changed.Where(p => !IsMarkdown(p)).Select(p => InsideRoot(root, p)).ToHashSet(PathComparer);
                     var compiled = await cache.CompileAsync(cached.Values.Select(c => c.Recipe).ToArray(), changed,
-                        cached.ToDictionary(entry => entry.Key, entry => entry.Value.ApiHash), loadOptions, token);
+                        cached.ToDictionary(entry => entry.Key, entry => entry.Value.ApiHash), loadOptions, token, SavedRazor);
+                    GeneratedSourceDocumentInfo[] SavedRazor(string key)
+                    {
+                        var outputs = cached[key].Generated;
+                        if (outputs.Any(d => d.GeneratorIdentity != ProjectBuildRecipe.RazorIdentity)) return [];
+                        return outputs.Select(RestoreGenerated).ToArray();
+                    }
                     warmed = compiled.Loaded;
                     syncMode = compiled.Cascade ? "tier1b-cascade" : "tier1a-local";
                 }
@@ -299,9 +345,6 @@ public static class CliIndexer
             var reused = cached.Keys.Except(loaded.Compilations.Keys).ToHashSet(StringComparer.Ordinal);
             if (reused.Count != 0)
             {
-                var generated = previous!.StoredGeneratedBodies.ToDictionary(body => body.SourceId);
-                var bodies = previous.Files.Where(f => f.Kind == IndexFileKinds.GeneratedSource)
-                    .GroupBy(f => f.ContentHash).ToDictionary(g => g.Key, g => generated[g.First().SourceId].Body);
                 loaded = loaded with
                 {
                     Report = loaded.Report with
@@ -310,7 +353,7 @@ public static class CliIndexer
                             .OrderBy(v => v.ProjectName, StringComparer.Ordinal).ToArray()
                     },
                     GeneratedDocuments = loaded.GeneratedDocuments.Concat(reused.SelectMany(k => cached[k].Generated)
-                        .Select(d => d with { Text = bodies[d.ContentHash] })).ToArray()
+                        .Select(RestoreGenerated)).ToArray()
                 };
             }
             var selectedVariants = loaded.Report.Variants.Where(v => selectedPaths.Count == 0
@@ -412,26 +455,42 @@ public static class CliIndexer
             {
                 throw new CliIndexException("CLI_GENERATED_INPUT_UNSUPPORTED", error.Message, inner: error);
             }
+            var packagePaths = new Dictionary<string, CliPackageSource.RestorePaths>();
+            var packageSources = new Dictionary<string, List<CliProjectReuse.PackageInput>>();
             var packageInfoByDocumentId = new Dictionary<string, CliPackageSource.Binding>(StringComparer.Ordinal);
             try
             {
                 foreach (var variant in variants)
                 {
-                    if (reused.Contains(variant.VariantKey)) continue;
                     var project = projects.Single(p => p.Key == variant.VariantKey);
                     var stableVariant = HarnessIdentity.VariantId(options.WorkspaceUuid, project.ProjectId,
                         project.TargetFramework, project.Configuration, project.Platform, project.RuntimeIdentifier);
-                    CliPackageSource.RestorePaths? restorePaths = null;
-                    foreach (var tree in loaded.Compilations[variant.VariantKey].SyntaxTrees)
+                    var key = variant.VariantKey;
+                    var restorePaths = cached.GetValueOrDefault(key)?.RestorePaths;
+                    var sources = packageSources[key] = [];
+                    if (reused.Contains(key))
                     {
-                        if (documents.IsGeneratedTree(variant.VariantKey, tree) || string.IsNullOrWhiteSpace(tree.FilePath))
-                            continue;
-                        var relative = Path.GetRelativePath(root, tree.FilePath);
-                        if (relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-                            && !Path.IsPathRooted(relative))
-                            continue;
-                        var text = tree.GetText(token).ToString();
-                        var path = tree.FilePath;
+                        foreach (var source in cached[key].Packages)
+                        {
+                            var body = previous!.StoredPackageBodies.Single(b => b.SourceId == source.SourceId);
+                            Register(source.Path, body.Body[source.Offset..], source);
+                        }
+                    }
+                    else
+                    {
+                        foreach (var tree in loaded.Compilations[key].SyntaxTrees)
+                        {
+                            if (documents.IsGeneratedTree(key, tree) || string.IsNullOrWhiteSpace(tree.FilePath))
+                                continue;
+                            var relative = Path.GetRelativePath(root, tree.FilePath);
+                            if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                                || Path.IsPathRooted(relative))
+                                Register(tree.FilePath, tree.GetText(token).ToString(), null);
+                        }
+                    }
+
+                    void Register(string path, string text, CliProjectReuse.PackageInput? saved)
+                    {
                         if (restorePaths is null)
                         {
                             CliPackageSource.RestorePaths EvaluatePaths() => CliPackageSource.RestorePaths.Evaluate(
@@ -448,6 +507,17 @@ public static class CliIndexer
                         var document = documents.RegisterPackage(variant.VariantKey, project.Name, stableVariant,
                             info.PackageId, info.Version, info.RelativePath, path, info.ContentHash, info.ByteLength);
                         packageInfoByDocumentId[document.Id] = info;
+                        packagePaths[key] = restorePaths;
+                        var currentSource = new CliProjectReuse.PackageInput(path, document.Id, info.EvidenceHash, info.CompilationOffset);
+                        sources.Add(currentSource);
+                        if (saved is not null)
+                        {
+                            var file = previous!.Files.Single(f => f.SourceId == saved.SourceId);
+                            if (saved != currentSource || file.RelativePath != document.RelativePath || file.ContentHash != info.ContentHash)
+                                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+                            manifest.Add(file.RelativePath, new(file.RelativePath, file, info.Text, false));
+                            inputBytes = checked(inputBytes + file.ByteLength);
+                        }
                         // Rebind all evidence, including assets/lock/independent boundary, at staging and publication.
                         packageVerifiers.Add(verifyToken =>
                         {
@@ -474,6 +544,7 @@ public static class CliIndexer
             {
                 foreach (var path in cached[key].Recipe.Sources)
                 {
+                    if (packageSources[key].Any(p => PathComparer.Equals(p.Path, path))) continue;
                     var captured = await Capture(path, "source");
                     var registered = documents.Register(captured.AbsolutePath);
                     sourceOffsets[registered.Id] = captured.HasBom ? 1 : 0;
@@ -676,10 +747,11 @@ public static class CliIndexer
                     }
                     var recipe = projectMap is null ? cached[key].Recipe with { Variant = variant }
                         : ProjectBuildRecipe.Capture(projectMap[key], variant, loadOptions);
+                    recipe = recipe with { RazorDeclarations = recipe.DeclarationHash(loaded.Compilations[key], token) };
                     var apiHash = PublicApiHashBuilder.Compute(loaded.Compilations[key], token);
                     builds.Add(new(recipe, apiHash,
                         (generatedByVariant.GetValueOrDefault(key) ?? []).Select(d => d with { Text = null }).ToArray(),
-                        extractions[key]));
+                        extractions[key], packagePaths.GetValueOrDefault(key), packageSources[key].ToArray()));
                     if (warmed is not null)
                         deltaPaths.UnionWith(recipe.Sources.Concat(recipe.Additional).Select(p => Path.GetRelativePath(root, p).Replace('\\', '/')));
                 }
@@ -693,6 +765,7 @@ public static class CliIndexer
                 deltaPaths.UnionWith(manifest.Values.Where(i => i.File.Kind is IndexFileKinds.GeneratedSource or "markdown")
                     .Select(i => i.File.RelativePath));
             }
+            return (classification, graph, catalogSymbols, diagnostics);
         }
 
         // SourceFile nodes expose actual manifest metadata and retain project-path to persisted-ID binding.
@@ -704,15 +777,10 @@ public static class CliIndexer
         // Document projection coverage must not change the completeness of the supplied code catalog.
         var codeCatalog = graph;
         enterStage("markdown-extraction");
-        var adapter = new LithoSharpMarkdownAdapter();
-        var prepareCalls = 0;
-        var preparedCacheHits = 0;
         var markdown = new List<(InputText Input, MarkdownPreparedInput Prepared, string? ExplicitId)>();
         foreach (var input in manifest.Values.Where(i => i.File.Kind == "markdown" && (!markdownOnly || deltaPaths.Contains(i.File.RelativePath))).OrderBy(i => i.File.RelativePath, StringComparer.Ordinal))
         {
-            var request = new MarkdownGraphRequest(input.Text, options.WorkspaceUuid, Guid.NewGuid(), workspaceId,
-                input.File.SourceId, input.File.ContentHash, snapshotId, generation);
-            var prepared = PrepareMarkdown(request);
+            var prepared = ReferenceEquals(input, stagedInput) ? stagedMarkdown! : PrepareInput(input, generation);
             RequireIndexableMarkdownFacts(prepared.Facts, input.File.RelativePath);
             var ids = prepared.Attributes.Where(a => a.Key == "sharpdeps.id").ToArray();
             if (ids.Length > 1 || (ids.Length == 1 && string.IsNullOrWhiteSpace(ids[0].Source.Scalar.Text)))
@@ -853,9 +921,14 @@ public static class CliIndexer
         {
             SyncMode = syncMode,
             ChangedPaths = deltaPaths.ToArray(),
+            PreviousSnapshot = previous,
             MarkdownPrepareCalls = prepareCalls,
             MarkdownPreparedCacheHits = preparedCacheHits
         };
+
+        MarkdownPreparedInput PrepareInput(InputText input, long epoch)
+            => PrepareMarkdown(new(input.Text, options.WorkspaceUuid, Guid.NewGuid(), workspaceId,
+                input.File.SourceId, input.File.ContentHash, snapshotId, epoch));
 
         MarkdownPreparedInput PrepareMarkdown(MarkdownGraphRequest request)
         {
@@ -936,19 +1009,6 @@ public static class CliIndexer
         }
     }
 
-    internal static string OptionsHash(CliIndexOptions options, string root, string target)
-        => Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
-        {
-            root,
-            target,
-            options.WorkspaceUuid,
-            packageRoot = Environment.GetEnvironmentVariable("NUGET_PACKAGES"),
-            options.Configuration,
-            options.Platform,
-            options.TargetFramework,
-            projects = (options.ProjectPaths ?? []).Select(p => InsideRoot(root, p)).Order(StringComparer.Ordinal).ToArray()
-        })))).ToLowerInvariant();
-
     private static HarnessGraphEnvelope SemanticGraph(HarnessGraphEnvelope saved, string snapshotId, long generation,
         HashSet<string> removedSources)
     {
@@ -975,10 +1035,11 @@ public static class CliIndexer
     }
 
     internal static bool IsIndexOutput(string path, string indexPath)
-        => PathComparer.Equals(path, indexPath)
+        => path.StartsWith(indexPath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+            && (PathComparer.Equals(path, indexPath)
             || new[] { "-wal", "-shm", "-journal", ".writer.lock", ".owner.json" }
                 .Any(suffix => PathComparer.Equals(path, indexPath + suffix))
-            || IsOwnerTemporary(path, indexPath);
+            || IsOwnerTemporary(path, indexPath));
 
     private static bool IsOwnerTemporary(string path, string indexPath)
     {
@@ -1015,7 +1076,7 @@ public static class CliIndexer
 
     private static bool IsGitIgnoredDirectory(string root)
     {
-        var start = new System.Diagnostics.ProcessStartInfo("git")
+        var start = new System.Diagnostics.ProcessStartInfo(GitExecutable())
         {
             WorkingDirectory = root,
             UseShellExecute = false,
@@ -1049,9 +1110,28 @@ public static class CliIndexer
         }
     }
 
+    private static string GitExecutable()
+    {
+        if (!OperatingSystem.IsWindows()) return "git";
+        var install = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Git");
+        var shim = Path.Combine(install, "cmd");
+        foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+        {
+            if (!Path.IsPathFullyQualified(directory) || !File.Exists(Path.Combine(directory, "git.exe"))) continue;
+            if (!CliPaths.SamePath(directory, shim)) break;
+            foreach (var runtime in new[] { "ucrt64", "mingw64" })
+            {
+                var git = Path.Combine(install, runtime, "bin", "git.exe");
+                if (File.Exists(git)) return git;
+            }
+            break;
+        }
+        return "git";
+    }
+
     private static IEnumerable<string> GitPaths(string root, bool ignored, CancellationToken token)
     {
-        var start = new System.Diagnostics.ProcessStartInfo("git")
+        var start = new System.Diagnostics.ProcessStartInfo(GitExecutable())
         {
             WorkingDirectory = root,
             UseShellExecute = false,
@@ -1081,22 +1161,24 @@ public static class CliIndexer
         var count = 0;
         try
         {
-            int character;
-            while ((character = git.StandardOutput.Read()) >= 0)
+            var buffer = new char[16384];
+            int length;
+            while ((length = git.StandardOutput.Read(buffer, 0, buffer.Length)) > 0)
             {
-                token.ThrowIfCancellationRequested();
-                if (character != 0)
+                for (var offset = 0; offset < length;)
                 {
-                    if (name.Length >= 32768)
-                        throw new CliIndexException("CLI_GIT_INPUT_SCAN_FAILED");
-                    name.Append((char)character);
-                    continue;
+                    token.ThrowIfCancellationRequested();
+                    var end = Array.IndexOf(buffer, '\0', offset, length - offset);
+                    var size = (end < 0 ? length : end) - offset;
+                    if (name.Length + size > 32768) throw new CliIndexException("CLI_GIT_INPUT_SCAN_FAILED");
+                    name.Append(buffer, offset, size);
+                    if (end < 0) break;
+                    if (++count > MaximumWalkEntries)
+                        throw CliIndexDiagnostics.Budget("walk-entries", MaximumWalkEntries, count);
+                    yield return name.ToString();
+                    name.Clear();
+                    offset = end + 1;
                 }
-                var relative = name.ToString();
-                name.Clear();
-                if (++count > MaximumWalkEntries)
-                    throw CliIndexDiagnostics.Budget("walk-entries", MaximumWalkEntries, count);
-                yield return relative;
             }
             git.WaitForExit();
             errors.GetAwaiter().GetResult();
@@ -1115,15 +1197,28 @@ public static class CliIndexer
     {
         if (IsGitWorkspace(root))
         {
-            foreach (var relative in GitPaths(root, ignored: false, token))
+            var names = GitPaths(root, ignored: false, token).Where(IsInput).ToArray();
+            var paths = new string?[names.Length];
+            const int batch = 128;
+            void CheckBatch(int part)
             {
-                if (!IsInput(relative)
-                    || relative.Split('/').SkipLast(1).Any(ExcludedDirectories.Contains))
-                    continue;
-                var path = InsideRoot(root, relative);
-                if (File.Exists(path) && !IsIndexOutput(path, indexPath))
-                    yield return path;
+                var directories = new HashSet<string>(StringComparer.Ordinal);
+                for (var i = part * batch; i < Math.Min(names.Length, (part + 1) * batch); i++)
+                {
+                    var relative = names[i];
+                    if (relative.Split('/').SkipLast(1).Any(ExcludedDirectories.Contains)) continue;
+                    var path = CliPaths.InRoot(root, relative, null, directories);
+                    if (File.Exists(path) && !IsIndexOutput(path, indexPath)) paths[i] = path;
+                }
             }
+            if (names.Length <= batch) CheckBatch(0);
+            else
+            {
+                try { Parallel.For(0, (names.Length + batch - 1) / batch, new ParallelOptions { CancellationToken = token }, CheckBatch); }
+                catch (AggregateException error) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.InnerExceptions[0]); }
+            }
+            foreach (var path in paths)
+                if (path != null) yield return path;
             yield break;
         }
         var directories = new Stack<string>();

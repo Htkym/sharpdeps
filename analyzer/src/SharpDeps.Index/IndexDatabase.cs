@@ -7,7 +7,7 @@ using Microsoft.Data.Sqlite;
 internal static class IndexDatabase
 {
     public const int CurrentSchemaVersion = 5;
-    private const int ApplicationId = 0x53444831; // SDH1, separate from graph/report versions.
+    internal const int ApplicationId = 0x53444831;
 
     public static int InspectHeader(string path)
     {
@@ -75,17 +75,29 @@ internal static class IndexDatabase
     {
         using var transaction = c.BeginTransaction();
         Execute(c, transaction, Schema);
-        Execute(c, transaction, "INSERT INTO meta VALUES('schema_version','5'),('tool_version','1.0.0'),('state_epoch','0'),('workspace_id',$workspace),('created_utc',$utc)",
+        Execute(c, transaction, "INSERT INTO meta VALUES('schema_version','5'),('tool_version','1.0.0'),('state_epoch','0'),('fts_storage','contentless'),('workspace_id',$workspace),('created_utc',$utc)",
             ("$workspace", workspace), ("$utc", DateTimeOffset.UtcNow.ToString("o")));
         Execute(c, transaction, $"PRAGMA user_version={schemaVersion}; PRAGMA application_id={ApplicationId};");
         transaction.Commit();
         Execute(c, null, "PRAGMA wal_checkpoint(FULL);");
     }
 
-    internal static byte[] Compress(ReadOnlySpan<byte> bytes, CompressionLevel level = CompressionLevel.Fastest)
+    internal static byte[] CompressCache(ReadOnlySpan<byte> bytes)
+    {
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(BrotliEncoder.GetMaxCompressedLength(bytes.Length));
+        try
+        {
+            if (!BrotliEncoder.TryCompress(bytes, buffer, out var length, quality: 7, window: 24))
+                throw new InvalidDataException("Cannot compress the index cache.");
+            return buffer.AsSpan(0, length).ToArray();
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
+    }
+
+    internal static byte[] Compress(ReadOnlySpan<byte> bytes)
     {
         using var result = new MemoryStream();
-        using (var stream = new BrotliStream(result, level, true))
+        using (var stream = new BrotliStream(result, CompressionLevel.Fastest, true))
             stream.Write(bytes);
         return result.ToArray();
     }
@@ -131,7 +143,6 @@ internal static class IndexDatabase
             sha256     BLOB NOT NULL,
             is_test    INTEGER NOT NULL DEFAULT 0
         );
-        CREATE INDEX idx_files_project ON files(project_id);
         CREATE TABLE symbols (
             sid          INTEGER PRIMARY KEY,
             project_id   INTEGER,
@@ -148,10 +159,6 @@ internal static class IndexDatabase
             is_generated INTEGER NOT NULL DEFAULT 0,
             outline_blob BLOB
         );
-        CREATE INDEX idx_symbols_file    ON symbols(file_id);
-        CREATE INDEX idx_symbols_project ON symbols(project_id);
-        CREATE INDEX idx_symbols_name    ON symbols(name);
-        CREATE INDEX idx_symbols_fqn     ON symbols(full_name);
         CREATE TABLE symbol_partials (
             sid        INTEGER NOT NULL,
             file_id    INTEGER NOT NULL,
@@ -171,8 +178,6 @@ internal static class IndexDatabase
             certainty    INTEGER NOT NULL DEFAULT 1,
             PRIMARY KEY (src_sid, dst_sid, kind_id)
         ) WITHOUT ROWID;
-        CREATE INDEX idx_edges_dst  ON edges(dst_sid, kind_id, src_sid);
-        CREATE INDEX idx_edges_file ON edges(site_file_id);
         CREATE TABLE doc_links (
             doc_file_id      INTEGER NOT NULL,
             line             INTEGER NOT NULL,
@@ -198,6 +203,7 @@ internal static class IndexDatabase
             scope UNINDEXED,
             title_tokens,
             body_tokens,
+            content='',
             tokenize='unicode61 remove_diacritics 2'
         );
         """;

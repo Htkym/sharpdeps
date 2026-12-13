@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: |
-            11.0.100
+            11.0.101
             10.0.404
           skip-lts-prepass: true
       - uses: actions/setup-python@v7.1.0
@@ -110,7 +110,7 @@ jobs:
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: |
-            11.0.100
+            11.0.101
             10.0.404
           skip-lts-prepass: true
       - name: Prepare semantic fixture
@@ -149,7 +149,7 @@ jobs:
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: |
-            11.0.100
+            11.0.101
             10.0.404
           skip-lts-prepass: true
       - run: npm ci
@@ -224,7 +224,7 @@ jobs:
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: |
-            11.0.100
+            11.0.101
             10.0.404
           skip-lts-prepass: true
       - run: npm ci

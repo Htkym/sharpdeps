@@ -89,21 +89,24 @@ public static class HarnessIdentity
 
     private static string Hash(string prefix, params string?[] fields)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Append(HarnessGraphContract.IdentityVersion);
-        Append(prefix);
-        foreach (var field in fields) Append(field);
-        return prefix + "_" + Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        var capacity = 18 + HarnessGraphContract.IdentityVersion.Length + prefix.Length;
+        foreach (var field in fields)
+            capacity = checked(capacity + (field is null ? 1 : 9 + StrictUtf8.GetByteCount(field)));
+        Span<byte> buffer = capacity <= 2048 ? stackalloc byte[capacity] : new byte[capacity];
+        var remaining = Append(buffer, HarnessGraphContract.IdentityVersion);
+        remaining = Append(remaining, prefix);
+        foreach (var field in fields) remaining = Append(remaining, field);
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(buffer[..(capacity - remaining.Length)], hash);
+        return prefix + "_" + Convert.ToHexStringLower(hash);
 
-        void Append(string? field)
+        static Span<byte> Append(Span<byte> output, string? field)
         {
-            hash.AppendData(new byte[] { field is null ? (byte)0 : (byte)1 });
-            if (field is null) return;
-            var bytes = StrictUtf8.GetBytes(field);
-            var size = new byte[8];
-            BinaryPrimitives.WriteUInt64BigEndian(size, (ulong)bytes.Length);
-            hash.AppendData(size);
-            hash.AppendData(bytes);
+            output[0] = field is null ? (byte)0 : (byte)1;
+            if (field is null) return output[1..];
+            var size = StrictUtf8.GetBytes(field, output[9..]);
+            BinaryPrimitives.WriteUInt64BigEndian(output[1..], (ulong)size);
+            return output[(9 + size)..];
         }
     }
 }

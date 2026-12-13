@@ -28,7 +28,7 @@ public sealed partial class IndexReader : IDisposable
     public string? OptionsHash => (string)Meta("options_hash") is { Length: > 0 } hash ? hash : null;
     public int NodeCount => Convert.ToInt32(Meta("node_count"));
     public int EdgeCount => Convert.ToInt32(Meta("edge_count"));
-    public IReadOnlyDictionary<string,long> ExternalInputs => Unpack<Dictionary<string,long>>("inputs");
+    public IReadOnlyDictionary<string,long> ExternalInputs => SyncInputs.External((byte[])Meta("inputs"));
     internal IReadOnlyList<HarnessGraphDiagnostic> Diagnostics => Snapshot().Graph.Diagnostics ?? [];
     internal SqliteCommand Command(string sql, params (string Name, object? Value)[] args)
         => IndexDatabase.Command(connection, transaction, sql, args);
@@ -38,8 +38,7 @@ public sealed partial class IndexReader : IDisposable
     public (string Workspace, string Snapshot, long Generation, HarnessCoverage Coverage, string[] Variants, int Count) ReadSummary()
     {
         var variants = JsonSerializer.Deserialize<string[]>((string)Meta("variant_ids"))!;
-        return ((string)Meta("workspace_id"), (string)Meta("snapshot_id"), Generation,
-            (HarnessCoverage)Convert.ToInt32(Meta("coverage")), variants.Take(64).ToArray(), variants.Length);
+        return ((string)Meta("workspace_id"), (string)Meta("snapshot_id"), Generation, (HarnessCoverage)Convert.ToInt32(Meta("coverage")), variants.Take(64).ToArray(), variants.Length);
     }
 
     public static IndexReader Open(string indexPath, Guid workspaceUuid, CancellationToken token = default)
@@ -64,7 +63,7 @@ public sealed partial class IndexReader : IDisposable
     public IReadOnlyList<IndexFile> Files(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        return Unpack<IndexFile[]>("manifest_files");
+        return SyncInputs.Manifest((byte[])Meta("manifest_files"));
     }
 
     public IndexSnapshot Snapshot(CancellationToken token = default)
@@ -72,8 +71,7 @@ public sealed partial class IndexReader : IDisposable
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed,this);
         if (snapshot != null) return snapshot;
-        var saved = JsonSerializer.Deserialize(IndexDatabase.Expand((byte[])Meta("evidence"), 1L << 30),
-            IndexReadJsonContext.Default.IndexSnapshot) ?? throw Invalid();
+        var saved = SavedEvidence.Decode((byte[])Meta("evidence"), token);
         var projects = new List<IndexProject>();
         var remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
         using (var command = Command("SELECT name,path,tfm,csproj_hash,assets_hash,api_hash,build_cache_blob FROM projects ORDER BY project_id"))
@@ -140,8 +138,8 @@ public sealed partial class IndexReader : IDisposable
         var ids = Unpack<Dictionary<string,int>>("symbol_ids").ToDictionary(k => k.Value, k => k.Key);
         var results = new List<IndexSearchHit>();
         using var command = Command("""
-            SELECT sid,bm25(search_fts,0,0,0,10,1) FROM search_fts WHERE search_fts MATCH $query
-            ORDER BY 2,sid LIMIT $limit
+            SELECT rowid,bm25(search_fts,0,0,0,10,1) FROM search_fts WHERE search_fts MATCH $query
+            ORDER BY 2,rowid LIMIT $limit
             """, ("$query",query), ("$limit",limit));
         try
         {

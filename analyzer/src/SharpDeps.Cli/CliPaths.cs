@@ -38,15 +38,21 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
         }
         using var input = OpenStateFile(path);
         if (input.Length is < 1 or > 4096) throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
-        CliWorkspaceState? saved;
-        try { saved = JsonSerializer.Deserialize(input, WorkspaceStateJson.Default.CliWorkspaceState); }
-        catch (JsonException) { throw new CliFailure("WORKSPACE_STATE_INVALID", 6); }
-        if (saved is null || saved.SchemaVersion != 1 || saved.WorkspaceUuid == Guid.Empty)
-            throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
-        try { if (Convert.FromBase64String(saved.CursorKey).Length != 32) throw new FormatException(); }
-        catch (Exception error) when (error is FormatException or ArgumentNullException)
+        var bytes = new byte[(int)input.Length];
+        input.ReadExactly(bytes);
+        try
+        {
+            using var document = JsonDocument.Parse(bytes);
+            var data = document.RootElement;
+            if (data.ValueKind == JsonValueKind.Object &&
+                data.TryGetProperty("schemaVersion", out var version) && version.GetInt32() == 1 &&
+                data.TryGetProperty("workspaceUuid", out var id) && id.TryGetGuid(out var uuid) && uuid != Guid.Empty &&
+                data.TryGetProperty("cursorKey", out var key) && key.GetBytesFromBase64().Length == 32)
+                return new(1, uuid, key.GetString()!);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException)
         { throw new CliFailure("WORKSPACE_STATE_INVALID", 6); }
-        return saved;
+        throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
     }
     private static FileStream OpenStateFile(string path)
     {
@@ -88,14 +94,14 @@ internal static class CliPaths
         return (root, InRoot(root, index, checkedAncestor: root));
     }
 
-    private static string InRoot(string root, string value, string? checkedAncestor)
+    internal static string InRoot(string root, string value, string? checkedAncestor, HashSet<string>? checkedDirectories = null)
     {
         var path = Path.GetFullPath(value, root);
         var relative = Path.GetRelativePath(root, path);
         if (relative == "." || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
             || Path.IsPathRooted(relative) || IsNetwork(value) || IsNetwork(path))
             throw new CliFailure("PATH_OUTSIDE_ROOT", 5);
-        RejectLinks(path, checkedAncestor);
+        RejectLinks(path, checkedAncestor, checkedDirectories);
         return path;
     }
 
@@ -104,12 +110,13 @@ internal static class CliPaths
 
     internal static void RejectLinks(string path) => RejectLinks(path, null);
 
-    private static void RejectLinks(string path, string? checkedAncestor)
+    private static void RejectLinks(string path, string? checkedAncestor, HashSet<string>? checkedDirectories = null)
     {
         // Includes ancestors above root; missing leaves are allowed for a new trusted index.
         for (string? current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
         {
             if (current.Equals(checkedAncestor, StringComparison.Ordinal)) break;
+            if (checkedDirectories != null && current != path && !checkedDirectories.Add(current)) break;
             try
             {
                 if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)

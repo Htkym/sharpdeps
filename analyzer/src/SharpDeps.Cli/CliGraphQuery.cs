@@ -2,7 +2,6 @@ namespace SharpDeps.Cli;
 
 using System.Diagnostics;
 using System.Text.Json;
-using ModelContextProtocol;
 using SharpDeps.Index;
 using SharpDeps.Mcp;
 using Microsoft.Data.Sqlite;
@@ -38,7 +37,8 @@ public static partial class CliApplication
         {
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
-            await using var adapter = new McpQueryAdapter((tool, input, ct) => CallAsync(host, workspace, tool, input, ct));
+            using var session = new IndexToolSession(workspace.IndexPath);
+            await using var adapter = new McpQueryAdapter((tool, input, ct) => CallAsync(host, workspace, tool, input, ct, session));
             return await McpHost.RunAsync(adapter, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return 130; }
@@ -51,7 +51,7 @@ public static partial class CliApplication
     }
 
     internal static async Task<(string Text, bool Error)> CallAsync(CliArguments host, CliWorkspace workspace,
-        string tool, JsonElement input, CancellationToken token)
+        string tool, JsonElement input, CancellationToken token, IndexToolSession? session = null)
     {
         try
         {
@@ -67,7 +67,7 @@ public static partial class CliApplication
                     return await SyncChildAsync(workspace, input.TryGetProperty("full", out var full) && full.GetBoolean(), token);
                 }
             }
-            return (await QueryAsync(host, workspace, tool, input, token), false);
+            return (await QueryAsync(host, workspace, tool, input, token, session), false);
         }
         catch (Exception error) when (error is not OutOfMemoryException and not OperationCanceledException)
         {
@@ -76,7 +76,7 @@ public static partial class CliApplication
     }
 
     private static async Task<string> QueryAsync(CliArguments options, CliWorkspace workspace, string tool,
-        JsonElement input, CancellationToken token)
+        JsonElement input, CancellationToken token, IndexToolSession? session = null)
     {
         var trusted = options.Has("trusted");
         if (tool == "read" && !trusted) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
@@ -90,8 +90,10 @@ public static partial class CliApplication
         arguments["workspaceUuid"] = JsonSerializer.SerializeToElement(uuid);
         arguments["trusted"] = JsonSerializer.SerializeToElement(trusted);
         arguments["worktreeReadonly"] = JsonSerializer.SerializeToElement(workspace.WorktreeReadonly);
-        return IndexTools.Query(workspace.Root, workspace.IndexPath, tool, JsonSerializer.SerializeToElement(arguments),
-            options.Has("json"), token);
+        var request = JsonSerializer.SerializeToElement(arguments);
+        return session is null
+            ? IndexTools.Query(workspace.Root, workspace.IndexPath, tool, request, options.Has("json"), token)
+            : session.Query(workspace.Root, tool, request, options.Has("json"), token);
     }
 
     private static async Task<(string, bool)> SyncChildAsync(CliWorkspace workspace, bool full, CancellationToken token)
@@ -141,7 +143,7 @@ public static partial class CliApplication
         CliFailure failure => (failure.Code, failure.ExitCode),
         IndexStoreException failure => (failure.Code, ExitFor(failure.Code)),
         OperationCanceledException => ("CANCELLED", 130),
-        McpProtocolException or ArgumentException => ("ARGUMENT_INVALID", 2),
+        ArgumentException => ("ARGUMENT_INVALID", 2),
         SqliteException { SqliteErrorCode: SQLitePCL.raw.SQLITE_CANTOPEN } => ("INDEX_OPEN_FAILED", 5),
         IOException or UnauthorizedAccessException => ("ROOT_ACCESS_DENIED", 5),
         _ => ("INTERNAL_ERROR", 7)
