@@ -20,11 +20,11 @@ internal static class CliProjectReuse
         GeneratedSourceDocumentInfo[] Generated, Extraction Extraction,
         CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages);
 
-    internal static Cached[] Read(IndexSnapshot previous, string root, CancellationToken token)
+    internal static ProjectCache.Header[] ReadHeaders(IndexSnapshot previous, string root, CancellationToken token)
     {
-        var saved = new List<Cached>();
+        var saved = new List<ProjectCache.Header>();
         var decoded = previous.Projects.AsParallel().AsOrdered().WithCancellation(token)
-            .Select(p => (Project: p, Variants: ProjectCache.Decode(p.BuildCache, token)));
+            .Select(p => (Project: p, Variants: ProjectCache.Headers(p.BuildCache, token)));
         foreach (var (project, variants) in decoded)
         {
             if (variants is not { Length: > 0 })
@@ -32,8 +32,7 @@ internal static class CliProjectReuse
             var path = CliPaths.InRoot(root, project.Path);
             foreach (var variant in variants)
             {
-                if (variant is not { ApiHash.Length: 32, Recipe.Variant: { } info, Generated: not null,
-                    Extraction: { Evidence: not null, Symbols: not null, Stats: not null } }
+                if (variant is not { ApiHash.Length: 32, Recipe.Variant: { } info, Generated: not null, Packages: not null }
                     || !CliPaths.SamePath(info.ProjectPath, path) || string.IsNullOrEmpty(info.VariantKey))
                     throw new InvalidDataException("Invalid project recipe.");
                 saved.Add(variant);
@@ -46,18 +45,29 @@ internal static class CliProjectReuse
         return saved.ToArray();
     }
 
-    internal static IndexProject[] Store(IEnumerable<Cached> projects, string root)
-        => projects.GroupBy(c => c.Recipe.Variant.ProjectPath).AsParallel().AsOrdered().Select(group =>
+    internal static Dictionary<string,Cached> Read(IndexSnapshot previous, CancellationToken token)
+        => previous.Projects.AsParallel().AsOrdered().WithCancellation(token)
+            .SelectMany(p => ProjectCache.Decode(p.BuildCache, token)).ToDictionary(v => v.Recipe.Variant.VariantKey);
+
+    internal static IndexProject[] Store(IEnumerable<Cached> projects, string root,
+        IReadOnlyList<IndexProject>? previous, IReadOnlySet<string> reused)
+    {
+        var saved = previous?.ToDictionary(p => p.Path, StringComparer.Ordinal);
+        return projects.GroupBy(c => c.Recipe.Variant.ProjectPath).AsParallel().AsOrdered().Select(group =>
         {
+            var relative = Path.GetRelativePath(root, group.Key).Replace('\\', '/');
+            if (saved != null && group.All(c => reused.Contains(c.Recipe.Variant.VariantKey)) &&
+                saved.TryGetValue(relative, out var retained)) return retained;
             var variants = group.OrderBy(c => c.Recipe.Variant.VariantKey, StringComparer.Ordinal).ToArray();
             var api = variants.Length == 1 ? variants[0].ApiHash : SHA256.HashData(variants.SelectMany(v => v.ApiHash).ToArray());
             var assets = Path.Combine(Path.GetDirectoryName(group.Key)!, "obj", "project.assets.json");
             return new IndexProject(Path.GetFileNameWithoutExtension(group.Key),
-                Path.GetRelativePath(root, group.Key).Replace('\\', '/'),
+                relative,
                 string.Join(";", variants.Select(v => v.Recipe.Variant.TargetFramework)),
                 SHA256.HashData(File.ReadAllBytes(group.Key)), File.Exists(assets) ? SHA256.HashData(File.ReadAllBytes(assets)) : [],
                 api, ProjectCache.Encode(variants));
         }).ToArray();
+    }
 
     internal static Symbols CaptureSymbols(SymbolIndex symbols) => new(
         symbols.Namespaces.ToArray(), symbols.Types.ToArray(), symbols.Members.ToArray(), symbols.Summary.HasTopLevelStatements);

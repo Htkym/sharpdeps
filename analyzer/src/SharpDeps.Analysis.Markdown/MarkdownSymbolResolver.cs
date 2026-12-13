@@ -76,8 +76,21 @@ public static class MarkdownSymbolResolver
         MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope = null, CancellationToken cancellationToken = default)
         => ResolvePrepared(projection, prepared, catalog, null, scope, cancellationToken);
 
+    internal sealed class CatalogIndex(HarnessGraphEnvelope graph, IReadOnlyList<MarkdownSymbolCandidate> symbols, CancellationToken token)
+    {
+        private readonly HashSet<string?> sources = ValidateCatalog(new(graph, symbols), graph.WorkspaceId, token);
+        internal ILookup<string, MarkdownSymbolCandidate> Names { get; } = IndexNames(symbols, token);
+
+        internal void Check(MarkdownSymbolCatalog catalog, string workspaceId, CancellationToken cancellation)
+        {
+            if (!ReferenceEquals(graph, catalog.Graph) || !ReferenceEquals(symbols, catalog.Symbols)
+                || graph.WorkspaceId != workspaceId) throw new ArgumentException("Mismatched Markdown catalog.");
+            ValidateAliases(catalog, sources, cancellation);
+        }
+    }
+
     internal static MarkdownSymbolResolution ResolvePrepared(MarkdownGraphProjection projection, MarkdownPreparedInput prepared,
-        MarkdownSymbolCatalog catalog, ILookup<string, MarkdownSymbolCandidate>? names, MarkdownSymbolScope? scope,
+        MarkdownSymbolCatalog catalog, CatalogIndex? names, MarkdownSymbolScope? scope,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(projection);
@@ -91,7 +104,7 @@ public static class MarkdownSymbolResolver
 
     private static MarkdownSymbolResolution ResolveCore(MarkdownGraphProjection projection, string rawText,
         MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope, MarkdownSyntaxNode? syntaxRoot,
-        CancellationToken cancellationToken, ILookup<string, MarkdownSymbolCandidate>? names = null)
+        CancellationToken cancellationToken, CatalogIndex? index = null)
     {
         ArgumentNullException.ThrowIfNull(projection);
         ArgumentNullException.ThrowIfNull(rawText);
@@ -109,7 +122,8 @@ public static class MarkdownSymbolResolver
             || location.SourceVersion != facts.SourceVersion || location.ContentHash != hash
             || location.RawSpan != new HarnessRawSpan(0, rawText.Length))
             throw new ArgumentException("Raw source and graph binding must match the parser source/version/TextHash.");
-        ValidateCatalog(catalog, projection.Graph.WorkspaceId, cancellationToken);
+        if (index == null) ValidateCatalog(catalog, projection.Graph.WorkspaceId, cancellationToken);
+        else index.Check(catalog, projection.Graph.WorkspaceId, cancellationToken);
         int[] inlineCodeStarts = [];
         int[] inlineCodeMaxEnds = [];
         if (syntaxRoot is not null)
@@ -131,7 +145,7 @@ public static class MarkdownSymbolResolver
                 inlineCodeMaxEnds[i] = maxEnd;
             }
         }
-        names ??= IndexNames(catalog.Symbols, cancellationToken);
+        var names = index?.Names ?? IndexNames(catalog.Symbols, cancellationToken);
         scope ??= new MarkdownSymbolScope();
         var mentions = new List<MarkdownSymbolMention>();
         var reasons = new List<string>();
@@ -405,7 +419,7 @@ public static class MarkdownSymbolResolver
             && (scope.Namespace is null || symbol.Namespace == scope.Namespace
                 || symbol.Namespace?.StartsWith(scope.Namespace + ".", StringComparison.Ordinal) == true);
 
-    private static void ValidateCatalog(MarkdownSymbolCatalog catalog, string workspaceId, CancellationToken cancellationToken)
+    private static HashSet<string?> ValidateCatalog(MarkdownSymbolCatalog catalog, string workspaceId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(catalog.Symbols);
@@ -459,6 +473,18 @@ public static class MarkdownSymbolResolver
                 throw new ArgumentException("Catalog source must identify an actual symbol declaration.");
             aliasSources.Add(symbol.SourceId);
         }
+        ValidateAliases(catalog, aliasSources, cancellationToken);
+        return aliasSources;
+
+        void AddSource(HarnessSymbolOccurrence occurrence, string? sourceId)
+        {
+            occurrenceSources.Add((occurrence.LogicalSymbolId, sourceId));
+            variantSources.Add((occurrence.LogicalSymbolId, occurrence.VariantId, sourceId));
+        }
+    }
+
+    private static void ValidateAliases(MarkdownSymbolCatalog catalog, HashSet<string?> aliasSources, CancellationToken cancellationToken)
+    {
         if (catalog.CodeFileAliases is not null)
             foreach (var alias in catalog.CodeFileAliases)
             {
@@ -467,12 +493,6 @@ public static class MarkdownSymbolResolver
                     throw new ArgumentException("Code-file aliases must map exact shared targets to catalogued declaration source IDs.");
             }
         cancellationToken.ThrowIfCancellationRequested();
-
-        void AddSource(HarnessSymbolOccurrence occurrence, string? sourceId)
-        {
-            occurrenceSources.Add((occurrence.LogicalSymbolId, sourceId));
-            variantSources.Add((occurrence.LogicalSymbolId, occurrence.VariantId, sourceId));
-        }
     }
 
     private static MarkdownSymbolResolution Result(HarnessGraphEnvelope graph, string documentId,

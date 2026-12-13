@@ -38,13 +38,13 @@ internal static class IncrementalSyncPlanner
         return valid;
     }
 
-    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token, Task<string[]>? discovery = null)
+    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token, Task<(string[] Paths, bool Git)>? discovery = null)
     {
         var options = update.Options;
         try
         {
             token.ThrowIfCancellationRequested();
-            discovery ??= Task.Run(() => CliIndexer.WalkInputs(options.Root, options.IndexPath, token, null).ToArray(), token);
+            discovery ??= CliIndexer.DiscoverInputs(options.Root, options.IndexPath, token);
             SyncInputs reader;
             SyncPlan plan;
             try
@@ -65,39 +65,72 @@ internal static class IncrementalSyncPlanner
     }
 
     internal static SyncPlan Scan(CliIndexOptions options, IReadOnlyList<IndexFile> files, long generation,
-        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token, Task<string[]>? discovery = null)
+        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token)
+    {
+        var discovery = CliIndexer.DiscoverInputs(options.Root, options.IndexPath, token);
+        try { return Scan(options, files, generation, optionsHash, external, token, discovery); }
+        finally { discovery.GetAwaiter().GetResult(); }
+    }
+
+    private static SyncPlan Scan(CliIndexOptions options, IReadOnlyList<IndexFile> files, long generation,
+        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token, Task<(string[] Paths, bool Git)> discovery)
     {
         var root = options.Root;
-        var rebuild = OptionsHash(options, root, options.Target) != optionsHash || !ExternalUnchanged(external);
-        var inputs = discovery?.GetAwaiter().GetResult() ?? CliIndexer.WalkInputs(root, options.IndexPath, token, null).ToArray();
+        var rebuild = OptionsHash(options, root, options.Target) != optionsHash;
+        var previous = rebuild ? [] : files.Where(f => !f.Deleted && !SharpDeps.Query.QueryWorkspace.IsStored(f)).ToArray();
+        var stats = new FileInfo[previous.Length];
+        var changed = new ConcurrentBag<string>();
+        const int batch = 128;
+        var settings = new ParallelOptions { CancellationToken = token };
+        if (!rebuild)
+        {
+            try
+            {
+                Parallel.Invoke(settings,
+                    () => rebuild = !ExternalUnchanged(external),
+                    () => Parallel.For(0, (previous.Length + batch - 1) / batch, settings, CheckBatch));
+            }
+            catch (AggregateException error)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.Flatten().InnerExceptions[0]);
+            }
+        }
+        var prior = new Dictionary<string, (IndexFile File, FileInfo Info)>(previous.Length, StringComparer.Ordinal);
+        for (var i = 0; i < previous.Length; i++) prior.Add(previous[i].RelativePath, (previous[i], stats[i]));
+        var (pathsFound, git) = discovery.GetAwaiter().GetResult();
+        var inputs = git ? CliIndexer.ResolveGit(root, options.IndexPath, pathsFound, token, prior).ToArray() : pathsFound;
         if (rebuild)
             return new(generation, inputs, [], true);
-        var previous = files.Where(f => !f.Deleted && !SharpDeps.Query.QueryWorkspace.IsStored(f))
-            .ToDictionary(f => f.RelativePath, StringComparer.Ordinal);
         var discovered = inputs.Select(path => Path.GetRelativePath(root, path).Replace('\\', '/')).ToHashSet(StringComparer.Ordinal);
-        var changed = new ConcurrentBag<string>();
-        Parallel.ForEach(previous.Values, new ParallelOptions { CancellationToken = token }, file =>
-        {
-            var path = discovered.Contains(file.RelativePath) ? Path.Combine(root, file.RelativePath)
-                : CliPaths.InRoot(root, file.RelativePath);
-            var info = new FileInfo(path);
-            if (!info.Exists || file.ByteLength != info.Length || file.Kind == "markdown" && !discovered.Contains(file.RelativePath))
-            {
-                changed.Add(file.RelativePath);
-                return;
-            }
-            if (file.MtimeNs == (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100)
-                return;
-            using var stream = File.OpenRead(path);
-            if (!Convert.ToHexString(SHA256.HashData(stream)).Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase))
-                changed.Add(file.RelativePath);
-        });
-        var paths = changed.Concat(discovered.Except(previous.Keys)).Order(StringComparer.Ordinal).ToArray();
+        var paths = changed.Concat(discovered.Except(prior.Keys))
+            .Concat(previous.Where(f => f.Kind == "markdown" && !discovered.Contains(f.RelativePath)).Select(f => f.RelativePath))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         rebuild = files.Any(file => file.Kind == IndexFileKinds.PackageSource)
             && !external.Keys.Any(path => path.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase)) || paths.Any(path => !CliIndexer.IsMarkdown(path)
-            && (!previous.TryGetValue(path, out var file) || file.Kind is not ("source" or "razor")
-                || !File.Exists(Path.Combine(root, path))));
+            && (!prior.TryGetValue(path, out var saved) || saved.File.Kind is not ("source" or "razor")
+                || !saved.Info.Exists));
         return new(generation, inputs, paths, rebuild);
+
+        void CheckBatch(int part)
+        {
+            var directories = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = part * batch; i < Math.Min(previous.Length, (part + 1) * batch); i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var file = previous[i];
+                var info = stats[i] = CliPaths.Input(root, file.RelativePath, directories);
+                if (!info.Exists || file.ByteLength != info.Length)
+                {
+                    changed.Add(file.RelativePath);
+                    continue;
+                }
+                if (file.MtimeNs == (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100)
+                    continue;
+                using var stream = info.OpenRead();
+                if (!Convert.ToHexString(SHA256.HashData(stream)).Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase))
+                    changed.Add(file.RelativePath);
+            }
+        }
     }
 
     internal static async Task<bool> SyncMarkdownAsync(string root, string indexPath, CancellationToken token)
@@ -121,7 +154,7 @@ internal static class IncrementalSyncPlanner
         using var latest = IndexReader.Open(indexPath, state.WorkspaceUuid, token);
         if (latest.Generation != reader.Generation)
             return false;
-        var previous = latest.Snapshot(token);
+        var previous = latest.ForUpdate(true, token);
         var target = files.FirstOrDefault(f => f.Kind == "project");
         if (target is null)
             return false;

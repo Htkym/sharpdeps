@@ -125,7 +125,7 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
             if (!full && options.AllowSemanticReuse && options.Plan is { MarkdownOnly: true } plan
                 && plan.Generation == reader.Generation)
                 return await BuildCandidateAsync(options, null, null, directory, token, reader);
-            previous = reader.Snapshot(token);
+            previous = reader.ForUpdate(false, token);
         }
         catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { }
         if (full)

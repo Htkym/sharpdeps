@@ -9,7 +9,8 @@ using System.Text.Json;
 public sealed class McpHost
 {
     internal const string Instructions = """
-        SharpDeps indexes C#, Razor, interfaces, DI, HTTP/SignalR routes and Markdown in this .NET workspace.
+        Search this connected .NET repository directly, even from a different working directory or a read-only shell.
+        Start repository questions with locate or inspect. Both return source paths and line numbers from the index.
         Use locate for names, routes or Japanese/English concepts.
         Use inspect for declarations, implementation bridges, callers, callees and docs in one call.
         Use relations with to for shortest paths or edgeKinds to expand a facet.

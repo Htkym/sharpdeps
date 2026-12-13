@@ -69,20 +69,32 @@ public sealed partial class IndexReader : IDisposable
     public IndexSnapshot Snapshot(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(disposed, this);
+        return snapshot ??= ReadSnapshot(false, false, token);
+    }
+
+    internal IndexSnapshot ForUpdate(bool markdownOnly, CancellationToken token)
+        => ReadSnapshot(true, markdownOnly, token);
+
+    private IndexSnapshot ReadSnapshot(bool forUpdate, bool markdownOnly, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed,this);
-        if (snapshot != null) return snapshot;
-        var saved = SavedEvidence.Decode((byte[])Meta("evidence"), token);
+        var saved = ReadEvidence(forUpdate, token);
         var projects = new List<IndexProject>();
         var remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
-        using (var command = Command("SELECT name,path,tfm,csproj_hash,assets_hash,api_hash,build_cache_blob FROM projects ORDER BY project_id"))
-        using (var rows = command.ExecuteReader())
-            while (ReadRow(rows,token))
-            {
-                var bytes = IndexDatabase.Expand((byte[])rows[6],remaining);
-                remaining -= bytes.Length;
-                projects.Add(new(rows.GetString(0),rows.GetString(1),rows.GetString(2),(byte[])rows[3],(byte[])rows[4],
-                    (byte[])rows[5],bytes));
-            }
+        if (!markdownOnly || saved.DeferredCodeEdges is null)
+        {
+            using (var command = Command("SELECT name,path,tfm,csproj_hash,assets_hash,api_hash,build_cache_blob FROM projects ORDER BY project_id"))
+            using (var rows = command.ExecuteReader())
+                while (ReadRow(rows,token))
+                {
+                    var bytes = IndexDatabase.Expand((byte[])rows[6],remaining);
+                    remaining -= bytes.Length;
+                    projects.Add(new(rows.GetString(0),rows.GetString(1),rows.GetString(2),(byte[])rows[3],(byte[])rows[4],
+                        (byte[])rows[5],bytes));
+                }
+        }
         var files = Files(token);
         var generated = new List<IndexGeneratedBody>();
         var packages = new List<IndexPackageBody>();
@@ -99,7 +111,8 @@ public sealed partial class IndexReader : IDisposable
         IndexSnapshotValidator.Validate(saved,token);
         if (graph.Generation != Generation || graph.WorkspaceId != (string)Meta("workspace_id") ||
             graph.SnapshotId != (string)Meta("snapshot_id") || IndexStage.ComputeManifestHash(files) != ManifestHash) throw Invalid();
-        return snapshot = saved with
+        if (forUpdate) return saved;
+        return saved with
         {
             Graph = graph with
             {

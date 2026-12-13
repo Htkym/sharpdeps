@@ -91,47 +91,113 @@ public sealed class IndexWriter : IDisposable
                 .ToDictionary(body=>body.SourceId,body=>body.Body,StringComparer.Ordinal);
             if (graph.WorkspaceId!=HarnessIdentity.WorkspaceId(WorkspaceUuid))
                 throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "Staging belongs to a different workspace.");
-            var sourceLines = new Dictionary<string, int[]>(StringComparer.Ordinal);
+            var markdownOnly = snapshot.DeferredCodeEdges.HasValue && !snapshot.ContentOnly;
+            if (markdownOnly && (changed == null || previous == null || previous.DeferredCodeEdges != snapshot.DeferredCodeEdges ||
+                !ReferenceEquals(previous.Projects, snapshot.Projects)))
+                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A partial update requires the same semantic snapshot.");
+            if (snapshot.ContentOnly && (changed == null || previous == null || previous.SourceLayouts == null ||
+                previous.DeferredCodeEdges != snapshot.DeferredCodeEdges || !previous.Projects.Select(p => p.Path)
+                    .SequenceEqual(snapshot.Projects.Select(p => p.Path))))
+                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A content update requires matching project identities.");
+            var verified = snapshot.ContentOnly ? snapshot.Files.Where(f => changed!.Contains(f.RelativePath)).ToArray()
+                : markdownOnly ? snapshot.Files.Where(f => f.Kind == "markdown").ToArray() : snapshot.Files;
+            var sourceLines = new System.Collections.Concurrent.ConcurrentDictionary<string, int[]>(StringComparer.Ordinal);
             using (PhaseMetrics.Measure("writer.verify-before-transaction"))
-                IndexPaths.VerifyInputs(CanonicalRoot,snapshot.Files,cancellationToken,storedBodies,
+                IndexPaths.VerifyInputs(CanonicalRoot,verified,cancellationToken,storedBodies,
                     (id,text) => sourceLines[id] = GraphProjection.LineStarts(text));
             using var transaction=connection.BeginTransaction();
-            var encoding = Task.Run(() => SavedEvidence.Encode(snapshot, cancellationToken), cancellationToken);
+            var encoding = Task.Run(() => EvidenceParts.Encode(snapshot, sourceLines, cancellationToken), cancellationToken);
             var statements = new Dictionary<string, SqliteCommand>(StringComparer.Ordinal);
             try
             {
                 var prior = Convert.ToInt64(Scalar("SELECT value FROM meta WHERE key='state_epoch'"));
                 if (graph.Generation <= prior || changed != null && graph.Generation != prior + 1)
                     throw new IndexStoreException("INDEX_GENERATION_CONFLICT", "The new snapshot must advance the current epoch.");
-                var previousIds = changed is null ? null : JsonSerializer.Deserialize<Dictionary<string,int>>(
-                    IndexDatabase.Expand((byte[])Scalar("SELECT value FROM meta WHERE key='symbol_ids'")!));
-                var contentless = Scalar("SELECT value FROM meta WHERE key='fts_storage'") is "contentless";
                 if (previous != null && (previous.Graph.Generation != prior || previous.Graph.SnapshotId != (string?)Scalar("SELECT value FROM meta WHERE key='snapshot_id'")))
                     throw new IndexStoreException("INDEX_GENERATION_CONFLICT", "The previous snapshot no longer matches the index.");
-                var previousSearch = previous?.SearchText;
-                if (changed != null && contentless && previousSearch == null)
-                    previousSearch = SavedEvidence.Decode((byte[])Scalar("SELECT value FROM meta WHERE key='evidence'")!, cancellationToken).SearchText;
-                var oldTerms = contentless ? previousSearch?.ToDictionary(t => t.NodeId) : null;
-                GraphProjection.Write(snapshot, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
-                    contentless, RemoveTerms, ReferenceEquals(previous?.Projects, snapshot.Projects));
+                if (snapshot.ContentOnly)
+                    UpdateContent();
+                else
+                    ProjectGraph();
 
-                bool RemoveTerms(string nodeId, int sid, (string Title, string Body)? nextTerms)
+                void UpdateContent()
                 {
-                    if (!contentless)
+                    var rebound = Scalar("SELECT value FROM meta WHERE key='rebound_sources'") is byte[] data
+                        ? JsonSerializer.Deserialize<Dictionary<string,string>>(IndexDatabase.Expand(data))! : new Dictionary<string,string>();
+                    foreach (var file in verified)
                     {
-                        Execute("DELETE FROM search_fts WHERE rowid=$sid", ("$sid", sid));
+                        if (file.Kind != "source" || !previous!.SourceLayouts!.TryGetValue(file.SourceId, out var shape)
+                            || shape != EvidenceParts.Layout(sourceLines[file.SourceId]))
+                            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Source layout changed.");
+                        rebound[file.SourceId] = file.ContentHash;
+                        Execute("UPDATE files SET sha256=$hash,size=$size,mtime_ns=$mtime WHERE path=$path",
+                            ("$hash",Convert.FromHexString(file.ContentHash)), ("$size",file.ByteLength),
+                            ("$mtime",file.MtimeNs), ("$path",file.RelativePath));
+                    }
+                    Meta("rebound_sources", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(rebound)));
+                    for (var i = 0; i < snapshot.Projects.Count; i++)
+                    {
+                        var project = snapshot.Projects[i];
+                        if (ReferenceEquals(previous!.Projects[i], project)) continue;
+                        Execute("UPDATE projects SET build_cache_blob=$cache WHERE path=$path",
+                            ("$cache",IndexDatabase.CompressCache(project.BuildCache)), ("$path",project.Path));
+                    }
+                }
+
+                void ProjectGraph()
+                {
+                    var previousIds = changed is null ? null : JsonSerializer.Deserialize<Dictionary<string,int>>(
+                        IndexDatabase.Expand((byte[])Scalar("SELECT value FROM meta WHERE key='symbol_ids'")!));
+                    var contentless = Scalar("SELECT value FROM meta WHERE key='fts_storage'") is "contentless";
+                    var previousSearch = previous?.SearchText;
+                    if (changed != null && contentless && previousSearch == null)
+                    {
+                        var saved = SavedEvidence.Decode((byte[])Scalar("SELECT value FROM meta WHERE key='evidence'")!, cancellationToken);
+                        previousSearch = saved.SearchText;
+                        if (Scalar("SELECT value FROM meta WHERE key='markdown'") is byte[] docs)
+                            previousSearch = previousSearch.Concat(SavedEvidence.Decode(docs, cancellationToken, saved.Graph.SymbolOccurrences).SearchText).ToArray();
+                    }
+                    var oldTerms = contentless ? previousSearch?.ToDictionary(t => t.NodeId) : null;
+                    SortedDictionary<string,List<int>>? retainedNames = null;
+                    if (markdownOnly)
+                    {
+                        var oldCatalog = JsonSerializer.Deserialize<Dictionary<string,List<int>>>(
+                            IndexDatabase.Expand((byte[])Scalar("SELECT blob FROM exact_catalog WHERE id=1")!))!;
+                        var docIds = new HashSet<int>();
+                        using var query = IndexDatabase.Command(connection, transaction,
+                            "SELECT sid FROM symbols JOIN files USING(file_id) WHERE files.kind=3");
+                        using var rows = query.ExecuteReader();
+                        while (rows.Read()) docIds.Add(rows.GetInt32(0));
+                        retainedNames = new(StringComparer.Ordinal);
+                        foreach (var (name, ids) in oldCatalog)
+                        {
+                            ids.RemoveAll(docIds.Contains);
+                            if (ids.Count != 0) retainedNames.Add(name, ids);
+                        }
+                    }
+                    GraphProjection.Write(snapshot, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
+                        contentless, RemoveTerms, previous?.Projects, retainedNames,
+                        () => IndexDatabase.Command(connection, transaction,
+                            "SELECT src_sid,dst_sid,kind_id,site_file_id,first_line,hit_count,certainty FROM edges"));
+
+                    bool RemoveTerms(string nodeId, int sid, (string Title, string Body)? nextTerms)
+                    {
+                        if (!contentless)
+                        {
+                            Execute("DELETE FROM search_fts WHERE rowid=$sid", ("$sid", sid));
+                            return true;
+                        }
+                        using var command = IndexDatabase.Command(connection, transaction,
+                            "SELECT name, full_name, path FROM symbols JOIN files USING(file_id) WHERE sid=$sid", ("$sid", sid));
+                        using var row = command.ExecuteReader();
+                        if (!row.Read()) throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing prior symbol.");
+                        var terms = GraphProjection.Terms(row.GetString(0), row.GetString(1), row.GetString(2), oldTerms!.GetValueOrDefault(nodeId));
+                        if (nextTerms == terms) return false;
+                        row.Close();
+                        Execute("INSERT INTO search_fts(search_fts,rowid,title_tokens,body_tokens) VALUES('delete',$sid,$title,$body)",
+                            ("$sid", sid), ("$title", terms.Title), ("$body", terms.Body));
                         return true;
                     }
-                    using var command = IndexDatabase.Command(connection, transaction,
-                        "SELECT name, full_name, path FROM symbols JOIN files USING(file_id) WHERE sid=$sid", ("$sid", sid));
-                    using var row = command.ExecuteReader();
-                    if (!row.Read()) throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing prior symbol.");
-                    var terms = GraphProjection.Terms(row.GetString(0), row.GetString(1), row.GetString(2), oldTerms!.GetValueOrDefault(nodeId));
-                    if (nextTerms == terms) return false;
-                    row.Close();
-                    Execute("INSERT INTO search_fts(search_fts,rowid,title_tokens,body_tokens) VALUES('delete',$sid,$title,$body)",
-                        ("$sid", sid), ("$title", terms.Title), ("$body", terms.Body));
-                    return true;
                 }
                 var variants = graph.Variants.Select(v => v.Id).Order(StringComparer.Ordinal).ToArray();
                 Meta("workspace_root", CanonicalRoot);
@@ -142,16 +208,32 @@ public sealed class IndexWriter : IDisposable
                 Meta("coverage", (int)graph.Coverage);
                 Meta("variant_ids", JsonSerializer.Serialize(variants));
                 Meta("node_count", graph.Nodes.Count);
-                Meta("edge_count", graph.Edges.Count);
+                Meta("edge_count", snapshot.TotalEdges);
                 Meta("options_hash", snapshot.OptionsHash ?? "");
                 Meta("inputs", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(snapshot.ExternalInputs)));
-                Meta("manifest_files", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(snapshot.Files)));
-                Meta("evidence", encoding.GetAwaiter().GetResult());
+                Meta("manifest_files", IndexDatabase.Compress(SyncInputs.EncodeManifest(snapshot.Files)));
+                var parts = encoding.GetAwaiter().GetResult();
+                if (parts.Code != null)
+                {
+                    Meta("evidence", parts.Code);
+                    Execute("DELETE FROM meta WHERE key IN ('source_layouts','rebound_sources')");
+                    if (parts.Layouts != null) Meta("source_layouts", parts.Layouts);
+                }
+                if (parts.Markdown != null)
+                {
+                    Meta("markdown", parts.Markdown);
+                    if (parts.Relations != null)
+                    {
+                        Meta("relations", parts.Relations);
+                        Meta("code_edge_count", parts.CodeEdges);
+                    }
+                }
+                else Execute("DELETE FROM meta WHERE key IN ('relations','markdown','code_edge_count')");
                 BeforePublish?.Invoke();
                 verifySelection?.Invoke();
                 IndexPaths.VerifyInputs(CanonicalRoot, snapshot.Files, cancellationToken, storedBodies);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (Convert.ToInt64(Scalar("PRAGMA freelist_count")) * 20 > Convert.ToInt64(Scalar("PRAGMA page_count")))
+                if (Convert.ToInt64(Scalar("PRAGMA freelist_count")) > 32)
                     Execute("PRAGMA incremental_vacuum");
                 transaction.Commit();
                 published = true;

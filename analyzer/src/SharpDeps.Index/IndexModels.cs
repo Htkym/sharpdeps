@@ -56,6 +56,10 @@ public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<Ind
     IReadOnlyList<IndexGeneratedBody>? GeneratedBodies = null,
     IReadOnlyList<IndexPackageBody>? PackageBodies = null)
 {
+    internal IReadOnlyDictionary<string, string>? SourceLayouts { get; init; }
+    internal bool ContentOnly { get; init; }
+    internal int? DeferredCodeEdges { get; init; }
+    internal int TotalEdges => checked(Graph.Edges.Count + DeferredCodeEdges.GetValueOrDefault());
     public IReadOnlyList<IndexProject> Projects { get; init; } = [];
     public IReadOnlyList<IndexReuseSymbol> Catalog { get; init; } = [];
     public IReadOnlyDictionary<string, long> ExternalInputs { get; init; } = new Dictionary<string, long>();

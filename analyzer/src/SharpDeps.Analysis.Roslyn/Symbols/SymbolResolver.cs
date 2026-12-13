@@ -8,6 +8,7 @@
 
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
+using System.Collections.Concurrent;
 using Microsoft.CodeAnalysis;
 using SharpDeps.Analysis.Roslyn.Evidence;
 
@@ -15,6 +16,16 @@ public sealed class SymbolResolver
 {
     private readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> _definingVariantByAssembly;
     internal IReadOnlySet<string>? IndexedVariants { get; init; }
+    internal IReadOnlySet<string>? ErrorFreeVariants { get; init; }
+    private readonly ConcurrentDictionary<string, VariantCache> _variants = new(StringComparer.Ordinal);
+
+    private sealed class VariantCache
+    {
+        internal readonly ConcurrentDictionary<ISymbol, string> Ids = new(ReferenceEqualityComparer.Instance);
+        internal readonly ConcurrentDictionary<ISymbol, HarnessTargetSymbol> Targets = new(ReferenceEqualityComparer.Instance);
+    }
+
+    private VariantCache Cache(string variantKey) => _variants.GetOrAdd(variantKey, static _ => new VariantCache());
 
     /// <param name="definingVariantByAssembly">
     /// For every project variant key: the assembly name of the variant itself and of
@@ -39,12 +50,12 @@ public sealed class SymbolResolver
             return null;
         }
 
-        if (DeclaringVariantOf(target, ownerVariantKey) is { } variantKey)
-        {
-            return Core.Identity.Identity.TypeId(variantKey, SymbolIndexBuilder.TypeKeyOf(target));
-        }
-
-        return Core.Identity.Identity.ExternalTypeId(AssemblyIdentityOf(target), SymbolIndexBuilder.TypeKeyOf(target));
+        var ids = Cache(ownerVariantKey).Ids;
+        if (ids.TryGetValue(target, out var id)) return id;
+        var key = SymbolIndexBuilder.TypeKeyOf(target);
+        return ids.GetOrAdd(target, DeclaringVariantOf(target, ownerVariantKey) is { } variantKey
+            ? Core.Identity.Identity.TypeId(variantKey, key)
+            : Core.Identity.Identity.ExternalTypeId(AssemblyIdentityOf(target), key));
     }
 
     /// <summary>Resolves the id of a member, or null when it cannot be determined.</summary>
@@ -55,21 +66,23 @@ public sealed class SymbolResolver
             return null;
         }
 
+        var ids = Cache(ownerVariantKey).Ids;
+        if (ids.TryGetValue(member, out var id)) return id;
         var containingType = Normalize(member.ContainingType);
         if (containingType is null)
         {
             return null;
         }
 
-        var key = Core.Identity.Identity.MemberKey(
-            member.GetDocumentationCommentId(),
-            SymbolIndexBuilder.TypeKeyOf(containingType),
-            member.Name,
-            member is IMethodSymbol method ? SymbolIndexBuilder.ParameterTypeKeys(method) : null);
+        var documentationId = member.GetDocumentationCommentId();
+        var fallback = string.IsNullOrWhiteSpace(documentationId);
+        var key = Core.Identity.Identity.MemberKey(documentationId,
+            fallback ? SymbolIndexBuilder.TypeKeyOf(containingType) : string.Empty, member.Name,
+            fallback && member is IMethodSymbol method ? SymbolIndexBuilder.ParameterTypeKeys(method) : null);
 
-        return DeclaringVariantOf(containingType, ownerVariantKey) is { } variantKey
+        return ids.GetOrAdd(member, DeclaringVariantOf(containingType, ownerVariantKey) is { } variantKey
             ? Core.Identity.Identity.MemberId(variantKey, key)
-            : Core.Identity.Identity.MemberId(AssemblyIdentityOf(containingType), key);
+            : Core.Identity.Identity.MemberId(AssemblyIdentityOf(containingType), key));
     }
 
     /// <summary>Harness declaration owners; report-v2 ResolveMemberId remains unchanged.</summary>
@@ -111,6 +124,9 @@ public sealed class SymbolResolver
         var typeId = ResolveTypeId(type, ownerVariantKey);
         if (type is null || typeId is null) return null;
         var normalized = NormalizeHarnessMember(member);
+        var targets = Cache(ownerVariantKey).Targets;
+        var key = normalized ?? type;
+        if (targets.TryGetValue(key, out var prior) && prior.LegacyTypeId == typeId) return prior;
         var typeSignature = SymbolIndexBuilder.TypeKeyOf(type);
         var typeName = type.ToDisplayString(SymbolIndexBuilder.DisplayFormat);
         var kind = normalized switch
@@ -122,8 +138,10 @@ public sealed class SymbolResolver
             IEventSymbol => "event",
             _ => "type"
         };
-        return new(typeId, ResolveMemberId(normalized, ownerVariantKey), kind, normalized?.Name ?? typeName,
+        var description = new HarnessTargetSymbol(typeId, ResolveMemberId(normalized, ownerVariantKey), kind, normalized?.Name ?? typeName,
             normalized is null ? typeSignature : HarnessSignatureOf(normalized), AssemblyIdentityOf(type), typeSignature, typeName);
+        targets.TryAdd(key, description);
+        return description;
     }
 
     /// <summary>True when the type is defined outside the analyzed projects.</summary>

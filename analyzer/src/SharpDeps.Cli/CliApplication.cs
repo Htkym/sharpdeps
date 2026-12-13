@@ -118,7 +118,7 @@ public static partial class CliApplication
             var existed = File.Exists(indexPath);
             if (mutation == "update" && !existed) throw new CliFailure("INDEX_MISSING", 3);
             var discovery = existed && !update.Full
-                ? Task.Run(() => CliIndexer.WalkInputs(root, indexPath, operation.Token, null).ToArray(), operation.Token)
+                ? CliIndexer.DiscoverInputs(root, indexPath, operation.Token)
                 : null;
             CliWorkspaceState state;
             try { state = CliWorkspaceState.Open(root, create: !existed); }
@@ -212,7 +212,7 @@ public static partial class CliApplication
         var snapshot = built.Snapshot;
         return await SyncReply(stdout, options, new(snapshot.Graph.WorkspaceId, snapshot.Graph.SnapshotId,
             snapshot.Graph.Generation, snapshot.Graph.Coverage.ToString(), built.SyncMode, snapshot.Files.Count,
-            snapshot.Graph.Nodes.Count, snapshot.Graph.Edges.Count), mutation);
+            snapshot.Graph.Nodes.Count, snapshot.TotalEdges), mutation);
     }
 
     private static async Task<int> WatchAsync(CliArguments options, string root, string indexPath,

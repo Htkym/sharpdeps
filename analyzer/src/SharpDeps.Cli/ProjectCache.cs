@@ -11,8 +11,21 @@ using static CliProjectReuse;
 
 internal static class ProjectCache
 {
-    private sealed record Header(ProjectBuildRecipe Recipe, byte[] ApiHash, GeneratedSourceDocumentInfo[] Generated,
-        CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages);
+    internal sealed record Header(ProjectBuildRecipe Recipe, byte[] ApiHash, GeneratedSourceDocumentInfo[] Generated,
+        CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages)
+    {
+        internal static Header From(Cached c) => new(c.Recipe, c.ApiHash, c.Generated, c.RestorePaths, c.Packages);
+    }
+
+    internal static Header[] Headers(byte[] bytes, CancellationToken token)
+    {
+        using var input = new MemoryStream(bytes);
+        using var reader = new SnapshotDecoder(input, token);
+        if (reader.ReadByte() != 2) throw new InvalidDataException();
+        if (reader.Read7BitEncodedInt() != 2)
+            return Decode(bytes, token).Select(Header.From).ToArray();
+        return [JsonSerializer.Deserialize<Header>(reader.ReadString()) ?? throw new InvalidDataException()];
+    }
 
     internal static byte[] Encode(Cached[] projects)
     {
@@ -21,8 +34,7 @@ internal static class ProjectCache
         w.Write((byte)2);
         w.Items(projects, project =>
         {
-            w.Write(JsonSerializer.Serialize(new Header(project.Recipe, project.ApiHash, project.Generated,
-                project.RestorePaths, project.Packages)));
+            w.Write(JsonSerializer.Serialize(Header.From(project)));
             var symbols = project.Extraction.Symbols;
             w.Items(symbols.Namespaces, x =>
             {

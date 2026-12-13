@@ -100,3 +100,26 @@ public static class PublicSurface
         _ => false
     };
 }
+
+internal sealed class EvidenceTree
+{
+    private SyntaxTree? _tree;
+    private SourceDocument? _document;
+    private bool? _hasErrors;
+
+    internal void Begin(SyntaxTree tree, bool errorFree)
+    {
+        _tree = tree;
+        _document = null;
+        _hasErrors = errorFree ? false : null;
+    }
+
+    internal SourceDocument? Resolve(Symbols.SourceDocumentRegistry documents, string key, SyntaxTree tree)
+        => tree == _tree ? _document ??= documents.ResolveTreeDocument(key, tree) : documents.ResolveTreeDocument(key, tree);
+
+    internal bool HasErrors(SemanticModel model, SyntaxNode node, CancellationToken token)
+    {
+        _hasErrors ??= model.GetDiagnostics(cancellationToken: token).Any(d => d.Severity == DiagnosticSeverity.Error);
+        return _hasErrors.Value && model.GetDiagnostics(node.Span, token).Any(d => d.Severity == DiagnosticSeverity.Error);
+    }
+}

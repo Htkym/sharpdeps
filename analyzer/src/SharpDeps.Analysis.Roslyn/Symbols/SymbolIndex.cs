@@ -160,8 +160,9 @@ public static class SymbolIndexBuilder
                     : Identity.TypeId(input.VariantId, TypeKeyOf(containingType));
                 var declarations = CollectDeclarations(typeSymbol, documents, input.VariantId, cancellationToken);
                 var isFileLocal = typeSymbol.IsFileLocal;
+                var typeKey = TypeKeyOf(typeSymbol);
                 var type = new IndexedType(
-                    Id: Identity.TypeId(input.VariantId, TypeKeyOf(typeSymbol)),
+                    Id: Identity.TypeId(input.VariantId, typeKey),
                     ProjectVariantId: input.VariantId,
                     NamespaceId: namespaceId,
                     ContainingTypeId: containingTypeId,
@@ -178,7 +179,7 @@ public static class SymbolIndexBuilder
                     Arity: typeSymbol.Arity,
                     Declarations: declarations,
                     AssemblyIdentity: typeSymbol.ContainingAssembly?.Identity.ToString(),
-                    SymbolKey: TypeKeyOf(typeSymbol),
+                    SymbolKey: typeKey,
                     Outline: SymbolOutlineExtractor.Extract(typeSymbol, declarations, cancellationToken));
 
                 types.Add(type);
@@ -208,7 +209,8 @@ public static class SymbolIndexBuilder
                         ? CollectDeclarations(member, documents, input.VariantId, cancellationToken, includeFieldDeclaration: true)
                         : memberDeclarations;
 
-                    var parameterTypes = member is IMethodSymbol method
+                    var documentationId = member.GetDocumentationCommentId();
+                    var parameterTypes = string.IsNullOrWhiteSpace(documentationId) && member is IMethodSymbol method
                         ? ParameterTypeKeys(method)
                         : [];
 
@@ -216,8 +218,8 @@ public static class SymbolIndexBuilder
                         Id: Identity.MemberId(
                             input.VariantId,
                             Identity.MemberKey(
-                                member.GetDocumentationCommentId(),
-                                TypeKeyOf(typeSymbol),
+                                documentationId,
+                                typeKey,
                                 member.Name,
                                 parameterTypes)),
                         ProjectVariantId: input.VariantId,
@@ -225,7 +227,7 @@ public static class SymbolIndexBuilder
                         Kind: MemberKindOf(member),
                         Name: member.Name,
                         Accessibility: AccessibilityOf(member),
-                        DocumentationId: member.GetDocumentationCommentId(),
+                        DocumentationId: documentationId,
                         Arity: member is IMethodSymbol named ? named.Arity : 0,
                         Signature: MemberSignatureOf(member),
                         Declarations: memberDeclarations,
@@ -282,10 +284,12 @@ public static class SymbolIndexBuilder
     public static string TypeKeyOf(INamedTypeSymbol type)
     {
         type = SymbolResolver.OwningReportType(type);
+        var documentationId = type.GetDocumentationCommentId();
+        var fallback = string.IsNullOrWhiteSpace(documentationId);
         var key = Identity.TypeKey(
-            type.GetDocumentationCommentId(),
-            NamespaceOf(type),
-            ContainingTypeNames(type),
+            documentationId,
+            fallback ? NamespaceOf(type) : null,
+            fallback ? ContainingTypeNames(type) : null,
             type.Name,
             type.Arity);
         for (var owner = type; owner is not null; owner = owner.ContainingType)

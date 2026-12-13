@@ -94,14 +94,31 @@ internal static class CliPaths
         return (root, InRoot(root, index, checkedAncestor: root));
     }
 
-    internal static string InRoot(string root, string value, string? checkedAncestor, HashSet<string>? checkedDirectories = null)
+    private static string InRoot(string root, string value, string? checkedAncestor)
+    {
+        var path = Resolve(root, value);
+        RejectLinks(path, checkedAncestor);
+        return path;
+    }
+
+    internal static FileInfo Input(string root, string value, HashSet<string> directories)
+    {
+        var path = Resolve(root, value);
+        RejectLinks(Path.GetDirectoryName(path)!, null, directories);
+        var file = new FileInfo(path);
+        var attributes = file.Attributes;
+        if (attributes != (FileAttributes)(-1) && (attributes & FileAttributes.ReparsePoint) != 0)
+            throw new CliFailure("PATH_LINK_FORBIDDEN", 5);
+        return file;
+    }
+
+    private static string Resolve(string root, string value)
     {
         var path = Path.GetFullPath(value, root);
         var relative = Path.GetRelativePath(root, path);
         if (relative == "." || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
             || Path.IsPathRooted(relative) || IsNetwork(value) || IsNetwork(path))
             throw new CliFailure("PATH_OUTSIDE_ROOT", 5);
-        RejectLinks(path, checkedAncestor, checkedDirectories);
         return path;
     }
 
@@ -116,7 +133,7 @@ internal static class CliPaths
         for (string? current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
         {
             if (current.Equals(checkedAncestor, StringComparison.Ordinal)) break;
-            if (checkedDirectories != null && current != path && !checkedDirectories.Add(current)) break;
+            if (checkedDirectories != null && !checkedDirectories.Add(current)) break;
             try
             {
                 if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)

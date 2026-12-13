@@ -30,6 +30,7 @@ public sealed class DeclarationDependencyCollector
     private static readonly byte[] MvcPublicKeyToken = [0xad, 0xb9, 0x79, 0x38, 0x29, 0xdd, 0xae, 0x60];
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly EndpointFacts _endpoints;
+    private readonly EvidenceTree _tree = new();
     private readonly SymbolResolver _resolver;
     private readonly SourceDocumentRegistry _documents;
     private readonly SymbolIndex _index;
@@ -103,6 +104,7 @@ public sealed class DeclarationDependencyCollector
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var model = input.Compilation.GetSemanticModel(tree);
+                _tree.Begin(tree, _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true);
                 foreach (var node in tree.GetRoot().DescendantNodes())
                 {
                     if (memberFacts is not null)
@@ -594,7 +596,8 @@ public sealed class DeclarationDependencyCollector
     {
         foreach (var attribute in attributeLists.SelectMany(list => list.Attributes))
         {
-            if (model.GetSymbolInfo(attribute).Symbol is not IMethodSymbol constructor)
+            var info = model.GetSymbolInfo(attribute, _metadataCancellationToken);
+            if (info.Symbol is not IMethodSymbol constructor)
             {
                 continue;
             }
@@ -611,17 +614,16 @@ public sealed class DeclarationDependencyCollector
                 "attribute",
                 results);
             if (_includeHarness && ordinaryMethod && sourceMemberId is not null && _ordinaryMethodIds.Contains(sourceMemberId)
-                && results.Count > previousCount && HttpGetDeclaration(model, attribute, constructor) is { } declaration)
+                && results.Count > previousCount && HttpGetDeclaration(model, attribute, constructor, info) is { } declaration)
                 _httpGetDeclarations.Add(results[^1].Evidence.Id, declaration);
         }
     }
 
-    private HarnessHttpGetDeclaration? HttpGetDeclaration(SemanticModel model, AttributeSyntax attribute, IMethodSymbol constructor)
+    private HarnessHttpGetDeclaration? HttpGetDeclaration(SemanticModel model, AttributeSyntax attribute, IMethodSymbol constructor, SymbolInfo info)
     {
         if (attribute.Parent is not AttributeListSyntax list || list.Target is { } target && target.Identifier.ValueText != "method") return null;
         var type = constructor.ContainingType;
         var assembly = type.ContainingAssembly;
-        var info = model.GetSymbolInfo(attribute, _metadataCancellationToken);
         if (constructor.MethodKind != MethodKind.Constructor || constructor.IsStatic || constructor.DeclaredAccessibility != Accessibility.Public
             || type.MetadataName != "HttpGetAttribute" || type.ContainingType is not null
             || type.ContainingNamespace.ToDisplayString() != "Microsoft.AspNetCore.Mvc"
@@ -633,7 +635,7 @@ public sealed class DeclarationDependencyCollector
             || constructor.Parameters.Length > 1
             || constructor.Parameters.Length == 1 && (constructor.Parameters[0].Type.SpecialType != SpecialType.System_String
                 || constructor.Parameters[0].RefKind != RefKind.None)) return null;
-        if (model.GetDiagnostics(attribute.Span, _metadataCancellationToken).Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+        if (_tree.HasErrors(model, attribute, _metadataCancellationToken))
             return OmittedHttpGet("semantic-unavailable");
         if (constructor.Parameters.IsEmpty) return OmittedHttpGet("no-template");
         var arguments = attribute.ArgumentList?.Arguments.Where(argument => argument.NameEquals is null).ToArray() ?? [];
@@ -755,7 +757,7 @@ public sealed class DeclarationDependencyCollector
 
         if (!_typesById.ContainsKey(targetTypeId))
         {
-            _externalTypes?.Register(targetTypeId, SymbolResolver.ReportDisplayName(target));
+            _externalTypes?.Register(targetTypeId, target);
         }
 
         var tree = syntax.SyntaxTree;
@@ -764,7 +766,7 @@ public sealed class DeclarationDependencyCollector
             return;
         }
 
-        var document = _documents.ResolveTreeDocument(input.VariantId, tree)
+        var document = _tree.Resolve(_documents, input.VariantId, tree)
             ?? throw new InvalidOperationException("An evidence tree with a file path must resolve to a document.");
         var span = tree.GetLineSpan(syntax.Span);
         var physicalSpan = new PhysicalSpan(
@@ -807,7 +809,7 @@ public sealed class DeclarationDependencyCollector
                 document.Origin,
                 document.Id,
                 physicalSpan,
-                _documents.MappedLocationFor(syntax),
+                _documents.MappedLocationFor(syntax, span),
                 contentHash,
                 "resolved",
                 publicSurface,

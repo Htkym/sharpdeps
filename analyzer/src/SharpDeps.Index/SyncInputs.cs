@@ -60,9 +60,58 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
             Manifest(raw.sqlite3_column_blob(statement,10).ToArray()),External(raw.sqlite3_column_blob(statement,11).ToArray()));
     }
 
+    internal static byte[] EncodeManifest(IReadOnlyList<IndexFile> files)
+    {
+        using var output = new MemoryStream();
+        using var writer = new SnapshotEncoder(output);
+        writer.Write((byte)1);
+        writer.Items(files, file =>
+        {
+            writer.Write(file.SourceId);
+            writer.Write(file.RelativePath);
+            writer.Text(file.Kind);
+            writer.Write(file.ContentHash);
+            writer.Write(file.ByteLength);
+            writer.Write(file.Utf16Length ?? -1);
+            writer.Write(file.Deleted);
+            writer.Write(file.MtimeNs);
+        });
+        return output.ToArray();
+    }
+
     internal static IReadOnlyList<IndexFile> Manifest(byte[] bytes)
     {
-        using var doc = JsonDocument.Parse(IndexDatabase.Expand(bytes));
+        var data = IndexDatabase.Expand(bytes);
+        if (data.Length == 0 || data[0] != 1) return LegacyManifest(data);
+        try
+        {
+            using var stream = new MemoryStream(data);
+            using var reader = new SnapshotDecoder(stream, CancellationToken.None);
+            reader.ReadByte();
+            var files = reader.RequiredItems(() =>
+            {
+                var sourceId = reader.ReadString();
+                var path = reader.ReadString();
+                var kind = reader.Required();
+                var hash = reader.ReadString();
+                var length = reader.ReadInt64();
+                var utf16 = reader.ReadInt32();
+                if (utf16 < -1) throw new InvalidDataException();
+                return new IndexFile(sourceId, path, kind, hash, length, utf16 == -1 ? null : utf16, reader.ReadBoolean())
+                    { MtimeNs = reader.ReadInt64() };
+            });
+            if (stream.Position != stream.Length) throw new InvalidDataException();
+            return files;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or OverflowException or FormatException)
+        {
+            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid input manifest.", error);
+        }
+    }
+
+    private static IReadOnlyList<IndexFile> LegacyManifest(byte[] data)
+    {
+        using var doc = JsonDocument.Parse(data);
         var files = new List<IndexFile>(doc.RootElement.GetArrayLength());
         foreach (var file in doc.RootElement.EnumerateArray())
         {

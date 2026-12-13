@@ -95,9 +95,11 @@ public sealed partial class SourceDocumentRegistry
 
     /// <summary>Retains #line coordinates without replacing physical evidence positions.</summary>
     public MappedLocation? MappedLocationFor(Microsoft.CodeAnalysis.SyntaxNode syntax)
+        => MappedLocationFor(syntax, syntax.SyntaxTree.GetLineSpan(syntax.Span));
+
+    internal MappedLocation? MappedLocationFor(Microsoft.CodeAnalysis.SyntaxNode syntax, Microsoft.CodeAnalysis.FileLinePositionSpan physical)
     {
         var mapped = syntax.SyntaxTree.GetMappedLineSpan(syntax.Span);
-        var physical = syntax.SyntaxTree.GetLineSpan(syntax.Span);
         if (!mapped.IsValid || (!mapped.HasMappedPath && mapped.StartLinePosition == physical.StartLinePosition)) return null;
         var directory = Path.GetDirectoryName(Path.GetFullPath(syntax.SyntaxTree.FilePath)) ?? _rootDirectory;
         string fullPath;

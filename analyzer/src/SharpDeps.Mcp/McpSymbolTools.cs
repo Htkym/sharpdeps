@@ -8,21 +8,21 @@ public sealed partial class McpQueryAdapter
 {
     internal static readonly JsonElement Tools = JsonElement.Parse("""
         [
-            {"name": "locate", "description": "Find names, concepts or routes.",
+            {"name": "locate", "description": "Search repository code and Markdown for C# names, Razor routes or Japanese and English concepts. Returns file locations.",
              "inputSchema": {"type": "object", "properties": {
                 "queries": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "scope": {"type": "string", "enum": ["all", "code", "docs"]},
                 "includeTests": {"type": "boolean"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "inspect", "description": "Outline, implementation bridge, callers and docs.",
+            {"name": "inspect", "description": "Find declarations, interface implementations, DI registrations, callers and linked docs by symbol name or #ID.",
              "inputSchema": {"type": "object", "properties": {
                 "queries": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "includeBody": {"type": "boolean"},
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "relations", "description": "Expand edges or find shortest paths to a symbol.",
+            {"name": "relations", "description": "Trace calls, HTTP routes, SignalR and dependency injection. Set to for a shortest path between symbols.",
              "inputSchema": {"type": "object", "properties": {
                 "symbol": {"type": "string", "minLength": 1, "maxLength": 1024},
                 "direction": {"type": "string", "enum": ["both", "incoming", "outgoing"]},

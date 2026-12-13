@@ -37,14 +37,30 @@ internal static class IndexPaths
         IReadOnlyDictionary<string, string>? storedBodies = null, Action<string,string>? recordText = null)
     {
         var rootPrefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
-        foreach (var input in files)
+        if (files.Count < 128)
+        {
+            foreach (var input in files) Verify(input);
+        }
+        else
+        {
+            try
+            {
+                Parallel.ForEach(files, new ParallelOptions { CancellationToken = token }, Verify);
+            }
+            catch (AggregateException error)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.Flatten().InnerExceptions[0]);
+            }
+        }
+
+        void Verify(IndexFile input)
         {
             token.ThrowIfCancellationRequested();
             if (input.Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource)
             {
                 // A retained input has a virtual path: only its stored body can be
                 // verified, and it must never be resolved against the filesystem.
-                if (input.Deleted) continue;
+                if (input.Deleted) return;
                 if (storedBodies is not null && storedBodies.TryGetValue(input.SourceId, out var body))
                 {
                     var bytes = new UTF8Encoding(false, true).GetBytes(body);
@@ -54,7 +70,7 @@ internal static class IndexPaths
                     recordText?.Invoke(input.SourceId,body);
                 }
                 else Changed();
-                continue;
+                return;
             }
             IndexSnapshotValidator.ValidateRelativePath(input.RelativePath);
             var path = Path.GetFullPath(Path.Combine(root, input.RelativePath));
@@ -65,7 +81,7 @@ internal static class IndexPaths
             if (input.Deleted)
             {
                 if (File.Exists(path) || Directory.Exists(path)) Changed();
-                continue;
+                return;
             }
             try
             {

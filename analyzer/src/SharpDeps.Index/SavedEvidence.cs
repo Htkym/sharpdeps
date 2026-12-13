@@ -6,7 +6,8 @@ using SharpDeps.Analysis.Core.Identity;
 
 internal static class SavedEvidence
 {
-    internal static byte[] Encode(IndexSnapshot snapshot, CancellationToken token)
+    internal static byte[] Encode(IndexSnapshot snapshot, CancellationToken token,
+        IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, HashSet<string>? customEvidence = null)
     {
         using var output = new MemoryStream();
         using var w = new SnapshotEncoder(output);
@@ -28,7 +29,7 @@ internal static class SavedEvidence
         {
             w.Text(o.LogicalSymbolId); w.Text(o.VariantId); Location(o.Location); w.Items(o.Declarations, Location);
         });
-        var occurrences = g.SymbolOccurrences.Select((o, index) => (o.Id, index)).ToDictionary(x => x.Id, x => x.index + 1);
+        var occurrences = (referenceTable ?? g.SymbolOccurrences).Select((o, index) => (o.Id, index)).ToDictionary(x => x.Id, x => x.index + 1);
         w.Items(g.Edges, e =>
         {
             token.ThrowIfCancellationRequested();
@@ -38,6 +39,7 @@ internal static class SavedEvidence
             w.Text(e.Origin); w.Binding(e.ExtensionBinding); w.Http(e.HttpGetDeclaration);
             var derived = EdgeId(workspace, e);
             if (!w.Present(e.Id == derived ? null : e.Id)) return;
+            if (e.Evidence != null) customEvidence?.Add(e.Evidence.SourceId);
             w.Write(e.Id);
         });
         w.Items(g.LegacyReferences, l =>
@@ -95,7 +97,8 @@ internal static class SavedEvidence
             : null;
     }
 
-    internal static IndexSnapshot Decode(byte[] bytes, CancellationToken token)
+    internal static IndexSnapshot Decode(byte[] bytes, CancellationToken token,
+        IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, IReadOnlyDictionary<string, string>? rebound = null)
     {
         try
         {
@@ -158,11 +161,19 @@ internal static class SavedEvidence
             if (input.Position != input.Length) throw new InvalidDataException();
             return new(graph, [], documents, aliases, search) { Catalog = catalog, OptionsHash = options };
 
-            HarnessLocation? Location() => r.ReadBoolean() ? new(r.Required(), r.Text(), r.Text(), r.Span()) : null;
+            HarnessLocation? Location()
+            {
+                if (!r.ReadBoolean()) return null;
+                var source = r.Required();
+                var version = r.Text();
+                var hash = r.Text();
+                if (rebound != null && rebound.TryGetValue(source, out var current)) hash = current;
+                return new(source, version, hash, r.Span());
+            }
             HarnessSymbolOccurrence? Endpoint(out string node)
             {
                 var index = r.Read7BitEncodedInt();
-                var occurrence = index == 0 ? null : occurrences[index - 1];
+                var occurrence = index == 0 ? null : (referenceTable ?? occurrences)[index - 1];
                 node = occurrence?.LogicalSymbolId ?? r.Required();
                 return occurrence;
             }
