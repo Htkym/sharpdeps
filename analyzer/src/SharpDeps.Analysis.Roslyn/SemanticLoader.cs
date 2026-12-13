@@ -658,102 +658,43 @@ public static class SemanticLoader
         List<ProbeLimitation> limitations,
         CancellationToken cancellationToken)
     {
-        var cache = new Dictionary<ProjectId, Compilation>();
-        var visiting = new HashSet<ProjectId>();
-        var reportedCycles = new HashSet<string>(StringComparer.Ordinal);
-        var directReferenceIds = solution.Projects.ToDictionary(
-            project => project.Id,
-            project => project.ProjectReferences.Select(reference => reference.ProjectId).ToHashSet());
-
-        async Task<Compilation?> BuildAsync(ProjectId projectId)
+        var pending = solution.Projects.Where(p => p.Language == LanguageNames.CSharp).ToDictionary(p => p.Id);
+        var built = new ConcurrentDictionary<ProjectId, Compilation>();
+        var result = new ConcurrentDictionary<string, Compilation>(StringComparer.OrdinalIgnoreCase);
+        var transitive = new ConcurrentDictionary<string, int>();
+        while (pending.Count > 0)
         {
-            if (cache.TryGetValue(projectId, out var cached))
+            var wave = pending.Values.Where(p => p.ProjectReferences.All(r => !pending.ContainsKey(r.ProjectId))).ToArray();
+            if (wave.Length == 0)
             {
-                return cached;
+                limitations.Add(new("semantic.projectReferenceCycle", "Project reference cycle detected.", pending.Count));
+                wave = pending.Values.ToArray();
             }
-
-            var project = solution.GetProject(projectId);
-            if (project is null || project.Language != LanguageNames.CSharp)
+            await Parallel.ForEachAsync(wave, cancellationToken, async (project, token) =>
             {
-                return null;
-            }
-
-            if (!visiting.Add(projectId))
-            {
-                return null;
-            }
-
-            try
-            {
-                Compilation? compilation;
-                using (PhaseMetrics.Measure("semantic.compilation-get"))
-                    compilation = await project.GetCompilationAsync(cancellationToken);
+                using var metrics = PhaseMetrics.Measure("semantic.compilation-get");
+                var compilation = await project.GetCompilationAsync(token);
                 if (compilation is null)
-                {
-                    return null;
-                }
+                    return;
 
-                var direct = directReferenceIds.GetValueOrDefault(projectId, []);
-                var additions = new List<MetadataReference>();
-                foreach (var targetId in TransitiveClosure(solution, direct))
-                {
-                    if (direct.Contains(targetId))
-                    {
-                        continue;
-                    }
-
-                    if (visiting.Contains(targetId))
-                    {
-                        var key = $"{project.Name}->{solution.GetProject(targetId)?.Name}";
-                        if (reportedCycles.Add(key))
-                        {
-                            limitations.Add(new ProbeLimitation(
-                                "semantic.projectReferenceCycle",
-                                $"A project reference cycle involving {project.Name} was detected while resolving transitive "
-                                + "references; the cyclic reference is not added to the compilation.",
-                                1));
-                        }
-
-                        continue;
-                    }
-
-                    var targetCompilation = await BuildAsync(targetId);
-                    if (targetCompilation is null)
-                    {
-                        continue;
-                    }
-
-                    additions.Add(targetCompilation.ToMetadataReference());
-                }
-
-                if (additions.Count > 0)
+                var direct = project.ProjectReferences.Select(r => r.ProjectId).ToHashSet();
+                var additions = TransitiveClosure(solution, direct)
+                    .Where(id => !direct.Contains(id) && !pending.ContainsKey(id) && built.ContainsKey(id))
+                    .Select(id => built[id].ToMetadataReference()).ToArray();
+                var key = VariantKeyFor(project, options);
+                if (additions.Length != 0)
                 {
                     compilation = compilation.AddReferences(additions);
-                    var variantKey = VariantKeyFor(project, options);
-                    addedReferences[variantKey] = additions.Count;
+                    transitive[key] = additions.Length;
                 }
-
-                cache[projectId] = compilation;
-                return compilation;
-            }
-            finally
-            {
-                visiting.Remove(projectId);
-            }
+                built[project.Id] = compilation;
+                result[key] = compilation;
+            });
+            foreach (var project in wave)
+                pending.Remove(project.Id);
         }
-
-        var result = new Dictionary<string, Compilation>(StringComparer.OrdinalIgnoreCase);
-        foreach (var project in solution.Projects.Where(entry => entry.Language == LanguageNames.CSharp))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var compilation = await BuildAsync(project.Id);
-            if (compilation is null)
-            {
-                continue;
-            }
-
-            result[VariantKeyFor(project, options)] = compilation;
-        }
+        foreach (var (key, count) in transitive.OrderBy(k => k.Key, StringComparer.Ordinal))
+            addedReferences[key] = count;
 
         return result;
     }
@@ -848,7 +789,7 @@ public static class SemanticLoader
         }
     }
 
-    private static SemanticProfileInfo BuildProfile(Solution solution, SemanticLoadOptions options)
+    internal static SemanticProfileInfo BuildProfile(Solution solution, SemanticLoadOptions options)
     {
         var variants = solution.Projects
             .Where(project => project.Language == LanguageNames.CSharp)

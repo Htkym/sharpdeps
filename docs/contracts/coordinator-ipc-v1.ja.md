@@ -1,6 +1,6 @@
 # SharpDeps coordinator／local IPC契約 v1
 
-trusted `index`／`update`と明示起動の`serve`は同じ更新経路を使う。`serve --watch --target TARGET`は同じownerへ保存入力のwatch/resyncを接続する。MCPの明示変更toolもCLI経由でこのownerを使い、別writerを作らない。保存QueryのstdioとQuick／Semanticの実行境界を維持する。現在の索引形式は[保存契約](index-storage-v1.ja.md)、MCPの入口は[MCP契約](mcp-stdio-v1.ja.md)を参照する。
+trusted `index`／`update`と明示起動の`serve`は同じ更新経路を使う。`serve --watch --target TARGET`は同じownerへ保存入力のwatch/resyncを接続する。MCPの明示変更toolもCLI経由でこのownerを使い、別writerを作らない。保存QueryのstdioとQuick／Semanticの実行境界を維持する。現在の索引形式は[保存契約](index-storage-v2.ja.md)、MCPの入口は[MCP契約](mcp-stdio-v2.ja.md)を参照する。
 
 ## 起動と保存読取り
 

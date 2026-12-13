@@ -65,7 +65,7 @@ public static class MarkdownSymbolResolver
     private const string CatalogIncomplete = "catalog-incomplete";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     // Lexes names in already decoded shared projections; it does not parse Markdown or C#.
-    private static readonly Regex Names = new(@"(?:global::)?[\p{L}_][\p{L}\p{Nd}_]*(?:\.[\p{L}_][\p{L}\p{Nd}_]*)*",
+    private static readonly Regex Names = new(@"(?:global::)?[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     public static MarkdownSymbolResolution Resolve(MarkdownGraphProjection projection, string rawText,
@@ -131,6 +131,7 @@ public static class MarkdownSymbolResolver
                 inlineCodeMaxEnds[i] = maxEnd;
             }
         }
+        names ??= IndexNames(catalog.Symbols, cancellationToken);
         scope ??= new MarkdownSymbolScope();
         var mentions = new List<MarkdownSymbolMention>();
         var reasons = new List<string>();
@@ -147,7 +148,8 @@ public static class MarkdownSymbolResolver
                 scope, fragments, fragments.Length == 0 ? MarkdownMappingPrecision.Unknown : MarkdownMappingPrecision.CoveringTokens);
         }
         foreach (var fence in projection.Fences)
-            AddText(fence.Source.Content, fence.Source.ContentSpan, fence.NodeId, MarkdownMentionOrigin.CodeFence);
+            if (fence.Source.Info?.Split(' ', 2)[0].ToLowerInvariant() is "csharp" or "cs" or "c#")
+                AddText(fence.Source.Content, fence.Source.ContentSpan, fence.NodeId, MarkdownMentionOrigin.CodeFence);
         foreach (var region in facts.TextRegions.Where(r => r.Kind is "paragraph" or "tableCell"))
             AddText(region.Content, region.RawSpan, null, MarkdownMentionOrigin.BodyText);
         foreach (var heading in facts.Headings)
@@ -210,6 +212,8 @@ public static class MarkdownSymbolResolver
             foreach (Match match in Names.Matches(decoded))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                var key = match.Value.StartsWith("global::", StringComparison.Ordinal) ? match.Value[8..] : match.Value;
+                if (!names.Contains(key)) continue;
                 Add(match.Value, "auto", text, new RawSpan(match.Index, match.Length), region, owner, origin, scope);
             }
         }
@@ -316,14 +320,16 @@ public static class MarkdownSymbolResolver
                     o.LogicalSymbolId == id && o.VariantId == variant))))))
             throw new ArgumentException("The owner must merge all mention owners and selected symbol nodes/variants/occurrences before projection.");
         var oldIds = resolution.Mentions.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
-        var nodes = graph.Nodes.Where(n => !oldIds.Contains(n.Id)).Concat(resolution.Mentions.Select(m =>
+        var retained = resolution.Mentions.Where(m => m.Origin == MarkdownMentionOrigin.ExplicitMetadata
+            || m.CandidateNodeIds.Count > 0).ToArray();
+        var nodes = graph.Nodes.Where(n => !oldIds.Contains(n.Id)).Concat(retained.Select(m =>
             new HarnessNode(m.Id, HarnessNodeKind.SymbolMention, m.Token, m.OwnerNodeId, m.Location))).ToArray();
         var edges = graph.Edges.Where(e => !oldIds.Contains(e.SourceNodeId)
             && !(oldIds.Contains(e.TargetNodeId) && e.Kind == "contains" && e.Producer == "markdown-symbol-resolver"))
-            .Concat(resolution.Mentions.Select(m => new HarnessEdge(LocalId(m.OwnerNodeId, m.Id, "contains"),
+            .Concat(retained.Select(m => new HarnessEdge(LocalId(m.OwnerNodeId, m.Id, "contains"),
                 m.OwnerNodeId, m.Id, null, null, null, "contains", HarnessCertainty.Resolved,
                 "markdown-symbol-resolver", m.Location, m.Origin.ToString())))
-            .Concat(resolution.Mentions.SelectMany(m =>
+            .Concat(retained.SelectMany(m =>
             m.CandidateNodeIds.Select(target => new HarnessEdge(LocalId(m.Id, target, m.Relation), m.Id, target,
                 null, m.Scope.VariantId is null ? null : graph.SymbolOccurrences.First(o =>
                     o.LogicalSymbolId == target && o.VariantId == m.Scope.VariantId).Id,

@@ -14,7 +14,8 @@ public static class CliMutationEntry
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         // Do not delay normal exit waiting for a parent that keeps stdin open.
         _ = CancelOnInputAsync();
-        try { return await CliApplication.RunAsync(arguments, output, error, stop.Token); }
+        string[] command = arguments[0] == "index" ? ["sync", "--full", .. arguments[1..]] : ["sync", .. arguments[1..]];
+        try { return await CliApplication.RunAsync(command, output, error, stop.Token, arguments[0]); }
         finally { stop.Cancel(); }
 
         async Task CancelOnInputAsync()

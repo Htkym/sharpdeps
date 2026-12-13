@@ -171,7 +171,7 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
     }
 
     [Fact]
-    public void KeepsExternalMemberIdentityWithoutPromotingHidingImplicitOrUnboundDeclarations()
+    public void KeepsExternalIdentityAndBindsImplicitImplementationsWithoutPromotingUnboundDeclarations()
     {
         var collected = Collect(true, false, ("Targets.cs", """
             public interface IContract { void Work(); }
@@ -189,8 +189,11 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
             }
             """));
         var facts = collected.HarnessEvidence.Except(collected.Evidence).ToArray();
-        Assert.Equal(2, facts.Length);
-        Assert.All(facts, entry =>
+        Assert.Equal(3, facts.Length);
+        var implementation = Assert.Single(facts, entry => entry.Evidence.Kind == "implements");
+        Assert.Equal(collected.Type("Hiding").Id, implementation.Evidence.SourceTypeId);
+        Assert.Equal(collected.Type("IContract").Id, implementation.Evidence.TargetTypeId);
+        Assert.All(facts.Except([implementation]), entry =>
         {
             Assert.Equal(collected.Type("Outside").Id, entry.Evidence.SourceTypeId);
             Assert.True(entry.TargetIsExternal);

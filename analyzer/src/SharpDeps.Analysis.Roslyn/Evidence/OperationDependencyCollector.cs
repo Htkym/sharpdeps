@@ -35,6 +35,7 @@ public sealed class OperationDependencyCollector
 {
     private const string DiAssembly = "Microsoft.Extensions.DependencyInjection.Abstractions";
     private static readonly byte[] DiPublicKeyToken = [0xad, 0xb9, 0x79, 0x38, 0x29, 0xdd, 0xae, 0x60];
+    private readonly EndpointFacts _endpoints;
     private readonly SymbolResolver _resolver;
     private readonly SourceDocumentRegistry _documents;
     private readonly Dictionary<string, IndexedType> _typesById;
@@ -51,6 +52,7 @@ public sealed class OperationDependencyCollector
         ExternalTypeRegistry? externalTypes = null)
     {
         _externalTypes = externalTypes;
+        _endpoints = new(resolver, documents, profileHash);
         _resolver = resolver;
         _documents = documents;
         _typesById = index.Types.ToDictionary(type => type.Id, StringComparer.Ordinal);
@@ -280,7 +282,8 @@ public sealed class OperationDependencyCollector
                     }
                     extensionBindings.Add(results[^1].Evidence.Id, binding);
                 }
-                CollectScopedRegistration(model, invocation, input, owner, harnessOnlyEvidence, cancellationToken);
+                _endpoints.CollectInvocation(model, invocation, input, owner, harnessOnlyEvidence, cancellationToken);
+                CollectRegistration(model, invocation, input, owner, harnessOnlyEvidence, cancellationToken);
                 return;
             }
 
@@ -530,48 +533,41 @@ public sealed class OperationDependencyCollector
     private static HarnessExtensionBinding OmittedBinding(string reason)
         => new(HarnessExtensionBindingState.Omitted, OmissionReason: reason);
 
-    private void CollectScopedRegistration(SemanticModel model, IInvocationOperation invocation,
+    private static readonly Dictionary<string, string> Registrations = new(StringComparer.Ordinal)
+    {
+        ["AddScoped"] = "registers_scoped", ["TryAddScoped"] = "registers_scoped", ["AddKeyedScoped"] = "registers_scoped",
+        ["AddTransient"] = "registers_transient", ["TryAddTransient"] = "registers_transient", ["AddKeyedTransient"] = "registers_transient",
+        ["AddSingleton"] = "registers_singleton", ["TryAddSingleton"] = "registers_singleton", ["AddKeyedSingleton"] = "registers_singleton",
+        ["AddHostedService"] = "registers_hosted", ["AddHttpClient"] = "registers_http_client"
+    };
+
+    private void CollectRegistration(SemanticModel model, IInvocationOperation invocation,
         SymbolIndexInput input, ISymbol? owner, List<CollectedEvidence> results, CancellationToken cancellationToken)
     {
-        if (invocation.TargetMethod.Name != "AddScoped") return;
+        if (!Registrations.TryGetValue(invocation.TargetMethod.Name, out var kind)) return;
         var info = model.GetSymbolInfo(invocation.Syntax, cancellationToken);
         if (info.Symbol is not IMethodSymbol bound || info.CandidateReason != CandidateReason.None
-            || !info.CandidateSymbols.IsEmpty || bound.TypeArguments.Length != 2) return;
+            || !info.CandidateSymbols.IsEmpty || bound.TypeArguments.Length is < 1 or > 2) return;
         var definition = (bound.ReducedFrom ?? bound).OriginalDefinition;
         var assembly = definition.ContainingAssembly;
-        if (definition.Name != "AddScoped" || !definition.IsStatic || !definition.IsExtensionMethod
-            || definition.MethodKind != MethodKind.Ordinary || definition.Arity != 2
-            || definition.DeclaredAccessibility != Accessibility.Public || definition.Locations.IsEmpty
-            || definition.Locations.Any(location => !location.IsInMetadata || location.IsInSource)
-            || definition.Parameters.Length != 1 || definition.Parameters[0].RefKind != RefKind.None
-            || definition.ContainingType is not { } declaringType
-            || declaringType.DeclaredAccessibility != Accessibility.Public
-            || declaringType.MetadataName != "ServiceCollectionServiceExtensions"
-            || declaringType.ContainingType is not null
-            || definition.ContainingNamespace.ToDisplayString() != "Microsoft.Extensions.DependencyInjection"
-            || assembly is null || assembly.Name != DiAssembly || !assembly.Identity.PublicKeyToken.SequenceEqual(DiPublicKeyToken)
-            || !SymbolEqualityComparer.Default.Equals(definition,
-                (invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod).OriginalDefinition)
-            || definition.Parameters[0].Type is not INamedTypeSymbol collection
-            || collection.MetadataName != "IServiceCollection" || collection.Arity != 0
-            || collection.ContainingType is not null
-            || collection.ContainingNamespace.ToDisplayString() != "Microsoft.Extensions.DependencyInjection"
-            || !SymbolEqualityComparer.Default.Equals(collection.ContainingAssembly, assembly)
-            || !SymbolEqualityComparer.Default.Equals(definition.ReturnType, collection)
-            || _resolver.ResolveCanonicalMemberId(owner, input.VariantId) is null) return;
-
-        if (!ConcreteNamedType(bound.TypeArguments[0], out var service)
-            || !ConcreteNamedType(bound.TypeArguments[1], out var implementation)
-            || _resolver.ResolveTypeId(service, input.VariantId) is null
-            || _resolver.ResolveTypeId(implementation, input.VariantId) is null
+        if (!definition.IsExtensionMethod || definition.Locations.Any(location => !location.IsInMetadata)
+            || definition.ContainingNamespace.ToDisplayString() is not ("Microsoft.Extensions.DependencyInjection"
+                or "Microsoft.Extensions.DependencyInjection.Extensions")
+            || assembly.Name is not (DiAssembly or "Microsoft.Extensions.Hosting.Abstractions" or "Microsoft.Extensions.Http")
+            || !assembly.Identity.PublicKeyToken.SequenceEqual(DiPublicKeyToken)
+            || definition.Parameters[0].Type.ToDisplayString() != "Microsoft.Extensions.DependencyInjection.IServiceCollection"
+            || definition.Parameters.Any(p => p.Type.TypeKind == TypeKind.Delegate && kind != "registers_http_client")
+            || !ConcreteNamedType(bound.TypeArguments[0], out var service)
+            || !ConcreteNamedType(bound.TypeArguments[^1], out var implementation)
             || _resolver.DescribeHarnessTarget(service, null, input.VariantId) is not { } serviceTarget
             || _resolver.DescribeHarnessTarget(implementation, null, input.VariantId) is not { } implementationTarget
             || model.GetDiagnostics(invocation.Syntax.Span, cancellationToken).Any(d => d.Severity == DiagnosticSeverity.Error))
             return;
 
+        if (owner is IMethodSymbol { IsImplicitlyDeclared: true, Name: "<Main>$" }) owner = owner.ContainingType;
         var pair = new List<CollectedEvidence>(2);
-        AddEvidence(input, owner, service, invocation.Syntax, "registers_scoped_service", pair, harnessOnly: true);
-        AddEvidence(input, owner, implementation, invocation.Syntax, "registers_scoped_implementation", pair, harnessOnly: true);
+        AddEvidence(input, owner, service, invocation.Syntax, kind + "_service", pair, harnessOnly: true);
+        AddEvidence(input, owner, implementation, invocation.Syntax, kind + "_implementation", pair, harnessOnly: true);
         if (pair.Count != 2)
         {
             foreach (var entry in pair) _seen.Remove(entry.Evidence.Id);

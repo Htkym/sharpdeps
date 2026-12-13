@@ -40,7 +40,7 @@ public static class HarnessGraphContract
 public enum HarnessNodeKind
 {
     Workspace, Project, Namespace, Type, Member, ExternalSymbol, SourceFile,
-    Document, Section, FrontMatter, CodeFence, LinkTarget, SymbolMention
+    Document, Section, FrontMatter, CodeFence, LinkTarget, SymbolMention, Route
 }
 public enum HarnessCertainty { Resolved, Candidate, Unresolved }
 public enum HarnessCoverage { CompleteWithinScope, Partial, Failed }
@@ -89,7 +89,9 @@ public sealed record HarnessLocation(string SourceId, string? SourceVersion, str
 public sealed record HarnessVariant(string Id, string ProjectId, string TargetFramework, string Configuration,
     string? Platform, string? RuntimeIdentifier, string? AnalysisFingerprint);
 public sealed record HarnessNode(string Id, HarnessNodeKind Kind, string Name, string? ParentId, HarnessLocation? Location,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Signature = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Signature = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SymbolKind = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Outline = null);
 public sealed record HarnessSymbolOccurrence(string Id, string LogicalSymbolId, string VariantId, HarnessLocation? Location,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<HarnessLocation>? Declarations = null);
 public sealed record HarnessEdge(string Id, string SourceNodeId, string TargetNodeId,

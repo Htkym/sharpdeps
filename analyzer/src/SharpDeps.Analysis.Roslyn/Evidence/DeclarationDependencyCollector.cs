@@ -29,6 +29,7 @@ public sealed class DeclarationDependencyCollector
 {
     private static readonly byte[] MvcPublicKeyToken = [0xad, 0xb9, 0x79, 0x38, 0x29, 0xdd, 0xae, 0x60];
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private readonly EndpointFacts _endpoints;
     private readonly SymbolResolver _resolver;
     private readonly SourceDocumentRegistry _documents;
     private readonly SymbolIndex _index;
@@ -54,6 +55,7 @@ public sealed class DeclarationDependencyCollector
         ExternalTypeRegistry? externalTypes = null)
     {
         _externalTypes = externalTypes;
+        _endpoints = new(resolver, documents, profileHash);
         _resolver = resolver;
         _documents = documents;
         _index = index;
@@ -133,6 +135,35 @@ public sealed class DeclarationDependencyCollector
     private void CollectMemberFacts(SemanticModel model, SymbolIndexInput input, SyntaxNode declaration,
         List<CollectedEvidence> results)
     {
+        if (declaration is GenericNameSyntax { Identifier.ValueText: "IHubContext" } hub
+            && model.GetTypeInfo(hub).Type is INamedTypeSymbol { TypeArguments.Length: > 0 } context
+            && context.ContainingNamespace.ToDisplayString() == "Microsoft.AspNetCore.SignalR"
+            && hub.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } containingType)
+            _endpoints.Add(input, model.GetDeclaredSymbol(containingType), hub, results, "uses_hub_context", context.TypeArguments[0]);
+
+        if (declaration is TypeDeclarationSyntax syntax && model.GetDeclaredSymbol(syntax) is { } namedType)
+        {
+            foreach (var contract in namedType.AllInterfaces)
+            {
+                if (_resolver.IsExternal(contract, input.VariantId)) continue;
+                foreach (var target in contract.GetMembers())
+                {
+                    if (target is not (IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol or IEventSymbol)
+                        || namedType.FindImplementationForInterfaceMember(target) is not { } source
+                        || source.ContainingType.TypeKind == TypeKind.Interface
+                        || source is IMethodSymbol { ExplicitInterfaceImplementations.Length: > 0 }
+                            or IPropertySymbol { ExplicitInterfaceImplementations.Length: > 0 }
+                            or IEventSymbol { ExplicitInterfaceImplementations.Length: > 0 }
+                        || source.DeclaringSyntaxReferences.FirstOrDefault() is not { } reference) continue;
+                    var site = reference.GetSyntax(_metadataCancellationToken);
+                    var span = source.Locations.FirstOrDefault(l => l.SourceTree == site.SyntaxTree)?.SourceSpan ?? site.Span;
+                    AddMemberFact(input, source, target, site, span, "implements", results);
+                }
+            }
+            _endpoints.CollectDeclaration(input, namedType, syntax, results);
+            return;
+        }
+
         (ISymbol? Symbol, TextSpan Span) member = declaration switch
         {
             MethodDeclarationSyntax method => (model.GetDeclaredSymbol(method),
@@ -148,6 +179,7 @@ public sealed class DeclarationDependencyCollector
             _ => (null, default)
         };
         if (member.Symbol is null || member.Symbol.IsImplicitlyDeclared) return;
+        _endpoints.CollectDeclaration(input, member.Symbol, declaration, results);
         switch (member.Symbol)
         {
             case IMethodSymbol method:

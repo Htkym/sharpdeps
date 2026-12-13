@@ -281,11 +281,8 @@ internal static class OracleProcess
         var sequence = 0;
         Guid Allocate() => new(SHA256.HashData(Encoding.UTF8.GetBytes(
             $"{run.Options.WorkspaceUuid:N}:{run.Previous?.Graph.Generation ?? 0}:{++sequence}"))[..16]);
-        var before = Environment.GetEnvironmentVariables();
-        var admissions = new List<CliProofAdmission>();
         var build = await CliIndexer.BuildForPublicationAsync(run.Options, run.Previous, default, null,
-            run.Previous is null ? null : Allocate, admissions.Add);
-        WriteProofDiagnostic(Path.ChangeExtension(output, "proof-diagnostic.json"), run.Options.Root, before, admissions);
+            run.Previous is null ? null : Allocate);
         if (run.BeforeCommit is { } mutation)
         {
             var mutationRoot = run.Options.Root;
@@ -331,128 +328,6 @@ internal static class OracleProcess
             queries.Add("symbol:" + node.Id, query.Execute(new("oracle", QueryKind.Symbol, NodeId: node.Id,
                 IncludeCandidates: true, PageSize: 500, Budget: budget)).Envelope);
         return new(reader.Snapshot(), fts, queries, Environment.ProcessId);
-    }
-
-    internal static void WriteProofDiagnostic(string path, string root, System.Collections.IDictionary before,
-        IReadOnlyList<CliProofAdmission> admissions)
-    {
-        var sdk = SharpDeps.Analysis.Roslyn.SemanticEnvironment.Describe(root).MsBuildPath;
-        var runtime = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
-        var dotnet = Path.GetFullPath(Path.Combine(runtime, "..", "..", ".."));
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        object Check(string method, params object?[] args)
-        {
-            try
-            {
-                var member = typeof(CliReuseProof).GetMethod(method,
-                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
-                var result = member.Invoke(null, args);
-                return method == "NormalizeEnvironment" ? result is not null : result!;
-            }
-            catch (Exception error)
-            {
-                return new
-                {
-                    exceptionType = error.GetBaseException().GetType().Name
-                };
-            }
-        }
-        string HostState(string name)
-        {
-            var value = Environment.GetEnvironmentVariable(name);
-            if (value is null)
-                return "unset";
-            var expected = name == "DOTNET_HOST_PATH"
-                ? Path.Combine(dotnet, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet") : dotnet;
-            return Path.IsPathFullyQualified(value)
-                && string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(value)), Path.TrimEndingDirectorySeparator(expected), comparison)
-                ? "expected" : "mismatched";
-        }
-        var after = Environment.GetEnvironmentVariables();
-        File.WriteAllText(path, JsonSerializer.Serialize(new
-        {
-            sdkPath = sdk,
-            runtimeDirectory = runtime,
-            sdkInsideRuntimeRoot = sdk is not null && string.Equals(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(sdk)),
-                Path.Combine(dotnet, "sdk"), comparison),
-            normalizedBefore = sdk is null ? false : Check("NormalizeEnvironment", before, sdk),
-            normalizedAfter = sdk is null ? false : Check("NormalizeEnvironment", after, sdk),
-            environmentBefore = DescribeProofEnvironment(before, sdk),
-            environmentAfter = DescribeProofEnvironment(after, sdk),
-            userHooks = Check("HasUserHooks"),
-            ancestorConfiguration = Check("HasAncestorConfiguration", root),
-            hostEnvironment = new[] { "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64", "DOTNET_HOST_PATH" }
-                .ToDictionary(name => name, HostState),
-            admissions
-        }, QueryJson.Options));
-    }
-
-    internal static object DescribeProofEnvironment(System.Collections.IDictionary environment, string? sdk)
-    {
-        const string cf = "__CF_USER_TEXT_ENCODING";
-        var known = new HashSet<string>((HashSet<string>)typeof(CliReuseProof).GetField("PlainEnvironment",
-            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!, StringComparer.OrdinalIgnoreCase);
-        var registered = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["MSBUILD_EXE_PATH"] = sdk is null ? null : Path.Combine(sdk, "MSBuild.dll"),
-            ["MSBuildSDKsPath"] = sdk is null ? null : Path.Combine(sdk, "Sdks"),
-            ["MSBuildExtensionsPath"] = sdk
-        };
-        known.UnionWith(registered.Keys);
-        known.UnionWith(["MSBUILDDISABLENODEREUSE", "MSBuildEnableWorkloadResolver", "DOTNET_ROOT",
-            "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64", "DOTNET_HOST_PATH"]);
-        var withoutCf = new System.Collections.Hashtable(StringComparer.Ordinal);
-        string? Value(string name) => environment.Cast<System.Collections.DictionaryEntry>()
-            .FirstOrDefault(entry => entry.Key is string key && key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value as string;
-        foreach (System.Collections.DictionaryEntry entry in environment)
-            if (entry.Key is not string name || !name.Equals(cf, StringComparison.OrdinalIgnoreCase))
-                withoutCf.Add(entry.Key, entry.Value);
-        object Normalize(System.Collections.IDictionary values)
-        {
-            if (sdk is null)
-                return false;
-            try
-            {
-                return typeof(CliReuseProof).GetMethod("NormalizeEnvironment",
-                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.Invoke(null, [values, sdk]) is not null;
-            }
-            catch (Exception error)
-            {
-                return new
-                {
-                    exceptionType = error.GetBaseException().GetType().Name
-                };
-            }
-        }
-        string RegisteredState(string name, string? expected)
-        {
-            var value = Value(name);
-            if (value is null)
-                return "unset";
-            if (value.Length == 0)
-                return "empty";
-            if (expected is null)
-                return "unregistered";
-            try
-            {
-                return Path.IsPathFullyQualified(value) && string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(value)),
-                    expected, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ? "expected" : "mismatched";
-            }
-            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
-            {
-                return "mismatched";
-            }
-        }
-        return new
-        {
-            coreFoundationPresent = Value(cf) is not null,
-            unknownEnvironmentCount = environment.Keys.Cast<object>().Count(key => key is not string name || !known.Contains(name)),
-            normalized = Normalize(environment),
-            normalizedWithoutCoreFoundation = Normalize(withoutCf),
-            registeredEnvironment = registered.ToDictionary(pair => pair.Key, pair => RegisteredState(pair.Key, pair.Value)),
-            controls = new[] { ("MSBUILDDISABLENODEREUSE", "1"), ("MSBuildEnableWorkloadResolver", "false") }
-                .ToDictionary(pair => pair.Item1, pair => Value(pair.Item1) is not { } value ? "unset" : value == pair.Item2 ? "expected" : "mismatched")
-        };
     }
 
     internal static Task<OracleObservation> RunAsync(OracleRun run, string directory, string label,

@@ -6,26 +6,22 @@ using System.Text.Json;
 
 /// <summary>The owner supplies a complete, bounded input manifest, including analysis configuration files.</summary>
 public sealed record IndexFile(string SourceId, string RelativePath, string Kind, string ContentHash,
-    long ByteLength, int? Utf16Length, bool Deleted = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IndexReuseProof? Reuse = null);
-/// <summary>Exact catalog values selected by the analysis owner; never inferred from display signatures.</summary>
+    long ByteLength, int? Utf16Length, bool Deleted = false)
+{
+    public long MtimeNs { get; init; }
+}
+public sealed record IndexProject(string Name, string Path, string Tfm, byte[] CsprojHash, byte[] AssetsHash,
+    byte[] ApiHash, byte[] BuildCache);
+public sealed record DeltaPatch(IndexSnapshot Snapshot, IReadOnlyList<string> ChangedPaths);
 public sealed record IndexReuseSymbol(string NodeId, string FullName, string ShortName,
     string? DocumentationId, string? Project, string? Namespace, string? VariantId, string? SourceId);
-/// <summary>Optional owner proof for a closed semantic input set. Missing proof requires a full rebuild.</summary>
-public sealed record IndexReuseProof(string OwnerVersion, string OptionsHash, string InputHash,
-    string EnvironmentHash, string DependencyHash, string SdkPath, IReadOnlyList<IndexReuseSymbol> Catalog)
-{
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IndexProjectReuse? Projects { get; init; }
-}
-/// <summary>Optional bounded owner extraction data; old readers ignore it and old proofs require full extraction.</summary>
-public sealed record IndexProjectReuse(string Version, string StructureHash, IReadOnlyList<IndexProjectExtraction> Variants);
-public sealed record IndexProjectExtraction(string Key, string VariantId, string ProjectId,
-    IReadOnlyList<string> SourceIds, IReadOnlyList<string> References, JsonElement Data);
 public sealed record IndexSectionIdentity(string LocalKey, string Token, string? HeadingKey, string? BodyHash);
 public sealed record IndexDocumentIdentity(Guid DocumentUuid, string RelativePath, string? ExplicitId,
     string ContentHash, string ScopeId, string ParserVersion, string ContractVersion, string ProfileId,
-    string OptionsHash, IReadOnlyList<IndexSectionIdentity> Sections);
+    string OptionsHash, IReadOnlyList<IndexSectionIdentity> Sections)
+{
+    public string[] Diagnostics { get; init; } = [];
+}
 public sealed record IndexAlias(string Kind, string OldId, string NewId, string Reason, HarnessCertainty Certainty);
 /// <summary>Only explicitly selected search text is stored, never unrestricted source blobs.</summary>
 public sealed record IndexSearchText(string NodeId, string Name, string Signature, string Heading, string Body, string Path)
@@ -57,6 +53,10 @@ public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<Ind
     IReadOnlyList<IndexGeneratedBody>? GeneratedBodies = null,
     IReadOnlyList<IndexPackageBody>? PackageBodies = null)
 {
+    public IReadOnlyList<IndexProject> Projects { get; init; } = [];
+    public IReadOnlyList<IndexReuseSymbol> Catalog { get; init; } = [];
+    public IReadOnlyDictionary<string, long> ExternalInputs { get; init; } = new Dictionary<string, long>();
+    public string? OptionsHash { get; init; }
     /// <summary>Stored generated bodies; empty for snapshots written before generated support.</summary>
     [JsonIgnore]
     public IReadOnlyList<IndexGeneratedBody> StoredGeneratedBodies => GeneratedBodies ?? [];

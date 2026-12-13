@@ -6,8 +6,8 @@
     <IsPackable>true</IsPackable>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>sharpdeps</ToolCommandName>
-    <PackageId>SharpDeps.Cli</PackageId>
-    <Version>0.7.0</Version>
+    <PackageId>SharpDeps</PackageId>
+    <Version>1.0.0</Version>
     <PackageIcon>icon.png</PackageIcon>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>Index a .NET solution locally. Search C# symbols, find callers and callees, and inspect the matching source lines from the command line.</Description>
@@ -15,21 +15,9 @@
     <PackageProjectUrl>https://github.com/Htkym/sharpdeps</PackageProjectUrl>
     <UseAppHost>false</UseAppHost>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'any'">
-    <RuntimeIdentifiers>any</RuntimeIdentifiers>
-    <ToolPackageRuntimeIdentifiers>win-x64;any</ToolPackageRuntimeIdentifiers>
-  </PropertyGroup>
-  <!-- Optimize first-call saved queries; this does not change query deadlines or library hosts. -->
-  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
-    <TieredCompilation>true</TieredCompilation>
-    <TieredPGO>false</TieredPGO>
-    <TieredCompilationQuickJitForLoops>true</TieredCompilationQuickJitForLoops>
-    <ServerGarbageCollection>true</ServerGarbageCollection>
-  </PropertyGroup>
-  <ItemGroup Condition="'$(Configuration)' == 'Release'">
-    <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="8" />
-  </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\SharpDeps.Mcp\SharpDeps.Mcp.csproj" />
+    <InternalsVisibleTo Include="SharpDeps.Mcp.Tests" />
     <Reference Include="Microsoft.Build" HintPath="$(MSBuildBinPath)/Microsoft.Build.dll" Private="false" />
     <Reference Include="Microsoft.Build.Framework" HintPath="$(MSBuildBinPath)/Microsoft.Build.Framework.dll" Private="false" />
     <PackageReference Include="NuGet.Frameworks" ExcludeAssets="runtime" PrivateAssets="all" Publish="true" />
@@ -41,9 +29,9 @@
     <ProjectReference Include="..\SharpDeps.Analysis.Roslyn\SharpDeps.Analysis.Roslyn.csproj" />
     <ProjectReference Include="..\SharpDeps.Analysis.Markdown\SharpDeps.Analysis.Markdown.csproj" />
   </ItemGroup>
-  <Target Name="SelectPortableToolRuntimeIdentifiers" BeforeTargets="ComputeToolPackageRuntimeIdentifiersToPack">
+  <Target Name="ExcludeMobileToolRuntimes" AfterTargets="PackTool">
     <ItemGroup>
-      <ToolPackageRuntimeIdentifiersToPack Include="any" />
+      <TfmSpecificPackageFile Remove="$(PublishDir)/runtimes/android-*/**;$(PublishDir)/runtimes/ios*/**;$(PublishDir)/runtimes/maccatalyst-*/**;$(PublishDir)/runtimes/browser-wasm/**" />
     </ItemGroup>
   </Target>
 </Project>

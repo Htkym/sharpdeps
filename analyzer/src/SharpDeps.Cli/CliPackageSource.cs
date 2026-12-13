@@ -41,7 +41,7 @@ internal static class CliPackageSource
     }
 
     internal static Binding Bind(string projectPath, string framework, string filePath, string compilationText, RestorePaths paths,
-        CancellationToken token = default)
+        CancellationToken token = default, ISet<string>? inputs = null)
     {
         var label = "unidentified/unidentified/unidentified";
         try
@@ -65,7 +65,7 @@ internal static class CliPackageSource
             Append(configured ?? "");
             var confirmed = SameDirectory(configured, cache) || SameDirectory(paths.Packages, cache);
             var props = Path.Combine(paths.Extensions, Path.GetFileName(projectPath) + ".nuget.g.props");
-            if (EvidenceExists(props))
+            if (EvidenceExists(props, inputs))
             {
                 using var xml = XmlReader.Create(new MemoryStream(ReadEvidence(props)), new XmlReaderSettings
                 { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 4 * 1024 * 1024 });
@@ -109,6 +109,7 @@ internal static class CliPackageSource
             CliPaths.RejectLinks(packageDirectory);
             using var metadata = JsonDocument.Parse(ReadEvidence(Path.Combine(packageDirectory, ".nupkg.metadata")));
             var archivePath = Path.Combine(packageDirectory, id + "." + version + ".nupkg");
+            inputs?.Add(archivePath);
             CliPaths.RejectLinks(archivePath);
             using var archiveInput = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);
             token.ThrowIfCancellationRequested();
@@ -152,11 +153,11 @@ internal static class CliPackageSource
             var lockPath = configuredLockPath is not null
                 ? CliPaths.InRoot(directory, configuredLockPath)
                 : Path.Combine(directory, "packages." + Path.GetFileNameWithoutExtension(projectPath).Replace(' ', '_') + ".lock.json");
-            var lockExists = EvidenceExists(lockPath);
+            var lockExists = EvidenceExists(lockPath, inputs);
             if (configuredLockPath is null && !lockExists)
             {
                 lockPath = Path.Combine(directory, "packages.lock.json");
-                lockExists = EvidenceExists(lockPath);
+                lockExists = EvidenceExists(lockPath, inputs);
             }
             Require(!lockRequired || lockExists);
             if (lockExists)
@@ -207,6 +208,7 @@ internal static class CliPackageSource
             byte[] ReadEvidence(string path, long maximum = IndexSnapshotValidator.MaximumInputFileBytes)
             {
                 token.ThrowIfCancellationRequested();
+                inputs?.Add(path);
                 CliPaths.RejectLinks(path);
                 using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
                 Require(input.Length <= maximum);
@@ -232,8 +234,9 @@ internal static class CliPackageSource
     private static bool HashMatches(string? value, byte[] expected)
         => value is not null && Convert.FromBase64String(value).AsSpan().SequenceEqual(expected);
 
-    private static bool EvidenceExists(string path)
+    private static bool EvidenceExists(string path, ISet<string>? inputs)
     {
+        inputs?.Add(path);
         CliPaths.RejectLinks(path);
         try { _ = File.GetAttributes(path); return true; }
         catch (FileNotFoundException) { return false; }

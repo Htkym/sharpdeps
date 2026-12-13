@@ -13,6 +13,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" GeneratePathProperty="true" />
     <PackageReference Include="xunit.v3" />
+    <PackageReference Include="CsCheck" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="..\..\src\SharpDeps.Cli\SharpDeps.Cli.csproj" />
   </ItemGroup>

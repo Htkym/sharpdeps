@@ -24,7 +24,7 @@ public sealed partial class CliTests
         var size = IndexSnapshotValidator.MaximumInputFileBytes + 1;
         using (var input = File.Create(Path.Combine(fixture.Root, "private-guide.md")))
             input.SetLength(size);
-        var reply = await Run("index", "--root", fixture.Root, "--target", "App.csproj", "--trusted");
+        var reply = await Run("sync", "--full", "--root", fixture.Root, "--target", "App.csproj", "--trusted");
         Assert.Equal(4, reply.Exit);
         Assert.Equal("CLI_INPUT_BUDGET_EXCEEDED", Code(reply.Json));
         using var json = JsonDocument.Parse(reply.Json);
@@ -38,104 +38,11 @@ public sealed partial class CliTests
     }
 
     [Fact]
-    public async Task QueryMetricsAreOutOfBandAndCannotChangeSavedResponses()
-    {
-        using var fixture = new Fixture();
-        var args = new[] { "status", "--root", fixture.Root, "--max-milliseconds", "0" };
-        var expected = await Run(args);
-        Assert.Equal(0, expected.Exit);
-        var directory = Path.Combine(fixture.Root, ".sharpdeps", "metrics");
-        var measured = await Run([.. args, "--metrics-directory", directory]);
-        Assert.Equal(expected, measured);
-        Assert.False(SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Enabled);
-        var metricsPath = Assert.Single(Directory.GetFiles(directory, "*.jsonl"));
-        var text = File.ReadAllText(metricsPath);
-        Assert.DoesNotContain(fixture.Root, text, StringComparison.Ordinal);
-        Assert.DoesNotContain("Service", text, StringComparison.Ordinal);
-        var events = text.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
-        Assert.Equal(Path.GetFileNameWithoutExtension(metricsPath),
-            Assert.Single(events.Select(e => e.GetProperty("runId").GetString()).Distinct()));
-        var payloads = events.Select(e => e.GetProperty("payload")).ToArray();
-        Assert.Equal("run.start", payloads[0].GetProperty("type").GetString());
-        Assert.Equal("query", payloads[0].GetProperty("operation").GetString());
-        Assert.Equal("run.end", payloads[^1].GetProperty("type").GetString());
-        Assert.Equal("completed", payloads[^1].GetProperty("outcome").GetString());
-        var phases = payloads.Where(p => p.GetProperty("type").GetString() == "phase")
-            .Select(p => p.GetProperty("phase").GetString()).ToArray();
-        Assert.Contains("reader.open", phases);
-        Assert.Contains("reader.snapshot", phases);
-        Assert.Contains("query.render", phases);
-        var refused = Path.Combine(fixture.Root, "refused");
-        Assert.Equal(expected, await Run([.. args, "--metrics-directory", refused]));
-        Assert.False(Directory.Exists(refused));
-        var broken = Path.Combine(fixture.Root, ".sharpdeps", "blocked");
-        File.WriteAllText(broken, "keep");
-        Assert.Equal(expected, await Run([.. args, "--metrics-directory", broken]));
-        Assert.Equal("keep", File.ReadAllText(broken));
-        using (var sink = new SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Run("broken-sink", "query", new StreamWriter(new FailedMetricsStream())))
-        {
-            Assert.Equal(expected, await Run(args));
-            sink.Complete();
-        }
-        Assert.False(SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Enabled);
-        using var reader = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
-        Assert.Equal(1, reader.Snapshot().Graph.Generation);
-    }
-
-    [Fact]
-    public async Task ParallelQueryMetricsKeepRunScopesAndErrorsSeparate()
-    {
-        using var fixture = new Fixture();
-        var directory = Path.Combine(fixture.Root, ".sharpdeps", "metrics");
-        var requests = new[] { new[] { "status" }, new[] { "status", "--freshness", "require-fresh" } };
-        var expected = new List<(int Exit, string Json, string Progress)>();
-        foreach (var request in requests)
-            expected.Add(await Run([.. request, "--root", fixture.Root, "--max-milliseconds", "0"]));
-        var actual = await Task.WhenAll(requests.Select(request => Task.Run(async () =>
-        {
-            var reply = await Run([.. request, "--root", fixture.Root, "--max-milliseconds", "0", "--metrics-directory", directory]);
-            Assert.False(SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Enabled);
-            return reply;
-        })));
-        Assert.Equal(expected, actual);
-        var files = Directory.GetFiles(directory, "*.jsonl");
-        Assert.Equal(2, files.Length);
-        var outcomes = new List<string>();
-        foreach (var file in files)
-        {
-            var events = File.ReadLines(file).Select(line => JsonDocument.Parse(line)).ToArray();
-            try
-            {
-                Assert.Single(events.Select(e => e.RootElement.GetProperty("runId").GetString()).Distinct());
-                Assert.Equal(Enumerable.Range(1, events.Length).Select(n => (long)n), events.Select(e => e.RootElement.GetProperty("sequence").GetInt64()));
-                var phases = events.Select(e => e.RootElement.GetProperty("payload")).Where(p => p.GetProperty("type").GetString() == "phase").ToArray();
-                Assert.Single(phases, p => p.GetProperty("phase").GetString() == "run");
-                var ids = phases.Select(p => p.GetProperty("spanId").GetInt64()).ToHashSet();
-                Assert.All(phases.Where(p => p.GetProperty("parentSpanId").ValueKind != JsonValueKind.Null),
-                    p => Assert.Contains(p.GetProperty("parentSpanId").GetInt64(), ids));
-                outcomes.Add(events[^1].RootElement.GetProperty("payload").GetProperty("outcome").GetString()!);
-            }
-            finally
-            {
-                foreach (var value in events)
-                    value.Dispose();
-            }
-        }
-        Assert.Equal(new[] { "completed", "failed" }, outcomes.Order());
-    }
-
-    private sealed class FailedMetricsStream : MemoryStream
-    {
-        public override void Write(byte[] buffer, int offset, int count) => throw new IOException("unavailable");
-        public override void Write(ReadOnlySpan<byte> buffer) => throw new IOException("unavailable");
-    }
-    [Fact]
     public async Task IndexTimeoutDefaultsAndRangeSupportLargeWorkspaces()
     {
         using var fixture = new Fixture(seed: false);
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
-        foreach (var command in new[] { "index", "update" })
+        foreach (var command in new[] { "sync" })
         {
             var arguments = new[] { command, "--root", fixture.Root, "--target", "App.csproj", "--trusted" };
             CoordinatorUpdate Parse(params string[] extra) => CoordinatorUpdate.Parse(CliArguments.Parse([.. arguments, .. extra]),
@@ -149,52 +56,6 @@ public sealed partial class CliTests
         }
         Assert.Equal(1800, new CliIndexOptions(fixture.Root, "App.csproj", fixture.IndexPath, fixture.Uuid).TimeoutSeconds);
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, ".sharpdeps")));
-    }
-
-    [Fact]
-    public void ReuseTreePreservesLegacyOrderAndDetectsSameLengthTailChanges()
-    {
-        using var fixture = new Fixture(seed: false);
-        var tree = Path.Combine(fixture.Root, "tree");
-        Directory.CreateDirectory(Path.Combine(tree, "A"));
-        Directory.CreateDirectory(Path.Combine(tree, "z"));
-        for (var index = 0; index < 17; index++)
-            File.WriteAllBytes(Path.Combine(tree, $"file-{index:D2}.bin"),
-                Enumerable.Repeat((byte)(index + 1), 65537 + index * 97).ToArray());
-        File.WriteAllBytes(Path.Combine(tree, "A", "first.bin"), Enumerable.Repeat((byte)5, 17).ToArray());
-        File.WriteAllBytes(Path.Combine(tree, "A", "second.bin"), Enumerable.Repeat((byte)0xA5, 131075).ToArray());
-        File.WriteAllBytes(Path.Combine(tree, "z", "tail.bin"), Enumerable.Repeat((byte)0xCC, 65539).ToArray());
-        string Fingerprint()
-        {
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            CliReuseProof.AddTree(tree, "fixture", hash, new CliReuseProof.ProofBudget(default));
-            return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
-        }
-        // Preserve v0.2.0's OS-specific relative-path encoding.
-        var expected = OperatingSystem.IsWindows()
-            ? "63e01836853939132b90a6f96200e37afd7e7603e6fed62472436279f24e074e"
-            : "9460bb62ff093124919eac35b22fb740f94a87f2290219dd0fd5e97358bcf6be";
-        Assert.Equal(expected, Fingerprint());
-        Assert.Equal(expected, Fingerprint());
-        var changed = Path.Combine(tree, "file-08.bin");
-        var timestamp = File.GetLastWriteTimeUtc(changed);
-        using (var output = new FileStream(changed, FileMode.Open, FileAccess.Write, FileShare.None))
-        {
-            output.Seek(-1, SeekOrigin.End);
-            output.WriteByte(0xEF);
-        }
-        File.SetLastWriteTimeUtc(changed, timestamp);
-        Assert.NotEqual(expected, Fingerprint());
-    }
-
-    [Fact]
-    public void ConcurrentProofReadersCannotLoseByteCharges()
-    {
-        var budget = new CliReuseProof.ProofBudget(default, new(default), git: true);
-        for (var index = 0; index < 63; index++) budget.Bytes(1024 * 1024);
-        Parallel.For(0, 1000, _ => budget.Bytes(1024));
-        Assert.Equal("Reuse proof byte budget exceeded.",
-            Assert.Throws<IOException>(() => budget.Bytes(25000)).Message);
     }
 
     [Fact]
@@ -304,7 +165,7 @@ public sealed partial class CliTests
         using var fixture = new Fixture(seed: false);
         foreach (var retired in new[] { "explore", "search", "symbol", "callers", "callees", "context", "impact", "query" })
             Assert.Equal("COMMAND_UNKNOWN", Code((await Run(retired, "--root",fixture.Root)).Json));
-        Assert.Equal("WORKSPACE_UNTRUSTED", Code((await Run("index","--root",fixture.Root,"--target","App.csproj")).Json));
+        Assert.Equal("WORKSPACE_UNTRUSTED", Code((await Run("sync","--root",fixture.Root,"--target","App.csproj")).Json));
         var network = await Run("status", "--root", "//invalid.invalid/sharpdeps");
         Assert.Equal(5, network.Exit);
         Assert.Equal("ROOT_INVALID", Code(network.Json));
@@ -316,75 +177,9 @@ public sealed partial class CliTests
         var outside = await Run("status", "--root", fixture.Root, "--index", "../outside.sqlite");
         Assert.Equal(5, outside.Exit);
         Assert.Equal("PATH_OUTSIDE_ROOT", Code(outside.Json));
-        var missingWatchTarget = await Run("serve", "--root", fixture.Root, "--trusted", "--watch");
-        Assert.Equal(2, missingWatchTarget.Exit);
-        var invalidWatchTarget = await Run("serve", "--root", fixture.Root, "--trusted", "--watch", "--target", "absent.csproj");
+        var invalidWatchTarget = await Run("watch", "--root", fixture.Root, "--trusted", "--target", "absent.csproj");
         Assert.Equal("TARGET_INVALID", Code(invalidWatchTarget.Json));
-        var invalidWatchPeriod = await Run("serve", "--root", fixture.Root, "--trusted", "--watch", "--target", "absent.csproj",
-            "--watch-resync-seconds", "0");
-        Assert.Equal(2, invalidWatchPeriod.Exit);
-        var selectionWithoutWatch = await Run("serve", "--root", fixture.Root, "--trusted", "--target", "absent.csproj");
-        Assert.Equal("ARGUMENT_UNSUPPORTED", Code(selectionWithoutWatch.Json));
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, ".sharpdeps")));
-    }
-
-    [Theory]
-    [InlineData(14, 14, "INDEX_OPEN_FAILED", 5)]
-    [InlineData(14, 270, "INDEX_OPEN_FAILED", 5)]
-    [InlineData(1, 1, "INTERNAL_ERROR", 7)]
-    public async Task SavedQueryCannotOpenErrorsAreActionableWithoutLeakingExceptionDetails(
-        int primaryCode, int extendedCode, string expectedCode, int expectedExit)
-    {
-        using var fixture = new Fixture();
-        const string privateDetail = "private exception detail";
-        using var writer = new PhaseCallbackWriter("reader.snapshot",
-            () => throw new SqliteException(privateDetail + fixture.Root, primaryCode, extendedCode));
-        using var metrics = new SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Run("open-failure", "status", writer);
-        var reply = await Run("status", "--root", fixture.Root, "--max-milliseconds", "3000");
-        Assert.True(writer.Invoked);
-        Assert.Equal(expectedExit, reply.Exit);
-        Assert.Equal(expectedCode, Code(reply.Json));
-        Assert.Empty(reply.Progress);
-        Assert.DoesNotContain(privateDetail, reply.Json, StringComparison.Ordinal);
-        Assert.DoesNotContain(fixture.Root, reply.Json, StringComparison.Ordinal);
-        Assert.DoesNotContain(nameof(SqliteException), reply.Json, StringComparison.Ordinal);
-        using var document = JsonDocument.Parse(reply.Json);
-        Assert.Single(document.RootElement.GetProperty("errors").EnumerateArray());
-        Assert.False(document.RootElement.TryGetProperty("result", out _));
-        if (expectedCode == "INDEX_OPEN_FAILED")
-        {
-            Assert.Equal(5, CliApplication.ExitFor(expectedCode));
-            Assert.Contains("index/WAL/SHM", reply.Json, StringComparison.Ordinal);
-            Assert.Contains("missing or invalid", reply.Json, StringComparison.Ordinal);
-            Assert.Contains("paths are valid and evidence indicates a sandbox restriction", reply.Json, StringComparison.Ordinal);
-            Assert.Contains("normal scoped permission review", reply.Json, StringComparison.Ordinal);
-            Assert.Contains("authorized operation within retry limits", reply.Json, StringComparison.Ordinal);
-            Assert.Contains("No source evidence was returned", reply.Json, StringComparison.Ordinal);
-        }
-    }
-
-    private sealed class PhaseCallbackWriter(string phase, Action callback) : StreamWriter(Stream.Null)
-    {
-        public bool Invoked { get; private set; }
-        public override void WriteLine(string? value)
-        {
-            if (!Invoked && value?.Contains("\"phase\":\"" + phase + "\"", StringComparison.Ordinal) == true)
-            {
-                Invoked = true;
-                callback();
-            }
-            base.WriteLine(value);
-        }
-    }
-
-    [Fact]
-    public async Task NonExploreQueryKeepsUnlimitedZeroAndRejectsSubMinimumPositiveValues()
-    {
-        using var fixture = new Fixture();
-        var arguments = new[] { "status", "--root", fixture.Root, "--max-milliseconds" };
-        var actual = await Run([.. arguments, "0"]);
-        Assert.Equal(0, actual.Exit);
-        Assert.Equal("ARGUMENT_INVALID", Code((await Run([.. arguments, "1"])).Json));
     }
 
     [Fact]
@@ -395,7 +190,7 @@ public sealed partial class CliTests
         cancelled.Cancel();
         var output = new StringWriter();
         var errors = new StringWriter();
-        Assert.Equal(130, await CliApplication.RunAsync(["status", "--root", fixture.Root], output, errors, cancelled.Token));
+        Assert.Equal(130, await CliApplication.RunAsync(["status", "--json", "--root", fixture.Root], output, errors, cancelled.Token));
         Assert.Equal("CANCELLED", Code(output.ToString()));
         Assert.Empty(errors.ToString());
         File.WriteAllText(Path.Combine(fixture.Root, ".sharpdeps/workspace.json"), "{\"schemaVersion\":99}");
@@ -414,7 +209,7 @@ public sealed partial class CliTests
         Assert.Equal(0, help.Exit);
         Assert.Empty(help.Progress);
         using var helpDoc = JsonDocument.Parse(help.Json);
-        Assert.Contains("index", helpDoc.RootElement.GetProperty("result").GetProperty("commands").EnumerateArray().Select(x => x.GetString()));
+        Assert.Contains("sharpdeps sync", helpDoc.RootElement.GetProperty("usage").GetString());
         var doctor = await Run("doctor");
         Assert.Equal(0, doctor.Exit);
         using var info = JsonDocument.Parse(doctor.Json);
@@ -473,7 +268,7 @@ public sealed partial class CliTests
             if ((id is "cancel-client" or "surviving-client") && Interlocked.Increment(ref remoteAdmissions) == 2)
                 admitted.TrySetResult();
         };
-        var arguments = new[] { "update", "--root", fixture.Root, "--index", fixture.IndexPath, "--trusted", "--target", "App.csproj" };
+        var arguments = new[] { "sync", "--json", "--root", fixture.Root, "--index", fixture.IndexPath, "--trusted", "--target", "App.csproj" };
         var update = CoordinatorUpdate.Parse(CliArguments.Parse(arguments), fixture.Root, fixture.IndexPath, fixture.Uuid);
         var initial = owner.UpdateAsync(update, "initial", deadline.Token);
         await firstBuild.Task.WaitAsync(deadline.Token);
@@ -548,7 +343,7 @@ public sealed partial class CliTests
             if (id == "deadline-survivor")
                 admitted.TrySetResult();
         };
-        var arguments = new[] { "update", "--root", fixture.Root, "--index", fixture.IndexPath,
+        var arguments = new[] { "sync", "--json", "--root", fixture.Root, "--index", fixture.IndexPath,
             "--trusted", "--target", "App.csproj" };
         var output = new StringWriter();
         var expired = CliApplication.RunAsync([.. arguments, "--request-id", "deadline-client", "--timeout-seconds",
@@ -568,7 +363,7 @@ public sealed partial class CliTests
         var completed = await survivor.WaitAsync(deadline.Token);
         Assert.Equal(0, completed.Exit);
         using var reply = JsonDocument.Parse(completed.Json);
-        Assert.Equal(2, reply.RootElement.GetProperty("result").GetProperty("generation").GetInt64());
+        Assert.Equal(2, reply.RootElement.GetProperty("epoch").GetInt64());
         Assert.False(sharedToken.IsCancellationRequested);
         await owner.DrainAsync().WaitAsync(deadline.Token);
     }
@@ -648,7 +443,7 @@ public sealed partial class CliTests
             using var pinned = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
             var original = pinned.Snapshot();
             Assert.Null(CoordinatorProtocol.Discover(fixture.Root, fixture.IndexPath, fixture.Uuid));
-            var arguments = new[] { "update", "--root", fixture.Root, "--index", fixture.IndexPath,
+            var arguments = new[] { "sync", "--json", "--root", fixture.Root, "--index", fixture.IndexPath,
                 "--trusted", "--target", target };
             var output = new StringWriter();
             shortOwner = CliApplication.RunAsync([.. arguments, "--request-id", "short-owner", "--timeout-seconds",
@@ -732,14 +527,10 @@ public sealed partial class CliTests
             Assert.Equal(cancelCaller ? 130 : 4, await shortOwner.WaitAsync(deadline.Token));
             Assert.Equal(cancelCaller ? "CANCELLED" : "TIMEOUT", Code(output.ToString()));
             using var reply = JsonDocument.Parse(survivorOutput.ToString());
-            var result = reply.RootElement.GetProperty("result");
-            Assert.Equal(owner.Instance, result.GetProperty("ownerInstance").GetGuid());
-            Assert.Equal(2, result.GetProperty("revision").GetInt64());
-            Assert.Equal(2, result.GetProperty("desiredRevision").GetInt64());
-            Assert.Equal(original.Graph.Generation + 1, result.GetProperty("generation").GetInt64());
+            var result = reply.RootElement;
+            Assert.Equal(original.Graph.Generation + 1, result.GetProperty("epoch").GetInt64());
             using var current = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
             var published = current.Snapshot().Graph;
-            Assert.Equal(result.GetProperty("snapshotId").GetString(), published.SnapshotId);
             Assert.Equal(original.Graph.Generation + 1, published.Generation);
             var service = Assert.Single(published.Nodes, node => node.Kind == HarnessNodeKind.Type && node.Name == "Service");
             Assert.Equal(HarnessIdentity.LogicalSymbolId(fixture.Uuid,
@@ -802,7 +593,7 @@ public sealed partial class CliTests
                 throw new InvalidOperationException("Optional state cleanup failed.");
             }
         }));
-        var update = CoordinatorUpdate.Parse(CliArguments.Parse(["update", "--root", fixture.Root,
+        var update = CoordinatorUpdate.Parse(CliArguments.Parse(["sync", "--root", fixture.Root,
             "--trusted", "--target", "App.csproj"]), fixture.Root, fixture.IndexPath, fixture.Uuid);
         var failed = await owner.UpdateAsync(update, "reject-prepared", deadline.Token);
         Assert.Equal("TEST_PUBLICATION_REJECTED", failed.ErrorCode);
@@ -836,7 +627,7 @@ public sealed partial class CliTests
         var mismatch = await CoordinatorProtocol.TrySendAsync(owner.Owner, new(99, owner.Owner.Instance,
             fixture.Uuid, "mismatch", "status", fixture.Root, fixture.IndexPath, false, []), deadline.Token);
         Assert.Equal("COORDINATOR_PROTOCOL_MISMATCH", mismatch!.ErrorCode);
-        foreach (var command in new[] { "index", "update" })
+        foreach (var command in new[] { "sync" })
         {
             var arguments = new[] { command, "--root", fixture.Root, "--index", fixture.IndexPath,
                 "--trusted", "--target", "App.csproj", "--timeout-seconds", "0" };
@@ -920,7 +711,7 @@ public sealed partial class CliTests
     }
 
     [Fact]
-    public async Task NativeWatchUsesTheExistingLeaseAndPeriodicFullRecoversLostNotifications()
+    public async Task NativeWatchKeepsTheLeaseAndRecoversLostNotificationsIncrementally()
     {
         using var fixture = new Fixture();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -938,8 +729,7 @@ public sealed partial class CliTests
         File.WriteAllText(neighbor, "# User source\n");
         Assert.False(CliIndexer.IsIndexOutput(neighbor, customIndex));
         Assert.True(CliIndexer.IsIndexOutput(customIndex + ".owner.json." + Guid.NewGuid().ToString("N") + ".tmp", customIndex));
-        var beforeOwner = await CliIndexer.CaptureWatchInputsAsync(fixture.Root, customIndex, deadline.Token);
-        var recoveryInput = Path.Combine(fixture.Root, "additional.dat");
+        var recoveryInput = Path.Combine(fixture.Root, "additional.cs");
         string? recoveredSnapshot = null;
         var incrementalBuilds = 0;
         await using var owner = new CliCoordinator(writer, (update, token) =>
@@ -949,19 +739,18 @@ public sealed partial class CliTests
             var prior = reader.Snapshot();
             var snapshot = prior with { Graph = prior.Graph with {
                 Generation = prior.Graph.Generation + 1, SnapshotId = Guid.NewGuid().ToString("N") } };
-            if (update.Full && File.Exists(recoveryInput)
+            if (!update.Full && File.Exists(recoveryInput)
                 && File.ReadAllBytes(recoveryInput).SequenceEqual(new byte[] { 1, 0, 2, 0 }))
                 Volatile.Write(ref recoveredSnapshot, snapshot.Graph.SnapshotId);
             return Task.FromResult(new CliIndexBuild(snapshot, () => { }));
         });
-        var update = CoordinatorUpdate.Parse(CliArguments.Parse(["update", "--root", fixture.Root, "--index", customIndex,
+        var update = CoordinatorUpdate.Parse(CliArguments.Parse(["sync", "--root", fixture.Root, "--index", customIndex,
             "--trusted", "--target", "App.csproj"]), fixture.Root, customIndex, fixture.Uuid);
         // Keep the periodic timer out of the native-event/self-output assertions.
         owner.StartWatch(update, TimeSpan.FromHours(1));
         await WaitUntilAsync(() => owner.Status("initial").Result?.Generation >= 2, deadline.Token);
         Assert.Equal("INDEX_BUSY", Assert.Throws<IndexStoreException>(() =>
             IndexWriter.Open(fixture.Root, customIndex, fixture.Uuid, true)).Code);
-        Assert.Equal(beforeOwner, await CliIndexer.CaptureWatchInputsAsync(fixture.Root, customIndex, deadline.Token));
         // Probe excluded outputs before editing an input: delayed duplicate save hints are not self-output loops.
         var generation = owner.Status("initial-committed").Result!.Generation;
         var temporary = customIndex + ".owner.json." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -970,8 +759,9 @@ public sealed partial class CliTests
         await Task.Delay(200, deadline.Token);
         Assert.Equal(generation, owner.Status("no-self-loop").Result!.Generation);
         // Prove the real native notification path by observing a non-full extraction, rather than timing a sleep.
+        var beforeEdit = Volatile.Read(ref incrementalBuilds);
         File.WriteAllText(markdown, "# Native edit\n");
-        await WaitUntilAsync(() => Volatile.Read(ref incrementalBuilds) != 0
+        await WaitUntilAsync(() => Volatile.Read(ref incrementalBuilds) > beforeEdit
             && owner.Status("native").State == "idle", deadline.Token);
         generation = owner.Status("saved").Result!.Generation;
         // Restart only the watch on the same owner/lease, then observe a subsequent periodic extraction.
@@ -988,10 +778,9 @@ public sealed partial class CliTests
             if (expected is null || owner.Status("periodic").Result?.SnapshotId != expected) return false;
             var committed = IndexReader.Open(customIndex, fixture.Uuid);
             if (committed.Snapshot().Graph.SnapshotId != expected) { committed.Dispose(); return false; }
-            recoveredReader = committed; // Pin this observed full commit before the next periodic stage.
+            recoveredReader = committed;
             return true;
         }, deadline.Token);
-        // Lost events use full extraction even when the selected Markdown manifest alone would be unchanged.
         using var current = recoveredReader!;
         Assert.Equal(original.Graph.Nodes.Select(node => node.Id), current.Snapshot().Graph.Nodes.Select(node => node.Id));
         Assert.Equal(pinned.Search("Service").Select(hit => hit.NodeId), current.Search("Service").Select(hit => hit.NodeId));
@@ -1005,7 +794,7 @@ public sealed partial class CliTests
         Assert.Equal(stoppedGeneration, afterStop.Snapshot().Graph.Generation);
         var saved = await Run("status", "--root", fixture.Root, "--index", customIndex);
         Assert.Equal(0, saved.Exit);
-        Assert.Contains("unverified", saved.Json, StringComparison.Ordinal);
+        Assert.Contains("freshness", saved.Json, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -1016,8 +805,8 @@ public sealed partial class CliTests
         using var fixture = new Fixture();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), "<Project />");
-        var markdown = Path.Combine(fixture.Root, "guide.md");
-        File.WriteAllText(markdown, "# Before\n");
+        var source = Path.Combine(fixture.Root, "Service.cs");
+        var originalText = File.ReadAllText(source);
         using var pinned = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
         var original = pinned.Snapshot();
         using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true);
@@ -1030,16 +819,17 @@ public sealed partial class CliTests
             return new(original with { Graph = original.Graph with { Generation = 2, SnapshotId = "watch-staged" } }, () => { });
         });
         var directory = Path.Combine(fixture.Root, ".sharpdeps", "watch-metrics");
-        var update = CoordinatorUpdate.Parse(CliArguments.Parse(["update", "--root", fixture.Root,
+        var update = CoordinatorUpdate.Parse(CliArguments.Parse(["sync", "--root", fixture.Root,
             "--trusted", "--target", "App.csproj"]), fixture.Root, fixture.IndexPath, fixture.Uuid);
         if (measured)
             update = update with { Options = update.Options with { MetricsDirectory = directory } };
         owner.StartWatch(update, TimeSpan.FromSeconds(30), nativeNotifications: false);
         await entered.Task.WaitAsync(deadline.Token);
         Assert.False(owner.Watch!.NativeAvailable);
-        File.WriteAllText(markdown, "# Changed without notification\n");
+        File.WriteAllText(source, "public class Changed {}");
         release.TrySetResult();
-        await WaitUntilAsync(() => owner.Status("guard").ErrorCode == "WATCH_INPUT_CHANGED", deadline.Token);
+        await WaitUntilAsync(() => owner.Status("guard").ErrorCode == "SOURCE_CHANGED_SINCE_STAGING", deadline.Token);
+        File.WriteAllText(source, originalText);
         using (var unchanged = IndexReader.Open(fixture.IndexPath, fixture.Uuid))
         {
             Assert.Equal(original.Graph.Generation, unchanged.Snapshot().Graph.Generation);
@@ -1072,7 +862,7 @@ public sealed partial class CliTests
             Assert.Contains(cycles, events => events[^1].GetProperty("outcome").GetString() == "failed");
             Assert.Contains(cycles, events => events[^1].GetProperty("outcome").GetString() == "cancelled");
             Assert.All(cycles, events => Assert.Contains(events, value => value.GetProperty("type").GetString() == "phase"
-                && value.GetProperty("phase").GetString() == "watch.input-scan"));
+                && value.GetProperty("phase").GetString() == "watch.update-wait"));
             Assert.Contains(cycles.SelectMany(events => events), value => value.GetProperty("type").GetString() == "phase"
                 && value.GetProperty("phase").GetString() == "watch.idle-wait");
         }
@@ -1234,25 +1024,24 @@ public sealed partial class CliTests
 
         string[] scope = ["--root", root, "--target", "Example.slnx", "--project", "Api/Api.csproj",
             "--project", "Services/Services.csproj", "--configuration", "Release", "--trusted", "--timeout-seconds", "0"];
-        var created = await Run(["index", .. scope]);
+        var created = await Run(["sync", "--full", .. scope]);
         Assert.True(created.Exit == 0, created.Json);
         var workspace = CliWorkspaceState.Open(root, create: false).WorkspaceUuid;
-        var handle = CheckPublishedCall("Read", 1, 5);
-        var callees = await Run("relations", "--root", root, "--ids", handle, "--edge-kind","calls");
+        CheckPublishedCall("Read", 1, 5);
+        var callees = await Run("relations", "--root", root, "--symbol", "Handle", "--edge-kind", "calls");
         Assert.True(callees.Exit == 0, callees.Json);
-        var linked = JsonSerializer.Deserialize<JsonElement>(callees.Json).GetProperty("results")[0].GetProperty("relations");
-        var savedCall = Assert.Single(linked.EnumerateArray());
-        Assert.Equal("Api/QueryHandler.cs", savedCall.GetProperty("path").GetString());
-        Assert.Equal(5, savedCall.GetProperty("startLine").GetInt32());
+        var linked = JsonElement.Parse(callees.Json).GetProperty("text").GetString();
+        Assert.Contains("Api/QueryHandler.cs:5", linked);
+        Assert.Contains("Read", linked);
 
         Write(".nuget/used.props", "<Project />");
-        var fresh = await Run("status", "--root", root, "--trusted", "--freshness", "require-fresh");
-        Assert.Equal("FRESHNESS_REQUIREMENT_NOT_MET", Code(fresh.Json));
-        var updated = await Run(["update", .. scope]);
+        var fresh = await Run("status", "--root", root, "--trusted");
+        Assert.Contains("stale", fresh.Json);
+        var updated = await Run(["sync", .. scope]);
         Assert.True(updated.Exit == 0, updated.Json);
         CheckPublishedCall("ReadNew", 2, 7);
         File.AppendAllText(Path.Combine(root, "Services/Service.cs"), "\n#error PRIVATE_DIAGNOSTIC_TEXT\n");
-        var failed = await Run("update", "--root", root, "--target", "Example.slnx", "--project", "Api/Api.csproj",
+        var failed = await Run("sync", "--root", root, "--target", "Example.slnx", "--project", "Api/Api.csproj",
             "--configuration", "Release", "--trusted", "--timeout-seconds", "0");
         Assert.Equal(4, failed.Exit);
         Assert.Equal("CLI_SEMANTIC_LOAD_INCOMPLETE", Code(failed.Json));
@@ -1268,13 +1057,12 @@ public sealed partial class CliTests
         Assert.DoesNotContain(Path.GetFileName(root), failed.Json);
         CheckPublishedCall("ReadNew", 2, 7);
 
-        string CheckPublishedCall(string name, long generation, int line)
+        void CheckPublishedCall(string name, long generation, int line)
         {
             using var reader = IndexReader.Open(fixture.IndexPath, workspace);
             var snapshot = reader.Snapshot();
             Assert.Equal(generation, snapshot.Graph.Generation);
             Assert.Contains(snapshot.Graph.Diagnostics!, item => item.Code == "cli.explicitlySelectedProjects" && item.Count == 2);
-            Assert.All(snapshot.Files, file => Assert.Null(file.Reuse));
             var handler = Assert.Single(snapshot.Graph.Nodes, node => node.Name == "Handle");
             var service = Assert.Single(snapshot.Graph.Nodes, node => node.Name == name);
             var edge = Assert.Single(snapshot.Graph.Edges, e => e.Kind == "calls" && e.SourceNodeId == handler.Id && e.TargetNodeId == service.Id);
@@ -1285,7 +1073,6 @@ public sealed partial class CliTests
             var span = Assert.IsType<HarnessRawSpan>(location.RawSpan);
             Assert.Equal(line, source[..span.Start].Count(c => c == '\n') + 1);
             Assert.Contains(name, source.Substring(span.Start, span.Length));
-            return handler.Id;
         }
     }
 
@@ -1445,7 +1232,7 @@ public sealed partial class CliTests
     private static async Task<(int Exit, string Json, string Progress)> Run(params string[] arguments)
     {
         var output = new StringWriter(); var progress = new StringWriter();
-        var exit = await CliApplication.RunAsync(arguments, output, progress);
+        var exit = await CliApplication.RunAsync(arguments.Contains("--json") ? arguments : [.. arguments, "--json"], output, progress);
         return (exit, output.ToString(), progress.ToString());
     }
 

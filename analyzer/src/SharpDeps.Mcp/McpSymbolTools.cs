@@ -2,63 +2,86 @@ namespace SharpDeps.Mcp;
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 
 public sealed partial class McpQueryAdapter
 {
+    private static readonly Dictionary<string, Tool> Tools = SymbolTools().ToDictionary(t => t.Name);
+
     private static IEnumerable<Tool> SymbolTools()
     {
-        var ids = Strings(32, 128);
-        var scope = new JsonObject { ["projectId"] = Text(128), ["variantId"] = Text(128) };
-        yield return MakeTool("lookup", "Locate exact C# declarations with query or batch C# names with queries. at gives file:line in order. For Markdown use query=relative path, symbol=optional exact name. Bindings are [kind,certainty,origin,document line].",
-            Schema(new() { ["query"] = Text(1024), ["queries"] = Strings(32, 1024), ["kind"] = JsonNode.Parse("""{"type":"string","enum":["Type","Member"]}"""),
-                ["symbol"] = Text(1024), ["maxResults"] = Integer(100) }), true);
-        yield return MakeTool("find_symbols", "Find code symbols and Markdown sections. Results are ranked separately for each term.",
-            Schema(new() { ["query"] = Text(1024), ["queries"] = Strings(32, 1024), ["includeTests"] = Flag(),
-                ["kinds"] = Strings(4, 16), ["pathPrefix"] = Text(1024), ["maxResultsPerQuery"] = Integer(100) }), true);
-        var read = (JsonObject)scope.DeepClone();
-        read["ids"] = ids.DeepClone();
-        read["maxChars"] = Integer(1000000);
-        yield return MakeTool("read_symbols", "Read hash-verified declarations or Markdown sections by saved ID. Requires source trust.",
-            Schema(read, "ids"), true);
-        scope["ids"] = ids;
-        scope["direction"] = JsonNode.Parse("""{"type":"string","enum":["incoming","outgoing"]}""");
-        scope["edgeKinds"] = Strings(32, 128);
-        scope["includeTests"] = Flag();
-        scope["includeCandidates"] = Flag();
-        scope["maxResults"] = Integer(256);
-        yield return MakeTool("relations", "Find one-hop code and document relations across projects.", Schema(scope, "ids"), true);
-        yield return MakeTool("check_docs", "Report unresolved documentation references and broken links in the indexed generation.",
-            Schema(new() { ["pathPrefix"] = Text(1024), ["checkUnlinkedPublicTypes"] = Flag() }), true);
+        yield return Tool("locate", "Find names, concepts or routes.", new()
+        {
+            ["queries"] = Strings(16), ["scope"] = Choice("all", "code", "docs"),
+            ["includeTests"] = Flag(), ["limit"] = Integer(100)
+        }, "queries");
+        yield return Tool("inspect", "Outline, implementation bridge, callers and docs.", new()
+        {
+            ["queries"] = Strings(4), ["includeBody"] = Flag(), ["includeTests"] = Flag(), ["maxChars"] = Integer(100000)
+        }, "queries");
+        yield return Tool("relations", "Expand edges or find shortest paths to a symbol.", new()
+        {
+            ["symbol"] = Text(), ["direction"] = Choice("both", "incoming", "outgoing"),
+            ["edgeKinds"] = Strings(20, Choice("implements", "inherits", "overrides", "calls", "instantiates",
+                "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted",
+                "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component",
+                "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains")),
+            ["depth"] = Integer(2), ["to"] = Text(), ["includeTests"] = Flag(), ["limit"] = Integer(256)
+        }, "symbol");
+        yield return Tool("read", "Read names or #IDs in a trusted workspace.", new()
+        {
+            ["targets"] = Strings(8), ["startLine"] = Integer(int.MaxValue), ["endLine"] = Integer(int.MaxValue),
+            ["includeGenerated"] = Flag(), ["maxChars"] = Integer(100000)
+        }, "targets");
+        yield return Tool("check_docs", "Check Markdown links and symbols.", new()
+        {
+            ["pathPrefix"] = Text(), ["checkUnlinkedPublicTypes"] = Flag()
+        });
+        yield return Tool("sync", "Check freshness or run a trusted build.", new()
+        {
+            ["full"] = Flag(), ["checkOnly"] = Flag()
+        });
 
-        static JsonObject Text(int max) => new() { ["type"] = "string", ["minLength"] = 1, ["maxLength"] = max };
+        static JsonObject Text() => new() { ["type"] = "string", ["minLength"] = 1, ["maxLength"] = 1024 };
+        static JsonObject Choice(params string[] choices) => new() { ["type"] = "string", ["enum"] = JsonSerializer.SerializeToNode(choices) };
         static JsonObject Integer(int max) => new() { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = max };
         static JsonObject Flag() => new() { ["type"] = "boolean" };
-        static JsonObject Strings(int count, int size) => new() { ["type"] = "array", ["minItems"] = 1,
-            ["maxItems"] = count, ["items"] = Text(size) };
-        static JsonElement Schema(JsonObject properties, string? required = null)
+        static JsonObject Strings(int max, JsonObject? item = null) => new()
         {
-            var deadline = Integer(30000);
-            deadline["default"] = 2000;
-            properties["maxMilliseconds"] = deadline;
+            ["type"] = "array", ["minItems"] = 1, ["maxItems"] = max, ["items"] = item ?? Text()
+        };
+        static Tool Tool(string name, string description, JsonObject properties, string? required = null)
+        {
             var schema = new JsonObject { ["type"] = "object", ["properties"] = properties, ["additionalProperties"] = false };
             if (required is not null) schema["required"] = new JsonArray(required);
-            return JsonSerializer.SerializeToElement(schema, McpGraphJson.Default.JsonObject);
+            return new Tool { Name = name, Description = description, InputSchema = JsonSerializer.SerializeToElement(schema) };
         }
     }
-    private static readonly IReadOnlyDictionary<string, JsonElement> GraphSchemas = SymbolTools()
-        .ToDictionary(tool => tool.Name, tool => tool.InputSchema);
 
-    private static void ValidateGraphArguments(string operation, JsonElement request)
+    public static void ValidateArguments(string operation, JsonElement request)
     {
-        var schema = GraphSchemas[operation];
+        if (!Tools.TryGetValue(operation, out var tool))
+            throw Invalid("Use locate, inspect, relations, read, check_docs or sync.");
+        var schema = tool.InputSchema;
         var fields = schema.GetProperty("properties");
         foreach (var argument in request.EnumerateObject())
-            if (!fields.TryGetProperty(argument.Name, out var field) || !Matches(argument.Value, field)) throw Invalid();
-        if (schema.TryGetProperty("required", out var required) &&
-            required.EnumerateArray().Any(name => !request.TryGetProperty(name.GetString()!, out _))) throw Invalid();
-        if (operation is ("lookup" or "find_symbols") && request.TryGetProperty("query", out _) == request.TryGetProperty("queries", out _)) throw Invalid();
+        {
+            if (!fields.TryGetProperty(argument.Name, out var field))
+                throw Invalid($"Allowed {operation} fields: {string.Join(", ", fields.EnumerateObject().Select(p => p.Name))}.");
+            if (!Matches(argument.Value, field))
+                throw Invalid($"{operation}.{argument.Name} must match {field}.");
+        }
+        if (schema.TryGetProperty("required", out var required) && !request.TryGetProperty(required[0].GetString()!, out _))
+            throw Invalid($"{operation} requires {required[0]}.");
+        if (request.TryGetProperty("startLine", out var start) && request.TryGetProperty("endLine", out var end)
+            && start.GetInt32() > end.GetInt32())
+            throw Invalid("startLine must be at most endLine.");
+        if (request.TryGetProperty("full", out var full) && full.GetBoolean()
+            && request.TryGetProperty("checkOnly", out var check) && check.GetBoolean())
+            throw Invalid("Choose either full or checkOnly.");
+
+        static McpProtocolException Invalid(string message) => new("MCP_ARGUMENT_INVALID: " + message, McpErrorCode.InvalidParams);
 
         static bool Matches(JsonElement value, JsonElement field) => field.GetProperty("type").GetString() switch
         {
@@ -75,9 +98,4 @@ public sealed partial class McpQueryAdapter
             _ => false
         };
     }
-
 }
-
-[JsonSerializable(typeof(JsonObject))]
-[JsonSerializable(typeof(IDictionary<string, JsonElement>))]
-internal partial class McpGraphJson : JsonSerializerContext;

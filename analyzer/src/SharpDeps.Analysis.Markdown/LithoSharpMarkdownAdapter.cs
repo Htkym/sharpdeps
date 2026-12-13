@@ -156,7 +156,7 @@ public sealed partial class LithoSharpMarkdownAdapter
             nodes.Add(new(id, HarnessNodeKind.FrontMatter, facts.FrontMatter.State.ToString(), documentId, Location(facts.FrontMatter.YamlSpan)));
             AddEdge(documentId, id, "contains", facts.FrontMatter.YamlSpan,
                 facts.FrontMatter.YamlSpan is null ? HarnessCertainty.Unresolved : HarnessCertainty.Resolved);
-            foreach (var attribute in attributes)
+            foreach (var attribute in attributes.Where(a => a.Key is "title" or "tags"))
                 AddMetadataSearch(attribute.Key, attribute.Source);
         }
         for (var i = 0; i < facts.Links.Count; i++)
@@ -187,7 +187,7 @@ public sealed partial class LithoSharpMarkdownAdapter
             fences.Add(new(id, owner, rawHash, source));
             search.Add(new(id, "code-fence", source.Content));
         }
-        foreach (var region in facts.TextRegions)
+        foreach (var region in facts.TextRegions.Where(r => r.Kind is "paragraph" or "tableCell"))
         {
             cancellationToken.ThrowIfCancellationRequested();
             search.Add(new(region.RawSpan is { } span ? Owner(span) : documentId, region.Kind, region.Content));
@@ -237,7 +237,7 @@ public sealed partial class LithoSharpMarkdownAdapter
             edges.Add(new(id, from, to, null, null, null, kind, certainty, "sharpdeps-markdown/1", Location(evidence)));
             return id;
         }
-        string LocalId(string kind, string key) => SnapshotId(documentId, request, facts, kind, key);
+        string LocalId(string kind, string key) => OccurrenceId(documentId, request, facts, kind, key);
         void AddMetadataSearch(string key, MarkdownYamlNode value)
         {
             if (value.Kind == MarkdownYamlKind.Scalar) search.Add(new(documentId, "metadata:" + key, value.Scalar));
@@ -273,13 +273,11 @@ public sealed partial class LithoSharpMarkdownAdapter
         }
     }
 
-    // hmdf is snapshot-local occurrence identity, never a durable section ID or parser LocalKey alias.
-    private static string SnapshotId(string documentId, MarkdownGraphRequest request, MarkdownDocument facts, string kind, string key)
+    private static string OccurrenceId(string documentId, MarkdownGraphRequest request, MarkdownDocument facts, string kind, string key)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (var value in new string?[] { "sharpdeps-markdown-projection/1", documentId, request.ScopeId, request.SourceId,
-            request.SourceVersion, request.SnapshotId, request.Generation.ToString(CultureInfo.InvariantCulture),
-            facts.TextHash, facts.ParserVersion, facts.OptionsHash, kind, key })
+            request.SourceVersion, facts.TextHash, facts.ParserVersion, facts.OptionsHash, kind, key })
         {
             hash.AppendData(new byte[] { value is null ? (byte)0 : (byte)1 });
             if (value is null) continue;

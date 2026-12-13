@@ -45,13 +45,11 @@ internal static class FullBuildOracle
                     Diagnostics = (graph.Diagnostics ?? []).Where(d => !IsExecutionDiagnostic(d.Code))
                         .OrderBy(d => d.Code, StringComparer.Ordinal).ToArray()
                 },
-                Files = snapshot.Files.OrderBy(f => f.SourceId, StringComparer.Ordinal).Select(f => f with
-                {
-                    Reuse = f.Reuse is not { Projects: { } projects } reuse ? f.Reuse : reuse with
-                    {
-                        Projects = projects with { StructureHash = "<execution-proof>" }
-                    }
-                }).ToArray(),
+                Files = snapshot.Files.OrderBy(f => f.SourceId, StringComparer.Ordinal)
+                    .Select(f => f with { MtimeNs = 0 }).ToArray(),
+                Projects = snapshot.Projects.OrderBy(p => p.Path, StringComparer.Ordinal)
+                    .Select(p => p with { BuildCache = [] }).ToArray(),
+                ExternalInputs = new Dictionary<string, long>(),
                 Documents = snapshot.Documents.OrderBy(d => d.DocumentUuid).Select(d => d with
                 {
                     Sections = d.Sections.OrderBy(s => s.LocalKey, StringComparer.Ordinal).ToArray()

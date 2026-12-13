@@ -120,3 +120,69 @@ internal static class CliPaths
         }
     }
 }
+
+internal sealed record CliWorkspace(string Root, string IndexPath, bool WorktreeReadonly)
+{
+    private const string DefaultIndex = ".sharpdeps/index.sqlite";
+
+    internal static CliWorkspace Resolve(CliArguments options)
+    {
+        var root = CliPaths.Root(options.Get("root") ?? FindRoot(Environment.CurrentDirectory));
+        var index = CliPaths.InRoot(root, options.Get("index") ?? DefaultIndex);
+        var shared = false;
+        if (!options.Has("index") && !options.Has("local-index") && !File.Exists(index)
+            && File.Exists(Path.Combine(root, ".git")))
+        {
+            var main = MainCheckout(root);
+            var candidate = CliPaths.InRoot(main, DefaultIndex);
+            if (File.Exists(candidate))
+            {
+                index = candidate;
+                shared = true;
+            }
+        }
+        foreach (var suffix in new[] { "-wal", "-shm", ".writer.lock" })
+            CliPaths.RejectLinks(index + suffix);
+        return new(root, index, shared);
+    }
+
+    internal static string FindRoot(string start)
+    {
+        string? solution = null;
+        for (var directory = new DirectoryInfo(start); directory is not null; directory = directory.Parent)
+        {
+            var root = directory.FullName;
+            if (File.Exists(Path.Combine(root, DefaultIndex)) || Path.Exists(Path.Combine(root, ".git"))) return root;
+            if (solution is null && (directory.EnumerateFiles("*.sln").Any() || directory.EnumerateFiles("*.slnx").Any()))
+                solution = root;
+        }
+        return solution ?? start;
+    }
+
+    private static string MainCheckout(string root)
+    {
+        var gitFile = CliPaths.InRoot(root, ".git");
+        var gitDirectory = Pointer(gitFile, "gitdir: ");
+        if (!File.Exists(Path.Combine(gitDirectory, "commondir"))) return root;
+        var common = Pointer(CliPaths.InRoot(gitDirectory, "commondir"), "");
+        var main = Path.GetDirectoryName(common);
+        if (main is null || Path.GetFileName(common) != ".git"
+            || !CliPaths.SamePath(Path.GetDirectoryName(gitDirectory), Path.Combine(common, "worktrees"))
+            || !CliPaths.SamePath(Pointer(CliPaths.InRoot(gitDirectory, "gitdir"), ""), gitFile))
+            throw new CliFailure("WORKTREE_INVALID", 5);
+        return CliPaths.Root(main);
+
+        static string Pointer(string file, string prefix)
+        {
+            if (new FileInfo(file).Length is < 1 or > 8192) throw new CliFailure("WORKTREE_INVALID", 5);
+            var text = File.ReadAllText(file).TrimEnd('\r', '\n');
+            if (!text.StartsWith(prefix, StringComparison.Ordinal) || text.Length == prefix.Length || text.Any(char.IsControl))
+                throw new CliFailure("WORKTREE_INVALID", 5);
+            var path = Path.GetFullPath(text[prefix.Length..], Path.GetDirectoryName(file)!);
+            if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal))
+                throw new CliFailure("WORKTREE_INVALID", 5);
+            CliPaths.RejectLinks(path);
+            return path;
+        }
+    }
+}

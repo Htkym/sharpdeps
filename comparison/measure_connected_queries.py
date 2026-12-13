@@ -16,7 +16,6 @@ import threading
 import time
 from pathlib import Path
 
-import tiktoken
 
 
 def compact(value):
@@ -39,6 +38,7 @@ class Session:
         try:
             init = self.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                                                "clientInfo": {"name": "source-evidence-benchmark", "version": "1"}})
+            self.initialize_ms = milliseconds(self.start)
             self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
             listed = self.request("tools/list", {})
             if listed.get("nextCursor"):
@@ -46,6 +46,7 @@ class Session:
             self.ready_ms = milliseconds(self.start)
             self.instructions = init.get("instructions", "")
             self.schemas = listed["tools"]
+            self.schema_bytes = len(compact(listed).encode()) + len(self.instructions.encode())
             model_definitions = [{"name": tool["name"], "description": tool.get("description", ""),
                                   "parameters": tool["inputSchema"]} for tool in self.schemas]
             self.schema_tokens = self.tokens(compact(model_definitions)) + self.tokens(self.instructions)
@@ -233,6 +234,7 @@ def main():
     if args.rounds <= 0 or args.repeats <= 0:
         parser.error("--rounds and --repeats must be positive")
     config = json.loads(args.config.read_text(encoding="utf-8-sig"))
+    import tiktoken
     encoder = tiktoken.get_encoding("o200k_base")
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / "config.json").write_text(compact(config), encoding="utf-8")

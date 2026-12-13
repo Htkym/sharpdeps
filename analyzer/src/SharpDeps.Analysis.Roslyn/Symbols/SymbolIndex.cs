@@ -49,7 +49,8 @@ public sealed record IndexedType(
     int Arity,
     IReadOnlyList<SymbolDeclarationLocation> Declarations,
     string? AssemblyIdentity,
-    string SymbolKey);
+    string SymbolKey,
+    string? Outline = null);
 
 public sealed record IndexedMember(
     string Id,
@@ -177,7 +178,8 @@ public static class SymbolIndexBuilder
                     Arity: typeSymbol.Arity,
                     Declarations: declarations,
                     AssemblyIdentity: typeSymbol.ContainingAssembly?.Identity.ToString(),
-                    SymbolKey: TypeKeyOf(typeSymbol));
+                    SymbolKey: TypeKeyOf(typeSymbol),
+                    Outline: SymbolOutlineExtractor.Extract(typeSymbol, declarations, cancellationToken));
 
                 types.Add(type);
 
@@ -308,7 +310,7 @@ public static class SymbolIndexBuilder
         return names;
     }
 
-    private static IEnumerable<INamedTypeSymbol> EnumerateTypes(INamespaceSymbol root)
+    internal static IEnumerable<INamedTypeSymbol> EnumerateTypes(INamespaceSymbol root)
     {
         foreach (var namespaceSymbol in root.GetNamespaceMembers().OrderBy(node => node.Name, StringComparer.Ordinal))
         {
@@ -363,6 +365,8 @@ public static class SymbolIndexBuilder
             if (includeFieldDeclaration && reference.GetSyntax(cancellationToken) is VariableDeclaratorSyntax
                 { Parent: VariableDeclarationSyntax { Parent: BaseFieldDeclarationSyntax field } })
                 span = field.Span;
+            if (documents.RazorLocation(tree, span, symbol is INamedTypeSymbol ? null : symbol.Name) is { } razor)
+                locations.Add(razor);
             var lineSpan = tree.GetLineSpan(span);
             locations.Add(new SymbolDeclarationLocation(
                 document.Id,

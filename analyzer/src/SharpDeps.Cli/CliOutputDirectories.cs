@@ -6,11 +6,12 @@ using Microsoft.Build.Exceptions;
 
 internal static class CliOutputDirectories
 {
-    internal static (HashSet<string> Paths, bool Complete) Evaluate(string root, string target, IReadOnlySet<string> selection,
+    internal static (HashSet<string> Paths, bool Complete, HashSet<string> Imports) Evaluate(string root, string target, IReadOnlySet<string> selection,
         CliIndexOptions options, CancellationToken token)
     {
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var directories = new HashSet<string>(comparer);
+        var imports = new HashSet<string>(comparer);
         var complete = true;
         Queue<string> projects;
         try
@@ -19,7 +20,7 @@ internal static class CliOutputDirectories
                 ? [target] : SolutionFile.Parse(target).ProjectsInOrder.Select(project => NormalizeSeparator(project.AbsolutePath))
                     .Where(path => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)));
         }
-        catch (InvalidProjectFileException) { return (directories, false); }
+        catch (InvalidProjectFileException) { return (directories, false, imports); }
         var seen = new HashSet<string>(comparer);
         var properties = new Dictionary<string, string> { ["Configuration"] = options.Configuration, ["DesignTimeBuild"] = "true" };
         if (options.Platform is { } platform) properties["Platform"] = platform;
@@ -41,7 +42,7 @@ internal static class CliOutputDirectories
                 if (Load(path, variant) is { } evaluated) Collect(evaluated);
             }
         }
-        return (directories, complete);
+        return (directories, complete, imports);
 
         Project? Load(string path, Dictionary<string, string> globals)
         {
@@ -51,6 +52,14 @@ internal static class CliOutputDirectories
 
         void Collect(Project project)
         {
+            foreach (var import in project.Imports)
+            {
+                var path = import.ImportedProject.FullPath;
+                var relative = Path.GetRelativePath(root,path);
+                if (IsCustomOutputRelativePath(relative) && !relative.Split(Path.DirectorySeparatorChar)
+                    .Any(part => comparer.Equals(part,".git") || comparer.Equals(part,".sharpdeps")))
+                    imports.Add(path);
+            }
             foreach (var name in new[] { "BaseIntermediateOutputPath", "IntermediateOutputPath", "BaseOutputPath", "OutputPath", "ArtifactsPath" })
             {
                 if (project.GetPropertyValue(name) is not { Length: > 0 } value) continue;

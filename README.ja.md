@@ -1,49 +1,38 @@
 # SharpDeps
 
-[English](https://github.com/Htkym/sharpdeps/blob/main/README.md) · [MCP サーバー（NuGet）](https://www.nuget.org/packages/SharpDeps.Mcp) · [VS Code 拡張機能](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps)
+[English](https://github.com/Htkym/sharpdeps/blob/main/README.md) · [MCP サーバー（NuGet）](https://www.nuget.org/packages/SharpDeps) · [VS Code 拡張機能](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps)
 
 SharpDeps は C# のコード検索と依存関係の調査に使えるローカルの MCP（Model Context Protocol）サーバーです。AI アシスタントは .NET のプロジェクトをまたいでメソッドの呼び出し元や呼び出し先をたどり、該当するファイルと行番号を回答に添えられます。VS Code 拡張機能ではプロジェクト間の参照から個々の型の依存関係まで、マップを見ながら調べられます。
 
-## AI アシスタントにコードについて質問する
+## .NET のコードを検索する
 
-メソッドを変更する前に、たとえば次のように質問できます。
+.NET 11 SDK でツールをインストールします。初回の同期前に、対象の SDK で依存関係を復元してください。`Shop.slnx` は手元のソリューション名かプロジェクト名に置き換えます。同期時にビルド処理やソースジェネレーターが実行されるため、`--trusted` は信頼できるプロジェクトだけに指定してください。
 
-> SharpDeps で `OrderStore.Save` を調べてください。このメソッドは何を呼び出していますか。呼び出し箇所のファイル名と行番号を示して、呼び出し先のメソッドの宣言も見せてください。
+```sh
+dotnet tool install --global SharpDeps --version 1.0.0
+dotnet restore Shop.slnx
+sharpdeps sync --trusted --target Shop.slnx
+sharpdeps locate OrderStore 保存
+sharpdeps inspect IOrderStore
+sharpdeps relations OrderStore --to SharedLog
+sharpdeps status
+```
 
-この例では、`find_symbols` で `OrderStore.Save` を検索し、返された ID を `relations` に渡します。呼び出し先は `direction` に `outgoing` を指定して調べます。
-
-宣言位置をまとめて調べるには、`lookup` に `{"queries":["OrderStore.Save","OrderReceipt"]}` のように完全一致の名前を渡します。仕様書と型の関係は、同じツールに `{"query":"docs/orders.md","symbol":"OrderReceipt"}` を渡すと、宣言位置と参照の根拠がある行を一度に確認できます。
+`inspect` では、インターフェイスの実装先、DI の登録箇所、呼び出し元をまとめて確認できます。同名の候補が複数ある場合は、`sharpdeps read "#42" --trusted` のように `locate` の結果にある ID を引用符で囲んで指定します。同期で世代が変わったら、名前から ID を引き直してください。
 
 ### MCP サーバーを接続する
 
-.NET 11 SDK が選ばれるディレクトリで `SharpDeps.Mcp` 0.7.0 をインストールします。Windows x64 では Native AOT パッケージ（`SharpDeps.Mcp.win-x64`）が自動で選ばれ、`--allow-mutations` 時は同梱のマネージド補助プロセスと PATH 上の .NET 11 ランタイムを使います。その他のプラットフォームではポータブル CoreCLR パッケージ（`SharpDeps.Mcp.any`）が使われます。0.6.0 を利用する場合は、[0.6.0 の操作ガイド](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.ja.md) を参照してください。
-
-```sh
-dotnet tool install --global SharpDeps.Mcp --version 0.7.0
-```
-
-次にソリューションのディレクトリで `dotnet restore Shop.sln` を実行します（`Shop.sln` は実際のソリューションファイル名に置き換えてください）。索引作成は .NET 10 と .NET 11 の C# プロジェクトに対応しています。解析には対象で選択される SDK を使うため、サーバーが .NET 11 ランタイムで動いていても SDK 10 を使えます。作成済みの索引を照会するだけなら、対象 SDK は不要です。
-
-AI アシスタントの MCP 設定に `sharpdeps-mcp` を stdio サーバーとして追加します。`mcpServers` を使うクライアントの設定例は次のとおりです。
+作業ディレクトリでクライアントを起動し、stdio の設定に次の項目を追加します。
 
 ```json
-{
-  "mcpServers": {
-    "sharpdeps": {
-      "command": "sharpdeps-mcp",
-      "args": ["--root", "/absolute/path/to/Shop", "--trusted", "--allow-mutations"]
-    }
-  }
-}
+{"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
 ```
 
-パスはソリューションディレクトリの絶対パスに置き換えてください。この設定は信頼できるワークスペースで使います。`--trusted` を指定すると、AI アシスタントがサーバー経由でソースを読めるようになります。`--allow-mutations` を加えると索引の作成と更新も許可され、その際にプロジェクトのビルド処理やソースジェネレーターが実行されることがあります。Windows x64 で `dotnet tool install` すると `sharpdeps-mcp.cmd` が作成されるため、シェルを介さず起動するクライアントでは `sharpdeps-mcp.cmd` または `sharpdeps-mcp.exe` のフルパスを指定してください。
+概念やルートを探すには `locate` を使います。インターフェイスを `inspect` に渡すと、`impl_bridge` に実装先が表示されます。最短経路を調べるには `relations` に `{"symbol":"OrderStore","to":"SharedLog"}` を渡してください。
 
-クライアントを再接続したら、「SharpDeps で `Shop.sln` を Release 構成で索引付けしてください」と依頼します。索引作成が終わったら、コードについて質問できます。大きなソリューションで `index` ツールに `projects` 項目がある場合は、呼び出し元と呼び出し先の両方の `.csproj` ファイルを選んでください。コードを編集した後は、同じプロジェクト選択と構成で索引の更新を依頼します。
+ソースの読み取りと Markdown の自動更新を許可する場合は、サーバーの引数に `--trusted` を加えます。ビルドも許可する場合は `--allow-mutations` を追加してください。
 
-自分で索引を作る場合は CLI を使い、MCP 設定から `--allow-mutations` を外してください。AI アシスタントは保存済みの索引を読み取り専用で照会できます。[SharpDeps CLI（NuGet）](https://www.nuget.org/packages/SharpDeps.Cli) · [CLI と MCP のガイド](docs/mcp.ja.md)
-
-`Partial` は、見つからなかった呼び出しが索引範囲の外にある可能性を示します。プロジェクト選択や `.slnf` ソリューションフィルターで範囲を絞った索引は、鮮度を `unverified` として返します。ワークスペース内のファイルを引用する前に、サーバーはその内容を保存時のハッシュと照合します。0.6.0 以前の索引（Schema 1〜3）は Schema 4 用に再作成が必要です。手順は[索引を作成する](docs/mcp.ja.md#索引を作成する)を参照してください。
+Schema 5 では索引を作り直す必要があります。以前の DB を残すには、同期時と照会時の両方で `--index .sharpdeps/v5.sqlite` を指定してください。[CLI と MCP の操作ガイド](docs/mcp.ja.md)に詳しい手順があります。
 
 ## VS Code で依存関係をたどる
 

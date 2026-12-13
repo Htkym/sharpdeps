@@ -1,0 +1,164 @@
+namespace SharpDeps.Cli.Tests;
+
+using CsCheck;
+using Microsoft.Data.Sqlite;
+using SharpDeps.Index;
+using Xunit;
+
+[Collection("markdown-index")]
+public sealed class IncrementalSyncTests
+{
+    [Fact(DisplayName = "Generated C# body, public API and Markdown edits preserve the full graph")]
+    public async Task IncrementalGraphMatchesColdAfterEdits()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        Assert.NotEmpty(full.Snapshot.StoredGeneratedBodies);
+        var update = new CoordinatorUpdate(options, false);
+        Assert.NotNull(IncrementalSyncPlanner.Plan(update, token).Noop);
+
+        await Gen.Int[1, 50_000].SampleAsync(async value =>
+        {
+            var body = "System.Math.Abs(" + value + ")";
+            fixture.WriteLibrary(body, 0);
+            await Compare("tier1a-local");
+            fixture.WriteLibrary(body, value);
+            await Compare("tier1b-cascade");
+            File.AppendAllText(Path.Combine(fixture.Root, "Guide.md"), $"# 保存 {value}\n\n[Broken](missing-{value}.md)\n");
+            await Compare("markdown-delta");
+            fixture.WriteLibrary("0", 0);
+            await Compare("tier1b-cascade");
+        }, iter: 2, threads: 1);
+
+        using (var current = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token))
+        {
+            var previous = current.Snapshot(token);
+            var broken = previous with { Projects = previous.Projects.Select(p => p with { BuildCache = "[]"u8.ToArray() }).ToArray() };
+            fixture.WriteLibrary("1", 1);
+            var recovered = await CliIndexer.BuildForPublicationAsync(options, broken, token);
+            Assert.Equal("tier2-full", recovered.SyncMode);
+            Assert.All(recovered.Snapshot.Projects, p => Assert.NotEmpty(p.BuildCache));
+        }
+
+        async Task Compare(string mode)
+        {
+            using var current = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            var previous = current.Snapshot(token);
+            var delta = await CliIndexer.BuildForPublicationAsync(options, previous, token);
+            Assert.Equal(mode, delta.SyncMode);
+            if (mode == "tier1a-local")
+                Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.projectCollectorsReused" && d.Count == 1);
+            if (mode == "tier1b-cascade")
+                Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.projectCollectorsExtracted" && d.Count == 2);
+            delta.Publish(writer, token);
+            var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
+            var cold = await CliIndexer.BuildForPublicationAsync(oracle, previous, token);
+            using var independent = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
+            independent.WriteFull(cold.Snapshot, token, cold.VerifySelection);
+            Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));
+        }
+    }
+
+    [Fact(DisplayName = "Watch catches saved edits and keeps the previous epoch through idle scans")]
+    public async Task WatchUsesIncrementalPipeline()
+    {
+        using var fixture = new Fixture();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        await fixture.Restore(timeout.Token);
+        var options = fixture.Options;
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        await using var owner = new CliCoordinator(writer);
+        owner.StartWatch(new(options, false), TimeSpan.FromSeconds(1));
+        await Observe(1, "tier2-full");
+        await Observe(1, "noop");
+        fixture.WriteLibrary("System.Math.Abs(1)", 0);
+        await Observe(2, "tier1a-local");
+        File.WriteAllText(Path.Combine(fixture.Root, "Guide.md"), "# 保存");
+        await Observe(3, "markdown-delta");
+
+        async Task Observe(long epoch, string mode)
+        {
+            while (true)
+            {
+                var status = owner.Status("watch");
+                Assert.Null(status.ErrorCode);
+                if (status.Result is { } result && result.Generation == epoch && result.UpdateMode == mode)
+                    return;
+                await Task.Delay(25, timeout.Token);
+            }
+        }
+    }
+
+    private static string[] ReadGraph(string path)
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            WITH names AS (
+              SELECT sid, json_array(path, symbols.kind, full_name, signature, start_line, end_line, in_degree, is_generated, symbols.is_test) AS name
+              FROM symbols JOIN files USING(file_id)
+            )
+            SELECT name FROM names
+            UNION ALL
+            SELECT json_array(a.name, b.name, kind_id, f.path, first_line, hit_count, certainty)
+            FROM edges e JOIN names a ON a.sid=e.src_sid JOIN names b ON b.sid=e.dst_sid JOIN files f ON f.file_id=e.site_file_id
+            UNION ALL
+            SELECT json_array(f.path, line, raw_target, link_kind, target.path, n.name, status)
+            FROM doc_links d JOIN files f ON f.file_id=d.doc_file_id LEFT JOIN names n ON n.sid=d.resolved_sid
+            LEFT JOIN files target ON target.file_id=d.resolved_file_id
+            ORDER BY 1
+            """;
+        using var reader = command.ExecuteReader();
+        var rows = new List<string>();
+        while (reader.Read())
+            rows.Add(reader.GetString(0));
+        Assert.NotEmpty(rows);
+        return rows.ToArray();
+    }
+
+    private sealed class Fixture : IDisposable
+    {
+        public string Root { get; } = Directory.CreateTempSubdirectory("sd-sync-").FullName;
+        public CliIndexOptions Options { get; }
+
+        public Fixture()
+        {
+
+            Directory.CreateDirectory(Path.Combine(Root, "Library"));
+            Directory.CreateDirectory(Path.Combine(Root, "App"));
+            var target = Path.Combine(Root, "Demo.slnx");
+            File.WriteAllText(target, """<Solution><Project Path="Library/Library.csproj"/><Project Path="App/App.csproj"/></Solution>""");
+            const string project = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>""";
+            File.WriteAllText(Path.Combine(Root, "Library/Library.csproj"), project + "</Project>");
+            File.WriteAllText(Path.Combine(Root, "App/App.csproj"), project + """<ItemGroup><ProjectReference Include="../Library/Library.csproj"/></ItemGroup></Project>""");
+            File.WriteAllText(Path.Combine(Root, "App/App.cs"), "class App { public int Use() => Library.Read() + Library.Number; }");
+            File.WriteAllText(Path.Combine(Root, "Guide.md"), "# Guide\n\n[Library](Library/Library.cs)\n");
+            WriteLibrary("0", 0);
+            Options = new(Root, target, Path.Combine(Root, ".sharpdeps", "index.sqlite"),
+                CliWorkspaceState.Open(Root, true).WorkspaceUuid, AllowSemanticReuse: true);
+        }
+
+        internal void WriteLibrary(string body, int value)
+            => File.WriteAllText(Path.Combine(Root, "Library/Library.cs"), $$"""
+                using System.Text.RegularExpressions;
+                public static partial class Library
+                {
+                    public const int Number = {{value}};
+                    public static int Read() => {{body}};
+                    [GeneratedRegex("ab")] public static partial Regex Pattern();
+                }
+                """);
+
+        internal Task Restore(CancellationToken token)
+            => OracleProcess.ExecuteAsync(Root, ["restore", Options.Target, "--verbosity", "quiet"], token);
+
+        public void Dispose() => Directory.Delete(Root, true);
+    }
+}

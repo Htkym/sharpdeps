@@ -1,6 +1,6 @@
 # Markdownの文書・節IDとsymbol mention
 
-Syntamark 2.0.0の公開factsを使う純粋な照合・解決APIを記述する。parser、renderer、ファイル探索、ユーザーコード実行、永続ストアは持たない。現行CLIの索引作成がUUIDとtokenを供給し、[保存層](index-storage-v1.ja.md)へ結果を渡す。旧report v2のidentityとは分け、固定runtime/source pairは[pin](markdown-runtime-pin.json)に従う。
+Syntamark 2.0.0の公開factsを使う純粋な照合・解決APIを記述する。parser、renderer、ファイル探索、ユーザーコード実行、永続ストアは持たない。現行CLIの索引作成がUUIDとtokenを供給し、[保存層](index-storage-v2.ja.md)へ結果を渡す。旧report v2のidentityとは分け、固定runtime/source pairは[pin](markdown-runtime-pin.json)に従う。
 
 ## 文書と節のID
 

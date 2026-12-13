@@ -38,7 +38,6 @@ public sealed class PackageSourceTests
         var first = await CliIndexer.BuildForPublicationAsync(options, null, deadline.Token);
         var package = Assert.Single(first.Snapshot.Files, QueryWorkspace.IsPackage);
         Assert.Contains("PackageType", Assert.Single(first.Snapshot.StoredPackageBodies).Body, StringComparison.Ordinal);
-        Assert.All(first.Snapshot.Files, f => Assert.Null(f.Reuse));
         var type = Assert.Single(first.Snapshot.Graph.Nodes, n => n.Name == "PackageType");
         var occurrence = Assert.Single(first.Snapshot.Graph.SymbolOccurrences,
             o => o.LogicalSymbolId == type.Id && o.Location?.SourceId == package.SourceId);
@@ -57,10 +56,13 @@ public sealed class PackageSourceTests
         var workspaceReader = new QueryWorkspace(fixture.Root);
         Assert.Equal(savedBody, Encoding.UTF8.GetString(workspaceReader.ReadStored(package, savedBody)));
 
-        var pending = await CliIndexer.BuildForPublicationAsync(options, first.Snapshot, deadline.Token);
+        var update = new CoordinatorUpdate(options, false);
+        Assert.NotNull(IncrementalSyncPlanner.Plan(update, deadline.Token).Noop);
+        var pending = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false }, first.Snapshot, deadline.Token);
         var assetsPath = Path.Combine(fixture.Root, customIntermediate ? ".obj/custom" : "obj", "project.assets.json");
         var originalAssets = File.ReadAllText(assetsPath);
         File.AppendAllText(assetsPath, "\n");
+        Assert.Null(IncrementalSyncPlanner.Plan(update, deadline.Token).Noop);
         var changed = Assert.Throws<CliIndexException>(() => writer.Commit(IndexStage.Create(pending.Snapshot),
             deadline.Token, pending.VerifySelection));
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", changed.Code);
@@ -161,7 +163,7 @@ public sealed class PackageSourceTests
         var index = Path.Combine(fixture.Root, ".sharpdeps", "index.sqlite");
         using (var writer = IndexWriter.Open(fixture.Root, index, workspace, true))
         {
-            Assert.Equal(4, writer.SchemaVersion);
+            Assert.Equal(5, writer.SchemaVersion);
             writer.Commit(IndexStage.Create(snapshot));
         }
         // Neither verification nor stored reads may depend on the extracted package cache.

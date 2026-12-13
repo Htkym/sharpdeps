@@ -1,232 +1,148 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
-const { pipeline } = require('node:stream/promises');
-const { analyzerTargetFramework, checkMcpAny, checkMcpNative } = require('./check-release');
+const { execFileSync, spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { createInterface } = require('node:readline');
+const { withTool } = require('./check-release');
 
-async function extractTool(file, prefix, destination) {
-  await new Promise((resolve, reject) => {
-    require('yauzl').open(file, { lazyEntries: true }, (error, zip) => {
-      if (error) {
-        return reject(error);
-      }
-      let total = 0;
-      const seen = new Set();
-      const fail = (failure) => {
-        zip.close();
-        reject(failure);
-      };
-      zip.on('error', fail);
-      zip.on('end', resolve);
-      zip.on('entry', (entry) => {
-        const name = entry.fileName;
-        const parts = name.split('/');
-        if (
-          name.includes('\\') ||
-          name.includes('\0') ||
-          path.posix.isAbsolute(name) ||
-          parts.some((part) => part === '..' || part.includes(':')) ||
-          ((entry.externalFileAttributes >>> 16) & 0xf000) === 0xa000
-        ) {
-          return fail(new Error(`Unsafe package entry: ${name}`));
-        }
-        if (!name.startsWith(prefix) || name.endsWith('/')) {
-          return zip.readEntry();
-        }
-        total += entry.uncompressedSize;
-        const target = path.resolve(destination, name.slice(prefix.length));
-        if (
-          seen.has(target.toLowerCase()) ||
-          !target.startsWith(destination + path.sep) ||
-          entry.uncompressedSize > 64 * 1024 * 1024 ||
-          total > 512 * 1024 * 1024
-        ) {
-          return fail(new Error(`Duplicate, escaped or oversized payload: ${name}`));
-        }
-        seen.add(target.toLowerCase());
-        zip.openReadStream(entry, (streamError, stream) => {
-          if (streamError) {
-            return fail(streamError);
-          }
-          try {
-            fs.mkdirSync(path.dirname(target), { recursive: true });
-          } catch (error) {
-            stream.destroy();
-            return fail(error);
-          }
-          pipeline(stream, fs.createWriteStream(target, { flags: 'wx' })).then(
-            () => zip.readEntry(),
-            fail
-          );
-        });
-      });
-      zip.readEntry();
-    });
-  });
-}
-
-function runHelper(assembly, arguments_, eof = false) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      process.env.DOTNET_HOST_PATH || 'dotnet',
-      [assembly, '--cli-mutation-helper', ...arguments_],
-      {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true
-      }
-    );
-    const chunks = [[], []];
-    const lengths = [0, 0];
-    let failure;
-    let kill;
-    const cancel = (error) => {
-      if (failure) {
-        return;
-      }
-      failure = error;
-      child.stdin.end();
-      kill = setTimeout(() => {
-        child.kill();
-        child.stdout.destroy();
-        child.stderr.destroy();
-      }, 5000);
-    };
-    const timeout = setTimeout(
-      () => cancel(new Error('Mutation helper exceeded 15 seconds')),
-      15000
-    );
-    child.stdin.on('error', (error) => {
-      if (error.code !== 'EPIPE') {
-        cancel(error);
-      }
-    });
-    for (const [index, stream] of [child.stdout, child.stderr].entries()) {
-      stream.on('error', cancel);
-      stream.on('data', (chunk) => {
-        lengths[index] += chunk.length;
-        if (lengths[index] > 256 * 1024) {
-          cancel(new Error('Mutation helper output exceeded limit'));
-        } else {
-          chunks[index].push(chunk);
-        }
-      });
-    }
-    child.on('error', (error) => {
-      clearTimeout(timeout);
-      clearTimeout(kill);
-      reject(error);
-    });
-    child.on('close', (exit) => {
-      clearTimeout(timeout);
-      clearTimeout(kill);
-      if (failure) {
-        return reject(failure);
-      }
-      try {
-        const output = Buffer.concat(chunks[0]).toString('utf8').trim().split('\n');
-        assert.equal(output.length, 1, 'One CLI JSON reply');
-        const reply = JSON.parse(output[0]);
-        assert.equal(reply.apiVersion, '1');
-        assert.equal(reply.command, arguments_[0]);
-        assert.equal(reply.errors.length, 1);
-        resolve({
-          exit,
-          code: reply.errors[0].code,
-          stdout: output[0],
-          stderr: Buffer.concat(chunks[1]).toString('utf8')
-        });
-      } catch (error) {
-        reject(error);
-      }
-    });
-    if (eof) {
-      child.stdin.end();
-    }
-  });
-}
-
-async function main() {
-  const [, , file, version] = process.argv;
-  assert.ok(
-    file && process.argv.length <= 4,
-    'Usage: node scripts/check-mcp-mutation.js package.nupkg [version]'
+async function verify(executable, scratch) {
+  const root = path.join(scratch, 'workspace');
+  fs.mkdirSync(root);
+  fs.writeFileSync(
+    path.join(root, 'App.csproj'),
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>'
   );
-  const base = path.basename(file);
-  const isNative = base.startsWith('SharpDeps.Mcp.win-x64.');
-  assert.ok(
-    isNative || base.startsWith('SharpDeps.Mcp.any.'),
-    `Expected a SharpDeps.Mcp.any or SharpDeps.Mcp.win-x64 package, got ${base}`
+  fs.writeFileSync(
+    path.join(root, 'Service.cs'),
+    'public class Service { public int Value => 1; }\n'
   );
-  const identity = isNative
-    ? await checkMcpNative(file, version)
-    : await checkMcpAny(file, version);
-  const prefix = isNative
-    ? 'tools/any/win-x64/managed/'
-    : `tools/${analyzerTargetFramework()}/any/`;
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'sharpdeps-mcp-mutation-'));
+  fs.writeFileSync(path.join(root, 'Other.cs'), 'public class Other {}\n');
+  fs.writeFileSync(
+    path.join(root, 'NuGet.Config'),
+    '<configuration><packageSources><clear /></packageSources></configuration>'
+  );
+  execFileSync('dotnet', ['restore', 'App.csproj'], {
+    cwd: root,
+    windowsHide: true,
+    timeout: 60000
+  });
+  const start = performance.now();
+  const child = spawn(executable, ['mcp', '--trusted', '--allow-mutations'], {
+    cwd: root,
+    shell: false,
+    windowsHide: true,
+    timeout: 120000
+  });
+  const exited = once(child, 'close');
+  const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const diagnostics = [];
+  child.stderr.on('data', (data) => diagnostics.push(data));
+  let id = 0;
+  function send(method, params, notification = false) {
+    child.stdin.write(
+      JSON.stringify({ jsonrpc: '2.0', id: notification ? undefined : ++id, method, params }) + '\n'
+    );
+    return id;
+  }
+  async function receive() {
+    const line = await replies.next();
+    assert.equal(line.done, false, 'MCP exited before responding: ' + Buffer.concat(diagnostics));
+    const reply = JSON.parse(line.value);
+    assert.equal(reply.jsonrpc, '2.0');
+    assert.equal(reply.error, undefined, JSON.stringify(reply.error));
+    return reply;
+  }
+  async function request(method, params) {
+    const expected = send(method, params);
+    const reply = await receive();
+    assert.equal(reply.id, expected);
+    return reply.result;
+  }
+  function text(result) {
+    const content = result.content[0].text;
+    assert.ok(!result.isError, content);
+    assert.ok(content && !result.structuredContent);
+    return content;
+  }
   try {
-    const tool = path.join(scratch, 'tool');
-    await extractTool(file, prefix, tool);
-    const root = path.join(scratch, 'workspace');
-    fs.mkdirSync(root);
-    fs.writeFileSync(path.join(root, 'App.csproj'), '<Project Sdk="Microsoft.NET.Sdk" />');
-    const assembly = path.join(tool, 'SharpDeps.Mcp.dll');
-    const results = [];
-    for (const command of ['index', 'update']) {
-      for (const seconds of ['-1', '3601']) {
-        const result = await runHelper(assembly, [
-          command,
-          '--root',
-          root,
-          '--target',
-          'App.csproj',
-          '--trusted',
-          '--timeout-seconds',
-          seconds
-        ]);
-        assert.deepEqual(
-          { exit: result.exit, code: result.code },
-          { exit: 2, code: 'ARGUMENT_INVALID' }
-        );
-        results.push({ command, seconds, ...result });
-      }
-    }
-    for (const seconds of ['1800', '3600']) {
-      const result = await runHelper(assembly, [
-        'update',
-        '--root',
-        root,
-        '--target',
-        'App.csproj',
-        '--trusted',
-        '--timeout-seconds',
-        seconds
-      ]);
-      assert.deepEqual(
-        { exit: result.exit, code: result.code },
-        { exit: 3, code: 'INDEX_MISSING' }
-      );
-      results.push({ command: 'update', seconds, ...result });
-    }
-    const cancelled = await runHelper(
-      assembly,
-      ['index', '--root', root, '--target', 'App.csproj', '--trusted', '--timeout-seconds', '3600'],
-      true
-    );
+    const initialized = await request('initialize', {
+      protocolVersion: '2025-11-25',
+      capabilities: {},
+      clientInfo: { name: 'sharpdeps-install-check', version: '1' }
+    });
+    const initializeMs = performance.now() - start;
+    send('notifications/initialized', {}, true);
+    const listing = await request('tools/list', {});
+    const toolsListMs = performance.now() - start;
     assert.deepEqual(
-      { exit: cancelled.exit, code: cancelled.code },
-      { exit: 130, code: 'CANCELLED' }
+      listing.tools.map((t) => t.name),
+      ['locate', 'inspect', 'relations', 'read', 'check_docs', 'sync']
     );
-    console.log(JSON.stringify({ ...identity, results, eofCancellation: cancelled }, null, 2));
+    const schemaBytes =
+      Buffer.byteLength(JSON.stringify(listing)) + Buffer.byteLength(initialized.instructions);
+    assert.ok(schemaBytes <= 5000);
+    const cold = text(await request('tools/call', { name: 'sync', arguments: {} }));
+    assert.match(cold, /tier2-full/);
+    const baseline = text(
+      await request('tools/call', { name: 'locate', arguments: { queries: ['Service'] } })
+    );
+    assert.match(baseline, /Service\.cs:1/);
+    fs.writeFileSync(
+      path.join(root, 'Service.cs'),
+      'public class Service { public int Value => 2; }\n'
+    );
+    const stale = await request('tools/call', {
+      name: 'read',
+      arguments: { targets: ['Service'] }
+    });
+    assert.ok(stale.isError);
+    assert.match(stale.content[0].text, /SOURCE_CHANGED/);
+    const sync = send('tools/call', { name: 'sync', arguments: {} });
+    const expected = new Set([sync]);
+    for (let i = 0; i < 20; i++) {
+      const name = ['locate', 'inspect', 'relations'][i % 3];
+      expected.add(
+        send('tools/call', {
+          name,
+          arguments: name === 'relations' ? { symbol: 'Other' } : { queries: ['Other'] }
+        })
+      );
+    }
+    let syncResult;
+    while (expected.size) {
+      const reply = await receive();
+      assert.ok(expected.delete(reply.id));
+      const payload = text(reply.result);
+      if (reply.id === sync) syncResult = payload;
+      else assert.match(payload, /Other/);
+    }
+    assert.match(syncResult, /tier1a-local/);
+    const source = text(
+      await request('tools/call', { name: 'read', arguments: { targets: ['Service'] } })
+    );
+    assert.match(source, /=> 2/);
+    fs.writeFileSync(path.join(root, 'guide.md'), '# 保存方法\n\n[Missing](absent.md)\n');
+    const docs = text(await request('tools/call', { name: 'check_docs', arguments: {} }));
+    assert.match(docs, /broken_link/);
+    const status = text(
+      await request('tools/call', { name: 'sync', arguments: { checkOnly: true } })
+    );
+    assert.match(status, /^fresh/);
+    return { initializeMs, toolsListMs, schemaBytes, cold, syncResult, concurrentReads: 20 };
   } finally {
-    assert.equal(path.dirname(path.resolve(scratch)), path.resolve(os.tmpdir()));
-    fs.rmSync(scratch, { recursive: true, force: true });
+    child.stdin.end();
+    const [code] = await exited;
+    assert.equal(code, 0, Buffer.concat(diagnostics).toString());
   }
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+withTool(process.argv[2], process.argv[3], verify)
+  .then((report) => {
+    console.log(JSON.stringify(report, null, 2));
+    assert.ok(report.toolsListMs <= 180, 'MCP initialization and tool listing exceeded 180 ms');
+  })
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });

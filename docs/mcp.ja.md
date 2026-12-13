@@ -1,63 +1,51 @@
 # SharpDeps CLI と MCP
 
-このガイドは SharpDeps 0.7.0（Schema 4）を対象にしています。0.6.0 を使用する場合は、[0.6.0 の操作ガイド](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.ja.md) を参照してください。
+## .NET のコードを検索する
 
-## Native AOT 版 CLI と MCP の導入とビルド
-
-`dotnet tool install` や `dnx` で `SharpDeps.Cli` または `SharpDeps.Mcp` を導入すると、Windows x64 では Native AOT パッケージ（`SharpDeps.Cli.win-x64` / `SharpDeps.Mcp.win-x64`）、その他のプラットフォームではポータブル CoreCLR パッケージ（`SharpDeps.Cli.any` / `SharpDeps.Mcp.any`）が自動で選ばれます。Windows x64 のツールでも、グラフ照会はネイティブ実行ファイルで動き、索引作成・更新・管理コマンドは同梱の `managed/` と PATH 上の .NET 11 ランタイムを使います。
-
-ソースから手元で Native AOT 版をビルドする場合は、.NET 11 SDK と C++ リンカーを用意します。Windows x64 では Visual Studio の x64 開発者シェルで次のコマンドを実行してください。
-
-```powershell
-dotnet publish analyzer/src/SharpDeps.Cli.Native -c Release -r win-x64 -o artifacts/sharpdeps-native
-```
-
-`artifacts/sharpdeps-native/sharpdeps.exe` は通常版と同じ引数を受け取り、グラフ照会をネイティブプロセスで実行します。出力ディレクトリは同梱の `managed/SharpDeps.Cli.dll` と一式で配置し、索引作成・更新・管理コマンドには PATH 上の .NET 11 ランタイムを使ってください。`dotnet SharpDeps.Cli.dll` とポータブルな `any` パッケージはマネージド版を使います。どちらも同じ Schema 4 の索引を扱えます。
-
-MCP サーバーも個別にビルドできます。
-
-```powershell
-dotnet publish analyzer/src/SharpDeps.Mcp.Native -c Release -r win-x64 -o artifacts/sharpdeps-mcp-native
-```
-
-クライアントの `command` に出力先の `sharpdeps-mcp.exe` の絶対パスを設定します。`--root`、`--index`、信頼設定は通常版と同じです。`--trusted --allow-mutations` を使う場合は、索引作成・更新のために同梱の `managed` ディレクトリと .NET 11 ランタイムが必要です。
-
-## 索引を作成する
-
-対象プロジェクトの SDK で restore してから、信頼済みの作業ツリーを指定します。索引作成時には MSBuild の評価やソースジェネレーターが実行されます。
+.NET 11 SDK でツールをインストールします。初回の同期前に、対象の SDK で依存関係を復元してください。`Shop.slnx` は手元のソリューション名かプロジェクト名に置き換えます。同期時にビルド処理やソースジェネレーターが実行されるため、`--trusted` は信頼できるプロジェクトだけに指定してください。
 
 ```sh
-sharpdeps index --root /absolute/workspace --target Shop.slnx --trusted
-sharpdeps update --root /absolute/workspace --target Shop.slnx --trusted
+dotnet tool install --global SharpDeps --version 1.0.0
+dotnet restore Shop.slnx
+sharpdeps sync --trusted --target Shop.slnx
+sharpdeps locate OrderStore 保存
+sharpdeps inspect IOrderStore
+sharpdeps relations OrderStore --to SharedLog
+sharpdeps status
 ```
 
-更新時も同じターゲット、構成、プロジェクト、ターゲットフレームワークを指定します。`.slnf` や `--project` で C# の解析範囲を限定しても、作業ツリーの Markdown は索引に含まれます。Git では追跡済みのファイルと、除外されていない未追跡のファイルが対象です。
+`inspect` では、インターフェイスの実装先、DI の登録箇所、呼び出し元をまとめて確認できます。同名の候補が複数ある場合は、`sharpdeps read "#42" --trusted` のように `locate` の結果にある ID を引用符で囲んで指定します。同期で世代が変わったら、名前から ID を引き直してください。
 
-Schema 1〜3 の索引は再作成が必要です。古い索引を残すには、新しい索引の作成時に `--index .sharpdeps/shop-v4.sqlite` などの別名を指定し、照会でも同じパスを使います。
+### MCP サーバーを接続する
 
-## シンボルと文書の関係を調べる
+作業ディレクトリでクライアントを起動し、stdio の設定に次の項目を追加します。
 
-| MCP | CLI | 用途 |
-| --- | --- | --- |
-| `lookup` | `lookup` | 完全一致の C# 名を `query` に、複数の名前を `queries` に渡すと、宣言位置が入力順に返ります。文書の参照先を調べるには `query` に Markdown の相対パスを、必要に応じて `symbol` に型名を渡します。 |
-| `find_symbols` | `find-symbols` | 名前を検索し、ID、ファイル名、開始行と終了行を取得します。複数の検索語は `queries` に渡します。 |
-| `read_symbols` | `read-symbols` | ID を指定して、宣言や文書セクションの本文を取得します。信頼済みの環境で、対象ファイルのハッシュを照合します。 |
-| `relations` | `relations` | 呼び出し元、実装、関連文書をプロジェクト横断で調べます。候補も含めるには `includeCandidates` を指定します。 |
-| `check_docs` | `check-docs` | 未解決のシンボル参照とリンク切れを確認します。不整合があると CLI の終了コードは 1 になります。 |
+```json
+{"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
+```
+
+概念やルートを探すには `locate` を使います。インターフェイスを `inspect` に渡すと、`impl_bridge` に実装先が表示されます。最短経路を調べるには `relations` に `{"symbol":"OrderStore","to":"SharedLog"}` を渡してください。
+
+ソースの読み取りと Markdown の自動更新を許可する場合は、サーバーの引数に `--trusted` を加えます。ビルドも許可する場合は `--allow-mutations` を追加してください。
+
+Schema 5 では索引を作り直す必要があります。以前の DB を残すには、同期時と照会時の両方で `--index .sharpdeps/v5.sqlite` を指定してください。[CLI と MCP の操作ガイド](../README.ja.md)に詳しい手順があります。
+
+## 索引の同期
+
+編集後は初回と同じ条件で `sync` を実行します。全体を解析し直すには `--full` を指定してください。`sync --check-only` と `status` で索引内のファイルの変更を確認できます。保存のたびに更新するには `watch --trusted` を使います。CLI は既定でテキストを返します。JSON で受け取るには `--json` を指定します。
+
+`--root` を省略すると、親ディレクトリをたどって索引、Git の管理情報、ソリューションを探します。Git の作業ツリーに索引がない場合、メインの索引を読み取り専用で参照します。作業ツリー専用の索引を作るには `sharpdeps sync --trusted --local-index` を実行してください。
+
+## 照会の例
 
 ```sh
-sharpdeps lookup --root /absolute/workspace --query-term PublishCsv --query-term PublishResult
-sharpdeps lookup --root /absolute/workspace --term docs/publishing.md --symbol PublishResult
-sharpdeps find-symbols --root /absolute/workspace --query-term PublishCsv --query-term PublishResult
-sharpdeps relations --root /absolute/workspace --ids SYMBOL_ID --direction incoming --include-candidates
-sharpdeps read-symbols --root /absolute/workspace --ids SYMBOL_ID --trusted
-sharpdeps check-docs --root /absolute/workspace --path-prefix docs/
+sharpdeps locate 保存 --scope docs
+sharpdeps relations IOrderStore --direction incoming --edge-kind calls --include-tests
+sharpdeps read "#42" --trusted --start-line 6 --end-line 12
+sharpdeps check-docs --path-prefix docs/
+sharpdeps sync --check-only --json
 ```
 
-行番号は 1 始まりで、終了行も範囲に含みます。照会は保存済みの世代を読みます。コードや文書を変更した後は、索引を更新してから確認してください。`maxMilliseconds` の既定値は 2000 です。
+検索結果は既定でテストを除外します。対象プロジェクトの選択や動的に構築されるルートによっては、依存関係の一部が表示されません。
 
-Windows の接続済み MCP は、ワークスペースと索引の同一性を確認でき、WAL が空で、ファイルシステムが oplock に対応している間、保存済みの照会結果を再利用します。索引の更新や置換が起きると Windows が通知し、MCP がハンドルを解放すると競合する操作が進みます。条件を満たさない場合は SQLite から読み取ります。
-
-## MCP クライアントを接続する
-
-stdio サーバーとして `sharpdeps-mcp --root /absolute/workspace --index .sharpdeps/index.sqlite` を登録します。本文の取得を許可する場合は `--trusted`、索引の作成・更新も許可する場合はさらに `--allow-mutations` を付けます。Windows x64 で `dotnet tool install` すると `sharpdeps-mcp.cmd` が作成されるため、シェルを介さず起動するクライアントでは `sharpdeps-mcp.cmd` または `sharpdeps-mcp.exe` のフルパスを指定してください。設定例は[英語ガイド](mcp.md)にあります。
+[MCP の引数](contracts/mcp-stdio-v2.ja.md) · [差分同期](contracts/incremental-update-v2.ja.md) · [保存形式](contracts/index-storage-v2.ja.md)

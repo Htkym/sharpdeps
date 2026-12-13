@@ -118,24 +118,23 @@ public sealed class CliMarkdownInputTests
         using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
         var build = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token);
         writer.Commit(IndexStage.Create(build.Snapshot), deadline.Token, build.VerifySelection);
-        var found = await Query(0, "find-symbols", "--term", "PublishCsv");
-        var id = found.GetProperty("results")[0].GetProperty("matches").EnumerateArray()
-            .Single(row => row.GetProperty("fullName").GetString() == "IPublisher.PublishCsv").GetProperty("id").GetString()!;
-        var incoming = await Query(0, "relations", "--ids", id, "--direction", "incoming", "--include-candidates");
-        var edges = incoming.GetProperty("results")[0].GetProperty("relations").EnumerateArray()
-            .Select(row => (row.GetProperty("kind").GetString(), row.GetProperty("path").GetString(), row.GetProperty("startLine").GetInt32())).ToArray();
-        Assert.Contains(("calls", "Example.cs", 1), edges);
-        Assert.Contains(("implements_explicitly", "Command/Publisher.cs", 1), edges);
-        Assert.Contains(("documents_symbol", "README.md", 4), edges);
-        var issues = await Query(1, "check-docs");
-        Assert.Equal("RemovedSymbol", issues.GetProperty("unresolvedSymbols")[0].GetProperty("target").GetString());
-        Assert.Equal("absent.md", issues.GetProperty("brokenLinks")[0].GetProperty("target").GetString());
+        var found = await Query("locate", "PublishCsv");
+        var id = found.GetProperty("results").EnumerateArray()
+            .Single(row => row.GetProperty("fullName").GetString() == "IPublisher.PublishCsv").GetProperty("sid").GetInt32();
+        var incoming = await Query("relations", $"#{id}", "--direction", "incoming");
+        var text = incoming.GetProperty("text").GetString();
+        Assert.Contains("Example.cs:1", text);
+        Assert.Contains("Command/Publisher.cs:1", text);
+        Assert.Contains("README.md:4", text);
+        var issues = (await Query("check-docs")).GetProperty("text").GetString();
+        Assert.Contains("RemovedSymbol", issues);
+        Assert.Contains("absent.md", issues);
 
-        async Task<JsonElement> Query(int expectedExit, string command, params string[] arguments)
+        async Task<JsonElement> Query(string command, params string[] arguments)
         {
             using var output = new StringWriter();
-            var exit = await CliApplication.RunAsync([command, "--root", fixture.Root, .. arguments], output, TextWriter.Null, deadline.Token);
-            Assert.True(exit == expectedExit, output.ToString());
+            var exit = await CliApplication.RunAsync([command, "--json", "--root", fixture.Root, .. arguments], output, TextWriter.Null, deadline.Token);
+            Assert.True(exit == 0, output.ToString());
             return JsonSerializer.Deserialize<JsonElement>(output.ToString());
         }
     }
@@ -219,7 +218,7 @@ public sealed class CliMarkdownInputTests
         var committed = JsonSerializer.Serialize(current.Snapshot(), QueryJson.Options);
         var unchanged = await Build();
         Assert.Equal(0, unchanged.MarkdownPrepareCalls);
-        Assert.Equal(1, unchanged.MarkdownPreparedCacheHits);
+        Assert.Equal("noop", unchanged.SyncMode);
         Assert.Equal(Assert.Single(partial.Snapshot.Documents).Sections, Assert.Single(unchanged.Snapshot.Documents).Sections);
         const string duplicateId = "---\nsharpdeps:\n  id: duplicate\n---\n# Duplicate\n";
         File.WriteAllText(fixture.MarkdownPath, duplicateId);
@@ -255,14 +254,14 @@ public sealed class CliMarkdownInputTests
             var cached = await owner.UpdateAsync(update, "retain-committed-prepared", deadline.Token);
             Assert.Null(cached.ErrorCode);
             Assert.Equal(0, ownerBuild!.MarkdownPrepareCalls);
-            Assert.Equal(1, ownerBuild.MarkdownPreparedCacheHits);
+            Assert.Equal("noop", ownerBuild.SyncMode);
             // A successful publication must adopt its new facts before the next owner update.
             File.WriteAllText(fixture.MarkdownPath, "# Replacement\n[Example](Example.cs)\nChanged paragraph.\n");
             Assert.Null((await owner.UpdateAsync(update, "adopt-new-prepared", deadline.Token)).ErrorCode);
             Assert.Equal(1, ownerBuild!.MarkdownPrepareCalls);
             Assert.Null((await owner.UpdateAsync(update, "reuse-new-prepared", deadline.Token)).ErrorCode);
             Assert.Equal(0, ownerBuild!.MarkdownPrepareCalls);
-            Assert.Equal(1, ownerBuild.MarkdownPreparedCacheHits);
+            Assert.Equal("noop", ownerBuild.SyncMode);
             Assert.Equal(original, JsonSerializer.Serialize(pinned.Snapshot(), QueryJson.Options));
 
             var beforeCatalogEdit = ownerBuild.Snapshot;
@@ -350,13 +349,13 @@ public sealed class CliMarkdownInputTests
         using var output = new StringWriter();
         using var stderr = new StringWriter();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var exit = await CliApplication.RunAsync(["update", "--root", fixture.Root, "--target", "App.csproj",
+        var exit = await CliApplication.RunAsync(["sync", "--json", "--root", fixture.Root, "--target", "App.csproj",
             "--trusted", "--quiet"], output, stderr, deadline.Token);
         Assert.Equal(4, exit);
         using var json = JsonDocument.Parse(output.ToString());
         var error = Assert.Single(json.RootElement.GetProperty("errors").EnumerateArray());
         Assert.Equal("CLI_MARKDOWN_FACTS_INCOMPLETE", error.GetProperty("code").GetString());
-        Assert.Contains("no new generation", error.GetProperty("message").GetString());
+        Assert.Contains("CLI_MARKDOWN_FACTS_INCOMPLETE", error.GetProperty("message").GetString());
         Assert.DoesNotContain(fixture.Root, output.ToString());
         Assert.Empty(stderr.ToString());
         Assert.Same(original, pinned.Snapshot());

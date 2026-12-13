@@ -1,6 +1,6 @@
 # SharpDeps harness契約 v1
 
-現行のHarness graphは旧report v2から独立したidentity、graph envelope、read/write trustを使います。CLIの索引作成、保存QueryとMCPへ接続済みです。現在の入口は[CLI契約](cli-skill-v1.ja.md)、保存形式と再索引条件は[索引保存契約](index-storage-v1.ja.md)を参照します。
+現行のHarness graphは旧report v2から独立したidentity、graph envelope、read/write trustを使います。CLIの索引作成、保存QueryとMCPへ接続済みです。現在の入口は[CLI契約](cli-skill-v1.ja.md)、保存形式と再索引条件は[索引保存契約](index-storage-v2.ja.md)を参照します。
 
 ## 新旧の境界
 
@@ -29,7 +29,7 @@ LogicalSymbolId helperはproject scope（hpr）を受け取ります。external 
 
 symbol IDにfile path、行、TFM、analysis fingerprintを含めません。TFM別の宣言・関係はoccurrenceへ保持し、異なるvariantの辺を合算しません。VariantIdは選択keyで、SDK/参照/flags/import/generator等を含むanalysis fingerprintは別fieldです。現在入力との一致は[coordinator](coordinator-ipc-v1.ja.md)と[Queryの鮮度検査](query-context-v1.ja.md)で判断します。
 
-document UUIDとsection tokenの割当・保存・move照合は[Markdown identity契約](markdown-identity-mentions-v1.ja.md)と[差分更新契約](incremental-update-v1.ja.md)に従います。parser SourceId、heading LocalKeyや重複slugからdurable IDを無条件に作りません。UUIDの紛失時に旧path hashから同じidentityへ復元できるとは主張しません。
+document UUIDとsection tokenの割当・保存・move照合は[Markdown identity契約](markdown-identity-mentions-v1.ja.md)と[差分更新契約](incremental-update-v2.ja.md)に従います。parser SourceId、heading LocalKeyや重複slugからdurable IDを無条件に作りません。UUIDの紛失時に旧path hashから同じidentityへ復元できるとは主張しません。
 
 ## graph envelopeと位置
 
@@ -53,6 +53,6 @@ trust gateはOS sandboxではありません。信頼して実行するMSBuild/a
 
 ## 読込みと検証
 
-HarnessGraphContract.ValidateHeader は format／schema／identity version、UUID、generation、必要な配列を確認します。この header 検査だけでは graph 全体の root／path、node 参照、payload の検証を代替しません。保存 snapshot の検証は[索引保存](index-storage-v1.ja.md)、Query の検査は[Query context](query-context-v1.ja.md)を参照してください。harness-v1.fixtures.json は identity と graph の機械可読な契約例として保持します。
+HarnessGraphContract.ValidateHeader は format／schema／identity version、UUID、generation、必要な配列を確認します。この header 検査だけでは graph 全体の root／path、node 参照、payload の検証を代替しません。保存 snapshot の検証は[索引保存](index-storage-v2.ja.md)、Query の検査は[Query context](query-context-v1.ja.md)を参照してください。harness-v1.fixtures.json は identity と graph の機械可読な契約例として保持します。
 
 読込みは HarnessGraphContract.Read を使い、必須 constructor 項目の欠落、header 不一致、不正 span を JsonException として拒否します。coverage や certainty の欠落を Complete／Resolved へ補完しません。nullable 項目の null も JSON に明示します。

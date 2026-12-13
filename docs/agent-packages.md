@@ -2,7 +2,7 @@
 
 The scripts in `eng/agent-packages/` only forward arguments to an already installed `sharpdeps` CLI. They do not download software, create a .NET tool manifest, install a plugin, change source trust, or edit host profiles.
 
-For 0.7.0, install or update `SharpDeps.Cli` with the .NET 11 SDK before exporting. The CLI and any bundled `SharpDeps.Mcp` command need the .NET 11 runtime. Use matching versions and verify which executable the host launches. The exported package is configuration and guidance, not a copy of the MCP server, runtime or index. Updating the CLI or server does not rewrite an existing export. A saved-index query does not need the target's SDK. If you also need to update the index, see [Create a saved index](mcp.md#create-a-saved-index) for the separate target SDK and restore requirements.
+Install the unified `SharpDeps` tool with the .NET 11 SDK. Exported packages contain configuration and guidance. See [Create a saved index](mcp.md#create-a-saved-index).
 
 Run these commands from the SharpDeps repository root.
 
@@ -14,7 +14,7 @@ Run these commands from the SharpDeps repository root.
 sh eng/agent-packages/setup.sh export --client portable --root /src/app --output-dir /src/app/sharpdeps-agent --dry-run
 ```
 
-Review the preview, then repeat without `--dry-run`. The output directory must be an explicit absolute child of the project with an existing parent. Routing-only is the default. Optional `--mcp-command COMMAND` bundles a saved-index server. For `portable`, COMMAND must be an explicit bare executable such as `sharpdeps-mcp`, resolved through the host PATH at launch. The exporter does not resolve it or guarantee a fixed absolute identity; it rejects absolute paths, relative paths and shell command strings without silently taking the basename. Use routing-only plus native direct MCP configuration if an absolute identity is required. For `claude-code` and `opencode-v2`, COMMAND remains an absolute existing executable. `--index` selects a root-contained index, and `--trusted` independently opts in to source access. Do not bundle a duplicate server when SharpDeps is already registered.
+Review the preview, then repeat without `--dry-run`. The output directory must be an explicit absolute child of the project with an existing parent. Routing-only is the default. Optional `--mcp-command COMMAND` bundles a saved-index server. For `portable`, COMMAND must be an explicit bare executable such as `sharpdeps`, resolved through the host PATH at launch. The exporter does not resolve it or guarantee a fixed absolute identity; it rejects absolute paths, relative paths and shell command strings without silently taking the basename. Use routing-only plus native direct MCP configuration if an absolute identity is required. For `claude-code` and `opencode-v2`, COMMAND remains an absolute existing executable. `--index` selects a root-contained index, and `--trusted` independently opts in to source access. Do not bundle a duplicate server when SharpDeps is already registered.
 
 Targets: `portable` (Agent Plugins 1.0), `claude-code`, `opencode-v2`. These are export formats, not promises that every installed host version can load them or will select the skill. Follow the generated README and verify your host's native loading mechanism. No global apply is provided. Existing Copilot `install`/`uninstall` commands retain their original contract.
 

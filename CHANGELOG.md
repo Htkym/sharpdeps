@@ -1,5 +1,17 @@
 # Change Log
 
+## 1.0.0
+
+### English
+
+- Install the unified SharpDeps tool for both the CLI and the MCP server. Rebuild earlier indexes in Schema 5.
+- Use incremental sync, search Japanese text, inspect implementations and trace paths across the workspace.
+
+### 日本語
+
+- CLI と MCP サーバーを一つのツールに統合しました。旧形式の索引は Schema 5 で再作成してください。
+- 差分同期、日本語検索、実装先の確認、プロジェクトをまたぐ経路の検索に対応しました。
+
 ## 0.7.0
 
 ### English
@@ -24,7 +36,7 @@
 - Select `.slnf` solution filters explicitly in VS Code or pass them to CLI/MCP indexing and updates. The filter limits which projects can be selected; their required references are still loaded. Filtered indexes report `unverified` freshness, and `require-fresh` cannot certify them.
 - Recognize C# 15 named unions in Quick and Semantic. Semantic records union case dependencies and links extension indexer reads and writes to their declarations. Quick and Semantic emit report v3 with streamed UTF-8 JSON Lines for declaration and relation evidence. Re-analyze the original target to replace report v2.
 - Keep SQLite index schema compatibility. Existing 0.5.1 indexes remain readable; update or rebuild to collect the new facts. Incremental updates reuse analysis only when input and toolchain checks pass, and otherwise re-analyze. Failed updates retain the previous generation.
-- Update Markdown analysis to Syntamark 3.0.0 and the stdio server to MCP SDK 2.4.0. Improve saved-index validation, cursor verification and search tokenization for names containing supplementary Unicode letters. See the [upgrade guide](docs/mcp.md#upgrade-from-051) before updating the tools and extension.
+- Update Markdown analysis to Syntamark 3.0.0 and the stdio server to MCP SDK 2.4.0. Improve saved-index validation, cursor verification and search tokenization for names containing supplementary Unicode letters. See the [upgrade guide](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.md#upgrade-from-051) before updating the tools and extension.
 
 ### Known issues
 
@@ -36,7 +48,7 @@
 - VS Code で `.slnf` ソリューションフィルターを明示的に選択でき、CLI／MCP の索引作成や更新にも渡せるようになりました。フィルターは選択可能なプロジェクトを絞り込みますが、必要な参照先は引き続き読み込みます。絞り込んだ索引の鮮度は `unverified` となり、`require-fresh` では最新性を証明できません。
 - クイックとセマンティックで C# 15 の名前付きユニオンを認識します。セマンティックはユニオンのケース型への依存を記録し、拡張インデクサーの読み書きを宣言へ関連付けます。クイックとセマンティックは、宣言と関係の根拠を UTF-8 の JSON Lines でストリーム出力する report v3 を出力します。古い report v2 を置き換えるには、元の対象を再解析してください。
 - SQLite 索引のスキーマ互換性を維持しています。既存の 0.5.1 索引は引き続き読み取れますが、新しい解析結果を集めるには更新または再構築が必要です。差分更新は入力とツールチェーンの検査を通過した場合のみ解析を再利用し、それ以外は再解析します。更新に失敗しても直前の世代を保持します。
-- Markdown 解析を Syntamark 3.0.0 へ、stdio サーバーを MCP SDK 2.4.0 へ更新しました。保存済み索引の検証、カーソルの署名検証、Unicode 補助面の文字を含む名前の検索トークン化を改善しています。ツールと拡張機能を更新する前に[移行手順](docs/mcp.ja.md#051-からの移行)を確認してください。
+- Markdown 解析を Syntamark 3.0.0 へ、stdio サーバーを MCP SDK 2.4.0 へ更新しました。保存済み索引の検証、カーソルの署名検証、Unicode 補助面の文字を含む名前の検索トークン化を改善しています。ツールと拡張機能を更新する前に[移行手順](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.ja.md#051-からの移行)を確認してください。
 - 既知の問題（Windows）: .NET 11 ランタイムがない環境で `PATH` 上に System32 の `tar` より Git for Windows の `tar` が先にあると、.NET Install Tool が `Cannot connect to C: resolve failed` で失敗することがあります（上流の `dotnet/install-scripts#750`）。[ランタイムの手動インストールまたは `PATH` の順序変更](docs/guide.ja.md#windows-net-11-ランタイムの自動インストールに失敗する)で回避できます。
 
 ## 0.5.1
@@ -72,7 +84,7 @@
 - Reduce repeated snapshot preparation, catalog scans, SQLite insert setup, and duplicate graph-header storage while preserving structural validation, full source verification, cancellation, and publication guards.
 - Add recoverable CLI/MCP setup commands, support explicit zero computation timeouts, and fix Unix IPC listener replacement. Report saved-source provenance without falsely marking complete query results as truncated.
 - Adopt the verified Syntamark 1.2.0 runtime/source pair. Reuse immutable Markdown facts and CodeSpan evidence, bind both new parse options, and retain conservative symbol certainty and the legacy profile.
-- Create new indexes with schema 3 while retaining readers for schemas 1/2/3. Generated bodies require schema 2 or later and package-derived bodies require schema 3; incompatible writes fail without an in-place migration. Keep previous indexes and use a fresh path to collect the new facts. The 0.3.0 tools cannot read schema-3 indexes. See [upgrade instructions](docs/mcp.md#upgrade-from-030).
+- Create new indexes with schema 3 while retaining readers for schemas 1/2/3. Generated bodies require schema 2 or later and package-derived bodies require schema 3; incompatible writes fail without an in-place migration. Keep previous indexes and use a fresh path to collect the new facts. The 0.3.0 tools cannot read schema-3 indexes. See [upgrade instructions](https://github.com/Htkym/sharpdeps/blob/v0.4.0/docs/mcp.md#upgrade-from-030).
 - Package the extension, SharpDeps.Cli, and SharpDeps.Mcp together as 0.4.0 for Visual Studio Marketplace, NuGet.org, and GitHub Release assets with checksums. Open VSX publication is not included. Reject missing required credentials for the selected marketplaces before publication. Check each registry or release page for actual availability.
 
 ## 0.3.0
@@ -80,7 +92,7 @@
 - Add shared CLI/MCP `explore` queries for scoped Roslyn symbols, related names, exact identities, and source paths. Return bounded saved source ranges with hashes, UTF-16 spans, semantic certainty, freshness, and explicit omissions.
 - Replace the separate MCP query tools with one typed `explore` tool and one text result. Existing CLI query commands remain available; trusted MCP indexing and updates still require host-side opt-in.
 - Track field and event declarations through Roslyn extraction and saved-index publication. Retain Markdown links, Partial coverage, and source verification.
-- Rebuild selected targets into a new index when upgrading from 0.2.3. Do not rely on automatic migration or reuse of older semantic extraction proofs. See [upgrade instructions](docs/mcp.md#upgrade-from-023).
+- Rebuild selected targets into a new index when upgrading from 0.2.3. Do not rely on automatic migration or reuse of older semantic extraction proofs. See [upgrade instructions](https://github.com/Htkym/sharpdeps/blob/v0.3.0/docs/mcp.md#upgrade-from-023).
 - Exploration may still require additional source reads; fewer tool calls or lower model-context usage are not guaranteed.
 - Publish only the NuGet tools as 0.3.0, retaining Syntamark 1.0.0. The Visual Studio Marketplace extension remains at 0.2.1; no new VSIX or Open VSX publication is included.
 

@@ -8,91 +8,40 @@ using Xunit;
 
 public sealed class McpTests
 {
-    [Fact]
-    public async Task ReadToolsAreAdvertisedWithoutHostCapabilityArguments()
+    [Fact(DisplayName = "The six tools and server instructions fit in five kilobytes")]
+    public async Task CompactSchema()
     {
-        await using var adapter = new McpQueryAdapter(new(Path.GetTempPath()));
-        Assert.Equal(new[] { "lookup", "find_symbols", "read_symbols", "relations", "check_docs" }, adapter.ListTools().Select(tool => tool.Name));
-        foreach (var tool in adapter.ListTools())
+        await using var adapter = new McpQueryAdapter((_, _, _) => throw new InvalidOperationException());
+        var tools = adapter.ListTools();
+        Assert.Equal(["locate", "inspect", "relations", "read", "check_docs", "sync"], tools.Select(tool => tool.Name));
+        var wire = JsonSerializer.SerializeToUtf8Bytes(new ListToolsResult { Tools = tools }, McpJsonUtilities.DefaultOptions);
+        Assert.InRange(wire.Length + Encoding.UTF8.GetByteCount(McpHost.Instructions), 1, 5000);
+        foreach (var tool in tools)
         {
-            Assert.True(tool.Annotations!.ReadOnlyHint);
             var properties = tool.InputSchema.GetProperty("properties");
-            foreach (var forbidden in new[] { "root", "index", "trusted", "allowMutations", "cursor", "depth" })
+            foreach (var forbidden in new[] { "root", "index", "trusted", "allowMutations", "worktreeReadonly" })
                 Assert.False(properties.TryGetProperty(forbidden, out _));
             Assert.False(tool.InputSchema.GetProperty("additionalProperties").GetBoolean());
         }
     }
 
-    [Theory]
-    [InlineData("lookup", "{}")]
-    [InlineData("lookup", "{\"query\":\"Service\",\"maxResults\":101}")]
-    [InlineData("find_symbols", "{}")]
-    [InlineData("find_symbols", "{\"query\":\"Service\",\"trusted\":true}")]
-    [InlineData("find_symbols", "{\"query\":\"Service\",\"direction\":\"outgoing\"}")]
-    [InlineData("find_symbols", "{\"query\":\"Service\",\"freshness\":\"unknown\"}")]
-    [InlineData("find_symbols", "{\"query\":\"Service\",\"maxResults\":33}")]
-    [InlineData("find_symbols", "{\"query\":\"Service\",\"maxMilliseconds\":0}")]
-    [InlineData("find_symbols", "{\"query\":\"Service\",\"prepareMaxMilliseconds\":null}")]
-    [InlineData("find_symbols", "{\"query\":\"Service\",\"maxBytes\":2047}")]
-    [InlineData("find_symbols", "{\"query\":\"Service\",\"maxChars\":1000001}")]
-    [InlineData("find_symbols", "{\"query\":\"Service\",\"maxResults\":1.5}")]
-    [InlineData("find_symbols", "{\"query\":{\"name\":\"Service\"}}")]
-    [InlineData("read_symbols", "{\"selectors\":[]}")]
-    [InlineData("read_symbols", "{\"selectors\":[\"hocc_missing\"]}")]
-    [InlineData("read_symbols", "{\"query\":\"Service\"}")]
-    [InlineData("relations", "{\"selectors\":[\"hocc_missing\"],\"projectId\":\"p\",\"variantId\":\"v\",\"direction\":\"both\"}")]
-    [InlineData("relations", "{\"selectors\":[\"hocc_missing\"],\"projectId\":\"p\",\"variantId\":\"v\",\"edgeKinds\":[\"unknown\"]}")]
-    public async Task SymbolArgumentsFailClosedBeforeWorkspaceAccess(string name, string json)
+    [Theory(DisplayName = "Malformed calls cannot reach storage or change host permissions")]
+    [InlineData("locate", "{}")]
+    [InlineData("inspect", """{"queries":["one","two","three","four","five"]}""")]
+    [InlineData("locate", """{"queries":["Service"],"trusted":true}""")]
+    [InlineData("read", """{"targets":["Service"],"startLine":3,"endLine":2}""")]
+    [InlineData("relations", """{"symbol":"A","edgeKinds":["unknown"]}""")]
+    [InlineData("relations", """{"symbol":"A","depth":3}""")]
+    [InlineData("check_docs", """{"root":"other"}""")]
+    [InlineData("sync", """{"full":true,"checkOnly":true}""")]
+    [InlineData("sync", """{"allowMutations":true}""")]
+    public async Task InvalidFields(string name, string json)
     {
-        var root = Path.Combine(Path.GetTempPath(), "sharpdeps-invalid-symbols-" + Guid.NewGuid().ToString("N"));
-        await using var adapter = new McpQueryAdapter(new(root));
+        await using var adapter = new McpQueryAdapter((_, _, _) => throw new InvalidOperationException());
         var error = await Assert.ThrowsAsync<McpProtocolException>(async () => await adapter.CallAsync(new()
-        { Name = name, Arguments = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json)! }));
-        Assert.Equal("MCP_ARGUMENT_INVALID", error.Message);
-        Assert.False(Directory.Exists(root));
-    }
-
-    [Fact]
-    public async Task ToolSchemasUsePortableTopLevelObjectsWithoutConditionalCombinators()
-    {
-        await using var adapter = new McpQueryAdapter(new(Path.GetTempPath(), Trusted: true, AllowMutations: true));
-        foreach (var tool in adapter.ListTools())
-        {
-            var schema = tool.InputSchema;
-            Assert.Equal("object", schema.GetProperty("type").GetString());
-            if (tool.Name == "relations")
-            {
-                var kinds = schema.GetProperty("properties").GetProperty("edgeKinds");
-                Assert.Equal("string", kinds.GetProperty("items").GetProperty("type").GetString());
-            }
-            foreach (var keyword in new[] { "anyOf", "oneOf", "allOf", "not", "if", "then", "else" })
-                Assert.False(schema.TryGetProperty(keyword, out _), $"{tool.Name}: unsupported top-level {keyword}");
-        }
-    }
-
-    [Fact]
-    public async Task HostCapabilityCannotBeEscalatedByToolArguments()
-    {
-        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "sharpdeps-mcp-not-created-" + Guid.NewGuid().ToString("N")));
-        await using var adapter = new McpQueryAdapter(new(root));
-        foreach (var name in new[] { "explore", "index", "update" })
-            await Assert.ThrowsAsync<McpProtocolException>(async () => await adapter.CallAsync(new() { Name = name }));
-        Assert.False(Directory.Exists(root));
-        await using var mutationAdapter = new McpQueryAdapter(new(root, Trusted: true, AllowMutations: true));
-        Assert.Equal(7, mutationAdapter.ListTools().Count);
-        foreach (var invalid in new[]
-        {
-            """{"target":"App.slnx","arguments":["--target","Other.slnx"]}""",
-            """{"target":"App.slnx","projects":[]}""",
-            """{"target":"App.slnx","projects":["--trusted"]}""",
-            """{"target":"App.slnx","root":"other"}"""
-        })
-        {
-            var error = await Assert.ThrowsAsync<McpProtocolException>(async () => await mutationAdapter.CallAsync(new()
-            { Name = "index", Arguments = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(invalid) }));
-            Assert.Equal(McpErrorCode.InvalidParams, error.ErrorCode);
-        }
-        Assert.False(Directory.Exists(root));
+        { Name = name, Arguments = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json)! }, TestContext.Current.CancellationToken));
+        Assert.Equal(McpErrorCode.InvalidParams, error.ErrorCode);
+        Assert.Contains("MCP_ARGUMENT_INVALID:", error.Message);
     }
 
     [Fact]

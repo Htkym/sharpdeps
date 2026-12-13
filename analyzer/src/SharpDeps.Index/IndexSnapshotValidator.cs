@@ -13,7 +13,6 @@ public static class IndexSnapshotValidator
     public const int MaximumSearchFieldUtf16 = 64 * 1024;
     public const int MaximumSearchTextUtf16 = 32 * 1024 * 1024;
     public const int MaximumReuseCatalogUtf16 = 32 * 1024 * 1024;
-    public const int MaximumProjectProofUtf16 = 32 * 1024 * 1024;
     public const int MaximumCollectionItems = 1_000_000;
     public const long MaximumInputFileBytes = 64L * 1024 * 1024;
     public const long MaximumInputTotalBytes = 256L * 1024 * 1024;
@@ -133,7 +132,7 @@ public static class IndexSnapshotValidator
                     HashId(node.Id, "hpr");
                     Require(node.ParentId == graph.WorkspaceId, "A project must belong to the workspace root.");
                     break;
-                case HarnessNodeKind.Namespace or HarnessNodeKind.Type or HarnessNodeKind.Member or HarnessNodeKind.ExternalSymbol:
+                case HarnessNodeKind.Namespace or HarnessNodeKind.Type or HarnessNodeKind.Member or HarnessNodeKind.Route or HarnessNodeKind.ExternalSymbol:
                     HashId(node.Id, "hsym"); break;
                 case HarnessNodeKind.Document: HashId(node.Id, "hdoc"); break;
                 case HarnessNodeKind.Section: HashId(node.Id, "hsec"); break;
@@ -182,21 +181,21 @@ public static class IndexSnapshotValidator
                     "The primary occurrence location must be one of its declared locations.");
             }
         }
-        var catalogOccurrences = files.Values.Any(f => f.Reuse is not null)
+        long recipeBytes = 0;
+        foreach (var project in snapshot.Projects)
+        {
+            ValidateRelativePath(project.Path);
+            recipeBytes += project.BuildCache.LongLength;
+            Require(project.ApiHash.Length == 32, "Invalid API fingerprint.");
+            Require(recipeBytes <= MaximumInputTotalBytes, "Compiler recipes exceed the snapshot budget.");
+        }
+        var catalogOccurrences = snapshot.Catalog.Count > 0
             ? Checked(occurrences.Values, token).GroupBy(o => o.LogicalSymbolId, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal) : null;
-        foreach (var file in files.Values.Where(f => f.Reuse is not null))
         {
-            token.ThrowIfCancellationRequested();
-            var reuse = file.Reuse!;
-            Require(!file.Deleted, "Reuse proof must belong to a live target input.");
-            Identifier(reuse.OwnerVersion, "Reuse owner version", 128);
-            ValidateHash(reuse.OptionsHash); ValidateHash(reuse.InputHash);
-            ValidateHash(reuse.EnvironmentHash); ValidateHash(reuse.DependencyHash);
-            Identifier(reuse.SdkPath, "Reuse SDK path", MaximumPathUtf16);
-            Count(reuse.Catalog, "Reuse catalog");
+            Count(snapshot.Catalog, "Reuse catalog");
             long catalogLength = 0;
-            foreach (var symbol in reuse.Catalog)
+            foreach (var symbol in snapshot.Catalog)
             {
                 token.ThrowIfCancellationRequested();
                 Require(symbol is not null, "Reuse catalog symbol cannot be null.");
@@ -223,41 +222,6 @@ public static class IndexSnapshotValidator
                         || symbolOccurrences.Any(o => (symbol.VariantId is null || o.VariantId == symbol.VariantId)
                             && (o.Location?.SourceId == symbol.SourceId || o.Declarations?.Any(d => d.SourceId == symbol.SourceId) == true))),
                         "Reuse catalog source must identify an actual declaration.");
-            }
-            if (reuse.Projects is { } projects)
-            {
-                Identifier(projects.Version, "Project reuse version", 128);
-                ValidateHash(projects.StructureHash);
-                Require(projects.Variants is { Count: > 0 and <= 64 }, "Project reuse needs a bounded variant set.");
-                var projectProofs = Unique(projects.Variants, p => p.Key, "Project reuse key", token);
-                Require(projectProofs.Values.Select(p => p.VariantId).Distinct(StringComparer.Ordinal).Count() == variants.Count
-                    && projectProofs.Count == variants.Count, "Project proof must cover exactly the graph variants.");
-                var sources = new HashSet<string>(StringComparer.Ordinal);
-                long dataLength = 0;
-                foreach (var project in projectProofs.Values)
-                {
-                    token.ThrowIfCancellationRequested();
-                    Require(variants.TryGetValue(project.VariantId, out var variant) && variant.ProjectId == project.ProjectId,
-                        "Project proof must bind the actual project variant.");
-                    Count(project.SourceIds, "Project reuse sources"); Count(project.References, "Project reuse references");
-                    Require(Checked(project.SourceIds, token).Distinct(StringComparer.Ordinal).Count() == project.SourceIds.Count
-                        && Checked(project.References, token).Distinct(StringComparer.Ordinal).Count() == project.References.Count,
-                        "Project proof source/reference sets must be unique.");
-                    foreach (var source in project.SourceIds)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        Require(files.TryGetValue(source, out var input) && input.Kind == "source" && !input.Deleted,
-                            "Project proof source must be a live captured compiler input.");
-                        sources.Add(source);
-                    }
-                    foreach (var reference in Checked(project.References, token))
-                        Require(reference != project.Key && projectProofs.ContainsKey(reference), "Project reference proof is not closed.");
-                    Require(project.Data.ValueKind == JsonValueKind.Object, "Project extraction data must be an object.");
-                    dataLength = checked(dataLength + project.Data.GetRawText().Length);
-                    Require(dataLength <= MaximumProjectProofUtf16, "Project extraction proof exceeds its bounded text budget.");
-                }
-                Require(sources.SetEquals(Checked(files.Values, token).Where(f => !f.Deleted && f.Kind == "source").Select(f => f.SourceId)),
-                    "Project proof must own every captured compiler input; shared inputs may have several owners.");
             }
         }
         long extensionDisplayLength = 0;
@@ -513,7 +477,7 @@ public static class IndexSnapshotValidator
     }
 
     private static bool IsSymbol(HarnessNodeKind kind)
-        => kind is HarnessNodeKind.Namespace or HarnessNodeKind.Type or HarnessNodeKind.Member or HarnessNodeKind.ExternalSymbol;
+        => kind is HarnessNodeKind.Namespace or HarnessNodeKind.Type or HarnessNodeKind.Member or HarnessNodeKind.Route or HarnessNodeKind.ExternalSymbol;
 
     private static Dictionary<string, T> Unique<T>(IReadOnlyList<T> values, Func<T, string> key, string label, CancellationToken token) where T : class
     {

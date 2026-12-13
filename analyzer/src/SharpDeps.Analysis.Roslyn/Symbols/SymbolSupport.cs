@@ -42,7 +42,7 @@ public sealed partial class SourceDocumentRegistry
     private readonly string _rootId;
     private readonly string _rootDirectory;
     private readonly string _packageRootId;
-    private readonly Dictionary<string, SourceDocument> _byPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SourceDocument> _byPath = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _generatedPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SourceDocument> _generatedByIdentity = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SourceDocument> _generatedByTree = new(StringComparer.OrdinalIgnoreCase);
@@ -87,6 +87,8 @@ public sealed partial class SourceDocumentRegistry
             : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
 
         var document = new SourceDocument(id, relativePath, "userSource", hash, bytes.LongLength, null);
+        if (normalized.EndsWith(".razor", StringComparison.OrdinalIgnoreCase))
+            _razor[normalized] = Microsoft.CodeAnalysis.Text.SourceText.From(new MemoryStream(bytes));
         _byPath[normalized] = document;
         return document;
     }

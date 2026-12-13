@@ -1,51 +1,69 @@
 namespace SharpDeps.Cli.Tests;
 
 using System.Text.Json;
-using SharpDeps.Query;
 using Xunit;
 
 public sealed partial class CliTests
 {
-    [Fact]
-    public async Task SymbolCommandsKeepExactSelectionAndCanonicalApiParity()
+    [Fact(DisplayName = "Compact CLI results use the same symbol IDs as JSON and enforce source trust")]
+    public async Task GraphCommands()
     {
         using var fixture = new Fixture();
-        var found = await Run(["find-symbols", "--root", fixture.Root, "--term", "Service", "--max-milliseconds", "30000"]);
+        var found = await Run("locate", "--root", fixture.Root, "Service");
         Assert.Equal(0, found.Exit);
-        var item = JsonDocument.Parse(found.Json).RootElement.GetProperty("results")[0].GetProperty("matches")[0];
-        var id = item.GetProperty("id").GetString()!;
-        Assert.DoesNotContain("public class Service", found.Json);
-        var request = JsonSerializer.SerializeToElement(new { ids = new[] { id } });
-        var direct = CliApplication.GraphQuery("read_symbols", request, fixture.Root, fixture.IndexPath, true, TestContext.Current.CancellationToken);
-        var cli = await Run("read-symbols", "--root", fixture.Root, "--trusted", "--ids", id);
-        Assert.Equal(0, cli.Exit);
-        Assert.Equal(direct.Json.GetRawText(), cli.Json.TrimEnd());
-        Assert.Contains("public class Service", cli.Json);
-        var relations = await Run("relations", "--root", fixture.Root, "--ids", id,"--direction", "incoming");
+        var item = JsonElement.Parse(found.Json).GetProperty("results")[0];
+        var id = "#" + item.GetProperty("sid").GetInt32();
+        using var text = new StringWriter();
+        Assert.Equal(0, await CliApplication.RunAsync(["inspect", "--root", fixture.Root, id], text,
+            TextWriter.Null, TestContext.Current.CancellationToken));
+        Assert.Contains(id, text.ToString());
+        Assert.DoesNotContain("public class Service", text.ToString());
+        Assert.Equal(5, (await Run("read", "--root", fixture.Root, id)).Exit);
+        var source = await Run("read", "--root", fixture.Root, "--trusted", id);
+        Assert.Equal(0, source.Exit);
+        Assert.Contains("public class Service", source.Json);
+        var relations = await Run("relations", "--root", fixture.Root, id, "--direction", "incoming", "--depth", "2");
         Assert.Equal(0, relations.Exit);
-
+        var status = await Run("sync", "--root", fixture.Root, "--check-only");
+        Assert.Equal(0, status.Exit);
+        Assert.True(JsonElement.Parse(status.Json).GetProperty("dbBytes").GetInt64() > 0);
     }
 
-    [Theory]
-    [InlineData("find-symbols", "--cursor", "untrusted")]
-    [InlineData("find-symbols", "--direction", "incoming")]
-    [InlineData("find-symbols", "--max-milliseconds", "0")]
-    [InlineData("find-symbols", "--max-results", "33")]
-    [InlineData("find-symbols", "--prepare-max-milliseconds", "0")]
-    public async Task SymbolCommandRejectsInvalidContractBeforeWorkspaceAccess(string command, string option, string value)
+    [Theory(DisplayName = "Invalid query arguments fail before opening the workspace")]
+    [InlineData("locate", "--scope", "anywhere")]
+    [InlineData("inspect", "--max-chars", "0")]
+    [InlineData("relations", "--edge-kind", "unknown")]
+    [InlineData("relations", "--depth", "3")]
+    [InlineData("read", "--start-line", "-1")]
+    public async Task InvalidContract(string command, string option, string value)
     {
-        var result = await Run([command, "--root", Path.Combine(Path.GetTempPath(), "missing-typed-symbol-index"), "--term", "Service", option, value]);
+        var result = await Run(command, "--root", Path.Combine(Path.GetTempPath(), "missing-symbol-index"),
+            "Service", option, value);
         Assert.Equal(2, result.Exit);
-        Assert.DoesNotContain("INDEX_MISSING", result.Json, StringComparison.Ordinal);
+        Assert.DoesNotContain("INDEX_MISSING", result.Json);
     }
 
-    [Fact]
-    public async Task SymbolCommandMissingIndexDoesNotEchoLocalPaths()
+    [Fact(DisplayName = "A Git worktree can query the main index but must opt in to its own writer")]
+    public async Task WorktreeReadOnly()
     {
-        using var fixture = new Fixture(seed: false);
-        var result = await Run(["find-symbols", "--root", fixture.Root, "--term", "Service"]);
-        Assert.Equal(3, result.Exit);
-        Assert.Contains("WORKSPACE_STATE_MISSING", result.Json, StringComparison.Ordinal);
-        Assert.DoesNotContain(fixture.Root, result.Json, StringComparison.Ordinal);
+        using var main = new Fixture();
+        using var worktree = new Fixture(seed: false);
+        var git = Directory.CreateDirectory(Path.Combine(main.Root, ".git", "worktrees", "feature")).FullName;
+        var pointer = Path.Combine(worktree.Root, ".git");
+        File.WriteAllText(pointer, $"gitdir: {git}\n");
+        File.WriteAllText(Path.Combine(git, "commondir"), "../..\n");
+        File.WriteAllText(Path.Combine(git, "gitdir"), pointer + "\n");
+        var subdirectory = Directory.CreateDirectory(Path.Combine(worktree.Root, "src")).FullName;
+        Assert.Equal(worktree.Root, CliWorkspace.FindRoot(subdirectory));
+        var status = await Run("status", "--root", worktree.Root);
+        Assert.Equal(0, status.Exit);
+        Assert.Contains("worktree-readonly", status.Json);
+        Assert.Equal("WORKTREE_READONLY", Code((await Run("sync", "--trusted", "--root", worktree.Root)).Json));
+        var local = CliWorkspace.Resolve(CliArguments.Parse(["sync", "--trusted", "--local-index", "--root", worktree.Root]));
+        Assert.False(local.WorktreeReadonly);
+        Assert.True(CliPaths.SamePath(worktree.IndexPath, local.IndexPath));
+        Assert.False(File.Exists(worktree.IndexPath));
+        File.WriteAllText(Path.Combine(git, "gitdir"), Path.Combine(main.Root, ".git"));
+        Assert.Equal("WORKTREE_INVALID", Code((await Run("status", "--root", worktree.Root)).Json));
     }
 }

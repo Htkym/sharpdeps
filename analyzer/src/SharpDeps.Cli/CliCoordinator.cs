@@ -46,7 +46,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
     }
     private sealed class Batch(CoordinatorUpdate update, Action<CancellationToken>? verifyWatchInputs)
     {
-        internal CoordinatorUpdate Update { get; } = update;
+        internal CoordinatorUpdate Update { get; set; } = update;
         internal Action<CancellationToken>? VerifyWatchInputs { get; } = verifyWatchInputs;
         internal List<Waiter> Waiters { get; } = [];
         internal int Attempts { get; set; }
@@ -165,7 +165,6 @@ internal sealed class CliCoordinator : IAsyncDisposable
             while (true)
             {
                 await signal.WaitAsync(lifetime.Token);
-                await Task.Delay(40, lifetime.Token); // bounded admission window, not a filesystem watcher
                 Batch batch;
                 long captured;
                 lock (gate)
@@ -199,12 +198,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         if (captured != desiredRevision) throw new CliFailure("COORDINATOR_SUPERSEDED", 3);
                         operation.Token.ThrowIfCancellationRequested();
                         // Keep revision admission locked through the entire transaction/publication.
-                        writer.Commit(IndexStage.Create(built.Snapshot), operation.Token, () =>
-                        {
-                            batch.VerifyWatchInputs?.Invoke(operation.Token);
-                            built.VerifySelection();
-                            batch.VerifyWatchInputs?.Invoke(operation.Token);
-                        });
+                        built.Publish(writer, operation.Token, () => batch.VerifyWatchInputs?.Invoke(operation.Token));
                         // Acceleration-cache failures cannot turn a durable publication into a failed update.
                         try
                         {
@@ -216,10 +210,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         }
                         var snapshot = built.Snapshot;
                         result = new(snapshot.Graph.WorkspaceId, snapshot.Graph.SnapshotId, snapshot.Graph.Generation,
-                            snapshot.Graph.Coverage.ToString(), snapshot.Graph.Diagnostics?.Any(d =>
-                                d.Code == "cli.semanticGraphReused" && d.Count == 1) == true ? "markdown-incremental"
-                                : snapshot.Graph.Diagnostics?.Any(d => d.Code == "cli.projectCollectorsReused" && d.Count > 0) == true
-                                    ? "project-incremental" : "full-rebuild",
+                            snapshot.Graph.Coverage.ToString(), built.SyncMode,
                             snapshot.Files.Count, snapshot.Graph.Nodes.Count, snapshot.Graph.Edges.Count);
                         metrics?.Complete();
                         committed = result;
@@ -246,6 +237,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                                 && ReferenceEquals(queued.VerifyWatchInputs, batch.VerifyWatchInputs));
                             if (matching is null)
                             {
+                                batch.Update = batch.Update with { Options = batch.Update.Options with { Plan = null } };
                                 pending.Add(batch);
                                 desiredRevision = checked(desiredRevision + 1);
                             }

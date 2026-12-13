@@ -1,13 +1,12 @@
 namespace SharpDeps.Index;
 
 using System.Buffers.Binary;
-using System.Globalization;
-using System.Runtime.InteropServices;
+using System.IO.Compression;
 using Microsoft.Data.Sqlite;
 
 internal static class IndexDatabase
 {
-    public const int CurrentSchemaVersion = 4;
+    public const int CurrentSchemaVersion = 5;
     private const int ApplicationId = 0x53444831; // SDH1, separate from graph/report versions.
 
     public static int InspectHeader(string path)
@@ -17,8 +16,8 @@ internal static class IndexDatabase
         if (file.Read(header) != 100 || !header[..16].SequenceEqual("SQLite format 3\0"u8))
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "This index schema is not supported; retain it and rebuild into a separate index.");
         var version = BinaryPrimitives.ReadInt32BigEndian(header[60..64]);
-        if (version is >= 1 and <= 3 && BinaryPrimitives.ReadInt32BigEndian(header[68..72]) == ApplicationId)
-            throw UpgradeRequired();
+        if (version is >= 1 and < 5 && BinaryPrimitives.ReadInt32BigEndian(header[68..72]) == ApplicationId)
+            throw UpgradeRequired(version);
         if (version != CurrentSchemaVersion
             || BinaryPrimitives.ReadInt32BigEndian(header[68..72]) != ApplicationId)
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "This index schema is not supported; retain it and rebuild into a separate index.");
@@ -26,36 +25,21 @@ internal static class IndexDatabase
     }
     public static SqliteConnection Open(string path, bool readOnly)
     {
-        CheckSidecars(path, readOnly);
+        IndexPaths.RejectLinks(path + "-wal");
+        IndexPaths.RejectLinks(path + "-shm");
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         { DataSource=path, Mode=readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
-            Cache=SqliteCacheMode.Private, Pooling=false, ForeignKeys=true, DefaultTimeout=3 }.ToString());
+            Cache=SqliteCacheMode.Private, Pooling=false, ForeignKeys=false, DefaultTimeout=5 }.ToString());
         try
         {
             connection.Open();
-            // Retain sidecars across normal closes so ReadSaved never creates them.
-            var persist = 1;
-            if (sqlite3_file_control(connection.Handle!.DangerousGetHandle(), "main", 10, ref persist) != 0)
-                throw new IndexStoreException("INDEX_WAL_UNAVAILABLE", "The native VFS cannot preserve WAL sidecars.");
-            if (readOnly) Execute(connection, null, "PRAGMA query_only=ON;");
+            Execute(connection, null, readOnly
+                ? "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;"
+                : "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA trusted_schema=OFF;");
             return connection;
         }
         catch { connection.Dispose(); throw; }
     }
-    internal static void CheckSidecars(string path, bool readOnly)
-    {
-        IndexPaths.RejectLinks(Path.GetDirectoryName(path)!);
-        var wal = IndexPaths.ExistingAttributes(path + "-wal");
-        var shm = IndexPaths.ExistingAttributes(path + "-shm");
-        if (readOnly && (!IsFile(wal) || !IsFile(shm)))
-            throw new IndexStoreException("INDEX_RECOVERY_REQUIRED", "A trusted writer must prepare existing WAL sidecars before a saved read.");
-    }
-    private static bool IsFile(FileAttributes? attributes) =>
-        attributes is { } value && (value & FileAttributes.Directory) == 0;
-
-    [DllImport("e_sqlite3", CallingConvention=CallingConvention.Cdecl)]
-    private static extern int sqlite3_file_control(IntPtr database,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string databaseName, int operation, ref int value);
 
     public static SqliteCommand Command(SqliteConnection connection, SqliteTransaction? transaction, string sql,
         params (string Name, object? Value)[] values)
@@ -70,124 +54,151 @@ internal static class IndexDatabase
     public static object? Scalar(SqliteConnection connection, SqliteTransaction? transaction, string sql,
         params (string Name, object? Value)[] values)
     { using var command=Command(connection,transaction,sql,values);return command.ExecuteScalar(); }
-    public static int CheckMetadata(SqliteConnection connection, SqliteTransaction? transaction, string workspace)
+    public static int CheckMetadata(SqliteConnection connection, SqliteTransaction? transaction, string? workspace)
     {
         var version = Convert.ToInt32(Scalar(connection,transaction,"PRAGMA user_version;"));
-        if (version is >= 1 and <= 3 && Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) == ApplicationId)
-            throw UpgradeRequired();
+        if (version is >= 1 and < 5 && Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) == ApplicationId)
+            throw UpgradeRequired(version);
         if (version != CurrentSchemaVersion
             || Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) != ApplicationId)
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The index schema is unsupported.");
-        if ((string?)Scalar(connection,transaction,"SELECT workspace_id FROM metadata WHERE singleton=1") != workspace)
+        if ((string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='schema_version'") != "5")
+            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The schema version does not match the index header.");
+        if (workspace != null && (string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='workspace_id'") != workspace)
             throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "The persisted workspace UUID differs.");
         return version;
     }
-    private static IndexStoreException UpgradeRequired() => new("INDEX_SCHEMA_UPGRADE_REQUIRED",
-        "Rebuild the workspace index using schema 4 and a new index path.");
+    private static IndexStoreException UpgradeRequired(int version) => new("INDEX_SCHEMA_UPGRADE_REQUIRED",
+        $"Index schema v{version} is incompatible with SharpDeps v1.0; run 'sharpdeps sync' to rebuild.");
 
     public static void Create(SqliteConnection c, string workspace, int schemaVersion)
     {
-        using var transaction=c.BeginTransaction();
-        Execute(c,transaction,Schema);
-        if (schemaVersion >= 2) Execute(c,transaction,GeneratedBodiesSchema);
-        if (schemaVersion >= 3) Execute(c,transaction,PackageBodiesSchema);
-        Execute(c,transaction,"INSERT INTO metadata(singleton,workspace_id,active_generation) VALUES(1,$workspace,NULL)",("$workspace",workspace));
-        Execute(c,transaction,$"PRAGMA user_version={schemaVersion}; PRAGMA application_id={ApplicationId};");
+        using var transaction = c.BeginTransaction();
+        Execute(c, transaction, Schema);
+        Execute(c, transaction, "INSERT INTO meta VALUES('schema_version','5'),('tool_version','1.0.0'),('state_epoch','0'),('workspace_id',$workspace),('created_utc',$utc)",
+            ("$workspace", workspace), ("$utc", DateTimeOffset.UtcNow.ToString("o")));
+        Execute(c, transaction, $"PRAGMA user_version={schemaVersion}; PRAGMA application_id={ApplicationId};");
         transaction.Commit();
-        // Publish version header before any readonly schema inspection.
-        Execute(c,null,"PRAGMA wal_checkpoint(FULL);");
+        Execute(c, null, "PRAGMA wal_checkpoint(FULL);");
     }
-    public static string SearchTable(long generation)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(generation);
-        return "search_fts_g" + generation.ToString(CultureInfo.InvariantCulture);
-    }
-    public static void CreateGenerationSearch(SqliteConnection c, SqliteTransaction transaction, long generation)
-    {
-        var table = SearchTable(generation);
-        // The corpus and external-content view contain exactly one generation, including FTS rebuilds.
-        Execute(c, transaction, $"""
-            CREATE VIEW {table}_content AS
-              SELECT rowid,name,signature,heading,body,path FROM search_text WHERE generation={generation.ToString(CultureInfo.InvariantCulture)};
-            CREATE VIRTUAL TABLE {table} USING fts5(name,signature,heading,body,path,
-              content='{table}_content',content_rowid='rowid',tokenize='unicode61');
-            """);
-    }
-    private const string GeneratedBodiesSchema = """
-        CREATE TABLE generated_bodies(generation INTEGER NOT NULL REFERENCES generations, source_id TEXT NOT NULL,
-          body TEXT NOT NULL, PRIMARY KEY(generation,source_id),
-          FOREIGN KEY(generation,source_id) REFERENCES files(generation,source_id));
-        """;
-    private const string PackageBodiesSchema = """
-        CREATE TABLE package_bodies(generation INTEGER NOT NULL REFERENCES generations, source_id TEXT NOT NULL,
-          body TEXT NOT NULL, PRIMARY KEY(generation,source_id),
-          FOREIGN KEY(generation,source_id) REFERENCES files(generation,source_id));
-        """;
-    private const string Schema = """
-        CREATE TABLE graph_symbols(generation INTEGER NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE,
-          full_name TEXT NOT NULL COLLATE NOCASE, is_test INTEGER NOT NULL, rank INTEGER NOT NULL, is_public INTEGER NOT NULL,
-          PRIMARY KEY(generation,id)) WITHOUT ROWID;
-        CREATE INDEX graph_names ON graph_symbols(generation,name,rank);
-        CREATE INDEX graph_full_names ON graph_symbols(generation,full_name,rank);
-        CREATE VIRTUAL TABLE graph_name_fts USING fts5(name,full_name,tokenize='trigram');
-        CREATE TABLE graph_fts_ids(rowid INTEGER PRIMARY KEY,generation INTEGER NOT NULL,id TEXT NOT NULL);
-        CREATE TABLE graph_locations(generation INTEGER NOT NULL, logical_id TEXT NOT NULL, occurrence_id TEXT, variant_id TEXT, project_id TEXT,
-          source_id TEXT NOT NULL, path TEXT NOT NULL, start_offset INTEGER NOT NULL, length INTEGER NOT NULL,
-          start_line INTEGER NOT NULL,end_line INTEGER NOT NULL);
-        CREATE INDEX graph_locations_logical ON graph_locations(generation,logical_id);
-        CREATE INDEX graph_locations_occurrence ON graph_locations(generation,occurrence_id);
-        CREATE TABLE graph_relations(generation INTEGER NOT NULL, id TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
-          source_occ TEXT,target_occ TEXT,variant TEXT,project TEXT,kind TEXT NOT NULL,certainty TEXT NOT NULL,origin TEXT,
-          path TEXT,start_line INTEGER,end_line INTEGER,is_test INTEGER NOT NULL,doc TEXT,start_offset INTEGER,length INTEGER);
-        CREATE INDEX graph_incoming ON graph_relations(generation,target,kind);
-        CREATE INDEX graph_doc ON graph_relations(generation,doc,kind);
-        CREATE INDEX graph_outgoing ON graph_relations(generation,source,kind);
-        CREATE TABLE graph_doc_issues(generation INTEGER NOT NULL,category TEXT NOT NULL,path TEXT NOT NULL,target TEXT NOT NULL,
-          reason TEXT NOT NULL,start_line INTEGER,end_line INTEGER);
-        CREATE INDEX graph_issues_path ON graph_doc_issues(generation,category,path,start_line,target);
 
-        CREATE TABLE generations(generation INTEGER PRIMARY KEY CHECK(generation>=0), snapshot_id TEXT NOT NULL UNIQUE,
-          manifest_hash TEXT NOT NULL, coverage TEXT NOT NULL, status TEXT NOT NULL CHECK(status='committed'),
-          committed_utc TEXT NOT NULL, graph_json TEXT NOT NULL);
-        CREATE TABLE metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1), workspace_id TEXT NOT NULL,
-          writer_version TEXT NOT NULL DEFAULT 'sharpdeps-index/1', canonical_root TEXT,
-          active_generation INTEGER REFERENCES generations(generation));
-        CREATE TABLE files(generation INTEGER NOT NULL REFERENCES generations, source_id TEXT NOT NULL,
-          path TEXT NOT NULL, deleted INTEGER NOT NULL CHECK(deleted IN(0,1)), json TEXT NOT NULL,
-          PRIMARY KEY(generation,source_id), UNIQUE(generation,path));
-        CREATE TABLE nodes(generation INTEGER NOT NULL REFERENCES generations, id TEXT NOT NULL, kind TEXT NOT NULL,
-          parent_id TEXT, json TEXT NOT NULL, PRIMARY KEY(generation,id),
-          FOREIGN KEY(generation,parent_id) REFERENCES nodes(generation,id) DEFERRABLE INITIALLY DEFERRED);
-        CREATE INDEX nodes_kind ON nodes(generation,kind);
-        CREATE TABLE variants(generation INTEGER NOT NULL, id TEXT NOT NULL, project_id TEXT NOT NULL,json TEXT NOT NULL,
-          PRIMARY KEY(generation,id), FOREIGN KEY(generation,project_id) REFERENCES nodes(generation,id));
-        CREATE TABLE occurrences(generation INTEGER NOT NULL,id TEXT NOT NULL, logical_id TEXT NOT NULL, variant_id TEXT NOT NULL,json TEXT NOT NULL,
-          PRIMARY KEY(generation,id), FOREIGN KEY(generation,logical_id) REFERENCES nodes(generation,id),
-          FOREIGN KEY(generation,variant_id) REFERENCES variants(generation,id));
-        CREATE TABLE edges(generation INTEGER NOT NULL,id TEXT NOT NULL,source_id TEXT NOT NULL,target_id TEXT NOT NULL,
-          source_occurrence TEXT,target_occurrence TEXT,variant_id TEXT,json TEXT NOT NULL, PRIMARY KEY(generation,id),
-          FOREIGN KEY(generation,source_id) REFERENCES nodes(generation,id), FOREIGN KEY(generation,target_id) REFERENCES nodes(generation,id),
-          FOREIGN KEY(generation,source_occurrence) REFERENCES occurrences(generation,id),
-          FOREIGN KEY(generation,target_occurrence) REFERENCES occurrences(generation,id),
-          FOREIGN KEY(generation,variant_id) REFERENCES variants(generation,id));
-        CREATE INDEX edges_source ON edges(generation,source_id);
-        CREATE INDEX edges_target ON edges(generation,target_id);
-        CREATE TABLE document_identities(generation INTEGER NOT NULL, document_id TEXT NOT NULL,document_uuid TEXT NOT NULL,path TEXT NOT NULL,json TEXT NOT NULL,
-          PRIMARY KEY(generation,document_id),UNIQUE(generation,document_uuid),UNIQUE(generation,path),
-          FOREIGN KEY(generation,document_id) REFERENCES nodes(generation,id));
-        CREATE TABLE section_identities(generation INTEGER NOT NULL,document_id TEXT NOT NULL,section_id TEXT NOT NULL,token TEXT NOT NULL,
-          PRIMARY KEY(generation,section_id),UNIQUE(generation,document_id,token),
-          FOREIGN KEY(generation,document_id) REFERENCES document_identities(generation,document_id),
-          FOREIGN KEY(generation,section_id) REFERENCES nodes(generation,id));
-        CREATE TABLE aliases(generation INTEGER NOT NULL,kind TEXT NOT NULL,old_id TEXT NOT NULL,new_id TEXT NOT NULL,json TEXT NOT NULL,
-          PRIMARY KEY(generation,kind,old_id,new_id), FOREIGN KEY(generation,new_id) REFERENCES nodes(generation,id));
-        CREATE TABLE legacy_references(generation INTEGER NOT NULL,schema_version INTEGER NOT NULL,legacy_id TEXT NOT NULL,
-          node_id TEXT NOT NULL,occurrence_id TEXT,json TEXT NOT NULL,PRIMARY KEY(generation,schema_version,legacy_id,node_id,occurrence_id),
-          FOREIGN KEY(generation,node_id) REFERENCES nodes(generation,id),
-          FOREIGN KEY(generation,occurrence_id) REFERENCES occurrences(generation,id));
-        CREATE TABLE search_text(rowid INTEGER PRIMARY KEY,generation INTEGER NOT NULL,node_id TEXT NOT NULL,name TEXT NOT NULL,
-          signature TEXT NOT NULL,heading TEXT NOT NULL,body TEXT NOT NULL,path TEXT NOT NULL,
-          is_test INTEGER NOT NULL,is_interface INTEGER NOT NULL,is_public INTEGER NOT NULL,
-          UNIQUE(generation,node_id),FOREIGN KEY(generation,node_id) REFERENCES nodes(generation,id));
+    internal static byte[] Compress(ReadOnlySpan<byte> bytes, CompressionLevel level = CompressionLevel.Fastest)
+    {
+        using var result = new MemoryStream();
+        using (var stream = new BrotliStream(result, level, true))
+            stream.Write(bytes);
+        return result.ToArray();
+    }
+
+    internal static byte[] Expand(byte[] bytes, long limit = IndexSnapshotValidator.MaximumInputTotalBytes)
+    {
+        using var input = new MemoryStream(bytes);
+        using var stream = new BrotliStream(input, CompressionMode.Decompress);
+        using var result = new MemoryStream();
+        Span<byte> buffer = stackalloc byte[8192];
+        int count;
+        while ((count = stream.Read(buffer)) > 0)
+        {
+            if (result.Length + count > limit)
+                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Compressed input exceeds its size limit.");
+            result.Write(buffer[..count]);
+        }
+        return result.ToArray();
+    }
+
+    private const string Schema = """
+        CREATE TABLE meta (
+            key   TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        CREATE TABLE projects (
+            project_id       INTEGER PRIMARY KEY,
+            name             TEXT NOT NULL,
+            path             TEXT NOT NULL UNIQUE,
+            tfm              TEXT NOT NULL,
+            csproj_hash      BLOB NOT NULL,
+            assets_hash      BLOB NOT NULL,
+            api_hash         BLOB NOT NULL,
+            build_cache_blob BLOB NOT NULL
+        );
+        CREATE TABLE files (
+            file_id    INTEGER PRIMARY KEY,
+            project_id INTEGER,
+            path       TEXT NOT NULL UNIQUE,
+            kind       INTEGER NOT NULL,
+            size       INTEGER NOT NULL,
+            mtime_ns   INTEGER NOT NULL,
+            sha256     BLOB NOT NULL,
+            is_test    INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX idx_files_project ON files(project_id);
+        CREATE TABLE symbols (
+            sid          INTEGER PRIMARY KEY,
+            project_id   INTEGER,
+            file_id      INTEGER NOT NULL,
+            kind         INTEGER NOT NULL,
+            name         TEXT NOT NULL,
+            full_name    TEXT NOT NULL,
+            signature    TEXT,
+            route        TEXT,
+            start_line   INTEGER NOT NULL,
+            end_line     INTEGER NOT NULL,
+            in_degree    INTEGER NOT NULL DEFAULT 0,
+            is_test      INTEGER NOT NULL DEFAULT 0,
+            is_generated INTEGER NOT NULL DEFAULT 0,
+            outline_blob BLOB
+        );
+        CREATE INDEX idx_symbols_file    ON symbols(file_id);
+        CREATE INDEX idx_symbols_project ON symbols(project_id);
+        CREATE INDEX idx_symbols_name    ON symbols(name);
+        CREATE INDEX idx_symbols_fqn     ON symbols(full_name);
+        CREATE TABLE symbol_partials (
+            sid        INTEGER NOT NULL,
+            file_id    INTEGER NOT NULL,
+            file_role  INTEGER NOT NULL,
+            start_line INTEGER NOT NULL,
+            end_line   INTEGER NOT NULL,
+            PRIMARY KEY (sid, file_id, start_line)
+        ) WITHOUT ROWID;
+        CREATE INDEX idx_partials_file ON symbol_partials(file_id);
+        CREATE TABLE edges (
+            src_sid      INTEGER NOT NULL,
+            dst_sid      INTEGER NOT NULL,
+            kind_id      INTEGER NOT NULL,
+            site_file_id INTEGER NOT NULL,
+            first_line   INTEGER NOT NULL,
+            hit_count    INTEGER NOT NULL DEFAULT 1,
+            certainty    INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (src_sid, dst_sid, kind_id)
+        ) WITHOUT ROWID;
+        CREATE INDEX idx_edges_dst  ON edges(dst_sid, kind_id, src_sid);
+        CREATE INDEX idx_edges_file ON edges(site_file_id);
+        CREATE TABLE doc_links (
+            doc_file_id      INTEGER NOT NULL,
+            line             INTEGER NOT NULL,
+            raw_target       TEXT NOT NULL,
+            link_kind        INTEGER NOT NULL,
+            resolved_file_id INTEGER,
+            resolved_sid     INTEGER,
+            status           INTEGER NOT NULL
+        );
+        CREATE INDEX idx_doc_links_file   ON doc_links(doc_file_id);
+        CREATE INDEX idx_doc_links_status ON doc_links(status);
+        CREATE TABLE generated_bodies (
+            content_hash    BLOB PRIMARY KEY,
+            body_compressed BLOB NOT NULL
+        );
+        CREATE TABLE exact_catalog (
+            id   INTEGER PRIMARY KEY CHECK (id = 1),
+            blob BLOB NOT NULL
+        );
+        CREATE VIRTUAL TABLE search_fts USING fts5(
+            sid UNINDEXED,
+            file_id UNINDEXED,
+            scope UNINDEXED,
+            title_tokens,
+            body_tokens,
+            tokenize='unicode61 remove_diacritics 2'
+        );
         """;
 }
