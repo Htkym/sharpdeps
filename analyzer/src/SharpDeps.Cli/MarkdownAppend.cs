@@ -70,7 +70,8 @@ public static partial class CliIndexer
         };
     }
 
-    internal sealed record AppendedLiteral(string Document, string Owner, string Value, int Start, bool Heading);
+    internal sealed record AppendedLiteral(string Document, string Owner, string Body, int BodyStart,
+        string Heading, int HeadingStart);
     internal sealed record PreparedAppend(IndexFile File, string Text, IndexSnapshot Saved, IndexSnapshot Update,
         HashSet<string> Names, AppendedLiteral? Literal);
 
@@ -122,7 +123,7 @@ public static partial class CliIndexer
     {
         var changed = update.Documents.Single(d => d.RelativePath == file.RelativePath);
         if (changed.MentionCount is not int count || count < 0 || count > file.Utf16Length) return null;
-        var insertion = literal.Heading ? count : changed.HeadingStart ?? -1;
+        var insertion = literal.Body.Length == 0 ? count : changed.HeadingStart ?? -1;
         if (insertion < 0 || insertion > count) return null;
         var keys = new DocumentKeys(changed, literal.Document, file.SourceId, changed.LocalKeys ? null : file.ContentHash);
         string Id(int ordinal) => keys.Id("mention", ordinal);
@@ -130,31 +131,38 @@ public static partial class CliIndexer
         var mentions = new List<MarkdownSymbolMention>();
         var fields = update.SearchText.ToList();
         var remainingEdges = IndexSnapshotValidator.MaximumCollectionItems - update.TotalEdges;
-        foreach (var (word, offset) in Words(literal.Value))
+        if (!Collect(literal.Body, literal.BodyStart, insertion)) return null;
+        var inserted = mentions.Count;
+        if (!Collect(literal.Heading, literal.HeadingStart, count)) return null;
+
+        bool Collect(string value, int start, int first)
         {
-            token.ThrowIfCancellationRequested();
-            if (prior.LiteralBindings!.TryGetValue(word, out var matches))
+            foreach (var (word, offset) in Words(value))
             {
+                token.ThrowIfCancellationRequested();
+                if (!prior.LiteralBindings!.TryGetValue(word, out var matches)) continue;
                 remainingEdges -= 1 + matches.Length;
-                if (remainingEdges < 0) return null;
-                var id = Id(insertion + mentions.Count);
-                var fragment = new HarnessRawSpan(literal.Start + offset, word.Length);
+                if (remainingEdges < 0) return false;
+                var id = Id(first + mentions.Count);
+                var fragment = new HarnessRawSpan(start + offset, word.Length);
                 var location = new HarnessLocation(file.SourceId, file.ContentHash, file.ContentHash, fragment);
                 mentions.Add(new(id, literal.Owner, word, "auto", "mentions_symbol", MarkdownMentionOrigin.BodyText,
                     new(), location, [fragment], MarkdownMappingPrecision.Exact, word, HarnessCertainty.Candidate,
                     null, matches.Select(m => m.Id).ToArray(), null));
                 fields.Add(new(id, word, "", "", "", file.RelativePath));
             }
+            return true;
         }
+
         if (mentions.Count == 0 || count + mentions.Count > file.Utf16Length ||
             EvidenceParts.SearchLength(fields) + update.DeferredSearchLength >
             IndexSnapshotValidator.MaximumSearchTextUtf16) return null;
         var graph = update.Graph;
-        if (insertion < count)
+        if (inserted != 0 && insertion < count)
         {
             var moved = new Dictionary<string, string>();
             for (var i = insertion; i < count; i++)
-                moved[Id(i)] = Id(i + mentions.Count);
+                moved[Id(i)] = Id(i + inserted);
             graph = graph with
             {
                 Nodes = graph.Nodes.Select(n => moved.TryGetValue(n.Id, out var id) ? n with { Id = id } : n).ToArray(),
@@ -178,7 +186,7 @@ public static partial class CliIndexer
         var next = changed with
         {
             MentionCount = count + mentions.Count,
-            HeadingStart = literal.Heading ? changed.HeadingStart : insertion + mentions.Count
+            HeadingStart = inserted == 0 ? changed.HeadingStart : insertion + inserted
         };
         const string reason = MarkdownSymbolResolver.BodyReferenceReason;
         if (!changed.Diagnostics.Contains(reason))
@@ -281,12 +289,25 @@ public static partial class CliIndexer
             return null;
         if (start >= lineEnd) return null;
         var line = text[start..lineEnd];
+        var nextBodyStart = text.Length;
+        var body = "";
+        var headingEnd = line.IndexOf('\n');
+        if (appended && line[0] == '#' && headingEnd > 0)
+        {
+            nextBodyStart = start + headingEnd + 1;
+            var paragraph = nextBodyStart;
+            while (paragraph < lineEnd && text[paragraph] is '\r' or '\n') paragraph++;
+            if (paragraph == nextBodyStart || paragraph >= lineEnd || !Plain(text.AsSpan(paragraph, lineEnd - paragraph))) return null;
+            body = text[paragraph..lineEnd];
+            line = line[..(line[headingEnd - 1] == '\r' ? headingEnd - 1 : headingEnd)];
+        }
         var level = 0;
         while (level < line.Length && line[level] == '#') level++;
         if (level > 6 || level > 0 && (!appended || level >= line.Length || line[level] != ' ')) return null;
         var value = line[(level == 0 ? 0 : level + 1)..];
         if (!Plain(value)) return null;
         var names = Words(value).Select(pair => pair.Word).ToHashSet(StringComparer.Ordinal);
+        if (body.Length != 0) names.UnionWith(Words(body).Select(pair => pair.Word));
         if (replacement is { } replacedParagraph)
             names.ExceptWith(Words(replacedParagraph.Original).Select(t => t.Word));
         var saved = lookup(names);
@@ -409,8 +430,9 @@ public static partial class CliIndexer
             nodes.Add(new(id, HarnessNodeKind.Section, value, parent, location));
             edges.Add(new(current.Id("edge", sections.Count + 1), parent, id, null, null, null,
                 "contains", HarnessCertainty.Resolved, "sharpdeps-markdown/1", location));
-            fields.Add(new(id, value, "", value, "", file.RelativePath));
-            sections.Add(new("section-" + (sections.Count - 1).ToString(CultureInfo.InvariantCulture), tokenValue, headingKey, null));
+            fields.Add(new(id, value, "", value, body, file.RelativePath));
+            sections.Add(new("section-" + (sections.Count - 1).ToString(CultureInfo.InvariantCulture), tokenValue, headingKey,
+                body.Length == 0 ? null : Hash(nextBodyStart, text.Length)));
         }
         if (EvidenceParts.SearchLength(fields) + saved.DeferredSearchLength > IndexSnapshotValidator.MaximumSearchTextUtf16)
             return null;
@@ -419,7 +441,7 @@ public static partial class CliIndexer
         diagnostics.Add(new("cli.semanticGraphReused", 1));
         var changedDocument = doc with
         {
-            Sections = sections, ContentHash = file.ContentHash, TailStart = level == 0 ? bodyStart : text.Length,
+            Sections = sections, ContentHash = file.ContentHash, TailStart = level == 0 ? bodyStart : nextBodyStart,
             Paragraphs = edit == null ? doc.Paragraphs?.Where(p => p.Section + 1 < doc.Sections.Count).ToArray()
                 : doc.Paragraphs!.Select(p => p with
                 {
@@ -433,7 +455,8 @@ public static partial class CliIndexer
             BindingHash = null
         };
         if (appended && names.Count != 0)
-            literal = new(document, level == 0 ? last : nodes[^1].Id, value, lineEnd - value.Length, level != 0);
+            literal = level == 0 ? new(document, last, value, start, "", 0)
+                : new(document, nodes[^1].Id, body, lineEnd - body.Length, value, start + level + 1);
         prior = saved;
         return saved with
         {

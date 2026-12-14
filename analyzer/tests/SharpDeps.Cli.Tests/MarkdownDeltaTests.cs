@@ -182,6 +182,8 @@ public sealed partial class IncrementalSyncTests
     [InlineData("\n## Additional information\n", "additional-information")]
     [InlineData("\n## Additional information\n", "app")]
     [InlineData("\n## Additional Library Read Library Pattern\n", "app")]
+    [InlineData("\n## Additional Library reference\n\nApp calls Library twice.\n", "app")]
+    [InlineData("\r\n## Additional information\r\n\r\n変更はLibraryで確認。\r\n", "app")]
     [InlineData("\nAdditional 12Library App App references.\n", "app")]
     [InlineData("\n## Guide\n", "guide")]
     [InlineData("\r\n変更内容を保存。\r\n", "app")]
