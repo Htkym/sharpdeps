@@ -1,5 +1,6 @@
 namespace SharpDeps.Cli.Tests;
 
+using System.IO.Pipes;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SharpDeps.Analysis.Contracts.Harness;
@@ -141,6 +142,38 @@ public sealed partial class IncrementalSyncTests
             Assert.Equal(full.Snapshot.Graph.Generation, actual.Generation);
         }
         finally { delta.DiscardPreparedState?.Invoke(); }
+    }
+
+    [Fact]
+    public async Task SyncDoesNotSendAnUpdateToAnEndpointWithoutTheWriterLease()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        await fixture.Restore(token);
+        using (var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true))
+            (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+
+        var instance = Guid.NewGuid();
+        var endpoint = "sharpdeps-" + instance.ToString("N");
+        using var pipe = new NamedPipeServerStream(endpoint, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var connected = pipe.WaitForConnectionAsync(stop.Token);
+        CoordinatorProtocol.Publish(new(CoordinatorProtocol.Version, instance, options.WorkspaceUuid,
+            fixture.Root, options.IndexPath, endpoint, Environment.ProcessId, DateTime.UnixEpoch.ToString("O")));
+        File.AppendAllText(Path.Combine(fixture.Root, "Guide.md"), "\n## New section\n");
+        using var output = new StringWriter();
+        var sync = CliApplication.RunAsync(["sync", "--trusted", "--root", fixture.Root, "--target",
+            options.Target, "--index", options.IndexPath, "--configuration", options.Configuration, "--json"],
+            output, TextWriter.Null, token);
+        if (await Task.WhenAny(connected, sync) == connected) pipe.Disconnect();
+        var exit = await sync;
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connected);
+        Assert.Equal(0, exit);
+        using var reply = JsonDocument.Parse(output.ToString());
+        Assert.Equal("markdown-delta", reply.RootElement.GetProperty("syncMode").GetString());
     }
 
     [Fact]

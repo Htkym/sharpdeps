@@ -12,7 +12,9 @@ sharpdeps update --root ROOT_ABS --target App.csproj --trusted --timeout-seconds
 
 `serve`はrootとindexに一つのwriter leaseを保持し、終了要求まで待つ。`--watch`なしの起動だけではSDK探索、解析、restoreを行わない。`--watch`は`--target`を必須とし、起動時full抽出と通知後の更新を行う。`--watch-resync-seconds`は1〜3600秒、既定30秒で、入力hashが変わらなくても周期ごとにfull抽出する。新しいwriterやNode processは作らない。更新にはそのclientも`--trusted`を明示する。`coordinator-status`はownerの状態を読むだけで、保存Queryの`status`とは別のcommandである。`serve`の終了要求はowner全体を停止する。更新clientのCtrl-C、timeout、接続断はそのclientの応答待ちを取り消す。
 
-既存ownerがあれば`index`／`update`は専用IPCへ送る。接続できないときはOS leaseの実取得を試みる。取得成功時だけ短命ownerとして更新し、受理済みの他clientを処理して終了する。保存Queryはownerを起動せず、committed generationを固定したreaderで動く。更新後のQueryでは新readerを開く。古いreader／cursorの世代を途中で置き換えない。
+`sync` で更新を共有するときは、所有者の情報があれば検証し、OS の書き込みロックの取得を試みる。VS Code の `index` と `update` もこの手順を使う。ロックを取得できれば、そのプロセスで更新する。前の所有者の接続先が残っていても、そこへ更新は送らない。ロックが使用中で有効な所有者の情報があるときだけ、専用の IPC で更新を依頼する。更新のために起動した所有者は、他のクライアントからすでに受け付けた依頼を処理してから終了する。
+
+保存済みの索引に対するクエリは所有者を起動せず、確定済みの世代を固定して読み取る。更新後のクエリは新しいリーダーを開く。既存のリーダーやカーソルが参照する世代は途中で置き換えない。
 
 ownerの`idle`、`dirty`、`updating`、`degraded`、`stopping`は更新処理の状態である。生存やidleだけでlive入力の完全な一致やQuery freshnessを証明しない。statusの`configurationProof`は`unverified`を保持する。trusted `verify-query`だけは保存snapshot ID/generationを照合し、直近の成功したproduction更新が持つclosed-input proofで現在の入力集合・設定/variant/参照/SDKを再評価する。照合の前後でowner revisionが同じidleの場合だけQuery用inventoryを返す。証明なし・不一致・更新中・既存64KiB frame上限超過は成功としない。client切断はその検査だけを取り消す。保存Queryの`refresh`は従来どおり`UPDATE_REQUIRED`であり、自動更新しない。
 

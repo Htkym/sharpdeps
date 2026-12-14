@@ -171,12 +171,6 @@ public static partial class CliApplication
         {
             token.ThrowIfCancellationRequested();
             var discovered = CoordinatorProtocol.Discover(root, indexPath, workspaceUuid);
-            if (discovered is not null)
-            {
-                reply = await CoordinatorProtocol.TrySendAsync(discovered, new(CoordinatorProtocol.Version, discovered.Instance,
-                    workspaceUuid, options.RequestId, "update", root, indexPath, true, update.Arguments()), token);
-                if (reply != null) break;
-            }
             var singleDocument = update.Options.Plan is { MarkdownOnly: true, Changed.Length: 1 };
             IndexWriter writer;
             try
@@ -185,8 +179,15 @@ public static partial class CliApplication
                     ? IndexWriter.OpenForMarkdown(root, indexPath, workspaceUuid, isTrusted: true)
                     : IndexWriter.Open(root, indexPath, workspaceUuid, isTrusted: true);
             }
-            catch (IndexStoreException error) when (error.Code == "INDEX_BUSY" && attempt < 6)
+            catch (IndexStoreException error) when (error.Code == "INDEX_BUSY")
             {
+                if (discovered is not null)
+                {
+                    reply = await CoordinatorProtocol.TrySendAsync(discovered, new(CoordinatorProtocol.Version, discovered.Instance,
+                        workspaceUuid, options.RequestId, "update", root, indexPath, true, update.Arguments()), token);
+                    if (reply != null) break;
+                }
+                if (attempt >= 6) throw;
                 await Task.Delay(5 << attempt, token);
                 if (!update.Full && File.Exists(indexPath))
                 {
