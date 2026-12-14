@@ -2,19 +2,27 @@ namespace SharpDeps.Analysis.Markdown;
 
 using Syntamark;
 
+internal readonly record struct MarkdownOptionKey(int MaxInputUtf16, int MaxOutputItems, int MaxNestingDepth, int MaxScanUnits,
+    string ProfileId, int SchemaVersion, MarkdownFrontMatterRecovery FrontMatterRecovery, MarkdownInputKind InputKind)
+{
+    internal MarkdownOptionKey(MarkdownParseOptions options)
+        : this(options.MaxInputUtf16, options.MaxOutputItems, options.MaxNestingDepth, options.MaxScanUnits,
+            options.ProfileId, options.OptionsSchemaVersion, options.FrontMatterRecovery, options.InputKind) { }
+}
+
 /// <summary>Owned immutable parse output bound to one workspace, source and option set.</summary>
 public sealed class MarkdownPreparedInput
 {
     private readonly Guid workspaceUuid;
     private readonly string expectedParserVersion;
-    private readonly MarkdownParseOptions options;
+    private readonly MarkdownOptionKey options;
 
     internal MarkdownPreparedInput(MarkdownGraphRequest request, MarkdownParseOptions options, MarkdownDocument facts,
         IEnumerable<MarkdownMetadataValue> attributes, IEnumerable<string> ignoredMetadataKeys, MarkdownSyntaxNode? syntaxRoot)
     {
         workspaceUuid = request.WorkspaceUuid;
         expectedParserVersion = request.ExpectedParserVersion;
-        this.options = options;
+        this.options = new(options);
         RawText = request.RawText;
         Facts = facts;
         Attributes = Array.AsReadOnly(attributes.ToArray());
@@ -38,10 +46,7 @@ public sealed class MarkdownPreparedInput
         MarkdownRuntimePin.RequireFacts(Facts);
         if (request.WorkspaceUuid != workspaceUuid || request.RawText != RawText
             || request.ScopeId != Facts.ScopeId || request.SourceId != Facts.SourceId || request.SourceVersion != Facts.SourceVersion
-            || requestedOptions.MaxInputUtf16 != options.MaxInputUtf16 || requestedOptions.MaxOutputItems != options.MaxOutputItems
-            || requestedOptions.MaxNestingDepth != options.MaxNestingDepth || requestedOptions.MaxScanUnits != options.MaxScanUnits
-            || requestedOptions.ProfileId != options.ProfileId || requestedOptions.OptionsSchemaVersion != options.OptionsSchemaVersion
-            || requestedOptions.FrontMatterRecovery != options.FrontMatterRecovery || requestedOptions.InputKind != options.InputKind)
+            || new MarkdownOptionKey(requestedOptions) != options)
             throw new ArgumentException("Prepared Markdown input must match its parsed source and options.", nameof(request));
     }
 }

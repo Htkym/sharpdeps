@@ -2,7 +2,6 @@ namespace SharpDeps.Analysis.Markdown;
 
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using SharpDeps.Analysis.Core.Diagnostics;
 using Syntamark;
 
@@ -42,7 +41,7 @@ internal sealed class MarkdownPreparedCache
     }
 
     private readonly record struct CacheKey(Guid Workspace, string Scope, string Source, string? Version,
-        string TextHash, int TextLength, string Parser, string RuntimePin, string Options)
+        string TextHash, int TextLength, string Parser, string RuntimePin, MarkdownOptionKey Options)
     {
         internal static CacheKey Create(MarkdownGraphRequest request, MarkdownParseOptions options)
             => new(request.WorkspaceUuid, request.ScopeId, request.SourceId, request.SourceVersion,
@@ -50,7 +49,7 @@ internal sealed class MarkdownPreparedCache
                 request.ExpectedParserVersion,
                 MarkdownRuntimePin.ComponentVersion + "/" + MarkdownRuntimePin.CanonicalSourceHash + "/"
                     + MarkdownRuntimePin.RuntimeAssemblySha256 + "/" + MarkdownRuntimePin.ContractVersion,
-                JsonSerializer.Serialize(options));
+                new MarkdownOptionKey(options));
 
         internal bool SameLineage(CacheKey other) => Workspace == other.Workspace && Scope == other.Scope
             && Source == other.Source && Parser == other.Parser && RuntimePin == other.RuntimePin && Options == other.Options;
