@@ -64,6 +64,25 @@ public sealed class HarnessGraphProjectorTests : IDisposable
     }
 
     [Fact]
+    public void ManyExternalCallsKeepEverySiteInOrdinalOrderAndMergeConflictingEvidence()
+    {
+        var sample = Collect("class Service { void Run() { System.Console.WriteLine(1); } }");
+        var call = Assert.Single(sample.Evidence, e => e.Evidence.Kind == "calls");
+        var sites = Enumerable.Range(0, 10_000).Select(i => call with
+        {
+            Evidence = call.Evidence with { PhysicalSpan = call.Evidence.PhysicalSpan! with { Start = i } }
+        }).ToArray();
+        var conflict = sites[0] with { Evidence = sites[0].Evidence with { Confidence = "candidate" } };
+        var graph = Project(sample with { Evidence = [.. sites, conflict] });
+        Assert.Equal(sites.Length, graph.Edges.Count);
+        Assert.Equal(Enumerable.Range(0, sites.Length), graph.Edges.Select(edge => edge.Evidence!.RawSpan!.Value.Start).Order());
+        Assert.Equal(graph.Edges.Select(e => e.Id).Order(StringComparer.Ordinal), graph.Edges.Select(e => e.Id));
+        Assert.Single(graph.Edges.Select(e => e.TargetOccurrenceId).Distinct());
+        Assert.Equal(0, Assert.Single(graph.Edges, e => e.Certainty == HarnessCertainty.Candidate).Evidence!.RawSpan!.Value.Start);
+        Assert.Contains(graph.Diagnostics!, d => d.Code == "roslyn.nonResolvedEvidence" && d.Count == 1);
+    }
+
+    [Fact]
     public void PreservesExternalAssemblyIdentityAndReportsUnknownWithoutConfirmedEdges()
     {
         var sample = Collect("""
