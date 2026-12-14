@@ -35,7 +35,12 @@ public sealed record DeltaPatch(IndexSnapshot Snapshot, IReadOnlyList<string> Ch
     internal IndexSnapshot? Previous { get; init; }
 }
 public sealed record IndexReuseSymbol(string NodeId, string FullName, string ShortName,
-    string? DocumentationId, string? Project, string? Namespace, string? VariantId, string? SourceId);
+    string? DocumentationId, string? Project, string? Namespace, string? VariantId, string? SourceId)
+{
+    internal static IndexReuseSymbol[] Ordered(IEnumerable<IndexReuseSymbol> symbols)
+        => symbols.OrderBy(s => s.FullName, StringComparer.Ordinal).ThenBy(s => s.NodeId, StringComparer.Ordinal)
+            .ThenBy(s => s.VariantId, StringComparer.Ordinal).ThenBy(s => s.SourceId, StringComparer.Ordinal).ToArray();
+}
 public sealed record IndexSectionIdentity(string LocalKey, string Token, string? HeadingKey, string? BodyHash);
 internal sealed record ParagraphProof(int Section, int Start, int Length, int Offset, int BodyStart, int BodyEnd);
 
@@ -88,6 +93,8 @@ public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<Ind
     internal IReadOnlyDictionary<string, string>? SourceLayouts { get; init; }
     internal SourceEdits? EditProofs { get; init; }
     internal IReadOnlyDictionary<string, string>? ReboundSources { get; init; }
+    internal SourceDelta? SourceDelta { get; init; }
+    internal bool HasSourceDeltas { get; init; }
     internal MemberInsertion? Insertion { get; init; }
     internal bool ContentOnly { get; init; }
     internal long? DeferredSearchLength { get; init; }

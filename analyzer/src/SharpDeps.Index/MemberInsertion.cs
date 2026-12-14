@@ -114,7 +114,7 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
                 Edges = edges == null ? [] : edges.Select(MoveEdge)
                     .Append(signature with { Id = SavedEvidence.EdgeId(workspace, signature) ?? throw Invalid() }).ToArray()
             },
-            Catalog = [..saved.Catalog, Binding],
+            Catalog = IndexReuseSymbol.Ordered(saved.Catalog.Append(Binding)),
             SearchText = saved.DeferredSearchLength.HasValue ? [] : [..saved.SearchText, Search]
         };
     }

@@ -429,7 +429,8 @@ public static partial class CliIndexer
                     BodyStart = p.BodyStart > edit.Start ? p.BodyStart + delta : p.BodyStart,
                     BodyEnd = p.BodyEnd > edit.Start ? p.BodyEnd + delta : p.BodyEnd
                 }).ToArray(),
-            BindingNames = null, BindingHash = null
+            BindingNames = doc.BindingNames?.Union(names, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
+            BindingHash = null
         };
         if (appended && names.Count != 0)
             literal = new(document, level == 0 ? last : nodes[^1].Id, value, lineEnd - value.Length, level != 0);

@@ -33,7 +33,7 @@ public static partial class CliIndexer
     private static async Task<CliIndexBuild?> InsertMemberAsync(CliIndexOptions options, SyncPlan plan,
         IndexSnapshot previous, CancellationToken token)
     {
-        if (previous.DeferredNodeCount is null || previous.SourceLayouts is null || plan.Changed is not [var path] ||
+        if (previous.HasSourceDeltas || previous.DeferredNodeCount is null || previous.SourceLayouts is null || plan.Changed is not [var path] ||
             options.ProjectPaths is { Count: > 0 } || options.TargetFramework != null ||
             previous.Files.FirstOrDefault(f => f.RelativePath == path) is not { Kind: "source", Deleted: false, Utf16Length: { } oldLength } old ||
             !previous.SourceLayouts.ContainsKey(old.SourceId)) return null;

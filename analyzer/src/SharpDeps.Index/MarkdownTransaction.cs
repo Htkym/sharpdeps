@@ -122,7 +122,7 @@ internal sealed class MarkdownTransaction : IDisposable
         AppendRows(db, hash, """
             SELECT key, value FROM meta WHERE key IN ('workspace_id','options_hash','inputs','variant_ids',
                 'code_edge_count','code_search_length','markdown_unscoped','symbol_ids','member_insertion',
-                'fts_storage')
+                'fts_storage','body_names')
             UNION ALL
             SELECT key, value FROM meta WHERE key GLOB 'markdown_group_*'
             ORDER BY key
@@ -183,6 +183,7 @@ internal sealed class MarkdownTransaction : IDisposable
         {
             if (db.Value("SELECT value FROM meta WHERE key='markdown_validated'") is not byte[] { Length: 64 } proof ||
                 db.Value("SELECT 1 FROM meta WHERE key='member_insertion'") != null ||
+                SourceDelta.RequiresCatalog(db.Value(SourceDelta.NameChanges), names) ||
                 db.Meta("workspace_id") as string != previous.WorkspaceId || db.Meta("snapshot_id") as string != previous.SnapshotId ||
                 Convert.ToInt64(db.Meta("state_epoch"), CultureInfo.InvariantCulture) != previous.Generation || db.Meta("options_hash") as string != previous.OptionsHash ||
                 db.Value("""
@@ -210,8 +211,9 @@ internal sealed class MarkdownTransaction : IDisposable
             var search = Convert.ToInt64(db.Meta("code_search_length"), CultureInfo.InvariantCulture);
             if (header.Graph.WorkspaceId != previous.WorkspaceId || header.Graph.SnapshotId != previous.SnapshotId ||
                 header.Graph.Generation != previous.Generation || header.Graph.Coverage != previous.Coverage ||
-                header.OptionsHash != previous.OptionsHash || docs.Graph.SnapshotId != previous.SnapshotId ||
-                docs.Graph.WorkspaceId != previous.WorkspaceId || docs.Graph.Generation != previous.Generation ||
+                header.OptionsHash != previous.OptionsHash || docs.Graph.WorkspaceId != previous.WorkspaceId ||
+                (docs.Graph.Generation == previous.Generation ? docs.Graph.SnapshotId != previous.SnapshotId :
+                    docs.Graph.Generation > previous.Generation || db.Value("SELECT 1 FROM meta WHERE key='rebound_sources'") == null) ||
                 docs.Graph.SnapshotId != (string)db.Meta("markdown_snapshot_id") ||
                 edges < 0 || edges + (rest?.Edges ?? 0) + docs.Graph.Edges.Count != previous.EdgeCount ||
                 Convert.ToInt32(db.Meta("markdown_group_count"), CultureInfo.InvariantCulture) + (rest?.Nodes ?? 0) + docs.Graph.Nodes.Count != previous.NodeCount ||

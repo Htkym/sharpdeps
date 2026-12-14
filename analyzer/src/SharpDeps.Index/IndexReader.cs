@@ -77,9 +77,11 @@ public sealed partial class IndexReader : IDisposable
 
     internal IndexSnapshot ForCodeUpdate(CancellationToken token)
     {
-        if (IndexDatabase.Scalar(connection, transaction, """
+        if (IndexDatabase.Scalar(connection, transaction, $"""
             SELECT count(*) FROM meta WHERE key IN ('markdown_unscoped','code_terms_recoverable') AND value='1'
                 AND NOT EXISTS(SELECT 1 FROM meta WHERE key='member_insertion')
+                AND (SELECT count(*) FROM meta WHERE key GLOB 'body:*') < {SourceDelta.MaxChanges}
+                AND (SELECT coalesce(sum(length(value)),0) FROM meta WHERE key GLOB 'body:*') < 131072
             """) is not 2L)
             return ForUpdate(false, token);
 
@@ -95,6 +97,7 @@ public sealed partial class IndexReader : IDisposable
                 Nodes = header.Graph.Nodes.Concat(docs.Graph.Nodes).ToArray(), Markdown = docs.Graph.Markdown
             },
             DocumentGraph = docs.Graph, Documents = docs.Documents, SearchText = docs.SearchText,
+            HasSourceDeltas = IndexDatabase.Scalar(connection, transaction, "SELECT 1 FROM meta WHERE key GLOB 'body:*'") != null,
             ReboundSources = ReadMap("rebound_sources")
         };
         return ReadSnapshot(true, false, token, selected: prior);

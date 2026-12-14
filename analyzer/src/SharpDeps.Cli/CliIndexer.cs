@@ -845,7 +845,8 @@ public static partial class CliIndexer
                 if (canRefresh)
                 {
                     contentUpdate = TryRefreshContent(previous!, manifest, referenceFiles.Values.Select(r => r.File),
-                        recipes, external, plan!.Changed, builds, cached, reused, snapshotId, generation);
+                        recipes, external, plan!.Changed, builds, cached, reused, snapshotId, generation, projects, symbols,
+                        sourceOffsets, token);
                     if (contentUpdate != null)
                     {
                         deltaPaths = plan.Changed.ToHashSet(StringComparer.Ordinal);
@@ -1000,7 +1001,7 @@ public static partial class CliIndexer
             var resolution = MarkdownSymbolResolver.ResolvePrepared(projection, prepared, new(codeCatalog, catalogSymbols, aliases),
                 names, scope: null, token);
             graph = MarkdownSymbolResolver.ProjectGraph(graph, resolution);
-            var keys = markdownOnly ? null : resolution.Mentions.Select(m => MarkdownSymbolResolver.LookupKey(m, aliases))
+            var keys = resolution.Mentions.Select(m => MarkdownSymbolResolver.LookupKey(m, aliases))
                 .OfType<string>().Union(MarkdownSymbolResolver.LookupNames(prepared, token), StringComparer.Ordinal)
                 .Order(StringComparer.Ordinal).ToArray();
             identities[firstChanged + i] = identities[firstChanged + i] with
@@ -1008,7 +1009,7 @@ public static partial class CliIndexer
                 MentionCount = resolution.Mentions.Count,
                 HeadingStart = resolution.HeadingStart,
                 BindingNames = keys,
-                BindingHash = keys == null ? null : BindingHash(names!, keys, codeCatalog.Coverage, token),
+                BindingHash = markdownOnly ? null : BindingHash(names!, keys, codeCatalog.Coverage, token),
                 Diagnostics = projection.ProjectionReasons.Concat(resolution.Reasons).Distinct(StringComparer.Ordinal).ToArray()
             };
         }
@@ -1046,8 +1047,8 @@ public static partial class CliIndexer
             OptionsHash = optionsHash,
             Projects = recipes,
             ExternalInputs = external,
-            Catalog = catalogSymbols.Select(s => new IndexReuseSymbol(s.NodeId, s.FullName,
-                s.ShortName, s.DocumentationId, s.Project, s.Namespace, s.VariantId, s.SourceId)).ToArray()
+            Catalog = IndexReuseSymbol.Ordered(catalogSymbols.Select(s => new IndexReuseSymbol(s.NodeId, s.FullName,
+                s.ShortName, s.DocumentationId, s.Project, s.Namespace, s.VariantId, s.SourceId)))
         };
         return PreparePublication(snapshot);
 
@@ -1217,7 +1218,7 @@ public static partial class CliIndexer
         PhaseMetrics.Count("markdown.prepared-cache.hits", preparedCacheHits);
         PhaseMetrics.Count("files", snapshot.Files.Count);
         PhaseMetrics.Count("input.bytes", inputBytes);
-        PhaseMetrics.Count("graph.nodes", snapshot.Graph.Nodes.Count);
+        PhaseMetrics.Count("graph.nodes", snapshot.TotalNodes);
         PhaseMetrics.Count("graph.edges", snapshot.TotalEdges);
     }
 

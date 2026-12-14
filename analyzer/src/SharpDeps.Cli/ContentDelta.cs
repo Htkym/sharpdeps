@@ -1,6 +1,9 @@
 namespace SharpDeps.Cli;
 
 using SharpDeps.Analysis.Contracts.Harness;
+using SharpDeps.Analysis.Core.Diagnostics;
+using SharpDeps.Analysis.Roslyn;
+using SharpDeps.Analysis.Roslyn.Symbols;
 using SharpDeps.Index;
 
 public static partial class CliIndexer
@@ -8,7 +11,8 @@ public static partial class CliIndexer
     private static IndexSnapshot? TryRefreshContent(IndexSnapshot previous, Dictionary<string,InputText> manifest,
         IEnumerable<IndexFile> references, IReadOnlyList<IndexProject> projects, IReadOnlyDictionary<string,long> external,
         string[] changed, List<CliProjectReuse.Cached> builds, Dictionary<string,CliProjectReuse.Cached> cached,
-        IReadOnlySet<string> reused, string snapshotId, long generation)
+        IReadOnlySet<string> reused, string snapshotId, long generation, List<HarnessProjectVariant> variants,
+        SymbolIndex symbols, Dictionary<string,int> offsets, CancellationToken token)
     {
         if (!previous.Projects.Select(p => p.Path).SequenceEqual(projects.Select(p => p.Path))
             || external.Count != previous.ExternalInputs.Count
@@ -17,16 +21,21 @@ public static partial class CliIndexer
         var files = manifest.Values.Select(i => i.File).Concat(references)
             .OrderBy(f => f.RelativePath, StringComparer.Ordinal).ToArray();
         if (files.Length != previous.Files.Count) return null;
+        SourceDelta? delta = null;
+        var layoutChanged = false;
         var hashes = new Dictionary<string,string>(StringComparer.Ordinal);
         for (var i = 0; i < files.Length; i++)
         {
             var old = previous.Files[i];
             var file = files[i];
-            if (file == old) continue;
-            if (old with { ContentHash = file.ContentHash, MtimeNs = file.MtimeNs, ByteLength = file.ByteLength } != file ||
+            if (file == old || old with { MtimeNs = file.MtimeNs } == file &&
+                !changed.Contains(file.RelativePath, StringComparer.Ordinal)) continue;
+            if (old with { ContentHash = file.ContentHash, MtimeNs = file.MtimeNs, ByteLength = file.ByteLength,
+                    Utf16Length = file.Utf16Length } != file ||
                 !changed.Contains(file.RelativePath, StringComparer.Ordinal) ||
-                !previous.SourceLayouts!.TryGetValue(file.SourceId, out var layout) ||
-                layout != EvidenceParts.Layout(GraphProjection.LineStarts(manifest[file.RelativePath].Text))) return null;
+                !previous.SourceLayouts!.TryGetValue(file.SourceId, out var layout)) return null;
+            layoutChanged |= file.Utf16Length != old.Utf16Length ||
+                layout != EvidenceParts.Layout(GraphProjection.LineStarts(manifest[file.RelativePath].Text));
             hashes.Add(file.SourceId, file.ContentHash);
         }
         if (hashes.Count != changed.Length) return null;
@@ -41,7 +50,13 @@ public static partial class CliIndexer
             }
             var saved = cached[key];
             var expected = CliProjectReuse.Rebind(saved, hashes);
-            if (!ProjectCache.Encode([expected]).AsSpan().SequenceEqual(ProjectCache.Encode([build]))) return null;
+            if (!layoutChanged && ProjectCache.Encode([expected]).AsSpan().SequenceEqual(ProjectCache.Encode([build]))) continue;
+            if (changed is not [var path] || builds.Count - reused.Count != 1 || previous.DeferredNodeCount == null ||
+                !offsets.TryGetValue(manifest[path].File.SourceId, out var offset)) return null;
+            using var timing = PhaseMetrics.Measure("graph.source-delta");
+            delta = ProjectSource(previous, manifest[path], offset, saved, build, builds, variants, symbols, token);
+            if (delta == null) return null;
+            PhaseMetrics.Count("graph.files-replaced", 1);
         }
 
         var graph = previous.Graph;
@@ -64,7 +79,11 @@ public static partial class CliIndexer
         }
         return RebindContent(previous, files, hashes, snapshotId, generation, diagnostics) with
         {
-            Projects = projects, ExternalInputs = external,
+            Projects = projects, ExternalInputs = external, SourceDelta = delta,
+            DeferredNodeCount = previous.DeferredNodeCount + (delta?.NodeChange ?? 0),
+            DeferredCodeEdges = previous.DeferredCodeEdges + (delta?.EdgeChange ?? 0),
+            SourceLayouts = delta == null ? previous.SourceLayouts : new Dictionary<string,string>(previous.SourceLayouts!)
+                { [delta.SourceId] = EvidenceParts.Layout(GraphProjection.LineStarts(manifest[changed[0]].Text)) },
             EditProofs = previous.EditProofs is { } edits
                 ? edits with { Files = edits.Files.Where(p => !hashes.ContainsKey(p.Key)).ToDictionary() } : null
         };
