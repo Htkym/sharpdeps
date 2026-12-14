@@ -549,16 +549,19 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
-    public void NewSectionMaintainsForwardOrderAndOverflowCounts()
+    public void AppendedSectionsMaintainForwardOrderAndOverflowCounts()
     {
         Gen.Int[0, 143].Array[30].Sample(input =>
         {
-            var parent = input[0] % 12 + 1;
-            var edges = input.Skip(1).Select(n => new CsrGraphCache.Edge(n / 12 + 1, n % 12 + 1, 4,
+            var children = input.Take(input[0] % 12).Select((n, i) => new CsrGraphCache.Edge(n % 12 + 1, i + 13, 20)).ToArray();
+            var edges = input.Skip(12).Select(n => new CsrGraphCache.Edge(n / 12 + 1, n % 12 + 1, 4,
                 n % 2 == 0 ? n + 1 : n + 4096, n % 2 + 1)).ToArray();
             var saved = CsrGraphCache.Pack(edges.Length, edges);
-            var updated = CsrGraphCache.InsertChild(saved, parent, 13);
-            Assert.Equal(CsrGraphCache.Pack(edges.Length + 1, [.. edges, new(parent, 13, 20)]), updated);
+            var changes = CsrGraphCache.Pack(0, []);
+            foreach (var child in children)
+                changes = CsrGraphCache.InsertChild(changes, child.Source, child.Target);
+            var updated = CsrGraphCache.MergeChildren(saved, changes);
+            Assert.Equal(CsrGraphCache.Pack(edges.Length + children.Length, [.. edges, .. children]), updated);
         }, iter: 100);
     }
 

@@ -384,14 +384,15 @@ internal static class GraphProjection
             insert("""
                 DROP INDEX IF EXISTS idx_edges_file;
                 CREATE INDEX IF NOT EXISTS idx_symbols_test ON symbols(sid) WHERE is_test=1;
-                CREATE TRIGGER IF NOT EXISTS csr_insert AFTER INSERT ON edges BEGIN DELETE FROM meta WHERE key='csr_v1'; END;
-                CREATE TRIGGER IF NOT EXISTS csr_update AFTER UPDATE ON edges BEGIN DELETE FROM meta WHERE key='csr_v1'; END;
-                CREATE TRIGGER IF NOT EXISTS csr_delete AFTER DELETE ON edges BEGIN DELETE FROM meta WHERE key='csr_v1'; END;
+                CREATE TRIGGER IF NOT EXISTS csr_children_insert AFTER INSERT ON edges BEGIN DELETE FROM meta WHERE key='csr_children'; END;
+                CREATE TRIGGER IF NOT EXISTS csr_children_update AFTER UPDATE ON edges BEGIN DELETE FROM meta WHERE key='csr_children'; END;
+                CREATE TRIGGER IF NOT EXISTS csr_children_delete AFTER DELETE ON edges BEGIN DELETE FROM meta WHERE key='csr_children'; END;
                 """);
             var packed = CsrGraphCache.Pack(edges.Count, edges.Select(pair => new CsrGraphCache.Edge(
                 pair.Key.Source, pair.Key.Target, pair.Key.Kind, pair.Value.Hits, pair.Value.Certainty)));
-            insert("INSERT OR REPLACE INTO meta VALUES('csr_v1',$data)", ("$data",packed));
+            insert("INSERT OR REPLACE INTO meta VALUES('csr_rows',$data),('csr_children',x'00000000')", ("$data",packed));
         }
+        else insert("DELETE FROM meta WHERE key IN ('csr_rows','csr_children')");
         insert("""
             WITH degree AS MATERIALIZED (
               SELECT dst_sid, COUNT(*) AS n FROM edges e JOIN symbols s ON s.sid=e.src_sid

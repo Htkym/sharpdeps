@@ -27,9 +27,7 @@ internal sealed class CsrGraphCache
 
     internal static CsrGraphCache Load(IndexReader reader, CancellationToken token)
     {
-        using var command = reader.Command("SELECT value FROM meta WHERE key='csr_v1' AND length(value)<=$limit",
-            ("$limit", MaximumEdges * 12 + sizeof(int)));
-        var graph = new CsrGraphCache(command.ExecuteScalar() as byte[] ?? ReadRows(), token);
+        var graph = new CsrGraphCache(ReadCache() ?? ReadRows(), token);
         using var testQuery = reader.Command("SELECT sid FROM symbols WHERE is_test=1");
         using var testRows = testQuery.ExecuteReader();
         while (testRows.Read())
@@ -39,6 +37,18 @@ internal sealed class CsrGraphCache
             if (sid > 0 && sid < graph.tests.Length) graph.tests[sid] = true;
         }
         return graph;
+
+        byte[]? ReadCache()
+        {
+            using var command = reader.Command("""
+                SELECT graph.value, children.value FROM meta graph, meta children
+                WHERE graph.key='csr_rows' AND children.key='csr_children'
+                    AND length(graph.value) + length(children.value) <= $limit
+                """, ("$limit", MaximumEdges * 12 + 2 * sizeof(int)));
+            using var rows = command.ExecuteReader();
+            return rows.Read() && rows[0] is byte[] data && rows[1] is byte[] children
+                ? MergeChildren(data, children) : null;
+        }
 
         byte[] ReadRows()
         {
@@ -102,27 +112,47 @@ internal sealed class CsrGraphCache
 
     internal static byte[] InsertChild(byte[] data, int source, int target)
     {
+        List<int>? large = null;
+        return Merge(data, [Encode(new(source, target, 20), ref large)]);
+    }
+
+    internal static byte[] MergeChildren(byte[] data, byte[] children)
+    {
+        if (children.Length < sizeof(int)) throw Invalid();
+        var length = MemoryMarshal.Read<int>(children);
+        if (length is < 0 or > MaximumEdges || children.Length != sizeof(int) + length * sizeof(ulong)) throw Invalid();
+        return length == 0 ? data : Merge(data, MemoryMarshal.Cast<byte, ulong>(children.AsSpan(sizeof(int))));
+    }
+
+    private static byte[] Merge(byte[] data, ReadOnlySpan<ulong> children)
+    {
         if (data.Length < sizeof(int)) throw Invalid();
         var count = MemoryMarshal.Read<int>(data);
-        if (count is < 0 or >= MaximumEdges || data.Length < sizeof(int) + count * sizeof(ulong)) throw Invalid();
-        var rows = MemoryMarshal.Cast<byte,ulong>(data.AsSpan(sizeof(int), count * sizeof(ulong)));
-        var lo = 0;
-        var hi = count;
-        while (lo < hi)
+        if (count < 0 || count > MaximumEdges - children.Length ||
+            data.Length < sizeof(int) + count * sizeof(ulong)) throw Invalid();
+        var rows = MemoryMarshal.Cast<byte, ulong>(data.AsSpan(sizeof(int), count * sizeof(ulong)));
+        var result = new byte[data.Length + children.Length * sizeof(ulong)];
+        var total = count + children.Length;
+        MemoryMarshal.Write(result, in total);
+        var output = MemoryMarshal.Cast<byte, ulong>(result.AsSpan(sizeof(int), total * sizeof(ulong)));
+        var start = 0;
+        for (var i = 0; i < children.Length; i++)
         {
-            var mid = (lo + hi) / 2;
-            if (Source(rows[mid]) <= source) lo = mid + 1;
-            else hi = mid;
+            var child = children[i];
+            var lo = start;
+            var hi = count;
+            while (lo < hi)
+            {
+                var mid = (lo + hi) / 2;
+                if (Source(rows[mid]) <= Source(child)) lo = mid + 1;
+                else hi = mid;
+            }
+            rows[start..lo].CopyTo(output[(start + i)..]);
+            output[lo + i] = child;
+            start = lo;
         }
-        var offset = sizeof(int) + lo * sizeof(ulong);
-        var result = new byte[data.Length + sizeof(ulong)];
-        count++;
-        MemoryMarshal.Write(result, in count);
-        data.AsSpan(sizeof(int), offset - sizeof(int)).CopyTo(result.AsSpan(sizeof(int)));
-        List<int>? large = null;
-        var edge = Encode(new(source, target, 20), ref large);
-        MemoryMarshal.Write(result.AsSpan(offset), in edge);
-        data.AsSpan(offset).CopyTo(result.AsSpan(offset + sizeof(ulong)));
+        var tail = sizeof(int) + start * sizeof(ulong);
+        data.AsSpan(tail).CopyTo(result.AsSpan(tail + children.Length * sizeof(ulong)));
         return result;
     }
 

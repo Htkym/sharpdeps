@@ -389,10 +389,10 @@ internal sealed class MarkdownTransaction : IDisposable
                 sid = checked(Convert.ToInt32(Value("SELECT max((SELECT max(sid) FROM symbols),(SELECT max(file_id) FROM files))")) + 1);
                 Value("INSERT INTO symbols VALUES(?,NULL,?,11,?,?,?,NULL,?,?,0,0,0,NULL)",
                     sid, fileId, node.Name, node.Name, field.Signature, start, end);
-                var cached = Value("SELECT value FROM meta WHERE key='csr_v1'") as byte[];
+                var cached = Value("SELECT value FROM meta WHERE key='csr_children'") as byte[];
                 Value("INSERT INTO edges VALUES(?,?,20,?,?,1,1)", parent.GetInt32(), sid, fileId, start);
                 if (cached != null)
-                    Value("INSERT OR REPLACE INTO meta VALUES('csr_v1', ?)", CsrGraphCache.InsertChild(cached, parent.GetInt32(), sid));
+                    Value("INSERT OR REPLACE INTO meta VALUES('csr_children', ?)", CsrGraphCache.InsertChild(cached, parent.GetInt32(), sid));
                 using var names = Map("document_names");
                 Add("document_names", names.RootElement, node.Name.ToLowerInvariant(), sid, true);
                 Add("document_ids", ids, node.Id, sid, false);
