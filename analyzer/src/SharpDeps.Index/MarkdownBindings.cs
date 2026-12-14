@@ -2,6 +2,8 @@ namespace SharpDeps.Index;
 
 using Microsoft.Data.Sqlite;
 using SharpDeps.Analysis.Contracts.Harness;
+using SQLitePCL;
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -59,22 +61,25 @@ internal static class MarkdownBindings
         => JsonSerializer.Deserialize<Dictionary<string,int>>(IndexDatabase.Expand(reader.ReadBytes(PathLength(reader))))!;
 
     private static int PathLength(BinaryReader reader)
+        => PathLength(reader.ReadInt32(), reader.ReadInt32(), reader.BaseStream.Length);
+
+    private static int PathLength(int magic, int length, long size)
     {
-        if (reader.ReadInt32() != Magic) throw new InvalidDataException();
-        var length = reader.ReadInt32();
-        var remaining = reader.BaseStream.Length - reader.BaseStream.Position - length;
-        if (length <= 0 || remaining < 0 || remaining % Stride != 0)
+        var remaining = size - 8 - length;
+        if (magic != Magic || length <= 0 || remaining < 0 || remaining % Stride != 0)
             throw new InvalidDataException();
         return length;
     }
 
     private static (string Key, int Id) Entry(BinaryReader reader)
     {
-        var id = reader.ReadInt32();
-        Span<byte> hash = stackalloc byte[32];
-        reader.BaseStream.ReadExactly(hash);
-        return ("hsym_" + Convert.ToHexStringLower(hash), id);
+        Span<byte> row = stackalloc byte[Stride];
+        reader.BaseStream.ReadExactly(row);
+        return Entry(row);
     }
+
+    private static (string Key, int Id) Entry(ReadOnlySpan<byte> row)
+        => ("hsym_" + Convert.ToHexStringLower(row[4..]), BinaryPrimitives.ReadInt32LittleEndian(row));
 
     private static int Bucket(string name)
     {
@@ -221,17 +226,23 @@ internal static class MarkdownBindings
     }
 
     internal static Dictionary<string,Target[]>? ForLiteral(int mask, string workspace,
-        HashSet<string> names, Func<string,object> meta, CancellationToken token)
+        HashSet<string> names, Func<string,object> meta, Func<sqlite3_blob> openIds, CancellationToken token)
     {
         var matches = Matches(mask, workspace, names, meta, token).ToList();
         if (matches.Count == 0) return null;
-        using var table = new BinaryReader(new MemoryStream((byte[])meta("symbol_ids")), Encoding);
-        var length = PathLength(table);
-        var start = table.BaseStream.Position + length;
+        using var table = openIds();
+        var size = raw.sqlite3_blob_bytes(table);
+        Span<byte> row = stackalloc byte[Stride];
+        if (raw.sqlite3_blob_read(table, row[..8], 0) != raw.SQLITE_OK) throw new InvalidDataException();
+        var start = 8 + PathLength(BinaryPrimitives.ReadInt32LittleEndian(row),
+            BinaryPrimitives.ReadInt32LittleEndian(row[4..]), size);
         var result = new Dictionary<string,List<Target>>(StringComparer.Ordinal);
         foreach (var (ordinal, value, kind, full, shortName) in matches)
         {
-            var (key, sid) = ordinal != 0 ? At(table, start, ordinal) : (value!, 0);
+            token.ThrowIfCancellationRequested();
+            if (ordinal != 0 && raw.sqlite3_blob_read(table, row, Offset(size, start, ordinal)) != raw.SQLITE_OK)
+                throw new InvalidDataException();
+            var (key, sid) = ordinal != 0 ? Entry(row) : (value!, 0);
             if (names.Contains(shortName)) Add(shortName);
             if (full != shortName && names.Contains(full)) Add(full);
             void Add(string token)
@@ -244,10 +255,15 @@ internal static class MarkdownBindings
             .OrderBy(t => t.Id, StringComparer.Ordinal).ToArray(), StringComparer.Ordinal);
     }
 
+    private static int Offset(long size, long start, int ordinal)
+    {
+        if (ordinal < 1 || ordinal > (size - start) / Stride) throw new InvalidDataException();
+        return checked((int)(start + (ordinal - 1L) * Stride));
+    }
+
     private static (string Key, int Id) At(BinaryReader table, long start, int ordinal)
     {
-        if (ordinal < 1 || ordinal > (table.BaseStream.Length - start) / Stride) throw new InvalidDataException();
-        table.BaseStream.Position = start + (ordinal - 1L) * Stride;
+        table.BaseStream.Position = Offset(table.BaseStream.Length, start, ordinal);
         return Entry(table);
     }
 

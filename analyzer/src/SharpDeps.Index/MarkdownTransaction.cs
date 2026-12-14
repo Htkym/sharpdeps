@@ -101,6 +101,15 @@ internal sealed class MarkdownTransaction : IDisposable
     }
 
     private object Meta(string key) => Value("SELECT value FROM meta WHERE key=?", key) ?? throw Invalid();
+
+    private sqlite3_blob OpenSymbols()
+    {
+        if (Value("SELECT rowid FROM meta WHERE key='symbol_ids'") is not long row ||
+            raw.sqlite3_blob_open(db, "main", "meta", "value", row, 0, out var blob) != raw.SQLITE_OK)
+            throw Invalid();
+        return blob;
+    }
+
     private void Set(string key, object value)
     {
         Value("UPDATE meta SET value=? WHERE key=?", value, key);
@@ -240,7 +249,7 @@ internal sealed class MarkdownTransaction : IDisposable
                     state = state with { Partition = partition with { DataVersion = (long)db.Value("PRAGMA data_version")! } };
                 return names.Count == 0 ? state : state with
                 {
-                    LiteralBindings = MarkdownBindings.ForLiteral(bits, previous.WorkspaceId, names, db.Meta, token)
+                    LiteralBindings = MarkdownBindings.ForLiteral(bits, previous.WorkspaceId, names, db.Meta, db.OpenSymbols, token)
                 };
             }
         }
