@@ -7,8 +7,12 @@ using SharpDeps.Analysis.Core.Identity;
 internal static class SavedEvidence
 {
     internal static byte[] Encode(IndexSnapshot snapshot, CancellationToken token,
-        IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, HashSet<string>? customEvidence = null,
-        IReadOnlyList<HarnessNode>? lookupNodes = null)
+        IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, IReadOnlyList<HarnessNode>? lookupNodes = null)
+        => IndexDatabase.CompressCache(Serialize(snapshot, token, referenceTable, lookupNodes).Span);
+
+    internal static ReadOnlyMemory<byte> Serialize(IndexSnapshot snapshot, CancellationToken token,
+        IReadOnlyList<HarnessSymbolOccurrence>? referenceTable, IReadOnlyList<HarnessNode>? lookupNodes,
+        HashSet<string>? customEvidence = null, bool derivedIds = false)
     {
         using var output = new MemoryStream();
         using var w = new SnapshotEncoder(output);
@@ -30,7 +34,14 @@ internal static class SavedEvidence
         {
             w.Text(o.LogicalSymbolId); w.Text(o.VariantId); Location(o.Location); w.Items(o.Declarations, Location);
         });
-        var occurrences = (referenceTable ?? g.SymbolOccurrences).Select((o, index) => (o.Id, index)).ToDictionary(x => x.Id, x => x.index + 1);
+        var occurrences = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (g.Edges.Count != 0 || g.LegacyReferences.Count != 0)
+        {
+            var table = referenceTable ?? g.SymbolOccurrences;
+            occurrences.EnsureCapacity(table.Count);
+            for (var index = 0; index < table.Count; index++)
+                occurrences.Add(table[index].Id, index + 1);
+        }
         w.Items(g.Edges, e =>
         {
             token.ThrowIfCancellationRequested();
@@ -38,7 +49,10 @@ internal static class SavedEvidence
             if (e.SourceOccurrenceId is null) w.Text(e.VariantId);
             w.Text(e.Kind); w.Write7BitEncodedInt((int)e.Certainty); w.Text(e.Producer); Location(e.Evidence);
             w.Text(e.Origin); w.Binding(e.ExtensionBinding); w.Http(e.HttpGetDeclaration);
-            var derived = EdgeId(workspace, e);
+            var derived = derivedIds && e is
+                { Producer: "roslyn-operation" or "roslyn-declaration", SourceOccurrenceId: not null,
+                    TargetOccurrenceId: not null, Evidence.ContentHash: not null }
+                ? e.Id : EdgeId(workspace, e);
             if (!w.Present(e.Id == derived ? null : e.Id)) return;
             if (e.Evidence != null) customEvidence?.Add(e.Evidence.SourceId);
             w.Write(e.Id);
@@ -88,7 +102,7 @@ internal static class SavedEvidence
             w.Text(c.Project); w.Text(c.Namespace); w.Text(c.VariantId); w.Text(c.SourceId);
         });
         w.Text(snapshot.OptionsHash);
-        return IndexDatabase.CompressCache(output.GetBuffer().AsSpan(0, (int)output.Length));
+        return output.GetBuffer().AsMemory(0, (int)output.Length);
 
         void Endpoint(string node, string? occurrence)
         {
@@ -113,11 +127,12 @@ internal static class SavedEvidence
 
     internal static IndexSnapshot Decode(byte[] bytes, CancellationToken token,
         IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, IReadOnlyDictionary<string, string>? rebound = null,
-        IReadOnlyList<HarnessNode>? lookupNodes = null)
+        IReadOnlyList<HarnessNode>? lookupNodes = null, string? partitionKey = null)
     {
         try
         {
             var data = IndexDatabase.Expand(bytes, 1L << 30);
+            if (partitionKey != null && RelationChunk.KeyFor(data) != partitionKey) throw new InvalidDataException();
             if (data.Length > 0 && data[0] == '{')
                 return JsonSerializer.Deserialize(data, IndexReadJsonContext.Default.IndexSnapshot) ?? throw new InvalidDataException();
             using var input = new MemoryStream(data);

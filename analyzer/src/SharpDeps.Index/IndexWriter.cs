@@ -110,7 +110,14 @@ public sealed class IndexWriter : IDisposable
                 IndexPaths.VerifyInputs(CanonicalRoot,verified,cancellationToken,storedBodies,
                     (id,text) => sourceLines[id] = GraphProjection.LineStarts(text));
             using var transaction=connection.BeginTransaction();
-            var encoding = Task.Run(() => EvidenceParts.Encode(snapshot, sourceLines, cancellationToken), cancellationToken);
+            var existing = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            if (!snapshot.DeferredCodeEdges.HasValue)
+            {
+                using var keys = IndexDatabase.Command(connection, transaction, "SELECT key,value FROM meta WHERE key GLOB 'rel:*'");
+                using var rows = keys.ExecuteReader();
+                while (rows.Read()) existing.Add(rows.GetString(0), rows[1] as byte[] ?? []);
+            }
+            var encoding = Task.Run(() => EvidenceParts.Encode(snapshot, sourceLines, existing, cancellationToken), cancellationToken);
             var statements = new Dictionary<string, sqlite3_stmt>(StringComparer.Ordinal);
             try
             {
@@ -185,6 +192,7 @@ public sealed class IndexWriter : IDisposable
                     }
                     GraphProjection.Write(snapshot, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
                         contentless, RemoveTerms, previous?.Projects, retainedNames, markdownOnly ? priorDocuments : null,
+                        loaded == null ? 0 : Convert.ToInt32(Scalar("SELECT coalesce(max(sid),0) FROM symbols")),
                         () => IndexDatabase.Command(connection, transaction,
                             "SELECT src_sid,dst_sid,kind_id,site_file_id,first_line,hit_count,certainty FROM edges"));
 
@@ -235,6 +243,12 @@ public sealed class IndexWriter : IDisposable
                 }
                 if (parts.Code != null)
                 {
+                    foreach (var part in parts.Chunks ?? [])
+                    {
+                        existing.Remove(part.Key);
+                        if (part.Data != null) Meta(part.Key, part.Data);
+                    }
+                    foreach (var key in existing.Keys) Execute("DELETE FROM meta WHERE key=$key", ("$key", key));
                     Meta("evidence", parts.Code);
                     if (parts.MarkdownInputs != null)
                     {

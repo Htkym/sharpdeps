@@ -266,7 +266,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         await fixture.Restore(deadline.Token);
         var built = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token);
         using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
-        writer.Commit(IndexStage.Create(built.Snapshot), deadline.Token, built.VerifySelection);
+        built.Publish(writer, deadline.Token);
         using var reader = fixture.Open();
         var saved = reader.Snapshot();
         var roles = saved.Graph.Edges.Where(edge => edge.Producer == "roslyn-di-registration").ToArray();

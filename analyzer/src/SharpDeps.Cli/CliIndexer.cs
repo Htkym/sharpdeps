@@ -142,7 +142,7 @@ public static partial class CliIndexer
         var manifest = new Dictionary<string, InputText>(StringComparer.OrdinalIgnoreCase);
         var referenceFiles = new Dictionary<string, (IndexFile File, Guid ModuleVersion)>(PathComparer);
         var packageInputs = new HashSet<string>(PathComparer);
-        var packageVerifiers = new List<Action<CancellationToken>>();
+        var packageBatches = new List<CliPackageSource.ProjectBatch>();
         long inputBytes = 0;
 
         var adapter = new LithoSharpMarkdownAdapter();
@@ -505,14 +505,15 @@ public static partial class CliIndexer
                     var stableVariant = HarnessIdentity.VariantId(options.WorkspaceUuid, project.ProjectId,
                         project.TargetFramework, project.Configuration, project.Platform, project.RuntimeIdentifier);
                     var key = variant.VariantKey;
-                    var restorePaths = cached.GetValueOrDefault(key)?.RestorePaths;
+                    var batch = new CliPackageSource.ProjectBatch(variant.ProjectPath, variant.TargetFramework!,
+                        options.Configuration, options.Platform, cached.GetValueOrDefault(key)?.RestorePaths);
                     var sources = packageSources[key] = [];
                     if (reused.Contains(key))
                     {
                         foreach (var source in cached[key].Packages)
                         {
                             var body = previous!.StoredPackageBodies.Single(b => b.SourceId == source.SourceId);
-                            Register(source.Path, body.Body[source.Offset..], source);
+                            batch.Add(source.Path, body.Body[source.Offset..], source, Register);
                         }
                     }
                     else
@@ -524,29 +525,19 @@ public static partial class CliIndexer
                             var relative = Path.GetRelativePath(root, tree.FilePath);
                             if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
                                 || Path.IsPathRooted(relative))
-                                Register(tree.FilePath, tree.GetText(token).ToString(), null);
+                                batch.Add(tree.FilePath, tree.GetText(token).ToString(), null, Register);
                         }
                     }
 
-                    void Register(string path, string text, CliProjectReuse.PackageInput? saved)
+                    if (batch.HasFiles)
+                        packageBatches.Add(batch);
+
+                    void Register(string path, CliPackageSource.Binding info, CliProjectReuse.PackageInput? saved)
                     {
-                        if (restorePaths is null)
-                        {
-                            CliPackageSource.RestorePaths EvaluatePaths() => CliPackageSource.RestorePaths.Evaluate(
-                                variant.ProjectPath, variant.TargetFramework!, options.Configuration, options.Platform);
-                            restorePaths = EvaluatePaths();
-                            packageVerifiers.Add(verifyToken =>
-                            {
-                                verifyToken.ThrowIfCancellationRequested();
-                                if (restorePaths != EvaluatePaths())
-                                    throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
-                            });
-                        }
-                        var info = CliPackageSource.Bind(variant.ProjectPath, variant.TargetFramework!, path, text, restorePaths, token, packageInputs);
                         var document = documents.RegisterPackage(variant.VariantKey, project.Name, stableVariant,
                             info.PackageId, info.Version, info.RelativePath, path, info.ContentHash, info.ByteLength);
                         packageInfoByDocumentId[document.Id] = info;
-                        packagePaths[key] = restorePaths;
+                        packagePaths[key] = batch.Paths!;
                         var currentSource = new CliProjectReuse.PackageInput(path, document.Id, info.EvidenceHash, info.CompilationOffset);
                         sources.Add(currentSource);
                         if (saved is not null)
@@ -557,21 +548,14 @@ public static partial class CliIndexer
                             manifest.Add(file.RelativePath, new(file.RelativePath, file, info.Text, false));
                             inputBytes = checked(inputBytes + file.ByteLength);
                         }
-                        // Rebind all evidence, including assets/lock/independent boundary, at staging and publication.
-                        packageVerifiers.Add(verifyToken =>
-                        {
-                            try
-                            {
-                                var current = CliPackageSource.Bind(variant.ProjectPath, variant.TargetFramework!, path, text, restorePaths, verifyToken);
-                                if (current != info)
-                                    throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
-                            }
-                            catch (PackageDocumentRegistrationException error)
-                            {
-                                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING", error.Message);
-                            }
-                        });
                     }
+                }
+                using (PhaseMetrics.Measure("package.bind"))
+                    CliPackageSource.Run(packageBatches, token, verify: false);
+                foreach (var batch in packageBatches)
+                {
+                    packageInputs.UnionWith(batch.Inputs);
+                    batch.Register();
                 }
             }
             catch (PackageDocumentRegistrationException error)
@@ -947,6 +931,7 @@ public static partial class CliIndexer
             identities.OrderBy(d => d.RelativePath, StringComparer.Ordinal).ToArray(), [], search, generatedBodies, packageBodies)
         {
             EditProofs = editProofs,
+            ProjectedRelations = semanticEdges,
             OmittedCodeNodes = markdownOnly ? previous!.OmittedCodeNodes : 0,
             DeferredSearchLength = markdownOnly ? previous!.DeferredSearchLength : null,
             DeferredCodeEdges = markdownOnly ? previous!.DeferredCodeEdges : null,
@@ -960,8 +945,8 @@ public static partial class CliIndexer
 
         CliIndexBuild PreparePublication(IndexSnapshot snapshot)
         {
-            foreach (var verifyPackage in packageVerifiers)
-                verifyPackage(token);
+            using (PhaseMetrics.Measure("package.verify-staging"))
+                CliPackageSource.Run(packageBatches, token, verify: true);
             PhaseMetrics.Count("markdown.prepare.calls", prepareCalls);
             PhaseMetrics.Count("markdown.prepared-cache.hits", preparedCacheHits);
             PhaseMetrics.Count("files", snapshot.Files.Count);
@@ -989,8 +974,8 @@ public static partial class CliIndexer
                         .SetEquals(snapshot.Documents.Select(document => document.RelativePath))
                     || !IncrementalSyncPlanner.ExternalUnchanged(external))
                     throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
-                foreach (var verifyPackage in packageVerifiers)
-                    verifyPackage(publicationToken);
+                using (PhaseMetrics.Measure("package.verify-publication"))
+                    CliPackageSource.Run(packageBatches, publicationToken, verify: true);
             })
             {
                 SyncMode = syncMode,

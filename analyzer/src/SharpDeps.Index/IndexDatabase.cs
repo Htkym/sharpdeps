@@ -94,8 +94,8 @@ internal static class IndexDatabase
     internal static Dictionary<string,int> SymbolIds(SqliteConnection connection, SqliteTransaction transaction,
         out Dictionary<string,int>? documents)
     {
-        var ids = JsonSerializer.Deserialize<Dictionary<string,int>>(Expand((byte[])Scalar(connection, transaction,
-            "SELECT value FROM meta WHERE key='symbol_ids'")!))!;
+        var ids = MarkdownBindings.Unpack((byte[])Scalar(connection, transaction,
+            "SELECT value FROM meta WHERE key='symbol_ids'")!);
         var docs = Scalar(connection, transaction, "SELECT value FROM meta WHERE key='document_ids'") as byte[];
         documents = docs == null ? null : JsonSerializer.Deserialize<Dictionary<string,int>>(Expand(docs));
         if (documents != null)
@@ -104,7 +104,7 @@ internal static class IndexDatabase
         return ids;
     }
 
-    internal static byte[] CompressCache(ReadOnlySpan<byte> bytes, int quality = 7)
+    internal static byte[] CompressCache(ReadOnlySpan<byte> bytes, int quality = 5)
     {
         var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(BrotliEncoder.GetMaxCompressedLength(bytes.Length));
         try

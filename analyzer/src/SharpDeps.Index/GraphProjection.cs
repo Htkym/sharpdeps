@@ -34,7 +34,7 @@ internal static class GraphProjection
     internal static void Write(IndexSnapshot snapshot, string root, IReadOnlyDictionary<string, int[]> sourceLines, Insert insert,
         HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token,
         bool contentless, Func<string, int, (string Title, string Body)?, bool> removeTerms, IReadOnlyList<IndexProject>? priorProjects,
-        SortedDictionary<string,List<int>>? retainedNames, Dictionary<string,int>? priorDocuments, Func<SqliteCommand> readEdges)
+        SortedDictionary<string,List<int>>? retainedNames, Dictionary<string,int>? priorDocuments, int maxSid, Func<SqliteCommand> readEdges)
     {
         var markdownOnly = snapshot.DeferredCodeEdges.HasValue;
         if (markdownOnly)
@@ -71,7 +71,7 @@ internal static class GraphProjection
         var fileIds = new Dictionary<string,int>();
         var ids = new Dictionary<string,int>();
         var documentIds = new Dictionary<string,int>();
-        var next = previous?.Values.DefaultIfEmpty().Max() ?? 0;
+        var next = Math.Max(maxSid, previous?.Values.DefaultIfEmpty().Max() ?? 0);
         int Id(string key) => previous?.GetValueOrDefault(key) is > 0 and var existing ? existing : ++next;
         foreach (var file in files.Values.Where(f => !f.Deleted))
         {
@@ -194,21 +194,22 @@ internal static class GraphProjection
         insert("INSERT OR REPLACE INTO meta VALUES('document_ids',$ids),('document_names',$names)",
             ("$ids",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentIds))),
             ("$names",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentNames))));
+        insert("INSERT OR REPLACE INTO meta VALUES('markdown_targets',$targets)",
+            ("$targets", MarkdownBindings.Targets(graph, nodes, ids)));
         if (!markdownOnly || retainedNames != null)
         {
             var codeIds = ids.Where(pair => !documentIds.ContainsKey(pair.Key)).ToDictionary();
             insert("INSERT OR REPLACE INTO exact_catalog VALUES(1,$blob)",
                 ("$blob",IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(codeNames))));
             insert("INSERT OR REPLACE INTO meta VALUES('symbol_ids',$ids)",
-                ("$ids",IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(codeIds), quality: 4)));
+                ("$ids",MarkdownBindings.Pack(codeIds, out var ordinals)));
+            if (!markdownOnly && snapshot.OptionsHash != null)
+                MarkdownBindings.Write(snapshot, ids, nodes, ordinals, insert, token);
+            else insert("DELETE FROM meta WHERE key='markdown_bindings' OR key GLOB 'markdown_group_*'");
         }
         if (!markdownOnly)
         {
             insert("INSERT OR REPLACE INTO meta VALUES('code_terms_recoverable',$recoverable)", ("$recoverable",recoverable ? 1 : 0));
-            if (snapshot.OptionsHash != null)
-                insert("INSERT OR REPLACE INTO meta VALUES('markdown_bindings',$bindings)",
-                    ("$bindings", MarkdownBindings.Encode(snapshot, ids, nodes, token)));
-            else insert("DELETE FROM meta WHERE key='markdown_bindings'");
             insert("DELETE FROM generated_bodies WHERE content_hash NOT IN (SELECT sha256 FROM files WHERE kind=4)");
             insert("INSERT OR REPLACE INTO meta VALUES('public_types',$public)", ("$public",JsonSerializer.Serialize(publicTypes)));
         }

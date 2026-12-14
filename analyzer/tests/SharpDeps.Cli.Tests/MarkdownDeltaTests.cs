@@ -14,7 +14,7 @@ public sealed partial class IncrementalSyncTests
         await fixture.Restore(token);
         var options = fixture.Options;
         File.WriteAllText(Path.Combine(fixture.Root, "Guide.md"), "# Guide\n");
-        File.WriteAllText(Path.Combine(fixture.Root, "Other.md"), "[Library](Library/Library.cs)\n");
+        File.WriteAllText(Path.Combine(fixture.Root, "Other.md"), "[Library](Library/Library.cs) Library.Read System.Int32\n");
         using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
         var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
         full.Publish(writer, token);
@@ -23,7 +23,7 @@ public sealed partial class IncrementalSyncTests
         File.AppendAllText(path, "\r\nCheckpointPhrase 保存しました。\r\n");
         var planned = IncrementalSyncPlanner.Plan(new(options, false), token);
         var stale = await executor.BuildAsync(planned, token);
-        File.AppendAllText(path, "\nSecondParagraph Library.Read App\n");
+        File.AppendAllText(path, "\nSecondParagraph App Library.Read\n");
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<IndexStoreException>(() => stale.Publish(writer, token)).Code);
         stale.DiscardPreparedState!();
 

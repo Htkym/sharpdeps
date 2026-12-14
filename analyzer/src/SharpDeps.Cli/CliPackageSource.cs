@@ -40,6 +40,71 @@ internal static class CliPackageSource
         }
     }
 
+    internal sealed class ProjectBatch(string project, string framework, string configuration, string? platform, RestorePaths? cached)
+    {
+        private readonly List<Action> registrations = [];
+        internal HashSet<string> Inputs { get; } = new(StringComparer.Ordinal);
+        internal RestorePaths? Paths { get; private set; }
+        private List<Binding> Sources { get; } = [];
+
+        internal void Add(string path, string text, CliProjectReuse.PackageInput? saved,
+            Action<string, Binding, CliProjectReuse.PackageInput?> register)
+        {
+            var index = registrations.Count;
+            registrations.Add(() => register(path, Sources[index], saved));
+            files.Add((path, text));
+        }
+
+        private readonly List<(string Path, string Text)> files = [];
+        internal bool HasFiles => files.Count != 0;
+
+        internal void Register()
+        {
+            foreach (var register in registrations) register();
+            registrations.Clear();
+        }
+
+        internal void Process(CancellationToken token, bool verify)
+        {
+            token.ThrowIfCancellationRequested();
+            var paths = cached ?? RestorePaths.Evaluate(project, framework, configuration, platform);
+            if (verify && Paths != paths) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+            Paths = paths;
+            for (var i = 0; i < files.Count; i++)
+            {
+                var (path, text) = files[i];
+                try
+                {
+                    var info = Bind(project, framework, path, text, paths, token, verify ? null : Inputs);
+                    if (!verify) Sources.Add(info);
+                    else if (Sources[i] != info) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+                }
+                catch (PackageDocumentRegistrationException error) when (verify)
+                {
+                    throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING", error.Message);
+                }
+            }
+        }
+    }
+
+    internal static void Run(List<ProjectBatch> batches, CancellationToken token, bool verify)
+    {
+        if (batches.Count < 2)
+        {
+            if (batches.Count == 1) batches[0].Process(token, verify);
+            return;
+        }
+        var options = new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 4) };
+        try
+        {
+            Parallel.ForEach(batches, options, batch => batch.Process(token, verify));
+        }
+        catch (AggregateException error)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.Flatten().InnerExceptions[0]);
+        }
+    }
+
     internal static Binding Bind(string projectPath, string framework, string filePath, string compilationText, RestorePaths paths,
         CancellationToken token = default, ISet<string>? inputs = null)
     {

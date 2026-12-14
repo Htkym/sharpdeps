@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 
 internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Markdown, int CodeEdges, byte[]? Layouts = null,
-    byte[]? MarkdownInputs = null, long CodeSearchLength = 0, bool Unscoped = false)
+    byte[]? MarkdownInputs = null, long CodeSearchLength = 0, bool Unscoped = false, RelationChunk[]? Chunks = null)
 {
     internal static bool IsDocumentNode(HarnessNode n, HashSet<string> sources)
         => n.Kind is HarnessNodeKind.Document or HarnessNodeKind.Section
@@ -27,7 +27,8 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
         return SavedEvidence.Encode(new IndexSnapshot(header, [], [], [], []) { OptionsHash = snapshot.OptionsHash }, token);
     }
 
-    internal static EvidenceParts Encode(IndexSnapshot snapshot, IReadOnlyDictionary<string,int[]> lines, CancellationToken token)
+    internal static EvidenceParts Encode(IndexSnapshot snapshot, IReadOnlyDictionary<string,int[]> lines,
+        IReadOnlyDictionary<string, byte[]> existing, CancellationToken token)
     {
         if (snapshot.DeferredNodeCount.HasValue) return new(null, null, null, 0);
         if (snapshot.OptionsHash is null)
@@ -65,19 +66,22 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
             Nodes = [], Edges = graph.Edges.Where(e => !DocumentEdge(e)).ToArray(),
             Markdown = null, Diagnostics = null
         }, [], [], [], []);
+        var derived = snapshot.ProjectedRelations != null &&
+            relations.Graph.Edges.SequenceEqual(snapshot.ProjectedRelations, ReferenceEqualityComparer.Instance);
         var lookup = semantic with { Graph = semantic.Graph with { LegacyReferences = [] }, SearchText = [] };
         var details = semantic with
         {
             Graph = semantic.Graph with { Nodes = [], SymbolOccurrences = [], Variants = [] }, Catalog = []
         };
         byte[]? detailBytes = null, lookupBytes = null, edges = null;
+        RelationChunk[]? chunks = null;
         var custom = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             Parallel.Invoke(new ParallelOptions { CancellationToken = token },
                 () => detailBytes = SavedEvidence.Encode(details, token, graph.SymbolOccurrences, lookupNodes: lookup.Graph.Nodes),
                 () => lookupBytes = SavedEvidence.Encode(lookup, token),
-                () => edges = SavedEvidence.Encode(relations, token, graph.SymbolOccurrences, custom));
+                () => (edges, chunks) = RelationChunk.Encode(relations, graph.SymbolOccurrences, custom, existing, derived, token));
         }
         catch (AggregateException error)
         {
@@ -90,7 +94,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
             .ToDictionary(f => f.SourceId, f => Layout(lines[f.SourceId]));
         return new(detailBytes, edges, markdown, relations.Graph.Edges.Count,
             IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(layouts)),
-            lookupBytes, SearchLength(details.SearchText), unscoped);
+            lookupBytes, SearchLength(details.SearchText), unscoped, chunks);
     }
 
     internal static long SearchLength(IReadOnlyList<IndexSearchText> rows)
@@ -155,10 +159,9 @@ public sealed partial class IndexReader
             throw Invalid();
         if (!forUpdate)
         {
-            var relations = SavedEvidence.Decode((byte[])Meta("relations"), token, graph.SymbolOccurrences, rebound).Graph;
-            if (relations.WorkspaceId != graph.WorkspaceId || relations.SnapshotId != graph.SnapshotId
-                || relations.Generation != graph.Generation || relations.Edges.Count != deferred) throw Invalid();
-            edges = relations.Edges.Concat(edges).OrderBy(e => e.Id, StringComparer.Ordinal).ToArray();
+            var relations = RelationChunk.Read((byte[])Meta("relations"), graph, deferred, rebound,
+                key => (byte[])Meta(key), token);
+            edges = relations.Concat(edges).OrderBy(e => e.Id, StringComparer.Ordinal).ToArray();
         }
         return code with
         {
