@@ -20,7 +20,7 @@ internal sealed partial class ProjectBuildRecipeCache
 
     internal void PrepareSdk(CancellationToken token)
     {
-        if (!OperatingSystem.IsWindows() || Environment.ProcessorCount < 4 ||
+        if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) || Environment.ProcessorCount < 4 ||
             SemanticEnvironment.RegisteredSdkPath is not { } sdk || Interlocked.Exchange(ref initialized, 1) != 0) return;
         preparation = Task.Run(() =>
         {
@@ -36,9 +36,10 @@ internal sealed partial class ProjectBuildRecipeCache
     private void PrepareSdk(string sdk, CancellationToken token)
     {
         var root = Path.GetFullPath("../../..", RuntimeEnvironment.GetRuntimeDirectory());
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var compiler = Path.Combine(sdk, "DotnetTools", "dotnet-format");
-        if (!string.Equals(Path.GetDirectoryName(sdk), Path.Combine(root, "sdk"), StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(Path.GetDirectoryName(typeof(CSharpCompilation).Assembly.Location), compiler, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(Path.GetDirectoryName(sdk), Path.Combine(root, "sdk"), comparison) ||
+            !string.Equals(Path.GetDirectoryName(typeof(CSharpCompilation).Assembly.Location), compiler, comparison))
             return;
         var version = Environment.Version.ToString();
         var packs = new[] { "Microsoft.NETCore.App.Ref", "Microsoft.AspNetCore.App.Ref" }
