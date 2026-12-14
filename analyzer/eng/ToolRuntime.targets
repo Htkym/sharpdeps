@@ -23,7 +23,7 @@
     </ItemGroup>
     <MakeDir Directories="$(_StartupDir);$(_StartupDir)linux-x64" />
     <Exec Command="&quot;$(_Crossgen)&quot; &quot;$(PublishDir)SharpDeps.Mcp.dll&quot; -r:&quot;$(_LinuxReferences)*.dll&quot; --targetos linux --targetarch x64 -O --Os --strip-debug-info -o &quot;$(_StartupDir)linux-x64/SharpDeps.Mcp.dll&quot;" />
-    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; -r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; --targetos windows --targetarch x64 -O --Os -o &quot;$(_StartupDir)%(_Startup.Filename).dll&quot;" />
+    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; -r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; --targetos windows --targetarch x64 -O --Os --strip-debug-info -o &quot;$(_StartupDir)%(_Startup.Filename).dll&quot;" />
     <Csc Sources="$(MSBuildThisFileDirectory)PrepareToolManifest.cs" References="@(ReferencePath)" TargetType="Exe" NoStandardLib="true" NoConfig="true"
          OutputAssembly="$(_StartupDir)PrepareToolManifest.dll" />
     <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; &quot;$(PublishDir)$(AssemblyName).deps.json&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; $(_StartupRid) $(TargetFramework) @(_Startup->'%(Filename).dll', ' ')" />
