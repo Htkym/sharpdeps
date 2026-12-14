@@ -1,5 +1,6 @@
 namespace SharpDeps.Index;
 
+using System.Globalization;
 using System.Text.Json;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
@@ -57,12 +58,12 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED","Unsupported index schema.");
         var uuid = HarnessIdentity.WorkspaceId(workspace.GetAwaiter().GetResult());
         if (Text(3) != uuid) throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH","The persisted workspace UUID differs.");
-        if (!long.TryParse(Text(4), out var generation) || generation < 0)
+        if (!long.TryParse(Text(4), CultureInfo.InvariantCulture, out var generation) || generation < 0)
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Invalid generation.");
         if (generation == 0) throw new IndexStoreException("INDEX_NO_SNAPSHOT","No committed snapshot.");
-        if (Number(12) != 1 || !int.TryParse(Text(6), out var coverage) || !Enum.IsDefined((HarnessCoverage)coverage) ||
-            !int.TryParse(Text(7), out var nodes) || nodes is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
-            !int.TryParse(Text(8), out var edges) || edges is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
+        if (Number(12) != 1 || !int.TryParse(Text(6), CultureInfo.InvariantCulture, out var coverage) || !Enum.IsDefined((HarnessCoverage)coverage) ||
+            !int.TryParse(Text(7), CultureInfo.InvariantCulture, out var nodes) || nodes is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
+            !int.TryParse(Text(8), CultureInfo.InvariantCulture, out var edges) || edges is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
             string.IsNullOrWhiteSpace(Text(5)))
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Invalid sync metadata.");
         var saved = new SyncInputs(uuid,Text(5),generation,(HarnessCoverage)coverage,nodes,edges,Text(9),

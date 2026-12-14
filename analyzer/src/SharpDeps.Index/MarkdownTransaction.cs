@@ -1,5 +1,6 @@
 namespace SharpDeps.Index;
 
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using SharpDeps.Analysis.Contracts.Harness;
@@ -178,14 +179,14 @@ internal sealed class MarkdownTransaction : IDisposable
             if (db.Value("SELECT value FROM meta WHERE key='markdown_validated'") is not byte[] { Length: 64 } proof ||
                 db.Value("SELECT 1 FROM meta WHERE key='member_insertion'") != null ||
                 db.Meta("workspace_id") as string != previous.WorkspaceId || db.Meta("snapshot_id") as string != previous.SnapshotId ||
-                Convert.ToInt64(db.Meta("state_epoch")) != previous.Generation || db.Meta("options_hash") as string != previous.OptionsHash ||
+                Convert.ToInt64(db.Meta("state_epoch"), CultureInfo.InvariantCulture) != previous.Generation || db.Meta("options_hash") as string != previous.OptionsHash ||
                 db.Value("""
                     SELECT count(*) FROM meta WHERE key IN ('markdown','markdown_inputs','relations','evidence',
                         'source_header','document_ids','document_names','markdown_targets','symbol_ids','manifest_documents')
                         AND typeof(value)='blob' AND length(value)>0
                     """) is not 10L || db.Meta("fts_storage") is not "contentless" || db.Meta("markdown_unscoped") is not "1" ||
                 db.Value("SELECT value FROM meta WHERE key='markdown_group_mask'") is not string mask ||
-                !int.TryParse(mask, out var bits) || bits is < 0 or > 255 ||
+                !int.TryParse(mask, CultureInfo.InvariantCulture, out var bits) || bits is < 0 or > 255 ||
                 db.Value(MarkdownBindings.StoredMask) is not long storedMask || storedMask != bits ||
                 names.Any(name => name.StartsWith("hsym_", StringComparison.Ordinal)) ||
                 MarkdownBindings.Matches(bits, previous.WorkspaceId, names, db.Meta, token).Any() ||
@@ -201,15 +202,15 @@ internal sealed class MarkdownTransaction : IDisposable
             var header = SavedEvidence.Decode((byte[])db.Meta("source_header"), token);
             var docs = DocumentPartition.Decode((byte[])db.Meta("markdown"), key => (byte[])db.Meta(key), token, relative: relative);
             var rest = docs.Partition;
-            var edges = Convert.ToInt32(db.Meta("code_edge_count"));
-            var search = Convert.ToInt64(db.Meta("code_search_length"));
+            var edges = Convert.ToInt32(db.Meta("code_edge_count"), CultureInfo.InvariantCulture);
+            var search = Convert.ToInt64(db.Meta("code_search_length"), CultureInfo.InvariantCulture);
             if (header.Graph.WorkspaceId != previous.WorkspaceId || header.Graph.SnapshotId != previous.SnapshotId ||
                 header.Graph.Generation != previous.Generation || header.Graph.Coverage != previous.Coverage ||
                 header.OptionsHash != previous.OptionsHash || docs.Graph.SnapshotId != previous.SnapshotId ||
                 docs.Graph.WorkspaceId != previous.WorkspaceId || docs.Graph.Generation != previous.Generation ||
                 docs.Graph.SnapshotId != (string)db.Meta("markdown_snapshot_id") ||
                 edges < 0 || edges + (rest?.Edges ?? 0) + docs.Graph.Edges.Count != previous.EdgeCount ||
-                Convert.ToInt32(db.Meta("markdown_group_count")) + (rest?.Nodes ?? 0) + docs.Graph.Nodes.Count != previous.NodeCount ||
+                Convert.ToInt32(db.Meta("markdown_group_count"), CultureInfo.InvariantCulture) + (rest?.Nodes ?? 0) + docs.Graph.Nodes.Count != previous.NodeCount ||
                 search is < 0 or > IndexSnapshotValidator.MaximumSearchTextUtf16)
                 return null;
             var nodes = new List<HarnessNode>(header.Graph.Nodes);
@@ -287,7 +288,7 @@ internal sealed class MarkdownTransaction : IDisposable
         using var db = new MarkdownTransaction(connection, true, token);
         if (db.Meta("workspace_id") as string != graph.WorkspaceId ||
             db.Meta("snapshot_id") as string != previous.Graph.SnapshotId ||
-            Convert.ToInt64(db.Meta("state_epoch")) != previous.Graph.Generation)
+            Convert.ToInt64(db.Meta("state_epoch"), CultureInfo.InvariantCulture) != previous.Graph.Generation)
             throw new IndexStoreException("INDEX_GENERATION_CONFLICT", "The previous snapshot no longer matches the index.");
         if (db.Meta("markdown_validated") is not byte[] marker || !marker.AsSpan().SequenceEqual(proof) ||
             !proof.AsSpan(32).SequenceEqual(DocumentFingerprint(connection, proof.AsSpan(0, 32), token)))
@@ -309,7 +310,7 @@ internal sealed class MarkdownTransaction : IDisposable
         {
             db.Project(file, text, previous, current);
             db.Set("source_header", EvidenceParts.Header(current, token));
-            db.Set("updated_utc", DateTimeOffset.UtcNow.ToString("o"));
+            db.Set("updated_utc", DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture));
             db.Set("state_epoch", graph.Generation);
             db.Set("snapshot_id", graph.SnapshotId);
             db.Set("node_count", current.TotalNodes);

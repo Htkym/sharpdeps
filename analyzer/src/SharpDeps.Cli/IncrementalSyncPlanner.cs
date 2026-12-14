@@ -1,6 +1,5 @@
 namespace SharpDeps.Cli;
 
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using SharpDeps.Index;
 
@@ -28,8 +27,10 @@ internal static class IncrementalSyncPlanner
     internal static bool ExternalUnchanged(IReadOnlyDictionary<string, long> files)
     {
         var valid = true;
-        Parallel.ForEach(files, (entry, loop) =>
+        var entries = files.ToArray();
+        Parallel.For(0, entries.Length, (i, loop) =>
         {
+            var entry = entries[i];
             var path = entry.Key;
             if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)
                 || path.StartsWith("//", StringComparison.Ordinal) || Timestamp(path) != entry.Value)
@@ -108,23 +109,25 @@ internal static class IncrementalSyncPlanner
         var root = options.Root;
         var rebuild = OptionsHash(options, root, options.Target) != optionsHash;
         var previous = rebuild ? [] : files.Where(f => !f.Deleted && f.Kind is not (IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource)).ToArray();
-        var inventory = discovery.GetAwaiter().GetResult().Confirm(root, trackedKey, token);
+        CliIndexer.Inventory inventory;
         var stats = new FileInfo[previous.Length];
-        var changed = new ConcurrentBag<string>();
+        var changed = new List<string>();
         const int batch = 128;
         var settings = new ParallelOptions { CancellationToken = token };
-        if (!rebuild)
+        var checkExternal = rebuild ? null : Task.Run(() => ExternalUnchanged(external), token);
+        try
         {
-            try
-            {
-                Parallel.Invoke(settings,
-                    () => rebuild = !ExternalUnchanged(external),
-                    () => Parallel.For(0, (previous.Length + batch - 1) / batch, settings, CheckBatch));
-            }
-            catch (AggregateException error)
-            {
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.Flatten().InnerExceptions[0]);
-            }
+            inventory = discovery.GetAwaiter().GetResult().Confirm(root, trackedKey, token);
+            if (!rebuild) Parallel.For(0, (previous.Length + batch - 1) / batch, settings, CheckBatch);
+        }
+        catch (AggregateException error)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.Flatten().InnerExceptions[0]);
+            throw;
+        }
+        finally
+        {
+            if (checkExternal != null) rebuild = !checkExternal.GetAwaiter().GetResult();
         }
         var prior = new Dictionary<string, (IndexFile File, FileInfo Info)>(previous.Length, StringComparer.Ordinal);
         for (var i = 0; i < previous.Length; i++) prior.Add(previous[i].RelativePath, (previous[i], stats[i]));
@@ -148,8 +151,8 @@ internal static class IncrementalSyncPlanner
             }
             if (unchanged && documents == previous.Count(f => f.Kind == "markdown"))
             {
-                if (changed.IsEmpty) return new(generation, [], [], false);
-                if (!missingPackages && changed.Count == 1 && changed.TryPeek(out var doc) && CliIndexer.IsMarkdown(doc))
+                if (changed.Count == 0) return new(generation, [], [], false);
+                if (!missingPackages && changed is [var doc] && CliIndexer.IsMarkdown(doc))
                     return new(generation, Array.ConvertAll(pathsFound, p => prior[p].Info.FullName), [doc], false, inventory.TrackedKey)
                         { DirectoryTimes = inventory.DirectoryTimes };
             }
@@ -176,7 +179,7 @@ internal static class IncrementalSyncPlanner
                 var info = stats[i] = inventory.Entries?.GetValueOrDefault(file.RelativePath) ??
                     CliPaths.Input(root, file.RelativePath, directories);
                 if (!Matches(file, info))
-                    changed.Add(file.RelativePath);
+                    lock (changed) changed.Add(file.RelativePath);
             }
         }
     }
