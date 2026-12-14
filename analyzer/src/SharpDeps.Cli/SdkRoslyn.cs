@@ -22,6 +22,9 @@ internal static class SdkRoslyn
             return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
         }
         if (name.Name is not ("Humanizer" or "Microsoft.VisualStudio.SolutionPersistence"
+            or "Microsoft.Extensions.DependencyInjection" or "Microsoft.Extensions.Logging"
+            or "System.Composition.AttributedModel" or "System.Composition.Convention" or "System.Composition.Hosting"
+            or "System.Composition.Runtime" or "System.Composition.TypedParts"
             or "Microsoft.CodeAnalysis" or "Microsoft.CodeAnalysis.CSharp"
             or "Microsoft.CodeAnalysis.Workspaces" or "Microsoft.CodeAnalysis.CSharp.Workspaces"
             or "Microsoft.CodeAnalysis.ExternalAccess.RazorCompiler" or "Microsoft.CodeAnalysis.Workspaces.MSBuild"

@@ -37,6 +37,7 @@
     <ItemGroup>
       <TfmSpecificPackageFile Remove="$(PublishDir)/**/*.pdb;$(PublishDir)/BuildHost-*/**;$(PublishDir)/**/Microsoft.CodeAnalysis*.dll" />
       <TfmSpecificPackageFile Remove="$(PublishDir)/**/System.Security.Cryptography.Pkcs.dll;$(PublishDir)Humanizer.dll;$(PublishDir)Microsoft.VisualStudio.SolutionPersistence.dll" />
+      <TfmSpecificPackageFile Remove="$(PublishDir)System.Composition.*.dll;$(PublishDir)Microsoft.Extensions.DependencyInjection.dll;$(PublishDir)Microsoft.Extensions.Logging.dll" />
       <_UnsupportedRuntime Include="$(PublishDir)/runtimes/**"
                            Exclude="$(PublishDir)/runtimes/win/**;$(PublishDir)/runtimes/win-x64/**;$(PublishDir)/runtimes/win-arm64/**;$(PublishDir)/runtimes/linux-x64/**;$(PublishDir)/runtimes/linux-arm64/**;$(PublishDir)/runtimes/linux-musl-x64/**;$(PublishDir)/runtimes/linux-musl-arm64/**;$(PublishDir)/runtimes/osx-x64/**;$(PublishDir)/runtimes/osx-arm64/**" />
       <TfmSpecificPackageFile Remove="@(_UnsupportedRuntime)" />
