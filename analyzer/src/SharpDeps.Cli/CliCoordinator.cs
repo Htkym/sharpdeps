@@ -158,6 +158,12 @@ internal sealed class CliCoordinator : IAsyncDisposable
         return await waiter.Completion.Task.WaitAsync(clientToken);
     }
 
+    private bool Current(CoordinatorResult previous, CancellationToken token)
+    {
+        using var reader = IndexReader.Open(writer.IndexPath, writer.WorkspaceUuid, token);
+        return reader.Generation == previous.Generation && reader.ReadSummary().Snapshot == previous.SnapshotId;
+    }
+
     private async Task RunBatchesAsync()
     {
         try
@@ -190,28 +196,32 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 CliIndexBuild? built = null;
                 try
                 {
-                    built = await build(batch.Update, operation.Token);
-                    CoordinatorResult result;
+                    var unchanged = executor != null && batch.VerifyWatchInputs != null && batch.Update.Noop is { } previous
+                        && Current(previous, operation.Token);
+                    if (!unchanged) built = await build(batch.Update, operation.Token);
                     lock (gate)
                     {
                         if (stopping) throw new CliFailure("COORDINATOR_STOPPING", 6);
                         if (captured != desiredRevision) throw new CliFailure("COORDINATOR_SUPERSEDED", 3);
                         operation.Token.ThrowIfCancellationRequested();
                         // Keep revision admission locked through the entire transaction/publication.
-                        built.Publish(writer, operation.Token, () => batch.VerifyWatchInputs?.Invoke(operation.Token));
+                        if (built == null)
+                            batch.VerifyWatchInputs!(operation.Token);
+                        else
+                            built.Publish(writer, operation.Token, () => batch.VerifyWatchInputs?.Invoke(operation.Token));
                         // Acceleration-cache failures cannot turn a durable publication into a failed update.
                         try
                         {
-                            built.AdoptCommittedState?.Invoke();
+                            built?.AdoptCommittedState?.Invoke();
                         }
                         catch (Exception)
                         {
                             PhaseMetrics.Decision("index.prepared-state", "adoption-failed");
                         }
-                        result = built.Result();
+                        var result = built?.Result() ?? batch.Update.Noop!;
                         metrics?.Complete();
                         committed = result;
-                        verifyQueryInputs = built.VerifyQueryInputs;
+                        verifyQueryInputs = built?.VerifyQueryInputs;
                         committedRevision = captured;
                         if (batch.VerifyWatchInputs is not null) watchError = null;
                         state = pending.Count == 0 ? "idle" : "dirty";

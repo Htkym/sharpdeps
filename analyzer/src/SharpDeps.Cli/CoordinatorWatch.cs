@@ -11,6 +11,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     private FileSystemWatcher? native;
     private Task worker = Task.CompletedTask;
     private long revision;
+    private int sourceChanged;
     private int nativeAvailable;
     private int ending;
     private bool notificationsEnabled = true;
@@ -25,7 +26,11 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         if (CliIndexer.IsWatchExcluded(selection.Options.Root, change.FullPath, selection.Options.IndexPath)
             && (change is not RenamedEventArgs rename
                 || CliIndexer.IsWatchExcluded(selection.Options.Root, rename.OldFullPath, selection.Options.IndexPath))) return;
+        if (IsSource(change.FullPath) || change is RenamedEventArgs moved && IsSource(moved.OldFullPath))
+            Interlocked.Exchange(ref sourceChanged, 1);
         Invalidate();
+
+        static bool IsSource(string path) => CliIndexer.IsInput(path) && !CliIndexer.IsMarkdown(path);
     }
 
     private void Failed(object sender, ErrorEventArgs error)
@@ -103,7 +108,13 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                 try
                 {
                     using (PhaseMetrics.Measure("watch.settle"))
-                        while (await wake.WaitAsync(TimeSpan.FromMilliseconds(250), stopped.Token)) { }
+                    {
+                        var delay = 12;
+                        do
+                        {
+                            if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = 250;
+                        } while (await wake.WaitAsync(TimeSpan.FromMilliseconds(delay), stopped.Token));
+                    }
                     var captured = Volatile.Read(ref revision);
                     var update = selection with { Full = false, Options = selection.Options with { AllowSemanticReuse = true } };
                     update = IncrementalSyncPlanner.Plan(update, stopped.Token);
