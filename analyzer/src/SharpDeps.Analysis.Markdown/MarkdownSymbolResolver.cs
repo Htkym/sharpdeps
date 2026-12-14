@@ -1,6 +1,7 @@
 namespace SharpDeps.Analysis.Markdown;
 
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -60,13 +61,14 @@ public sealed class MarkdownSymbolResolution
 }
 
 /// <summary>Pure mention binding over shared parser facts. A code example never becomes a calls/conforms edge.</summary>
-public static class MarkdownSymbolResolver
+public static partial class MarkdownSymbolResolver
 {
     private const string CatalogIncomplete = "catalog-incomplete";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     // Lexes names in already decoded shared projections; it does not parse Markdown or C#.
-    private static readonly Regex Names = new(@"(?:global::)?[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
-        RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    [GeneratedRegex(@"(?:global::)?[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
+        RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex Names { get; }
 
     public static MarkdownSymbolResolution Resolve(MarkdownGraphProjection projection, string rawText,
         MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope = null, CancellationToken cancellationToken = default)
@@ -139,7 +141,7 @@ public static class MarkdownSymbolResolver
             || identity.ContractVersion != facts.ContractVersion || identity.ProfileId != facts.ProfileId
             || identity.OptionsHash != facts.OptionsHash)
             throw new ArgumentException("Graph parser/profile/options identity must match the shared facts.");
-        var hash = Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(rawText))).ToLowerInvariant();
+        var hash = Convert.ToHexStringLower(SHA256.HashData(StrictUtf8.GetBytes(rawText)));
         if (facts.TextHash != hash || document.Location is not { } location || location.SourceId != facts.SourceId
             || location.SourceVersion != facts.SourceVersion || location.ContentHash != hash
             || location.RawSpan != new HarnessRawSpan(0, rawText.Length))
@@ -278,7 +280,7 @@ public static class MarkdownSymbolResolver
                 && fragments.All(fragment => fragment.Length > 0) && IsInlineCode(span))
                 origin = MarkdownMentionOrigin.InlineCode;
             var snippet = fragments.Length == 0 ? null : string.Concat(fragments.Select(s => rawText.Substring(s.Start, s.Length)));
-            var mention = new MarkdownSymbolMention(LocalId(document.Id, hash, "mention", mentions.Count.ToString()),
+            var mention = new MarkdownSymbolMention(LocalId(document.Id, hash, "mention", mentions.Count.ToString(CultureInfo.InvariantCulture)),
                 owner, token, selector, origin is MarkdownMentionOrigin.ExplicitMetadata or MarkdownMentionOrigin.CodeFileLink
                     ? "documents_symbol" : "mentions_symbol",
                 origin, selectedScope, new(facts.SourceId, facts.SourceVersion, hash, covering),
@@ -528,7 +530,22 @@ public static class MarkdownSymbolResolver
         => new(graph.WorkspaceId, documentId, graph.Nodes.Single(n => n.Id == documentId).Location!, graph.SnapshotId, graph.Generation,
             catalogCoverage, Array.AsReadOnly(mentions.ToArray()), Array.AsReadOnly(reasons.ToArray()));
 
-    internal static string LocalId(params string[] parts)
-        => "hmdf_" + Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(
-            string.Concat(parts.Select(p => p.Length + ":" + p))))).ToLowerInvariant();
+    internal static string LocalId(params ReadOnlySpan<string> parts)
+    {
+        var size = 0;
+        foreach (var part in parts)
+            size = checked(size + 11 + StrictUtf8.GetByteCount(part));
+        Span<byte> buffer = size <= 2048 ? stackalloc byte[size] : new byte[size];
+        var position = 0;
+        foreach (var part in parts)
+        {
+            if (!part.Length.TryFormat(buffer[position..], out var length, provider: CultureInfo.InvariantCulture)) throw new InvalidOperationException();
+            position += length;
+            buffer[position++] = (byte)':';
+            position += StrictUtf8.GetBytes(part, buffer[position..]);
+        }
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(buffer[..position], hash);
+        return Identity.FormatId("hmdf", hash);
+    }
 }

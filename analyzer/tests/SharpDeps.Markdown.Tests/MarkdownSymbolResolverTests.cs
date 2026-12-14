@@ -23,6 +23,7 @@ public sealed class MarkdownSymbolResolverTests
         var graph = MarkdownSymbolResolver.ProjectGraph(projection.Graph, resolution);
         var broken = Assert.Single(graph.Nodes, n => n.Kind == HarnessNodeKind.SymbolMention);
         Assert.Equal("App.Missing", broken.Name);
+        Assert.Equal("hmdf_5d0d6c42f681bf3c30aeb6795ce0ce7c6392b29d92a045e778c8fda7171ccc47", broken.Id);
         Assert.Single(graph.Edges, e => e.TargetNodeId == broken.Id && e.Origin == "ExplicitMetadata");
         Assert.Contains(projection.SearchFields, field => field.Content.Text?.Contains("下書き保存", StringComparison.Ordinal) == true);
     }

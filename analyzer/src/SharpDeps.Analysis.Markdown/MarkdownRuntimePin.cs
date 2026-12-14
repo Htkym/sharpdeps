@@ -18,9 +18,9 @@ public static class MarkdownRuntimePin
     {
         if (!string.Equals(expectedParserVersion, ParserVersion, StringComparison.Ordinal))
             throw new InvalidOperationException("The requested Markdown parser stamp differs from the fixed runtime pin.");
-        var runtime = typeof(MarkdownParser).Assembly;
-        if (string.IsNullOrEmpty(runtime.Location)
-            || Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(runtime.Location))).ToLowerInvariant() != RuntimeAssemblySha256)
+        var path = typeof(MarkdownParser).Assembly.Location;
+        using var stream = string.IsNullOrEmpty(path) ? null : File.OpenRead(path);
+        if (stream == null || Convert.ToHexStringLower(SHA256.HashData(stream)) != RuntimeAssemblySha256)
             throw new InvalidOperationException("The loaded Markdown runtime artifact cannot be verified.");
     }
 
