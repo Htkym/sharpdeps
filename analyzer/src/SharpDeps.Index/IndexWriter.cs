@@ -150,6 +150,10 @@ public sealed partial class IndexWriter : IDisposable
                 using var rows = keys.ExecuteReader();
                 while (rows.Read()) existing.Add(rows.GetString(0), rows[1] as byte[] ?? []);
             }
+            if (markdownOnly) BeforePublish?.Invoke();
+            var verifyCode = markdownOnly ? Task.Run(() => IndexPaths.VerifyInputs(CanonicalRoot,
+                snapshot.Files.Where(f => f.Kind != "markdown").ToArray(), cancellationToken, storedBodies), cancellationToken)
+                : Task.CompletedTask;
             var encoding = Task.Run(() => EvidenceParts.Encode(snapshot, sourceLines, existing, cancellationToken), cancellationToken);
             var manifest = Task.Run(() => (Hash: IndexStage.ComputeManifestHash(snapshot.Files),
                 Files: IndexDatabase.CompressCache(SyncInputs.EncodeManifest(snapshot.Files), quality: 4),
@@ -335,11 +339,12 @@ public sealed partial class IndexWriter : IDisposable
                     snapshot.Documents.Any(d => d.TailStart.HasValue))
                     Meta("markdown_validated", MarkdownTransaction.Fingerprint(connection.Handle!, cancellationToken, snapshot.Files));
                 else Execute("DELETE FROM meta WHERE key='markdown_validated'");
-                BeforePublish?.Invoke();
+                verifyCode.GetAwaiter().GetResult();
+                if (!markdownOnly) BeforePublish?.Invoke();
                 using (PhaseMetrics.Measure("writer.verify-selection"))
                     verifySelection?.Invoke();
                 using (PhaseMetrics.Measure("writer.verify-final"))
-                    IndexPaths.VerifyInputs(CanonicalRoot, snapshot.Files, cancellationToken, storedBodies);
+                    IndexPaths.VerifyInputs(CanonicalRoot, markdownOnly ? verified : snapshot.Files, cancellationToken, storedBodies);
                 cancellationToken.ThrowIfCancellationRequested();
                 using (PhaseMetrics.Measure("writer.commit"))
                 {
@@ -392,8 +397,7 @@ public sealed partial class IndexWriter : IDisposable
             finally
             {
                 foreach (var command in statements.Values) command.Dispose();
-                try { manifest.GetAwaiter().GetResult(); }
-                finally { encoding.GetAwaiter().GetResult(); }
+                Task.WhenAll(manifest, encoding, verifyCode).GetAwaiter().GetResult();
             }
         }
         catch (SqliteException error) { throw new IndexStoreException(error.SqliteErrorCode is 5 or 6 ? "INDEX_BUSY" : "INDEX_WRITE_FAILED", "The staged index transaction was not published.",error); }

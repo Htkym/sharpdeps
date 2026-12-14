@@ -372,6 +372,13 @@ public sealed partial class IncrementalSyncTests
         Assert.Empty(delta.Snapshot.Graph.SymbolOccurrences);
         Assert.NotEmpty(delta.Snapshot.SearchText);
         Assert.All(delta.Snapshot.SearchText, field => Assert.Contains(field.Path, new[] { "Guide.md", "Other.md" }));
+        var library = Path.Combine(fixture.Root, "Library/Library.cs");
+        var timestamp = File.GetLastWriteTimeUtc(library);
+        fixture.WriteLibrary("1", 0);
+        File.SetLastWriteTimeUtc(library, timestamp);
+        Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<IndexStoreException>(() => delta.Publish(writer, token)).Code);
+        fixture.WriteLibrary("0", 0);
+        File.SetLastWriteTimeUtc(library, timestamp);
         delta.Publish(writer, token);
         delta.AdoptCommittedState!();
         delta.DiscardPreparedState!();

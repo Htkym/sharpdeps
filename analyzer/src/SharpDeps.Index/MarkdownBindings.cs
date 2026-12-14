@@ -229,7 +229,13 @@ internal static class MarkdownBindings
 
 public sealed partial class IndexReader
 {
+    internal IndexSnapshot? ForLiteralMarkdown(HashSet<string> names, CancellationToken token)
+        => ForMarkdown(names, [], token, literalOnly: true);
+
     internal IndexSnapshot ForMarkdown(HashSet<string> names, IEnumerable<string> links, CancellationToken token)
+        => ForMarkdown(names, links, token, literalOnly: false)!;
+
+    private IndexSnapshot? ForMarkdown(HashSet<string> names, IEnumerable<string> links, CancellationToken token, bool literalOnly)
     {
         token.ThrowIfCancellationRequested();
         var targets = links.Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
@@ -244,6 +250,12 @@ public sealed partial class IndexReader
         try
         {
             var header = ReadSourceHeader(token, false);
+            if (!int.TryParse((string)Meta("markdown_group_mask"), out var mask) || mask is < 0 or > 255)
+                throw Invalid();
+            if (IndexDatabase.Scalar(connection, transaction, MarkdownBindings.StoredMask) is not long saved || saved != mask)
+                return ForUpdate(true, token);
+            if (literalOnly && MarkdownBindings.Matches(mask, header.Graph.WorkspaceId, names, Meta, token).Any())
+                return null;
             var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token);
             if (docs.Graph.WorkspaceId != header.Graph.WorkspaceId ||
                 docs.Graph.SnapshotId != (string)Meta("markdown_snapshot_id") ||
@@ -253,12 +265,9 @@ public sealed partial class IndexReader
 
             var nodes = header.Graph.Nodes.Concat(docs.Graph.Nodes).ToDictionary(n => n.Id);
             var catalog = new List<IndexReuseSymbol>();
-            if (!int.TryParse((string)Meta("markdown_group_count"), out var count) || count + docs.Graph.Nodes.Count != NodeCount
-                || !int.TryParse((string)Meta("markdown_group_mask"), out var mask) || mask is < 0 or > 255)
+            if (!int.TryParse((string)Meta("markdown_group_count"), out var count) || count + docs.Graph.Nodes.Count != NodeCount)
                 throw Invalid();
-            if (IndexDatabase.Scalar(connection, transaction, MarkdownBindings.StoredMask) is not long saved || saved != mask)
-                return ForUpdate(true, token);
-            var all = MarkdownBindings.Select(connection, row, mask, nodes, catalog, header.Graph.WorkspaceId, names, Meta, token);
+            var all = MarkdownBindings.Select(connection, row, mask, nodes, catalog, header.Graph.WorkspaceId, literalOnly ? [] : names, Meta, token);
             if (Insertion is { } added && (names.Contains(added.Binding.ShortName) || names.Contains(added.Binding.FullName)))
                 return ForUpdate(true, token);
             var documentIds = Unpack<Dictionary<string,int>>("document_ids");

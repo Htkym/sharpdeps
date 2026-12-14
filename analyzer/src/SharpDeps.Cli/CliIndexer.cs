@@ -176,7 +176,7 @@ public static partial class CliIndexer
                 stagedInput = await Capture(path, "markdown");
                 enterStage("markdown-extraction");
                 if (offeredPlan.Changed.Length == 1 && TryAppendMarkdown(markdownReader.Files(token),
-                    names => markdownReader.ForMarkdown(names, [], token), stagedInput, options.WorkspaceUuid,
+                    names => markdownReader.ForLiteralMarkdown(names, token), stagedInput, options.WorkspaceUuid,
                     snapshotId, allocateIdentity, token, out var original) is { } update)
                 {
                     previous = original;
