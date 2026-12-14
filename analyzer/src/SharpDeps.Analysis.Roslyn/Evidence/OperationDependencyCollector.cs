@@ -34,13 +34,16 @@ public sealed record OperationCollectionResult(
     OperationCollectionStats Stats,
     IReadOnlyList<CollectedEvidence>? HarnessEvidence = null)
 {
+    internal CallSite[]? Calls { get; init; }
     internal OperationPartition? Partition { get; init; }
     internal int ReusedTrees { get; init; }
     internal CollectedEvidence[]? ReusedDeclarations { get; init; }
 }
 
-internal sealed record OperationSlice(int Primary, int Additional, OperationCollectionStats Stats);
-internal sealed record OperationPartition(string Declarations, OperationSlice[] Trees, string? Layout = null);
+internal sealed record CallSite(int Start, int ReceiverLength, int Index, string? Method, bool Argument);
+internal sealed record OperationSlice(int Primary, int Additional, OperationCollectionStats Stats, CallSite[]? Calls = null);
+internal sealed record OperationPartition(string Declarations, OperationSlice[] Trees, string? Layout = null,
+    HarnessTargetSymbol[]? StringMethods = null);
 
 public sealed class OperationDependencyCollector
 {
@@ -131,7 +134,7 @@ public sealed class OperationDependencyCollector
                 {
                     var primary = new ArraySegment<CollectedEvidence>(saved, first, slice.Primary);
                     var rest = new ArraySegment<CollectedEvidence>(saved, extra, slice.Additional);
-                    parts[i] = new(primary, slice.Stats, rest.Count == 0 ? primary : [.. primary, .. rest]);
+                    parts[i] = new(primary, slice.Stats, rest.Count == 0 ? primary : [.. primary, .. rest]) { Calls = slice.Calls };
                     retained++;
                 }
                 first += slice.Primary;
@@ -153,7 +156,8 @@ public sealed class OperationDependencyCollector
             Parallel.ForEach(Partitioner.Create(pending, EnumerablePartitionerOptions.NoBuffering), parallel, CollectTree);
         }
         var partition = shape == null ? null : new OperationPartition(shape, parts.Select(p => new OperationSlice(
-            p.Evidence.Count, (p.HarnessEvidence?.Count ?? p.Evidence.Count) - p.Evidence.Count, p.Stats)).ToArray(), layout);
+            p.Evidence.Count, (p.HarnessEvidence?.Count ?? p.Evidence.Count) - p.Evidence.Count, p.Stats, p.Calls)).ToArray(),
+            layout, parts.Any(p => p.Calls != null) ? StringMethods(input) : null);
         var stats = new OperationCollectionStats(parts.Sum(p => p.Stats.BodiesScanned), parts.Sum(p => p.Stats.UnresolvedOperations),
             parts.Sum(p => p.Stats.DynamicReferences), parts.Sum(p => p.Stats.CandidateOnlySymbols));
         var legacy = parts.SelectMany(p => p.Evidence).ToArray();
@@ -249,6 +253,7 @@ public sealed class OperationDependencyCollector
         var harnessOnlyEvidence = new List<CollectedEvidence>();
         var extensionBindings = new List<(int Index, HarnessExtensionBinding Binding)>();
         var extensionDisplayChars = 0;
+        List<CallSite>? calls = null;
         var bodies = 0;
         var unresolved = 0;
         var dynamic = 0;
@@ -278,6 +283,7 @@ public sealed class OperationDependencyCollector
 
                     foreach (var node in operation.DescendantsAndSelf())
                     {
+                        var prior = results.Count;
                         CollectOperation(
                             model,
                             errorFree,
@@ -292,6 +298,9 @@ public sealed class OperationDependencyCollector
                             ref dynamic,
                             ref candidateOnly,
                             cancellationToken);
+                        if (errorFree && selectedTrees != null && (prior < results.Count || node is IParameterReferenceOperation) &&
+                            StringCall(node, prior, model, cancellationToken) is { } site)
+                            (calls ??= []).Add(site);
                     }
 
                     // These written types have no dedicated operation (for example a
@@ -326,13 +335,59 @@ public sealed class OperationDependencyCollector
 
         var stats = new OperationCollectionStats(bodies, unresolved, dynamic, candidateOnly);
         if (harnessOnlyEvidence.Count == 0 && extensionBindings.Count == 0)
-            return new(results, stats);
+            return new(results, stats) { Calls = calls?.ToArray() };
         var harness = new CollectedEvidence[results.Count + harnessOnlyEvidence.Count];
         results.CopyTo(harness);
         foreach (var (index, binding) in extensionBindings)
             harness[index] = harness[index] with { ExtensionBinding = binding };
         harnessOnlyEvidence.CopyTo(harness, results.Count);
-        return new(results, stats, Array.AsReadOnly(harness));
+        return new(results, stats, Array.AsReadOnly(harness)) { Calls = calls?.ToArray() };
+    }
+
+    private HarnessTargetSymbol[]? StringMethods(SymbolIndexInput input)
+    {
+        var type = input.Compilation.GetSpecialType(SpecialType.System_String);
+        if (!type.IsSealed || type.ContainingAssembly?.Identity is not { Name: "System.Runtime", Version.Major: 10 or 11 } assembly ||
+            Convert.ToHexString(assembly.PublicKeyToken.AsSpan()) != "B03F5F7F11D50A3A" ||
+            !_resolver.IsExternal(type, input.VariantId)) return null;
+        return type.GetMembers().OfType<IMethodSymbol>().Where(m => m is
+            {
+                IsStatic: false, MethodKind: MethodKind.Ordinary, Arity: 0, Parameters.Length: 0,
+                DeclaredAccessibility: Accessibility.Public, RefKind: RefKind.None,
+                ReturnType.SpecialType: SpecialType.System_String, ReturnNullableAnnotation: not NullableAnnotation.Annotated
+            } && m.GetAttributes().IsEmpty && m.GetReturnTypeAttributes().IsEmpty)
+            .Select(m => _resolver.DescribeHarnessTarget(type, m, input.VariantId)).OfType<HarnessTargetSymbol>().ToArray();
+    }
+
+    private static CallSite? StringCall(IOperation operation, int index, SemanticModel model, CancellationToken token)
+    {
+        if (operation.Type?.SpecialType != SpecialType.System_String) return null;
+        var receiver = operation;
+        string? name = null;
+        if (operation is IInvocationOperation
+            {
+                TargetMethod: { IsStatic: false, Arity: 0, Parameters.Length: 0, ContainingType.SpecialType: SpecialType.System_String } method,
+                Instance: { Type.SpecialType: SpecialType.System_String } instance,
+                Syntax: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax member }
+            } && member.IsKind(SyntaxKind.SimpleMemberAccessExpression) && instance.Syntax == member.Expression &&
+            member.Expression.Span.End + method.Name.Length + 3 == operation.Syntax.Span.End)
+        {
+            receiver = instance;
+            name = method.Name;
+        }
+        else if (operation is not IParameterReferenceOperation) return null;
+        var argument = receiver is IParameterReferenceOperation { Syntax: IdentifierNameSyntax, Parameter.RefKind: RefKind.None }
+            && operation.Parent is IArgumentOperation { ArgumentKind: ArgumentKind.Explicit, Parameter.RefKind: RefKind.None,
+                Parent: IInvocationOperation, Syntax: ArgumentSyntax arg }
+            && arg.Expression == operation.Syntax && model.GetTypeInfo(receiver.Syntax, token).Nullability.FlowState == NullableFlowState.NotNull;
+        if (!argument && name == null) return null;
+        var syntax = operation.Syntax;
+        if (syntax.FirstAncestorOrSelf<MethodDeclarationSyntax>() is not { } declaration) return null;
+        var body = (SyntaxNode?)declaration.Body ?? declaration.ExpressionBody;
+        if (body == null || !body.Span.Contains(syntax.Span) || !ProjectBuildRecipe.CanIgnoreBody(body) ||
+            syntax.Ancestors().TakeWhile(n => n != declaration).Any(n => n is AnonymousFunctionExpressionSyntax or
+                LocalFunctionStatementSyntax or AttributeSyntax or QueryExpressionSyntax)) return null;
+        return new(receiver.Syntax.SpanStart, receiver.Syntax.Span.Length, index, name, argument);
     }
 
     /// <summary>

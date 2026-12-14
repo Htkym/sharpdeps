@@ -82,7 +82,25 @@ public static class IndexFileKinds
     public const string GeneratedSource = "generatedSource";
     public const string PackageSource = "packageSource";
 }
-internal sealed record SourceEdits(Dictionary<string, SourceEditProof> Files, byte[] PackageInputs);
+internal sealed record CallOwner(string Project, int Tree);
+internal sealed record CallEdits(string Profile, Dictionary<string,CallOwner> Owners, Dictionary<string,int> References);
+internal sealed record SourceEdits(Dictionary<string, SourceEditProof> Files, byte[] PackageInputs, CallEdits? Calls = null)
+{
+    internal SourceEdits After(IReadOnlyDictionary<string,string> hashes, SourceDelta? delta)
+    {
+        var calls = Calls;
+        if (calls != null && delta != null)
+        {
+            var counts = new Dictionary<string,int>(calls.References);
+            foreach (var item in delta.Added)
+                if (counts.ContainsKey(item.Node.Id)) counts[item.Node.Id]++;
+            foreach (var item in delta.Removed)
+                if (counts.ContainsKey(item.Node.Id) && --counts[item.Node.Id] < 0) throw new InvalidDataException();
+            calls = calls with { References = counts };
+        }
+        return this with { Files = Files.Where(p => !hashes.ContainsKey(p.Key)).ToDictionary(), Calls = calls };
+    }
+}
 internal sealed record SourceEditProof(string Hash, int[] Ranges);
 public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<IndexFile> Files,
     IReadOnlyList<IndexDocumentIdentity> Documents, IReadOnlyList<IndexAlias> Aliases,

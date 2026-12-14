@@ -126,6 +126,9 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
         return true;
     }
 
+    internal static bool CanIgnoreBody(SyntaxNode body) => !body.ContainsDirectives &&
+        !body.DescendantNodes().Any(n => n is AttributeListSyntax or SimpleNameSyntax { Identifier.ValueText: "AddValidation" });
+
     internal string? DeclarationHash(Compilation compilation, CancellationToken token)
     {
         var paths = Sources.ToHashSet(StringComparer.Ordinal);
@@ -139,8 +142,7 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
             foreach (var method in root.DescendantNodes(n => n is not MethodDeclarationSyntax).OfType<MethodDeclarationSyntax>())
             {
                 var body = (SyntaxNode?)method.Body ?? method.ExpressionBody;
-                if (body is null || body.ContainsDirectives || body.DescendantNodes().Any(n => n is AttributeListSyntax
-                    or SimpleNameSyntax { Identifier.ValueText: "AddValidation" })) continue;
+                if (body is null || !CanIgnoreBody(body)) continue;
                 Append(text[start..body.SpanStart]);
                 start = body.Span.End;
             }

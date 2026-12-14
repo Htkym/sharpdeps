@@ -8,6 +8,8 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Diagnostics;
+using SharpDeps.Analysis.Core.Identity;
+using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Index;
 
 public static partial class CliIndexer
@@ -17,17 +19,32 @@ public static partial class CliIndexer
 
     private static SourceEdits CollectEditProofs(List<CliProjectReuse.Cached> builds,
         IReadOnlyDictionary<string, Compilation> compilations, Dictionary<string, InputText> manifest,
-        IndexSnapshot? previous, IReadOnlySet<string> reused, CancellationToken token)
+        IndexSnapshot? previous, IReadOnlySet<string> reused, string profile, Guid workspace, CancellationToken token)
     {
         var sources = manifest.Values.Where(m => m.File.Kind == "source").ToDictionary(m => m.AbsolutePath, PathComparer);
         var owned = builds.SelectMany(b => b.Recipe.Sources).GroupBy(p => p, PathComparer)
             .Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(PathComparer);
         var result = new Dictionary<string, SourceEditProof>(StringComparer.Ordinal);
+        var owners = new Dictionary<string,CallOwner>(StringComparer.Ordinal);
+        var references = new Dictionary<string,int>(StringComparer.Ordinal);
+        var projects = manifest.Values.Where(f => f.File.Kind == "project").ToDictionary(f => f.AbsolutePath, f => f.File.RelativePath, PathComparer);
+        owned.ExceptWith(builds.SelectMany(b => b.Recipe.Additional));
         foreach (var build in builds)
         {
             var recipe = build.Recipe;
             if (!recipe.SupportsLiteralReuse || recipe.Variant.ErrorDiagnosticCount != 0) continue;
             var key = recipe.Variant.VariantKey;
+            if (build.Extraction.Operations is { StringMethods: { Length: > 0 } methods } op &&
+                build.Generated.All(g => g.GeneratorIdentity is ProjectBuildRecipe.RegexIdentity or ProjectBuildRecipe.RazorIdentity) &&
+                projects.TryGetValue(recipe.Variant.ProjectPath, out var project))
+            {
+                foreach (var method in methods)
+                    references.TryAdd(HarnessIdentity.ExternalSymbolId(workspace, method.AssemblyIdentity, method.Kind, method.CanonicalSignature), 0);
+                for (var i = 0; i < Math.Min(recipe.Sources.Length, op.Trees.Length); i++)
+                    if (op.Trees[i].Calls is { Length: > 0 } && owned.Contains(recipe.Sources[i]) &&
+                        sources.TryGetValue(recipe.Sources[i], out var source) && !source.HasBom && source.EncodingName == "utf8")
+                        owners.Add(source.File.SourceId, new(project, i));
+            }
             if (reused.Contains(key))
             {
                 if (previous?.EditProofs != null)
@@ -96,7 +113,7 @@ public static partial class CliIndexer
         }
         var packages = builds.Where(b => b.Packages.Length != 0).Select(b => new PackageCheck(
             b.Recipe.Variant.ProjectPath, b.Recipe.Variant.TargetFramework!, b.RestorePaths, b.Packages));
-        return new(result, JsonSerializer.SerializeToUtf8Bytes(packages));
+        return new(result, JsonSerializer.SerializeToUtf8Bytes(packages), owners.Count == 0 ? null : new(profile, owners, references));
     }
 
     private static bool PlainText(ReadOnlySpan<char> value)
@@ -121,7 +138,7 @@ public static partial class CliIndexer
     internal static async Task<CliIndexBuild?> TryReuseSourceAsync(CliIndexOptions options, IndexReader reader,
         SyncPlan plan, CancellationToken token)
     {
-        if (reader.EditProofs is not { Files: { Count: > 0 } proofs } edits) return null;
+        if (reader.EditProofs is not { Files: { Count: > 0 } proofs }) return null;
         var files = reader.Files(token).ToArray();
         var hashes = new Dictionary<string,string>(StringComparer.Ordinal);
         foreach (var path in plan.Changed)
@@ -140,17 +157,30 @@ public static partial class CliIndexer
         var previous = reader.ForSourceEdit(token);
         if (previous.DeferredCodeEdges == null || previous.SourceLayouts is not { } layouts ||
             !hashes.Keys.All(layouts.ContainsKey)) return null;
+        return ReuseSource(options, plan, previous, files, hashes, token);
+    }
+
+    private static CliIndexBuild? ReuseSource(CliIndexOptions options, SyncPlan plan, IndexSnapshot previous,
+        IndexFile[] files, Dictionary<string,string> hashes, CancellationToken token, SourceDelta? delta = null,
+        int[]? lines = null, IndexProject? project = null)
+    {
+        var edits = previous.EditProofs!;
         var headers = JsonSerializer.Deserialize<PackageCheck[]>(edits.PackageInputs);
         if (headers == null || !headers.SelectMany(h => h.Packages).Select(p => p.SourceId)
                 .Order(StringComparer.Ordinal).SequenceEqual(previous.StoredPackageBodies.Select(b => b.SourceId).Order(StringComparer.Ordinal))) return null;
         var graph = previous.Graph;
         var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
             && d.Code != "cli.semanticGraphReused").ToList();
-        diagnostics.Add(new("cli.semanticGraphReused", 1));
+        if (delta == null) diagnostics.Add(new("cli.semanticGraphReused", 1));
+        else PhaseMetrics.Count("graph.files-replaced", 1);
         diagnostics.Add(new("cli.projectCollectorsReused", graph.Variants.Count));
         foreach (var variant in graph.Variants) diagnostics.Add(new("cli.projectReused." + variant.Id, 1));
         var snapshot = RebindContent(previous, files, hashes, Guid.NewGuid().ToString("N"),
-            checked(graph.Generation + 1), diagnostics);
+            checked(graph.Generation + 1), diagnostics, delta, lines) with
+        {
+            Projects = project == null ? previous.Projects : [project],
+            EditProofs = delta == null ? edits : edits.After(hashes, delta)
+        };
         PhaseMetrics.Count("projects.reused", graph.Variants.Count);
         return new(snapshot, () => VerifyRetained(options, plan, snapshot, headers, token))
         {

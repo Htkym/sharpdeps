@@ -1,6 +1,7 @@
 namespace SharpDeps.Cli;
 
 using System.Security.Cryptography;
+using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Analysis.Roslyn.Evidence;
 using SharpDeps.Analysis.Roslyn.Symbols;
@@ -108,13 +109,16 @@ internal static class CliProjectReuse
         symbols.Namespaces.ToArray(), symbols.Types.ToArray(), symbols.Members.ToArray(), symbols.Summary.HasTopLevelStatements);
 
     internal static SymbolIndex CombineSymbols(IEnumerable<Symbols> parts, SourceDocumentRegistry documents, int variantCount)
+        => CombineSymbols(parts, documents.Documents, variantCount);
+
+    internal static SymbolIndex CombineSymbols(IEnumerable<Symbols> parts, IReadOnlyList<SourceDocument> documents, int variantCount)
     {
         var all = parts.ToArray();
         var namespaces = all.SelectMany(p => p.Namespaces).OrderBy(n => n.ProjectVariantId, StringComparer.Ordinal)
             .ThenBy(n => n.Name, StringComparer.Ordinal).ToArray();
         var types = all.SelectMany(p => p.Types).OrderBy(t => t.Id, StringComparer.Ordinal).ToArray();
         var members = all.SelectMany(p => p.Members).OrderBy(m => m.Id, StringComparer.Ordinal).ToArray();
-        return new(namespaces, types, members, documents.Documents, SymbolPositionIndex.Build(types),
+        return new(namespaces, types, members, documents, SymbolPositionIndex.Build(types),
             new(variantCount, namespaces.Length, types.Length, members.Length, types.Count(t => t.IsPartial),
                 types.Count(t => t.IsNested), types.Count(t => t.IsFileLocal), types.Count(t => t.IsGeneric),
                 all.Any(p => p.HasTopLevelStatements)));

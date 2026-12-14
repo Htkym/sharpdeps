@@ -807,6 +807,10 @@ public static partial class CliIndexer
                 graph = ProjectGraph();
             }
 
+            if (editProofs?.Calls is { } calls)
+                foreach (var occurrence in graph.SymbolOccurrences)
+                    if (calls.References.ContainsKey(occurrence.LogicalSymbolId)) calls.References[occurrence.LogicalSymbolId]++;
+
             HarnessGraphEnvelope ProjectGraph()
             {
                 evidence = variants.SelectMany(v => extractions[v.VariantKey].Evidence).ToArray();
@@ -854,7 +858,8 @@ public static partial class CliIndexer
                     }
                 }
                 if (!scoped)
-                    editProofs = CollectEditProofs(builds, loaded.Compilations, manifest, previous, reused, token);
+                    editProofs = CollectEditProofs(builds, loaded.Compilations, manifest, previous, reused,
+                        loaded.Report.Profile.ProfileHash, options.WorkspaceUuid, token);
                 if (warmed is not null)
                     foreach (var build in builds.Where(b => !reused.Contains(b.Recipe.Variant.VariantKey)))
                         deltaPaths.UnionWith(build.Recipe.Sources.Concat(build.Recipe.Additional)

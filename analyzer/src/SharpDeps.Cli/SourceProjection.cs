@@ -33,6 +33,8 @@ public static partial class CliIndexer
 
         var context = new List<CollectedEvidence>();
         var routes = local.Any(e => e.Route != null);
+        var single = builds.Count != previous.Graph.Variants.Count;
+        if (single && (routes || local.Any(e => e.TargetVariantId is { } key && key != build.Recipe.Variant.VariantKey))) return null;
         if (difference.Count != 0 || routes)
         {
             var members = difference.Select(t => t.LegacyMemberId).ToHashSet();
@@ -73,7 +75,8 @@ public static partial class CliIndexer
         var workspace = Guid.ParseExact(graph.WorkspaceId[3..], "N");
         var first = Project(before);
         var last = Project(after);
-        if (!(first.Diagnostics ?? []).SequenceEqual(last.Diagnostics ?? [])) return null;
+        if (!(first.Diagnostics ?? []).SequenceEqual(last.Diagnostics ?? []) ||
+            (first.Diagnostics ?? []).Any(d => d.Code is "roslyn.missingOwner" or "roslyn.missingTarget")) return null;
         var prior = first.Edges.Where(FromFile).ToArray();
         var edges = last.Edges.Where(FromFile).ToArray();
         if (edges.Any(e => e.ExtensionBinding?.OmissionReason == "metadata-budget" ||
@@ -151,8 +154,16 @@ public static partial class CliIndexer
                 if (node.Kind != HarnessNodeKind.ExternalSymbol || node.ParentId == graph.WorkspaceId ||
                     view.LegacyReferences.Where(l => l.OccurrenceId == occurrence.Id).ToArray() is not [var legacy] ||
                     catalog.Where(c => c.NodeId == id && c.VariantId == occurrence.VariantId).ToArray() is not [var item]) return null;
+                var only = unique.Remove(id);
+                if (single)
+                {
+                    var add = ReferenceEquals(view, last);
+                    if (!only || previous.EditProofs?.Calls is not { } calls ||
+                        !calls.References.TryGetValue(id, out var count) || count < (add ? 0 : 1)) return null;
+                    only = count == (add ? 0 : 1);
+                }
                 result.Add(new(node, occurrence, legacy, new(id, item.FullName, item.ShortName, item.DocumentationId,
-                    item.Project, item.Namespace, item.VariantId, item.SourceId), unique.Remove(id)));
+                    item.Project, item.Namespace, item.VariantId, item.SourceId), only));
             }
             return unique.Count == 0 ? result.ToArray() : null;
         }

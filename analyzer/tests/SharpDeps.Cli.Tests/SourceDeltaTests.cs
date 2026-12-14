@@ -20,9 +20,12 @@ public sealed partial class IncrementalSyncTests
             {
                 string Read(string text) => Echo(text);
                 static string Echo(string value) => value;
+                string? Maybe(string? optional) => Accept(optional);
+                static string? Accept(string? item) => item;
             }
             """;
         File.WriteAllText(source, initial);
+        File.WriteAllText(Path.Combine(fixture.Root, "App/.editorconfig"), "root = true\n[*.cs]\ndotnet_diagnostic.CS8602.severity = error\n");
         File.WriteAllText(guide, "---\nsharpdeps:\n  symbols:\n    - documentationId: M:System.String.TrimEnd\n---\n# Guide\n");
         await fixture.Restore(token);
         using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
@@ -34,17 +37,22 @@ public sealed partial class IncrementalSyncTests
         await Verify(initial, 1);
         await Verify(initial.Replace("Echo(text)", "Echo(text.TrimEnd())"), 0);
         await Verify(initial, 0);
+        await Verify(initial.Replace("Accept(optional)", "Accept(optional.Trim())"), 0, error: true);
+        await Verify(initial, 0);
         var split = initial.Replace("Echo(text)", "Echo(\u2028text)");
         await Verify(split, 0);
         await Verify(split.Replace('\u2028', '\n'), 0);
 
-        async Task Verify(string code, int patches, bool markdown = false)
+        async Task Verify(string code, int patches, bool markdown = false, bool error = false)
         {
             File.WriteAllText(markdown ? guide : source, code);
             using var baseline = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
             var previous = baseline.Snapshot(token);
             var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
             Assert.Equal(markdown ? "markdown-delta" : "tier1a-local", delta.SyncMode);
+            if (!markdown && patches > 0)
+                Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d is { Code: "cli.projectCollectorsReused", Count: 2 });
+            if (error) Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d is { Code: "cli.compilerErrors", Count: 1 });
             delta.Publish(writer, token);
             delta.AdoptCommittedState?.Invoke();
             delta.DiscardPreparedState?.Invoke();

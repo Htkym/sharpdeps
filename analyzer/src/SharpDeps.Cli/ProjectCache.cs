@@ -26,7 +26,7 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var reader = new SnapshotDecoder(input, token);
         var version = reader.ReadByte();
-        if (version is not (2 or 3 or 4 or 5)) throw new InvalidDataException();
+        if (version is not (2 or 3 or 4 or 5 or 6)) throw new InvalidDataException();
         if (reader.Read7BitEncodedInt() != 2)
             return Decode(bytes, token).Select(Header.From).ToArray();
         return [version >= 3 ? ReadHeader(reader, version) : LegacyHeader(reader, bytes)];
@@ -97,8 +97,14 @@ internal static class ProjectCache
                 w.Write7BitEncodedInt(t.Primary); w.Write7BitEncodedInt(t.Additional);
                 w.Write7BitEncodedInt(t.Stats.BodiesScanned); w.Write7BitEncodedInt(t.Stats.UnresolvedOperations);
                 w.Write7BitEncodedInt(t.Stats.DynamicReferences); w.Write7BitEncodedInt(t.Stats.CandidateOnlySymbols);
+                w.Items(t.Calls, site =>
+                {
+                    w.Write7BitEncodedInt(site.Start); w.Write7BitEncodedInt(site.ReceiverLength);
+                    w.Write7BitEncodedInt(site.Index); w.Text(site.Method); w.Write(site.Argument);
+                });
             });
             w.Text(op.Layout);
+            w.Items(op.StringMethods, target => WriteTarget(w, target));
         }
 
         void Reference(ReferenceRecipe reference)
@@ -145,7 +151,9 @@ internal static class ProjectCache
         var restore = r.ReadBoolean() ? new CliPackageSource.RestorePaths(r.Required(), r.Required(), r.Text(), r.Text()) : null;
         var packages = r.RequiredItems(() => new PackageInput(r.Required(), r.Required(), r.Required(), Number()));
         var operations = r.ReadBoolean() ? new OperationPartition(r.Required(), r.RequiredItems(() =>
-            new OperationSlice(Number(), Number(), new(Number(), Number(), Number(), Number()))), version >= 5 ? r.Text() : null) : null;
+            new OperationSlice(Number(), Number(), new(Number(), Number(), Number(), Number()),
+                version < 6 ? null : r.Items(() => new CallSite(Number(), Number(), Number(), r.Text(), r.ReadBoolean())))),
+            version >= 5 ? r.Text() : null, version < 6 ? null : r.Items(() => ReadTarget(r))) : null;
         return new(recipe, api, generated, restore, packages, operations);
     }
 
@@ -159,7 +167,7 @@ internal static class ProjectCache
     {
         output.SetLength(0);
         using var w = new SnapshotEncoder(output);
-        w.Write((byte)5);
+        w.Write((byte)6);
         w.Items(projects, project =>
         {
             WriteHeader(w, project);
@@ -218,16 +226,21 @@ internal static class ProjectCache
             w.Text(e.SourceContentHash); w.Text(e.Confidence); w.Write(e.PublicSurface); w.Text(e.Snippet);
             w.Text(x.SourceVariantId); w.Text(x.SourceNamespaceId); w.Text(x.TargetVariantId); w.Text(x.TargetNamespaceId);
             w.Write(x.TargetIsExternal); w.Text(x.CanonicalSourceMemberId); w.Text(x.CanonicalTargetMemberId); w.Text(x.Access);
-            if (w.Present(x.TargetSymbol) && x.TargetSymbol is { } s)
-            {
-                w.Text(s.LegacyTypeId); w.Text(s.LegacyMemberId); w.Text(s.Kind); w.Text(s.Name);
-                w.Text(s.CanonicalSignature); w.Text(s.AssemblyIdentity); w.Text(s.TypeCanonicalSignature); w.Text(s.TypeName);
-            }
+            if (w.Present(x.TargetSymbol) && x.TargetSymbol is { } s) WriteTarget(w, s);
             w.Text(x.Producer);
             w.Items(x.HarnessDeclarationOwners, o => { w.Text(o.SourceMemberId); w.Write(o.PublicSurface); });
             w.Binding(x.ExtensionBinding); w.Http(x.HttpGetDeclaration); w.Text(x.Route);
         }
     }
+
+    private static void WriteTarget(SnapshotEncoder w, HarnessTargetSymbol s)
+    {
+        w.Text(s.LegacyTypeId); w.Text(s.LegacyMemberId); w.Text(s.Kind); w.Text(s.Name);
+        w.Text(s.CanonicalSignature); w.Text(s.AssemblyIdentity); w.Text(s.TypeCanonicalSignature); w.Text(s.TypeName);
+    }
+
+    private static HarnessTargetSymbol ReadTarget(SnapshotDecoder r) =>
+        new(r.Required(), r.Text(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required());
 
     private static string? EvidenceId(EvidenceRecord e) => e.PhysicalSpan is { } p
         ? Identity.EvidenceId(e.RelationId, e.Kind, e.DocumentId, $"{p.StartLine}:{p.StartCharacter}:{p.Length}") : null;
@@ -237,7 +250,7 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var r = new SnapshotDecoder(input, token);
         var version = r.ReadByte();
-        if (version is not (2 or 3 or 4 or 5)) throw new InvalidDataException();
+        if (version is not (2 or 3 or 4 or 5 or 6)) throw new InvalidDataException();
         var projects = r.RequiredItems(() =>
         {
             var header = version >= 3 ? ReadHeader(r, version) : LegacyHeader(r, bytes);
@@ -270,8 +283,7 @@ internal static class ProjectCache
                 throw new InvalidDataException();
             if (savedId is null) record = record with { Id = EvidenceId(record) ?? throw new InvalidDataException() };
             return new(record, r.Required(), r.Text(), r.Text(), r.Text(), r.ReadBoolean(), r.Text(), r.Text(), r.Text(),
-                r.ReadBoolean() ? new HarnessTargetSymbol(r.Required(), r.Text(), r.Required(), r.Required(), r.Required(),
-                    r.Required(), r.Required(), r.Required()) : null, r.Text(),
+                r.ReadBoolean() ? ReadTarget(r) : null, r.Text(),
                 r.Items(() => new HarnessDeclarationOwner(r.Text(), r.ReadBoolean())), r.Binding(), r.Http(), r.Text());
         }
     }

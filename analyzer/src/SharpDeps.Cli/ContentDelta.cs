@@ -77,20 +77,16 @@ public static partial class CliIndexer
             if (selection.Length != 1) return null;
             diagnostics.Add(new(code + selection[0].Id, 1));
         }
-        return RebindContent(previous, files, hashes, snapshotId, generation, diagnostics) with
+        return RebindContent(previous, files, hashes, snapshotId, generation, diagnostics, delta,
+            delta == null ? null : GraphProjection.LineStarts(manifest[changed[0]].Text)) with
         {
-            Projects = projects, ExternalInputs = external, SourceDelta = delta,
-            DeferredNodeCount = previous.DeferredNodeCount + (delta?.NodeChange ?? 0),
-            DeferredCodeEdges = previous.DeferredCodeEdges + (delta?.EdgeChange ?? 0),
-            SourceLayouts = delta == null ? previous.SourceLayouts : new Dictionary<string,string>(previous.SourceLayouts!)
-                { [delta.SourceId] = EvidenceParts.Layout(GraphProjection.LineStarts(manifest[changed[0]].Text)) },
-            EditProofs = previous.EditProofs is { } edits
-                ? edits with { Files = edits.Files.Where(p => !hashes.ContainsKey(p.Key)).ToDictionary() } : null
+            Projects = projects, ExternalInputs = external, EditProofs = previous.EditProofs?.After(hashes, delta)
         };
     }
 
     private static IndexSnapshot RebindContent(IndexSnapshot previous, IndexFile[] files,
-        Dictionary<string,string> hashes, string snapshotId, long generation, List<HarnessGraphDiagnostic> diagnostics)
+        Dictionary<string,string> hashes, string snapshotId, long generation, List<HarnessGraphDiagnostic> diagnostics,
+        SourceDelta? delta = null, int[]? lines = null)
     {
         var graph = previous.Graph;
         HarnessLocation? Bind(HarnessLocation? location) =>
@@ -98,7 +94,11 @@ public static partial class CliIndexer
                 ? location with { ContentHash = hash } : location;
         return previous with
         {
-            ContentOnly = true, Files = files,
+            ContentOnly = true, Files = files, SourceDelta = delta,
+            DeferredNodeCount = previous.DeferredNodeCount + (delta?.NodeChange ?? 0),
+            DeferredCodeEdges = previous.DeferredCodeEdges + (delta?.EdgeChange ?? 0),
+            SourceLayouts = delta == null ? previous.SourceLayouts : new Dictionary<string,string>(previous.SourceLayouts!)
+                { [delta.SourceId] = EvidenceParts.Layout(lines!) },
             Graph = graph with
             {
                 Generation = generation, SnapshotId = snapshotId,

@@ -75,7 +75,7 @@ public sealed partial class IndexReader : IDisposable
         return snapshot ??= ReadSnapshot(false, false, token);
     }
 
-    internal IndexSnapshot ForCodeUpdate(CancellationToken token)
+    internal IndexSnapshot ForCodeUpdate(CancellationToken token, string? project = null)
     {
         if (IndexDatabase.Scalar(connection, transaction, $"""
             SELECT count(*) FROM meta WHERE key IN ('markdown_unscoped','code_terms_recoverable') AND value='1'
@@ -100,13 +100,14 @@ public sealed partial class IndexReader : IDisposable
             HasSourceDeltas = IndexDatabase.Scalar(connection, transaction, "SELECT 1 FROM meta WHERE key GLOB 'body:*'") != null,
             ReboundSources = ReadMap("rebound_sources")
         };
-        return ReadSnapshot(true, false, token, selected: prior);
+        return ReadSnapshot(true, false, token, selected: prior, project: project);
     }
 
     internal IndexSnapshot ForUpdate(bool markdownOnly, CancellationToken token)
         => ReadSnapshot(true, markdownOnly, token);
 
-    private IndexSnapshot ReadSnapshot(bool forUpdate, bool markdownOnly, CancellationToken token, bool sourceOnly = false, IndexSnapshot? selected = null)
+    private IndexSnapshot ReadSnapshot(bool forUpdate, bool markdownOnly, CancellationToken token, bool sourceOnly = false,
+        IndexSnapshot? selected = null, string? project = null)
     {
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed,this);
@@ -115,7 +116,9 @@ public sealed partial class IndexReader : IDisposable
         var remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
         if (!markdownOnly || saved.DeferredCodeEdges is null)
         {
-            using (var command = Command("SELECT name,path,tfm,csproj_hash,assets_hash,api_hash,build_cache_blob FROM projects ORDER BY project_id"))
+            const string fields = "SELECT name,path,tfm,csproj_hash,assets_hash,api_hash,build_cache_blob FROM projects";
+            using var command = Command(fields + (project == null ? " ORDER BY project_id" : " WHERE path=$path"));
+            if (project != null) command.Parameters.AddWithValue("$path", project);
             using (var rows = command.ExecuteReader())
                 while (ReadRow(rows,token))
                 {

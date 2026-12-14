@@ -367,7 +367,7 @@ public sealed partial class IndexWriter : IDisposable
                     Meta("source_header", EvidenceParts.Header(snapshot, cancellationToken));
                 if (parts.Code != null || snapshot.ContentOnly && previous!.EditProofs != snapshot.EditProofs)
                 {
-                    if (snapshot.EditProofs is { Files.Count: > 0 } proofs)
+                    if (snapshot.EditProofs is { } proofs && (proofs.Files.Count > 0 || proofs.Calls != null))
                         Meta("edit_proofs", IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(proofs)));
                     else Execute("DELETE FROM meta WHERE key='edit_proofs'");
                 }
