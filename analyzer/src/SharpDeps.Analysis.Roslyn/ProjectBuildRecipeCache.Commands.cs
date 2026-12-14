@@ -11,6 +11,9 @@ internal sealed partial class ProjectBuildRecipeCache
 
     private Dictionary<string, Invocation>? invocations;
 
+    private readonly TaskCompletionSource compilationReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Task CompilationReady => compilationReady.Task;
+
     internal async Task<SemanticColdLoad?> TryLoadAsync(DesignTimeSolution.Command[] commands, SemanticLoadOptions options,
         CancellationToken token)
     {
@@ -28,6 +31,7 @@ internal sealed partial class ProjectBuildRecipeCache
             }
             invocations = inputs.ToDictionary(input => input.Recipe.Variant.VariantKey, StringComparer.Ordinal);
             await FinishPreparation();
+            compilationReady.TrySetResult();
             var batch = await CompileAsync(recipes, options, token);
             var captured = recipes.ToDictionary(r => r.Variant.VariantKey, r =>
                 r with { SupportsLiteralReuse = states[r.Variant.VariantKey].SupportsLiteralReuse }, StringComparer.Ordinal);

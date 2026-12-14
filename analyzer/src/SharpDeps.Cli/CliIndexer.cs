@@ -156,6 +156,7 @@ public static partial class CliIndexer
 
         var adapter = new LithoSharpMarkdownAdapter();
         var coldDocuments = new Dictionary<string, MarkdownPreparedInput>(StringComparer.Ordinal);
+        Dictionary<string, (IndexDocumentIdentity Identity, MarkdownGraphProjection Projection, MarkdownPreparedInput Prepared)>? projected = null;
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? markdownFailure = null;
         var prepareCalls = 0;
         var preparedCacheHits = 0;
@@ -423,9 +424,21 @@ public static partial class CliIndexer
             {
                 try
                 {
-                    foreach (var input in manifest.Values.Where(i => i.File.Kind == "markdown")
-                        .OrderBy(i => i.File.RelativePath, StringComparer.Ordinal))
+                    var markdownInputs = manifest.Values.Where(i => i.File.Kind == "markdown")
+                        .OrderBy(i => i.File.RelativePath, StringComparer.Ordinal).ToArray();
+                    foreach (var input in markdownInputs)
                         coldDocuments.Add(input.File.SourceId, PrepareInput(input, generation));
+                    if (compiler != null && previous is null && allocateIdentity is null && markdownInputs.Length > 0)
+                    {
+                        await Task.WhenAny(loading, compiler.CompilationReady);
+                        projected = new(StringComparer.Ordinal);
+                        foreach (var input in markdownInputs)
+                        {
+                            var parsed = coldDocuments[input.File.SourceId];
+                            if (MarkdownIdentityMatcher.HasCompleteSectionStructure(parsed.Facts))
+                                projected.Add(input.File.SourceId, ProjectDocument(input, parsed, Guid.NewGuid(), null));
+                        }
+                    }
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 {
@@ -944,32 +957,15 @@ public static partial class CliIndexer
             var match = matchesByPath[item.Input.File.RelativePath];
             if (match.Reason == "duplicate-explicit-id")
                 throw new CliIndexException("CLI_MARKDOWN_ID_AMBIGUOUS");
-            var uuid = match.DocumentUuid ?? (allocateIdentity?.Invoke() ?? Guid.NewGuid());
-            var old = previousByUuid.GetValueOrDefault(uuid);
-            var scope = old?.ScopeId ?? workspaceId;
-            var request = new MarkdownGraphRequest(item.Input.Text, options.WorkspaceUuid, uuid, scope,
-                item.Input.File.SourceId, item.Input.File.ContentHash, snapshotId, generation);
-            var prepared = scope == workspaceId ? item.Prepared : PrepareMarkdown(request);
-            var facts = prepared.Facts;
-            var oldSections = old is null ? null : new MarkdownSectionIdentitySnapshot(
-                HarnessIdentity.DocumentId(options.WorkspaceUuid, uuid), old.ScopeId, old.ContentHash,
-                old.ParserVersion, old.ContractVersion, old.ProfileId, old.OptionsHash,
-                old.Sections.Select(s => new MarkdownSectionIdentity(s.LocalKey, s.Token, s.HeadingKey, s.BodyHash)).ToArray());
-            var sections = MarkdownIdentityMatcher.MatchSections(options.WorkspaceUuid, uuid, item.Input.Text,
-                facts, oldSections, () => (allocateIdentity?.Invoke() ?? Guid.NewGuid()).ToString("N"), token);
-            var projection = adapter.Project(request with
+            if (projected == null || !projected.TryGetValue(item.Input.File.SourceId, out var document))
             {
-                SectionTokens = sections.SectionTokens,
-                SectionIdentityTextHash = sections.TextHash
-            }, prepared, true, token);
-            identities.Add(new(uuid, item.Input.File.RelativePath, item.ExplicitId, item.Input.File.ContentHash,
-                scope, sections.Snapshot.ParserVersion, sections.Snapshot.ContractVersion, sections.Snapshot.ProfileId,
-                sections.Snapshot.OptionsHash, sections.Snapshot.Sections.Select(s =>
-                    new IndexSectionIdentity(s.LocalKey, s.Token, s.HeadingKey, s.BodyHash)).ToArray())
-                { TailStart = TailStart(item.Input.Text, prepared) });
+                var uuid = match.DocumentUuid ?? (allocateIdentity?.Invoke() ?? Guid.NewGuid());
+                document = ProjectDocument(item.Input, item.Prepared, uuid, previousByUuid.GetValueOrDefault(uuid));
+            }
+            identities.Add(document.Identity with { ExplicitId = item.ExplicitId });
             accumulator ??= new CliGraphAccumulator(graph);
-            accumulator.Add(projection.Graph);
-            projections.Add((item.Input, projection, prepared));
+            accumulator.Add(document.Projection.Graph);
+            projections.Add((item.Input, document.Projection, document.Prepared));
             if (match.DocumentUuid is null && match.Candidates.Count != 0)
                 diagnostics["cli.documentIdentityAmbiguous"] = diagnostics.GetValueOrDefault("cli.documentIdentityAmbiguous") + 1;
         }
@@ -1080,6 +1076,33 @@ public static partial class CliIndexer
                 MarkdownPrepareCalls = prepareCalls,
                 MarkdownPreparedCacheHits = preparedCacheHits
             };
+        }
+
+        (IndexDocumentIdentity Identity, MarkdownGraphProjection Projection, MarkdownPreparedInput Prepared)
+            ProjectDocument(InputText input, MarkdownPreparedInput initial, Guid uuid, IndexDocumentIdentity? old)
+        {
+            var scope = old?.ScopeId ?? workspaceId;
+            var request = new MarkdownGraphRequest(input.Text, options.WorkspaceUuid, uuid, scope,
+                input.File.SourceId, input.File.ContentHash, snapshotId, generation);
+            var prepared = scope == workspaceId ? initial : PrepareMarkdown(request);
+            var facts = prepared.Facts;
+            var oldSections = old is null ? null : new MarkdownSectionIdentitySnapshot(
+                HarnessIdentity.DocumentId(options.WorkspaceUuid, uuid), old.ScopeId, old.ContentHash,
+                old.ParserVersion, old.ContractVersion, old.ProfileId, old.OptionsHash,
+                old.Sections.Select(s => new MarkdownSectionIdentity(s.LocalKey, s.Token, s.HeadingKey, s.BodyHash)).ToArray());
+            var sections = MarkdownIdentityMatcher.MatchSections(options.WorkspaceUuid, uuid, input.Text,
+                facts, oldSections, () => (allocateIdentity?.Invoke() ?? Guid.NewGuid()).ToString("N"), token);
+            var projection = adapter.Project(request with
+            {
+                SectionTokens = sections.SectionTokens,
+                SectionIdentityTextHash = sections.TextHash
+            }, prepared, true, token);
+            var identity = new IndexDocumentIdentity(uuid, input.File.RelativePath, null, input.File.ContentHash,
+                scope, sections.Snapshot.ParserVersion, sections.Snapshot.ContractVersion, sections.Snapshot.ProfileId,
+                sections.Snapshot.OptionsHash, sections.Snapshot.Sections.Select(s =>
+                    new IndexSectionIdentity(s.LocalKey, s.Token, s.HeadingKey, s.BodyHash)).ToArray())
+                { TailStart = TailStart(input.Text, prepared) };
+            return (identity, projection, prepared);
         }
 
         MarkdownPreparedInput PrepareInput(InputText input, long epoch)
