@@ -198,7 +198,7 @@ public sealed partial class IndexWriter : IDisposable
                     throw new IndexStoreException("INDEX_GENERATION_CONFLICT", "The new snapshot must advance the current epoch.");
                 if (previous != null && (previous.Graph.Generation != prior || previous.Graph.SnapshotId != (string?)Scalar("SELECT value FROM meta WHERE key='snapshot_id'")))
                     throw new IndexStoreException("INDEX_GENERATION_CONFLICT", "The previous snapshot no longer matches the index.");
-                var keepMarkdown = snapshot.ContentOnly && snapshot.Insertion == null &&
+                var keepMarkdown = snapshot.ContentOnly &&
                     Scalar("SELECT value FROM meta WHERE key='markdown_validated'") is byte[] { Length: 64 } proof &&
                     proof.AsSpan().SequenceEqual(MarkdownTransaction.Fingerprint(connection.Handle!, cancellationToken, previous!.Files));
                 using (PhaseMetrics.Measure("writer.project"))
@@ -233,7 +233,8 @@ public sealed partial class IndexWriter : IDisposable
                     {
                         if (verified.Count != 1 || verified[0].SourceId != added.SourceId || snapshot.SourceLayouts == null)
                             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A declaration must belong to the edited source.");
-                        added.Write(sourceLines[added.SourceId], Execute, Scalar);
+                        added.Write(sourceLines[added.SourceId], Execute, Scalar,
+                            keepMarkdown ? graph.WorkspaceId : null, cancellationToken);
                     }
                     if (snapshot.SourceDelta is { } delta)
                     {

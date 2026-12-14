@@ -182,7 +182,6 @@ internal sealed class MarkdownTransaction : IDisposable
         try
         {
             if (db.Value("SELECT value FROM meta WHERE key='markdown_validated'") is not byte[] { Length: 64 } proof ||
-                db.Value("SELECT 1 FROM meta WHERE key='member_insertion'") != null ||
                 SourceDelta.RequiresCatalog(db.Value(SourceDelta.NameChanges), names) ||
                 db.Meta("workspace_id") as string != previous.WorkspaceId || db.Meta("snapshot_id") as string != previous.SnapshotId ||
                 Convert.ToInt64(db.Meta("state_epoch"), CultureInfo.InvariantCulture) != previous.Generation || db.Meta("options_hash") as string != previous.OptionsHash ||
@@ -192,7 +191,8 @@ internal sealed class MarkdownTransaction : IDisposable
                         AND typeof(value)='blob' AND length(value)>0
                     """) is not 10L || db.Meta("fts_storage") is not "contentless" || db.Meta("markdown_unscoped") is not "1" ||
                 db.Value("SELECT value FROM meta WHERE key='markdown_group_mask'") is not string mask ||
-                !int.TryParse(mask, CultureInfo.InvariantCulture, out var bits) || bits is < 0 or > 255 ||
+                !int.TryParse(mask, CultureInfo.InvariantCulture, out var bits) || bits is < 0 or > MarkdownBindings.AllGroups ||
+                (db.Value("SELECT 1 FROM meta WHERE key='member_insertion'") != null) != ((bits & MarkdownBindings.InsertionBit) != 0) ||
                 db.Value(MarkdownBindings.StoredMask) is not long storedMask || storedMask != bits ||
                 names.Any(name => name.StartsWith("hsym_", StringComparison.Ordinal)) ||
                 db.Value("""

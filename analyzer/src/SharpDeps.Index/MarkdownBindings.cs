@@ -10,8 +10,11 @@ internal static class MarkdownBindings
 {
     internal const string StoredMask = """
         SELECT coalesce(sum(1 << CAST(substr(key, -1) AS INTEGER)), 0)
-        FROM meta WHERE key GLOB 'markdown_group_[0-7]'
+        FROM meta WHERE key GLOB 'markdown_group_[0-8]'
         """;
+    private const int Inserted = 8;
+    internal const int InsertionBit = 1 << Inserted;
+    internal const int AllGroups = 2 * InsertionBit - 1;
     private const int Stride = 36;
     private const int Magic = 0x31444953;
     private static readonly UTF8Encoding Encoding = new(false, true);
@@ -122,36 +125,48 @@ internal static class MarkdownBindings
         insert("DELETE FROM meta WHERE key='markdown_bindings' OR key GLOB 'markdown_group_*'");
         insert("INSERT OR REPLACE INTO meta VALUES('markdown_group_count',$count)", ("$count",count));
         foreach (var group in groups)
+            insert("INSERT INTO meta VALUES($name,$data)", ("$name", "markdown_group_" + group.Key),
+                ("$data", Encode(snapshot.Graph.WorkspaceId, group.ToArray(), ids, ordinals, s => nodes[s.NodeId].Kind, token)));
+        insert("INSERT INTO meta VALUES('markdown_group_mask',$mask)", ("$mask", groups.Sum(g => 1 << g.Key)));
+    }
+
+    internal static void Insert(string workspace, MemberInsertion added, Dictionary<string,int> ids,
+        Dictionary<int,int> ordinals, GraphProjection.Insert execute, CancellationToken token)
+    {
+        var payload = Encode(workspace, [added.Binding], ids, ordinals, _ => added.Member.Kind, token);
+        execute("INSERT INTO meta VALUES($name,$data)", ("$name", "markdown_group_" + Inserted), ("$data", payload));
+        execute("UPDATE meta SET value=value | $bit WHERE key='markdown_group_mask'", ("$bit", InsertionBit));
+    }
+
+    private static byte[] Encode(string workspace, IndexReuseSymbol[] symbols, Dictionary<string,int> ids,
+        Dictionary<int,int> ordinals, Func<IndexReuseSymbol,HarnessNodeKind> kind, CancellationToken token)
+    {
+        var filter = symbols.Length >= 512 ? new byte[FilterBits / 8] : null;
+        using var stream = new MemoryStream();
+        using var writer = new SnapshotEncoder(stream);
+        writer.Text(workspace);
+        writer.Items(symbols, symbol =>
         {
-            var symbols = group.ToArray();
-            var filter = symbols.Length >= 512 ? new byte[FilterBits / 8] : null;
-            using var stream = new MemoryStream();
-            using var writer = new SnapshotEncoder(stream);
-            writer.Text(snapshot.Graph.WorkspaceId);
-            writer.Items(symbols, symbol =>
-            {
-                token.ThrowIfCancellationRequested();
-                if (filter != null)
-                {
-                    Mark(filter, symbol.FullName);
-                    Mark(filter, symbol.ShortName);
-                }
-                var sid = ids.GetValueOrDefault(symbol.NodeId);
-                writer.Write7BitEncodedInt(sid == 0 ? 0 : ordinals[sid]);
-                if (sid == 0) writer.Write(Convert.FromHexString(symbol.NodeId.AsSpan(5)));
-                writer.Write7BitEncodedInt((int)nodes[symbol.NodeId].Kind);
-                writer.Text(symbol.FullName);
-                writer.Text(symbol.ShortName);
-            });
-            var payload = IndexDatabase.CompressCache(stream.GetBuffer().AsSpan(0, (int)stream.Length));
+            token.ThrowIfCancellationRequested();
             if (filter != null)
             {
-                payload = [.. "MGF1"u8, .. new byte[32], .. filter, .. payload];
-                SHA256.HashData(payload.AsSpan(36), payload.AsSpan(4, 32));
+                Mark(filter, symbol.FullName);
+                Mark(filter, symbol.ShortName);
             }
-            insert("INSERT INTO meta VALUES($name,$data)", ("$name", "markdown_group_" + group.Key), ("$data", payload));
+            var sid = ids.GetValueOrDefault(symbol.NodeId);
+            writer.Write7BitEncodedInt(sid == 0 ? 0 : ordinals[sid]);
+            if (sid == 0) writer.Write(Convert.FromHexString(symbol.NodeId.AsSpan(5)));
+            writer.Write7BitEncodedInt((int)kind(symbol));
+            writer.Text(symbol.FullName);
+            writer.Text(symbol.ShortName);
+        });
+        var payload = IndexDatabase.CompressCache(stream.GetBuffer().AsSpan(0, (int)stream.Length));
+        if (filter != null)
+        {
+            payload = [.. "MGF1"u8, .. new byte[32], .. filter, .. payload];
+            SHA256.HashData(payload.AsSpan(36), payload.AsSpan(4, 32));
         }
-        insert("INSERT INTO meta VALUES('markdown_group_mask',$mask)", ("$mask", groups.Sum(g => 1 << g.Key)));
+        return payload;
     }
 
     internal sealed record Target(string Id, string Name, HarnessNodeKind Kind, int Sid);
@@ -167,16 +182,18 @@ internal static class MarkdownBindings
     internal static IEnumerable<(int Ordinal, string? Key, HarnessNodeKind Kind, string Full, string ShortName)> Matches(
         int mask, string workspace, HashSet<string> names, Func<string,object> meta, CancellationToken token)
     {
-        foreach (var group in names.GroupBy(Bucket))
+        if (names.Count == 0) yield break;
+        var requested = InsertionBit;
+        foreach (var name in names) requested |= 1 << Bucket(name);
+        for (var bucket = 0; bucket <= Inserted; bucket++)
         {
-            var bucket = group.Key;
-            if ((mask & (1 << bucket)) == 0) continue;
+            if ((mask & requested & (1 << bucket)) == 0) continue;
             var data = (byte[])meta("markdown_group_" + bucket);
             if (data.AsSpan().StartsWith("MGF1"u8))
             {
                 if (data.Length <= 36 + FilterBits / 8 ||
                     !data.AsSpan(4, 32).SequenceEqual(SHA256.HashData(data.AsSpan(36)))) throw new InvalidDataException();
-                if (!group.Any(name => Maybe(data, name))) continue;
+                if (!names.Any(name => bucket == Bucket(name) && Maybe(data, name))) continue;
                 data = data[(36 + FilterBits / 8)..];
             }
             var bytes = IndexDatabase.Expand(data);
@@ -194,7 +211,8 @@ internal static class MarkdownBindings
                 var kind = (HarnessNodeKind)reader.Read7BitEncodedInt();
                 var full = reader.Required();
                 var shortName = reader.Required();
-                if (names.Contains(shortName) ? bucket != Bucket(shortName) : !names.Contains(full) || bucket != Bucket(full)) continue;
+                var matched = names.Contains(shortName) ? shortName : names.Contains(full) ? full : null;
+                if (matched == null || bucket != Inserted && bucket != Bucket(matched)) continue;
                 var key = ordinal == 0 ? "hsym_" + Convert.ToHexStringLower(bytes.AsSpan(offset, 32)) : null;
                 yield return (ordinal, key, kind, full, shortName);
             }
@@ -287,7 +305,7 @@ public sealed partial class IndexReader
             if (SourceDelta.RequiresCatalog(IndexDatabase.Scalar(connection, transaction, SourceDelta.NameChanges), names))
                 return ForUpdate(true, token);
             var header = ReadSourceHeader(token, false);
-            if (!int.TryParse((string)Meta("markdown_group_mask"), out var mask) || mask is < 0 or > 255)
+            if (!int.TryParse((string)Meta("markdown_group_mask"), out var mask) || mask is < 0 or > MarkdownBindings.AllGroups)
                 throw Invalid();
             if (IndexDatabase.Scalar(connection, transaction, MarkdownBindings.StoredMask) is not long saved || saved != mask)
                 return ForUpdate(true, token);

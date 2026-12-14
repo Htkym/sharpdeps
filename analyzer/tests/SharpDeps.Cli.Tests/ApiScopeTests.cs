@@ -60,6 +60,29 @@ public sealed partial class IncrementalSyncTests
         }
         var inserted = delta.Snapshot.Graph.Nodes.Single(n => n.Name == "Threshold");
         var occurrence = delta.Snapshot.Graph.SymbolOccurrences.Single(o => o.LogicalSymbolId == inserted.Id);
+        File.AppendAllText(guide, "\n## Setting Threshold\n\nRead Threshold in Library.\n");
+        var appended = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        try
+        {
+            Assert.NotNull(appended.AppendedText);
+            appended.Publish(writer, token);
+            appended.AdoptCommittedState?.Invoke();
+        }
+        finally { appended.DiscardPreparedState?.Invoke(); }
+        using (var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token))
+        {
+            Assert.Equal(2, reader.Snapshot(token).Graph.Edges.Count(e =>
+                e.TargetNodeId == inserted.Id && e.Kind == "mentions_symbol"));
+            Assert.NotEmpty(reader.Search("Setting", token: token));
+            using var hits = db.CreateCommand();
+            hits.CommandText = """
+                SELECT e.hit_count FROM edges e
+                JOIN symbols target ON e.dst_sid=target.sid
+                JOIN symbols source ON e.src_sid=source.sid
+                WHERE e.kind_id=17 AND target.name='Threshold' AND source.name='Setting Threshold'
+                """;
+            Assert.Equal(2L, hits.ExecuteScalar());
+        }
         File.WriteAllText(guide, "---\nsharpdeps:\n  symbols:\n    - fullName: Library.Threshold\n      variant: "
             + occurrence.VariantId + "\n---\n\n# Guide\n\nLibrary.Threshold\n");
         var markdown = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);

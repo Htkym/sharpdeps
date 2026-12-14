@@ -9,7 +9,8 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
     HarnessNode Owner, HarnessNode Member, HarnessSymbolOccurrence Occurrence, HarnessLegacyReference Legacy,
     IndexReuseSymbol Binding, IndexSearchText Search, HarnessEdge Signature)
 {
-    internal void Write(int[] starts, GraphProjection.Insert execute, Func<string, object?> scalar)
+    internal void Write(int[] starts, GraphProjection.Insert execute, Func<string, object?> scalar,
+        string? workspace, CancellationToken token)
     {
         var ids = MarkdownBindings.Unpack((byte[])scalar("SELECT value FROM meta WHERE key='symbol_ids'")!);
         var file = ids[":" + Search.Path];
@@ -46,7 +47,8 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
         }
         execute("UPDATE exact_catalog SET blob=$names WHERE id=1",
             ("$names",IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(catalog))));
-        execute("UPDATE meta SET value=$ids WHERE key='symbol_ids'", ("$ids", MarkdownBindings.Pack(ids, out _)));
+        execute("UPDATE meta SET value=$ids WHERE key='symbol_ids'", ("$ids", MarkdownBindings.Pack(ids, out var ordinals)));
+        if (workspace != null) MarkdownBindings.Insert(workspace, this, ids, ordinals, execute, token);
         var searchSize = checked(Convert.ToInt64(scalar("SELECT value FROM meta WHERE key='code_search_length'"))
             + EvidenceParts.SearchLength([Search]));
         if (searchSize > IndexSnapshotValidator.MaximumSearchTextUtf16) throw Invalid();
