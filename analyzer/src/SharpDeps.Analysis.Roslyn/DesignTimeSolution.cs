@@ -84,10 +84,8 @@ internal static class DesignTimeSolution
                 var xml = ProjectRootElement.Open(paths[i], current);
                 if (xml.UsingTasks.Count != 0 || xml.Targets.Count != 0)
                     throw new InvalidDataException();
-                projects[i] = validatePath == null
-                    ? ProjectInstance.FromProjectRootElement(xml, new()
-                    { ProjectCollection = current, GlobalProperties = globals, EvaluationContext = context })
-                    : current.LoadProject(paths[i]).CreateProjectInstance();
+                projects[i] = ProjectInstance.FromProjectRootElement(xml, new()
+                { ProjectCollection = current, GlobalProperties = globals, EvaluationContext = context });
                 durations[i] = Stopwatch.GetElapsedTime(start);
             });
             if (projects.Any(p => !p.GetPropertyValue("UsingMicrosoftNETSdk").Equals("true", StringComparison.OrdinalIgnoreCase)

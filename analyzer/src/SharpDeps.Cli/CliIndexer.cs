@@ -764,7 +764,7 @@ public static partial class CliIndexer
             var canRefresh = syncMode == "tier1a-local" && previous?.SourceLayouts != null && plan != null &&
                 plan.Changed.All(path => manifest.TryGetValue(path, out var current) && current.File.Kind == "source");
             CollectedEvidence[] evidence = [];
-            if (projectMap is not null && work.Length > 1 && !canRefresh)
+            if (projectMap is not null && !canRefresh)
             {
                 var projection = Task.Run(ProjectGraph, token);
                 var verification = packageBatches.Count == 0 ? Task.CompletedTask : Task.Run(VerifyPackages, token);

@@ -19,20 +19,21 @@ internal static class CliOutputDirectories
         {
             var additional = evaluation.Collection.GlobalProperties.Keys.Except(properties.Keys, StringComparer.OrdinalIgnoreCase).ToArray();
             var files = new List<string>();
-            foreach (var project in evaluation.Collection.LoadedProjects)
+            foreach (var project in evaluation.Projects)
             {
                 var sdk = Path.TrimEndingDirectorySeparator(project.GetPropertyValue("MSBuildToolsPath"));
                 if (!Path.IsPathFullyQualified(sdk)) return null;
                 var manifests = Path.GetFullPath("../../sdk-manifests", sdk);
                 var packs = Path.GetFullPath("../../packs", sdk);
                 var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                foreach (var xml in project.Imports.Select(import => import.ImportedProject).Prepend(project.Xml))
+                foreach (var file in project.ImportPaths.Prepend(project.FullPath))
                 {
-                    if (xml.FullPath.StartsWith(sdk + Path.DirectorySeparatorChar, comparison)
-                        || xml.FullPath.StartsWith(manifests + Path.DirectorySeparatorChar, comparison)
-                        || xml.FullPath.StartsWith(packs + Path.DirectorySeparatorChar, comparison))
+                    if (file.StartsWith(sdk + Path.DirectorySeparatorChar, comparison)
+                        || file.StartsWith(manifests + Path.DirectorySeparatorChar, comparison)
+                        || file.StartsWith(packs + Path.DirectorySeparatorChar, comparison))
                         continue;
-                    if (xml.Targets.Count != 0 || xml.UsingTasks.Count != 0) return null;
+                    var xml = ProjectRootElement.TryOpen(file, evaluation.Collection);
+                    if (xml == null || xml.Targets.Count != 0 || xml.UsingTasks.Count != 0) return null;
                     var source = xml.RawXml;
                     if (additional.Any(name => source.Contains(name, StringComparison.OrdinalIgnoreCase)))
                         return null;
@@ -70,7 +71,8 @@ internal static class CliOutputDirectories
         Queue<string> projects = new();
         if (prepared is not null)
         {
-            foreach (var project in prepared.Collection.LoadedProjects) Collect(project);
+            foreach (var project in prepared.Projects)
+                CollectOutputs(project.Directory, project.ImportPaths, project.GetPropertyValue);
             return (directories, true, imports);
         }
         try
@@ -110,9 +112,18 @@ internal static class CliOutputDirectories
 
         void Collect(Project project)
         {
-            foreach (var import in project.Imports)
+            CollectOutputs(project.DirectoryPath, project.Imports.Select(import => import.ImportedProject.FullPath), project.GetPropertyValue);
+            foreach (var reference in project.GetItems("ProjectReference"))
             {
-                var path = import.ImportedProject.FullPath;
+                var path = Path.GetFullPath(NormalizeSeparator(reference.EvaluatedInclude), project.DirectoryPath);
+                if (path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) projects.Enqueue(path);
+            }
+        }
+
+        void CollectOutputs(string directory, IEnumerable<string> paths, Func<string, string> getProperty)
+        {
+            foreach (var path in paths)
+            {
                 var relative = Path.GetRelativePath(root,path);
                 if (IsCustomOutputRelativePath(relative) && !relative.Split(Path.DirectorySeparatorChar)
                     .Any(part => comparer.Equals(part,".git") || comparer.Equals(part,".sharpdeps")))
@@ -120,16 +131,11 @@ internal static class CliOutputDirectories
             }
             foreach (var name in new[] { "BaseIntermediateOutputPath", "IntermediateOutputPath", "BaseOutputPath", "OutputPath", "ArtifactsPath" })
             {
-                if (project.GetPropertyValue(name) is not { Length: > 0 } value) continue;
-                var output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(NormalizeSeparator(value), project.DirectoryPath));
+                if (getProperty(name) is not { Length: > 0 } value) continue;
+                var output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(NormalizeSeparator(value), directory));
                 var relative = Path.GetRelativePath(root, output);
                 if (IsCustomOutputRelativePath(relative))
                     directories.Add(output);
-            }
-            foreach (var reference in project.GetItems("ProjectReference"))
-            {
-                var path = Path.GetFullPath(NormalizeSeparator(reference.EvaluatedInclude), project.DirectoryPath);
-                if (path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) projects.Enqueue(path);
             }
         }
     }
