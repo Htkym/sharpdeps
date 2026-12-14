@@ -42,8 +42,17 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
         """;
 
     internal static bool RequiresCatalog(object? data, HashSet<string> names)
-        => data is byte[] bytes && (bytes.Length == 0 ||
-            (JsonSerializer.Deserialize<string[]>(IndexDatabase.Expand(bytes)) ?? throw Invalid()).Any(names.Contains));
+    {
+        if (data is not byte[] bytes) return false;
+        if (bytes.Length == 0) return true;
+        var reader = new Utf8JsonReader(IndexDatabase.Expand(bytes));
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) throw Invalid();
+        var match = false;
+        while (reader.Read() && reader.TokenType == JsonTokenType.String)
+            match |= names.Contains(reader.GetString()!);
+        if (reader.TokenType != JsonTokenType.EndArray || reader.Read()) throw Invalid();
+        return match;
+    }
 
     internal int NodeChange => Added.Count(a => a.Unique) - Removed.Count(a => a.Unique);
     internal int EdgeChange => Edges.Length - PreviousEdges;

@@ -35,6 +35,8 @@ public sealed partial class IncrementalSyncTests
         await Verify(File.ReadAllText(guide) + "\n## Examples\n", 1, markdown: true);
         await Verify(initial.Replace("Echo(text)", "Echo(text.TrimStart())"), 1);
         await Verify(initial, 1);
+        await Verify(File.ReadAllText(guide) + "\n## Trimming\n\nUse `Trim`.\n", 1, markdown: true);
+        await Verify(initial.Replace("Echo(text)", "Echo(text.Trim())"), 0);
         await Verify(initial.Replace("Echo(text)", "Echo(text.TrimEnd())"), 0);
         await Verify(initial, 0);
         await Verify(initial.Replace("Accept(optional)", "Accept(optional.Trim())"), 0, error: true);
