@@ -283,7 +283,7 @@ public static partial class MarkdownSymbolResolver
                 && fragments.All(fragment => fragment.Length > 0) && IsInlineCode(span))
                 origin = MarkdownMentionOrigin.InlineCode;
             var snippet = fragments.Length == 0 ? null : string.Concat(fragments.Select(s => rawText.Substring(s.Start, s.Length)));
-            var mention = new MarkdownSymbolMention(LocalId(document.Id, hash, "mention", mentions.Count.ToString(CultureInfo.InvariantCulture)),
+            var mention = new MarkdownSymbolMention(MarkdownIdentity.ResolverId(document.Id, hash, "mention", mentions.Count.ToString(CultureInfo.InvariantCulture)),
                 owner, token, selector, origin is MarkdownMentionOrigin.ExplicitMetadata or MarkdownMentionOrigin.CodeFileLink
                     ? "documents_symbol" : "mentions_symbol",
                 origin, selectedScope, new(facts.SourceId, facts.SourceVersion, hash, covering),
@@ -373,11 +373,11 @@ public static partial class MarkdownSymbolResolver
             new HarnessNode(m.Id, HarnessNodeKind.SymbolMention, m.Token, m.OwnerNodeId, m.Location))).ToArray();
         var edges = graph.Edges.Where(e => !oldIds.Contains(e.SourceNodeId)
             && !(oldIds.Contains(e.TargetNodeId) && e.Kind == "contains" && e.Producer == "markdown-symbol-resolver"))
-            .Concat(retained.Select(m => new HarnessEdge(LocalId(m.OwnerNodeId, m.Id, "contains"),
+            .Concat(retained.Select(m => new HarnessEdge(MarkdownIdentity.ResolverId(m.OwnerNodeId, m.Id, "contains"),
                 m.OwnerNodeId, m.Id, null, null, null, "contains", HarnessCertainty.Resolved,
                 "markdown-symbol-resolver", m.Location, m.Origin.ToString())))
             .Concat(retained.SelectMany(m =>
-            m.CandidateNodeIds.Select(target => new HarnessEdge(LocalId(m.Id, target, m.Relation), m.Id, target,
+            m.CandidateNodeIds.Select(target => new HarnessEdge(MarkdownIdentity.ResolverId(m.Id, target, m.Relation), m.Id, target,
                 null, m.Scope.VariantId is null ? null : graph.SymbolOccurrences.First(o =>
                     o.LogicalSymbolId == target && o.VariantId == m.Scope.VariantId).Id,
                 m.Scope.VariantId, m.Relation, m.Certainty, "markdown-symbol-resolver", m.Location,
@@ -538,23 +538,4 @@ public static partial class MarkdownSymbolResolver
         List<MarkdownSymbolMention> mentions, IReadOnlyList<string> reasons, HarnessCoverage catalogCoverage, int headingStart)
         => new(graph.WorkspaceId, documentId, graph.Nodes.Single(n => n.Id == documentId).Location!, graph.SnapshotId, graph.Generation,
             catalogCoverage, Array.AsReadOnly(mentions.ToArray()), Array.AsReadOnly(reasons.ToArray()), headingStart);
-
-    internal static string LocalId(params ReadOnlySpan<string> parts)
-    {
-        var size = 0;
-        foreach (var part in parts)
-            size = checked(size + 11 + StrictUtf8.GetByteCount(part));
-        Span<byte> buffer = size <= 2048 ? stackalloc byte[size] : new byte[size];
-        var position = 0;
-        foreach (var part in parts)
-        {
-            if (!part.Length.TryFormat(buffer[position..], out var length, provider: CultureInfo.InvariantCulture)) throw new InvalidOperationException();
-            position += length;
-            buffer[position++] = (byte)':';
-            position += StrictUtf8.GetBytes(part, buffer[position..]);
-        }
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(buffer[..position], hash);
-        return Identity.FormatId("hmdf", hash);
-    }
 }

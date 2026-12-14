@@ -1,7 +1,9 @@
 namespace SharpDeps.Index;
 
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Security.Cryptography;
+using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Contracts.Harness;
 
 internal sealed record DocumentPartition(int Selected, int Nodes, int Edges, long Search, byte[] Hashes)
@@ -99,8 +101,13 @@ internal sealed record DocumentPartition(int Selected, int Nodes, int Edges, lon
 
         byte[] Pack(IndexDocumentIdentity document, IReadOnlyList<HarnessNode> nodes,
             IReadOnlyList<HarnessEdge> edges, IReadOnlyList<IndexSearchText> fields)
-            => SavedEvidence.Encode(new IndexSnapshot(graph with { Nodes = nodes, Edges = edges, Diagnostics = null,
-                Markdown = null }, [], [document], [], fields), token);
+        {
+            var part = new IndexSnapshot(graph with { Nodes = nodes, Edges = edges, Diagnostics = null,
+                Markdown = null }, [], [document], [], fields);
+            if (rest == null && documents.Aliases.Count == 0 && document.TailStart != null)
+                part = Translate(part, document, token) ?? part;
+            return SavedEvidence.Encode(part, token);
+        }
     }
 
     internal static IndexSnapshot Decode(byte[] bytes, Func<string, byte[]> get, CancellationToken token,
@@ -134,7 +141,7 @@ internal sealed record DocumentPartition(int Selected, int Nodes, int Edges, lon
             selected = i;
             var body = get(KeyFor(doc));
             Check(body, hashes, i);
-            var part = SavedEvidence.Decode(body, token);
+            var part = SavedEvidence.Decode(body, token, documentPart: true);
             var document = part.Graph.Nodes.FirstOrDefault(n => n.Kind == HarnessNodeKind.Document);
             if (document?.Location is not { } location || location.ContentHash != doc.ContentHash ||
                 part.Graph.Nodes.Any(n => n.Location?.SourceId != location.SourceId) ||
@@ -143,6 +150,12 @@ internal sealed record DocumentPartition(int Selected, int Nodes, int Edges, lon
                 part.Documents is not [var identity] || identity.RelativePath != doc.RelativePath ||
                 identity.DocumentUuid != doc.DocumentUuid || identity.ContentHash != doc.ContentHash ||
                 part.SearchText.Any(t => t.Path != doc.RelativePath)) throw Invalid();
+            if (identity.LocalKeys && identity.MentionCount is not (>= 0 and <= 16_384)) throw Invalid();
+            if (identity.LocalKeys && relative == null)
+            {
+                part = Translate(part, identity, token) ?? throw Invalid();
+                identity = part.Documents[0];
+            }
             documents[i] = identity;
             nodes.AddRange(part.Graph.Nodes);
             edges.AddRange(part.Graph.Edges);
@@ -160,5 +173,85 @@ internal sealed record DocumentPartition(int Selected, int Nodes, int Edges, lon
         };
     }
 
+    private static IndexSnapshot? Translate(IndexSnapshot part, IndexDocumentIdentity doc, CancellationToken token)
+    {
+        var graph = part.Graph;
+        if (graph.Nodes.FirstOrDefault(n => n.Kind == HarnessNodeKind.Document) is not { Location: { } location } root ||
+            doc.ScopeId != graph.WorkspaceId || location.SourceVersion != doc.ContentHash ||
+            location.ContentHash != doc.ContentHash || doc.MentionCount is not (>= 0 and <= 16_384)) return null;
+        var source = new DocumentKeys(doc, root.Id, location.SourceId, doc.LocalKeys ? null : doc.ContentHash);
+        var target = source with { Hash = doc.LocalKeys ? doc.ContentHash : null };
+        var ids = source.Rebind(target, graph.Nodes, graph.Edges.Count(e => e.Producer == "sharpdeps-markdown/1"),
+            doc.MentionCount.Value, null, token);
+        var nodes = new HarnessNode[graph.Nodes.Count];
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            var n = graph.Nodes[i];
+            if (n.Kind is not (HarnessNodeKind.Section or HarnessNodeKind.Document or HarnessNodeKind.SourceFile) &&
+                !ids.ContainsKey(n.Id)) return null;
+            nodes[i] = n with { Id = Id(n.Id), ParentId = n.ParentId == null ? null : Id(n.ParentId) };
+        }
+        var edges = new HarnessEdge[graph.Edges.Count];
+        for (var i = 0; i < edges.Length; i++)
+        {
+            var e = graph.Edges[i];
+            var from = Id(e.SourceNodeId);
+            var to = Id(e.TargetNodeId);
+            string id;
+            if (e.Producer == "markdown-symbol-resolver")
+            {
+                if (!doc.LocalKeys && e.Id != MarkdownIdentity.ResolverId(e.SourceNodeId, e.TargetNodeId, e.Kind)) return null;
+                id = doc.LocalKeys ? MarkdownIdentity.ResolverId(from, to, e.Kind) : "";
+            }
+            else if (e.Producer == "sharpdeps-markdown/1" && ids.TryGetValue(e.Id, out var mapped)) id = mapped;
+            else return null;
+            edges[i] = e with { Id = id, SourceNodeId = from, TargetNodeId = to };
+        }
+        return part with
+        {
+            Graph = graph with { Nodes = nodes, Edges = edges },
+            SearchText = part.SearchText.Select(t => t with { NodeId = Id(t.NodeId) }).ToArray(),
+            Documents = [doc with { LocalKeys = !doc.LocalKeys }]
+        };
+
+        string Id(string id) => ids.GetValueOrDefault(id, id);
+    }
+
     private static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid document partition.");
+}
+
+internal sealed record DocumentKeys(IndexDocumentIdentity Doc, string Document, string Source, string? Hash)
+{
+    internal string Id(string kind, int index)
+    {
+        var ordinal = index.ToString(CultureInfo.InvariantCulture);
+        if (Hash == null) return "\0" + kind + ordinal;
+        return kind == "mention" ? MarkdownIdentity.ResolverId(Document, Hash, kind, ordinal)
+            : MarkdownIdentity.OccurrenceId(Document, Doc.ScopeId, Source, Hash, Hash, Doc.ParserVersion, Doc.OptionsHash, kind, ordinal);
+    }
+
+    internal Dictionary<string, string> Rebind(DocumentKeys target, IReadOnlyList<HarnessNode> nodes, int edges, int mentions,
+        int? insertedEdge, CancellationToken token)
+    {
+        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (Hash != null || target.Hash != null)
+        {
+            Map("frontmatter", nodes.Count(n => n.Kind == HarnessNodeKind.FrontMatter));
+            Map("link-target", nodes.Count(n => n.Kind == HarnessNodeKind.LinkTarget));
+            Map("code-fence", nodes.Count(n => n.Kind == HarnessNodeKind.CodeFence));
+            Map("mention", mentions);
+            Map("edge", edges);
+        }
+        else if (insertedEdge is { } start) Map("edge", edges, start);
+        return ids;
+
+        void Map(string kind, int count, int start = 0)
+        {
+            for (int i = start; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                ids.Add(Id(kind, i), target.Id(kind, kind == "edge" && i >= insertedEdge ? i + 1 : i));
+            }
+        }
+    }
 }

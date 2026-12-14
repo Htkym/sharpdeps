@@ -2,6 +2,7 @@ namespace SharpDeps.Cli.Tests;
 
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Index;
 using Xunit;
 
@@ -248,7 +249,7 @@ public sealed partial class IncrementalSyncTests
             Assert.Equal(expected.Search("変更", token: token), saved);
         }
         Assert.Equal(expected.ReadSummary().Coverage, actual.ReadSummary().Coverage);
-        var differences = FullBuildOracle.Differences(new(expected.Snapshot(token), [], [], Environment.ProcessId),
+        var differences = FullBuildOracle.Differences(new(cold.Snapshot, [], [], Environment.ProcessId),
             new(actual.Snapshot(token), [], [], Environment.ProcessId));
         Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(20)));
         using var session = new IndexToolSession(options.IndexPath);
@@ -274,6 +275,37 @@ public sealed partial class IncrementalSyncTests
             new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
         Assert.Null(fallback.AppendedText);
         fallback.DiscardPreparedState!();
+    }
+
+    [Fact]
+    public async Task MarkdownRoundTripPreservesOwnerAssignedSourceFileId()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        File.WriteAllText(Path.Combine(fixture.Root, "Other.md"), "# Other\\n");
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        var snapshot = full.Snapshot;
+        var source = snapshot.Files.Single(f => f.RelativePath == "Guide.md").SourceId;
+        var graph = snapshot.Graph;
+        var original = graph.Nodes.Single(n => n.Kind == HarnessNodeKind.SourceFile && n.Location?.SourceId == source);
+        string Rename(string id) => id == original.Id ? "link-target0" : id;
+        var custom = snapshot with
+        {
+            Graph = graph with
+            {
+                Nodes = graph.Nodes.Select(n => n with { Id = Rename(n.Id), ParentId = n.ParentId == null ? null : Rename(n.ParentId) }).ToArray(),
+                Edges = graph.Edges.Select(e => e with { SourceNodeId = Rename(e.SourceNodeId), TargetNodeId = Rename(e.TargetNodeId) }).ToArray()
+            },
+            SearchText = snapshot.SearchText.Select(f => f with { NodeId = Rename(f.NodeId) }).ToArray()
+        };
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        writer.WriteFull(custom, token, full.VerifySelection);
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var saved = reader.Snapshot(token);
+        Assert.Contains(original with { Id = Rename(original.Id) }, saved.Graph.Nodes);
+        Assert.Contains(saved.SearchText, f => f.NodeId == Rename(original.Id));
     }
 
     [Fact]

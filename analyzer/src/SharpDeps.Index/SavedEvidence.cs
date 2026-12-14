@@ -19,7 +19,8 @@ internal static class SavedEvidence
         var g = snapshot.Graph;
         var workspace = Guid.ParseExact(g.WorkspaceId[3..], "N");
         var tails = lookupNodes == null && snapshot.Documents.Count != 0;
-        w.Write((byte)(tails ? 8 : lookupNodes is null ? 2 : 3));
+        var localKeys = tails && snapshot.Documents is [{ LocalKeys: true }];
+        w.Write((byte)(localKeys ? 9 : tails ? 8 : lookupNodes is null ? 2 : 3));
         w.Text(g.WorkspaceId); w.Text(g.SnapshotId); w.Write(g.Generation); w.Write((int)g.Coverage);
         w.Items(g.Variants, v =>
         {
@@ -50,6 +51,7 @@ internal static class SavedEvidence
             if (e.SourceOccurrenceId is null) w.Text(e.VariantId);
             w.Text(e.Kind); w.Write7BitEncodedInt((int)e.Certainty); w.Text(e.Producer); Location(e.Evidence);
             w.Text(e.Origin); w.Binding(e.ExtensionBinding); w.Http(e.HttpGetDeclaration);
+            if (localKeys && e.Producer == "markdown-symbol-resolver") return;
             var derived = derivedIds && e is
                 { Producer: "roslyn-operation" or "roslyn-declaration", SourceOccurrenceId: not null,
                     TargetOccurrenceId: not null, Evidence.ContentHash: not null }
@@ -145,7 +147,7 @@ internal static class SavedEvidence
 
     internal static IndexSnapshot Decode(byte[] bytes, CancellationToken token,
         IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, IReadOnlyDictionary<string, string>? rebound = null,
-        IReadOnlyList<HarnessNode>? lookupNodes = null, string? partitionKey = null)
+        IReadOnlyList<HarnessNode>? lookupNodes = null, string? partitionKey = null, bool documentPart = false)
     {
         try
         {
@@ -156,7 +158,9 @@ internal static class SavedEvidence
             using var input = new MemoryStream(data);
             using var r = new SnapshotDecoder(input, token);
             var format = r.ReadByte();
-            if (lookupNodes is null ? format is not (2 or 4 or 5 or 6 or 7 or 8) : format != 3) throw new InvalidDataException();
+            var localKeys = format == 9 && documentPart;
+            if (lookupNodes is null ? !localKeys && format is not (2 or 4 or 5 or 6 or 7 or 8) : format != 3)
+                throw new InvalidDataException();
             var id = r.Required();
             var workspace = Guid.ParseExact(id[3..], "N");
             var snapshot = r.Required();
@@ -181,6 +185,7 @@ internal static class SavedEvidence
                 var variant = source is null ? r.Text() : source.VariantId;
                 var edge = new HarnessEdge("", from, to, source?.Id, target?.Id, variant, r.Required(),
                     (HarnessCertainty)r.Read7BitEncodedInt(), r.Required(), Location(), r.Text(), r.Binding(), r.Http());
+                if (localKeys && edge.Producer == "markdown-symbol-resolver") return edge;
                 return edge with { Id = r.ReadBoolean() ? r.ReadString() : EdgeId(workspace, edge) ?? throw new InvalidDataException() };
             });
             var legacy = r.RequiredItems(() =>
@@ -200,6 +205,7 @@ internal static class SavedEvidence
                 r.RequiredItems(() => new IndexSectionIdentity(r.Required(), r.Required(), r.Text(), r.Text())))
                 {
                     Diagnostics = r.RequiredItems(r.Required),
+                    LocalKeys = localKeys,
                     TailStart = format >= 4 && r.Read7BitEncodedInt() is > 0 and var tail ? tail - 1 : null,
                     BindingNames = format >= 5 ? r.Items(r.Required) : null,
                     BindingHash = format >= 5 ? r.Text() : null,

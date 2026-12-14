@@ -43,6 +43,7 @@ public sealed record IndexDocumentIdentity(Guid DocumentUuid, string RelativePat
     string ContentHash, string ScopeId, string ParserVersion, string ContractVersion, string ProfileId,
     string OptionsHash, IReadOnlyList<IndexSectionIdentity> Sections)
 {
+    internal bool LocalKeys { get; init; }
     internal int? TailStart { get; init; }
     internal int? MentionCount { get; init; }
     internal int? HeadingStart { get; init; }

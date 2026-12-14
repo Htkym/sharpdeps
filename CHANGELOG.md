@@ -6,11 +6,13 @@
 
 - Install the unified SharpDeps tool for both the CLI and the MCP server. Rebuild earlier indexes in Schema 5.
 - Use incremental sync, search Japanese text, inspect implementations and trace paths across the workspace.
+- Update plain Markdown paragraphs and headings without loading the full code graph. Use the same SharpDeps build for all processes that share an index. Older preview builds cannot read the new cache format.
 
 ### 日本語
 
 - CLI と MCP サーバーを一つのツールに統合しました。旧形式の索引は Schema 5 で再作成してください。
 - 差分同期、日本語検索、実装先の確認、プロジェクトをまたぐ経路の検索に対応しました。
+- Markdown の通常の段落や見出しを更新するときに、コードの依存関係をすべて読み込む処理を省きました。旧プレビュー版は新しいキャッシュ形式を読み込めないため、同じ索引を使うプロセスでは SharpDeps のビルドをそろえてください。
 
 ## 0.7.0
 

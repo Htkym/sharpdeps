@@ -1,6 +1,7 @@
 namespace SharpDeps.Analysis.Core.Identity;
 
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using SharpDeps.Analysis.Contracts.Harness;
@@ -116,5 +117,34 @@ public static class HarnessIdentity
             BinaryPrimitives.WriteUInt64BigEndian(output[1..], (ulong)size);
             return output[(9 + size)..];
         }
+    }
+}
+
+internal static class MarkdownIdentity
+{
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    internal static string OccurrenceId(string documentId, string scope, string source, string? version,
+        string? contentHash, string parser, string options, string kind, string key)
+        => HarnessIdentity.HashFields("hmdf", "sharpdeps-markdown-projection/1", documentId, scope, source,
+            version, contentHash, parser, options, kind, key);
+
+    internal static string ResolverId(params ReadOnlySpan<string> parts)
+    {
+        var size = 0;
+        foreach (var part in parts)
+            size = checked(size + 11 + StrictUtf8.GetByteCount(part));
+        Span<byte> buffer = size <= 2048 ? stackalloc byte[size] : new byte[size];
+        var position = 0;
+        foreach (var part in parts)
+        {
+            if (!part.Length.TryFormat(buffer[position..], out var length, provider: CultureInfo.InvariantCulture)) throw new InvalidOperationException();
+            position += length;
+            buffer[position++] = (byte)':';
+            position += StrictUtf8.GetBytes(part, buffer[position..]);
+        }
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(buffer[..position], hash);
+        return Identity.FormatId("hmdf", hash);
     }
 }

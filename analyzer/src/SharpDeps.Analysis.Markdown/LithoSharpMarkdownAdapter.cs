@@ -236,7 +236,7 @@ public sealed partial class LithoSharpMarkdownAdapter
             edges.Add(new(id, from, to, null, null, null, kind, certainty, "sharpdeps-markdown/1", Location(evidence)));
             return id;
         }
-        string LocalId(string kind, string key) => OccurrenceId(documentId, request.ScopeId, request.SourceId,
+        string LocalId(string kind, string key) => MarkdownIdentity.OccurrenceId(documentId, request.ScopeId, request.SourceId,
             request.SourceVersion, facts.TextHash, facts.ParserVersion, facts.OptionsHash, kind, key);
         void AddMetadataSearch(string key, MarkdownYamlNode value)
         {
@@ -272,11 +272,6 @@ public sealed partial class LithoSharpMarkdownAdapter
                     yield return (key, mapping.Children[i + 1]);
         }
     }
-
-    internal static string OccurrenceId(string documentId, string scope, string source, string? version,
-        string? contentHash, string parser, string options, string kind, string key)
-        => HarnessIdentity.HashFields("hmdf", "sharpdeps-markdown-projection/1", documentId, scope, source,
-            version, contentHash, parser, options, kind, key);
 
     private static IReadOnlyList<T> Freeze<T>(IEnumerable<T> values) => Array.AsReadOnly(values.ToArray());
 }

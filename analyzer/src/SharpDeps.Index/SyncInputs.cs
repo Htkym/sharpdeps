@@ -94,19 +94,20 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
     internal static byte[] DocumentManifest(IReadOnlyList<IndexFile> files)
         => IndexDatabase.Compress(EncodeManifest(files.Where(f => f.Kind == "markdown").ToArray(), false));
 
+    private const string SourcePrefix = "cli-input:";
+
     internal static byte[] EncodeManifest(IReadOnlyList<IndexFile> files, bool split = true)
     {
         using var output = new MemoryStream();
         using var writer = new SnapshotEncoder(output);
-        writer.Write(split ? (byte)3 : (byte)2);
+        writer.Write(split ? (byte)4 : (byte)2);
         writer.Items(files, file =>
         {
-            if (split)
-            {
-                writer.Write(file.Kind == "markdown");
-                if (file.Kind == "markdown") return;
-            }
-            writer.Write(file.SourceId);
+            if (split && file.Kind == "markdown") { writer.Write((byte)1); return; }
+            var pathKey = split && file.SourceId.StartsWith(SourcePrefix, StringComparison.Ordinal)
+                && file.SourceId.AsSpan(SourcePrefix.Length).SequenceEqual(file.RelativePath);
+            if (split) writer.Write(pathKey ? (byte)2 : (byte)0);
+            if (!pathKey) writer.Write(file.SourceId);
             writer.Write(file.RelativePath);
             writer.Text(file.Kind);
             Span<byte> hash = stackalloc byte[32];
@@ -124,23 +125,26 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
     internal static IReadOnlyList<IndexFile> Manifest(byte[] bytes, Func<byte[]>? documents = null)
     {
         var data = IndexDatabase.Expand(bytes);
-        if (data.Length == 0 || data[0] is not (1 or 2 or 3)) return LegacyManifest(data);
+        if (data.Length == 0 || data[0] is not (1 or 2 or 3 or 4)) return LegacyManifest(data);
         try
         {
             using var stream = new MemoryStream(data);
             using var reader = new SnapshotDecoder(stream, CancellationToken.None);
             var version = reader.ReadByte();
-            var docs = version == 3 ? Manifest(documents?.Invoke() ?? throw new InvalidDataException()) : [];
+            var docs = version >= 3 ? Manifest(documents?.Invoke() ?? throw new InvalidDataException()) : [];
             var doc = 0;
             var files = reader.RequiredItems(() =>
             {
-                if (version == 3 && reader.ReadBoolean())
+                var key = version >= 3 ? reader.ReadByte() : 0;
+                if (key > 2 || key == 2 && version < 4) throw new InvalidDataException();
+                if (key == 1)
                 {
                     if (doc >= docs.Count || docs[doc].Kind != "markdown") throw new InvalidDataException();
                     return docs[doc++];
                 }
-                var sourceId = reader.ReadString();
+                var sourceId = key == 2 ? null : reader.ReadString();
                 var path = reader.ReadString();
+                sourceId ??= SourcePrefix + path;
                 var kind = reader.Required();
                 var hash = version == 1 ? reader.ReadString() : ReadHash();
                 var length = reader.ReadInt64();

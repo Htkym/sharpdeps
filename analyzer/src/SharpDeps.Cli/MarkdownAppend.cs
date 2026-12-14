@@ -58,7 +58,7 @@ public static partial class CliIndexer
         return new(update, () =>
         {
             if (IncrementalSyncPlanner.Timestamp(path) != file.MtimeNs || new FileInfo(path).Length != file.ByteLength)
-                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+                throw new IndexStoreException("SOURCE_CHANGED_SINCE_STAGING", "The staged Markdown input changed.");
             var confirmed = plan.Confirmation?.GetAwaiter().GetResult() ?? plan;
             if (confirmed is not { MarkdownOnly: true, Changed: [var name] } || name != relative ||
                 !confirmed.Inputs.Contains(path, StringComparer.Ordinal))
@@ -124,8 +124,8 @@ public static partial class CliIndexer
         if (changed.MentionCount is not int count || count < 0 || count > file.Utf16Length) return null;
         var insertion = literal.Heading ? count : changed.HeadingStart ?? -1;
         if (insertion < 0 || insertion > count) return null;
-        string Id(int ordinal) => MarkdownSymbolResolver.LocalId(literal.Document, file.ContentHash, "mention",
-            ordinal.ToString(CultureInfo.InvariantCulture));
+        var keys = new DocumentKeys(changed, literal.Document, file.SourceId, changed.LocalKeys ? null : file.ContentHash);
+        string Id(int ordinal) => keys.Id("mention", ordinal);
 
         var mentions = new List<MarkdownSymbolMention>();
         var fields = update.SearchText.ToList();
@@ -146,7 +146,8 @@ public static partial class CliIndexer
                 fields.Add(new(id, word, "", "", "", file.RelativePath));
             }
         }
-        if (mentions.Count == 0 || EvidenceParts.SearchLength(fields) + update.DeferredSearchLength >
+        if (mentions.Count == 0 || count + mentions.Count > file.Utf16Length ||
+            EvidenceParts.SearchLength(fields) + update.DeferredSearchLength >
             IndexSnapshotValidator.MaximumSearchTextUtf16) return null;
         var graph = update.Graph;
         if (insertion < count)
@@ -168,7 +169,8 @@ public static partial class CliIndexer
                 var to = moved.GetValueOrDefault(edge.TargetNodeId, edge.TargetNodeId);
                 return from == edge.SourceNodeId && to == edge.TargetNodeId ? edge : edge with
                 {
-                    SourceNodeId = from, TargetNodeId = to, Id = MarkdownSymbolResolver.LocalId(from, to, edge.Kind)
+                    SourceNodeId = from, TargetNodeId = to,
+                    Id = changed.LocalKeys ? "" : MarkdownIdentity.ResolverId(from, to, edge.Kind)
                 };
             }
         }
@@ -288,7 +290,7 @@ public static partial class CliIndexer
         if (replacement is { } replacedParagraph)
             names.ExceptWith(Words(replacedParagraph.Original).Select(t => t.Word));
         var saved = lookup(names);
-        if (saved == null || saved.OmittedCodeNodes == 0 || saved.Catalog.Count != 0 ||
+        if (saved == null || saved.OmittedCodeNodes == 0 || saved.Catalog.Count != 0 || saved.Aliases.Count != 0 ||
             saved.Documents.SingleOrDefault(d => d.RelativePath == file.RelativePath) is not { TailStart: int bodyStart } doc ||
             bodyStart < 0 || bodyStart > length || doc.ScopeId != saved.Graph.WorkspaceId || doc.ContentHash != old.ContentHash ||
             doc.Sections.Count is < 2 or > 128 || doc.Sections[0].HeadingKey != "preamble" ||
@@ -353,20 +355,12 @@ public static partial class CliIndexer
             sections[^1] = sections[^1] with { BodyHash = BodyHash(level > 0 ? start : text.Length) };
         var links = affected.Count(n => n.Kind == HarnessNodeKind.LinkTarget);
         var edgeCount = graph.Edges.Count(e => e.Producer == "sharpdeps-markdown/1" && e.Evidence?.SourceId == file.SourceId);
-        var ids = new Dictionary<string,string>(StringComparer.Ordinal);
-        Rebind("frontmatter", affected.Count(n => n.Kind == HarnessNodeKind.FrontMatter));
-        Rebind("link-target", links);
-        Rebind("code-fence", affected.Count(n => n.Kind == HarnessNodeKind.CodeFence));
-        Rebind("edge", edgeCount);
         var mentions = affected.Count(n => n.Kind == HarnessNodeKind.SymbolMention);
         var count = doc.MentionCount ?? mentions + links;
         if (count < mentions || count > length) return null;
-        for (var i = 0; i < count; i++)
-        {
-            var key = i.ToString(CultureInfo.InvariantCulture);
-            ids[MarkdownSymbolResolver.LocalId(document, old.ContentHash, "mention", key)] =
-                MarkdownSymbolResolver.LocalId(document, file.ContentHash, "mention", key);
-        }
+        var previous = new DocumentKeys(doc, document, file.SourceId, doc.LocalKeys ? null : old.ContentHash);
+        var current = previous with { Hash = doc.LocalKeys ? null : file.ContentHash };
+        var ids = previous.Rebind(current, affected, edgeCount, count, level == 0 ? null : sections.Count + 1, token);
         var nodes = new List<HarnessNode>(graph.Nodes.Count + 1);
         var edges = new List<HarnessEdge>(graph.Edges.Count + 1);
         var fields = new List<IndexSearchText>(saved.SearchText.Count + 1);
@@ -374,7 +368,7 @@ public static partial class CliIndexer
         {
             if (n.Location?.SourceId != file.SourceId) { nodes.Add(n); continue; }
             if (n.Kind is not (HarnessNodeKind.Section or HarnessNodeKind.Document or HarnessNodeKind.SourceFile) &&
-                !ids.ContainsKey(n.Id)) return null;
+                !doc.LocalKeys && !ids.ContainsKey(n.Id)) return null;
             nodes.Add(n with { Id = Id(n.Id), ParentId = n.ParentId is null ? null : Id(n.ParentId), Location = Move(n.Location, n.Id) });
         }
         foreach (var e in graph.Edges)
@@ -382,8 +376,12 @@ public static partial class CliIndexer
             if (e.Evidence?.SourceId != file.SourceId) { edges.Add(e); continue; }
             var source = Id(e.SourceNodeId);
             var target = Id(e.TargetNodeId);
-            var id = e.Producer == "markdown-symbol-resolver" ? MarkdownSymbolResolver.LocalId(source, target, e.Kind)
-                : ids.GetValueOrDefault(e.Id);
+            var id = e.Producer switch
+            {
+                "markdown-symbol-resolver" => doc.LocalKeys ? "" : MarkdownIdentity.ResolverId(source, target, e.Kind),
+                "sharpdeps-markdown/1" => doc.LocalKeys ? Id(e.Id) : ids.GetValueOrDefault(e.Id),
+                _ => null
+            };
             if (id == null) return null;
             edges.Add(e with { Id = id, SourceNodeId = source, TargetNodeId = target, Evidence = Move(e.Evidence, target) });
         }
@@ -409,7 +407,7 @@ public static partial class CliIndexer
             var id = HarnessIdentity.SectionId(workspace, document, tokenValue);
             var location = new HarnessLocation(file.SourceId, file.ContentHash, file.ContentHash, new(start, text.Length - start));
             nodes.Add(new(id, HarnessNodeKind.Section, value, parent, location));
-            edges.Add(new(Local(file.ContentHash, "edge", sections.Count + 1), parent, id, null, null, null,
+            edges.Add(new(current.Id("edge", sections.Count + 1), parent, id, null, null, null,
                 "contains", HarnessCertainty.Resolved, "sharpdeps-markdown/1", location));
             fields.Add(new(id, value, "", value, "", file.RelativePath));
             sections.Add(new("section-" + (sections.Count - 1).ToString(CultureInfo.InvariantCulture), tokenValue, headingKey, null));
@@ -479,18 +477,6 @@ public static partial class CliIndexer
         static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
         string Hash(int offset, int end) => Digest(text[offset..end]);
         string? BodyHash(int end) => text.AsSpan(bodyStart, end - bodyStart).IsWhiteSpace() ? null : Hash(bodyStart, end);
-        string Local(string hash, string kind, int index) => LithoSharpMarkdownAdapter.OccurrenceId(document, doc.ScopeId,
-            file.SourceId, hash, hash, doc.ParserVersion, doc.OptionsHash, kind, index.ToString(CultureInfo.InvariantCulture));
-
-        void Rebind(string kind, int count)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                token.ThrowIfCancellationRequested();
-                var index = level != 0 && kind == "edge" && i > sections.Count ? i + 1 : i;
-                ids[Local(old.ContentHash, kind, i)] = Local(file.ContentHash, kind, index);
-            }
-        }
 
         HarnessLocation Move(HarnessLocation location, string owner)
         {
