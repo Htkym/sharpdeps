@@ -15,6 +15,13 @@ public sealed partial class IncrementalSyncTests
         var library = Path.Combine(fixture.Root, "Library", "Library.csproj");
         File.WriteAllText(Path.Combine(fixture.Root, "Shared.cs"), "public record Shared(int Id);");
         File.WriteAllText(Path.Combine(fixture.Root, "rules.txt"), "checks");
+        File.WriteAllText(Path.Combine(fixture.Root, ".editorconfig"), """
+            root = true
+
+            [*.g.cs]
+            generated_code = false
+            dotnet_diagnostic.CS0168.severity = error
+            """);
         File.WriteAllText(library, File.ReadAllText(library).Replace("</Project>", """
             <ItemGroup>
               <Compile Include="../Shared.cs"/>
@@ -57,6 +64,16 @@ public sealed partial class IncrementalSyncTests
             Assert.Equal(recipe.Analyzers, direct.Recipes[key].Analyzers);
             Assert.Equal(recipe.SupportsLiteralReuse, direct.Recipes[key].SupportsLiteralReuse);
             Assert.Equal(result.DefiningVariantByAssembly[key], direct.Result.DefiningVariantByAssembly[key]);
+            foreach (var tree in before.SyntaxTrees.Where(t => t.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
+            {
+                var generated = direct.Result.Compilations[key].SyntaxTrees.Single(t => t.FilePath == tree.FilePath);
+                var prior = before.Options.SyntaxTreeOptionsProvider!;
+                var current = direct.Result.Compilations[key].Options.SyntaxTreeOptionsProvider!;
+                Assert.Equal(prior.IsGenerated(tree, token), current.IsGenerated(generated, token));
+                Assert.Equal(prior.TryGetDiagnosticValue(tree, "CS0168", token, out var expectedSeverity),
+                    current.TryGetDiagnosticValue(generated, "CS0168", token, out var actualSeverity));
+                Assert.Equal(expectedSeverity, actualSeverity);
+            }
             foreach (var after in new[] { result.Compilations[key], direct.Result.Compilations[key] })
             {
                 Assert.DoesNotContain(after.GetDiagnostics(token), d => d.Severity == DiagnosticSeverity.Error);
@@ -80,16 +97,19 @@ public sealed partial class IncrementalSyncTests
             [*.cs]
             dotnet_diagnostic.CS0168.severity = error
             """);
+        File.WriteAllText(Path.Combine(fixture.Root, "App", "Missing.cs"), "class Missing : UnknownBase { }");
         var source = Path.Combine(fixture.Root, "App", "Checks.cs");
         File.WriteAllText(source, "class Checks { void Run() { int unset; int assigned = 1; } }");
         await fixture.Restore(token);
         var full = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, token);
-        Assert.Contains(full.Snapshot.Graph.Diagnostics ?? [], d => d is { Code: "cli.compilerErrors", Count: 2 });
+        Assert.Contains(full.Snapshot.Graph.Diagnostics ?? [], d => d is { Code: "cli.compilerErrors", Count: 3 });
+        Assert.Contains(full.Snapshot.Graph.Diagnostics ?? [], d => d is { Code: "cli.loaderLimitations", Count: 2 });
 
         File.WriteAllText(source, "class Checks { void Run() { int assigned = 2; } }");
         var edited = await CliIndexer.BuildForPublicationAsync(fixture.Options, full.Snapshot, token);
         Assert.Equal("tier1a-local", edited.SyncMode);
-        Assert.Contains(edited.Snapshot.Graph.Diagnostics ?? [], d => d is { Code: "cli.compilerErrors", Count: 1 });
+        Assert.Contains(edited.Snapshot.Graph.Diagnostics ?? [], d => d is { Code: "cli.compilerErrors", Count: 2 });
+        Assert.Contains(edited.Snapshot.Graph.Diagnostics ?? [], d => d is { Code: "cli.loaderLimitations", Count: 2 });
     }
 
     [Fact]

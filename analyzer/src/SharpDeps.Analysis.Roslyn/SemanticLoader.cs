@@ -281,7 +281,7 @@ public static class SemanticLoader
         var variants = new List<ProjectVariantInfo>();
         var references = new List<ReferenceEdgeInfo>();
         var unresolvedReferences = 0;
-        var errorHints = new List<(string Project, string Hint, string Id, string Message)>();
+        var projectErrors = new List<(string Project, string? Framework, Diagnostic[] Errors)>();
         var loadedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var generatedDocuments = new List<GeneratedSourceDocumentInfo>();
 
@@ -356,19 +356,7 @@ public static class SemanticLoader
             var errorDiagnostics = diagnosticsForProject?.Length ?? 0;
             string? firstCompilerErrorCode = diagnosticsForProject?.FirstOrDefault()?.Id;
             if (diagnosticsForProject is { Length: > 0 })
-            {
-                foreach (var diagnostic in diagnosticsForProject)
-                    if (ErrorHints.TryGetValue(diagnostic.Id, out var hint))
-                        errorHints.Add((project.Name, hint, diagnostic.Id, diagnostic.GetMessage()));
-
-                var sampleErrors = diagnosticsForProject.Take(3).Select(d => d.Id + ": " + d.GetMessage());
-                limitations.Add(
-                    new ProbeLimitation(
-                        "semantic.compilationErrors",
-                        $"'{project.Name}' ({targetFramework ?? "unknown TFM"}) has {errorDiagnostics} error diagnostic(s): "
-                        + string.Join(" | ", sampleErrors),
-                        errorDiagnostics));
-            }
+                projectErrors.Add((project.Name, targetFramework, diagnosticsForProject));
 
             variants.Add(
                 new ProjectVariantInfo(
@@ -486,7 +474,7 @@ public static class SemanticLoader
                     FailureReason: message));
         }
 
-        AddActionableDiagnostics(errorHints, limitations);
+        AddCompilationErrors(projectErrors, limitations.Add);
 
         if (solution.Projects.Any(project => project.Language != LanguageNames.CSharp))
         {
@@ -814,11 +802,22 @@ public static class SemanticLoader
             .ToArray();
     }
 
-    /// <summary>Turns raw compiler errors into named, actionable limitations.</summary>
-    private static void AddActionableDiagnostics(
-        IReadOnlyList<(string Project, string Hint, string Id, string Message)> hints,
-        List<ProbeLimitation> limitations)
+    internal static void AddCompilationErrors(
+        IEnumerable<(string Project, string? Framework, Diagnostic[] Errors)> projectErrors, Action<ProbeLimitation> add)
     {
+        var hints = new List<(string Project, string Hint, string Id, string Message)>();
+        foreach (var (project, framework, errors) in projectErrors.OrderBy(entry => entry.Project, StringComparer.Ordinal))
+        {
+            foreach (var diagnostic in errors)
+                if (ErrorHints.TryGetValue(diagnostic.Id, out var hint))
+                    hints.Add((project, hint, diagnostic.Id, diagnostic.GetMessage()));
+
+            var sampleErrors = errors.Take(3).Select(d => d.Id + ": " + d.GetMessage());
+            add(new("semantic.compilationErrors",
+                $"'{project}' ({framework ?? "unknown TFM"}) has {errors.Length} error diagnostic(s): "
+                + string.Join(" | ", sampleErrors), errors.Length));
+        }
+
         foreach (var group in hints.GroupBy(hint => hint.Hint, StringComparer.Ordinal))
         {
             var projects = group
@@ -847,7 +846,7 @@ public static class SemanticLoader
                 _ => ("semantic.compilationHint", "Compilation diagnostics require attention. Example: " + sample)
             };
 
-            limitations.Add(new ProbeLimitation(code, message, group.Count()));
+            add(new(code, message, group.Count()));
         }
     }
 

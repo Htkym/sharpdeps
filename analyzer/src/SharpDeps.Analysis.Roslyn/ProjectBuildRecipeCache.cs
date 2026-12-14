@@ -216,6 +216,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         var variants = new ConcurrentDictionary<string, ProjectVariantInfo>(StringComparer.Ordinal);
         var generated = new ConcurrentBag<GeneratedSourceDocumentInfo>();
         var limitations = new ConcurrentBag<ProbeLimitation>();
+        var projectErrors = new ConcurrentBag<(string Project, string? Framework, Diagnostic[] Errors)>();
         var verifyGenerated = new HashSet<string>(StringComparer.Ordinal);
         await Compile(direct);
         Dictionary<string, byte[]> hashes = new(StringComparer.Ordinal);
@@ -248,6 +249,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             affected.IntersectWith(direct.Concat(cascade));
             if (cascade.Count != 0) await Compile(cascade);
         }
+        if (!projectErrors.IsEmpty) SemanticLoader.AddCompilationErrors(projectErrors, limitations.Add);
         var profile = SemanticLoader.BuildProfile(recipes.OrderBy(r => r.Variant.ProjectName, StringComparer.Ordinal)
             .Select(r => new SemanticVariantInfo(r.Variant.ProjectName, r.Variant.ProjectPath, r.Variant.TargetFramework)).ToArray(), options);
         var report = new SemanticProbeReport("semantic-probe-1", DateTimeOffset.UtcNow.ToString("O"),
@@ -322,7 +324,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                     token.ThrowIfCancellationRequested();
                     var errors = compilation.GetDiagnostics(token).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
                     if (errors.Length > 0)
-                        limitations.Add(new("semantic.compilationErrors", errors[0].GetMessage(), errors.Length));
+                        projectErrors.Add((recipe.Variant.ProjectName, recipe.Variant.TargetFramework, errors));
                     foreach (var retained in state.Retained) generated.Add(retained);
                     var issues = new List<ProbeLimitation>();
                     foreach (var output in outputs)
@@ -644,10 +646,13 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             path => path, configs.GetOptionsForSourcePath, StringComparer.Ordinal);
 
         public override GeneratedKind IsGenerated(SyntaxTree tree, CancellationToken cancellationToken)
-            => files.TryGetValue(tree.FilePath, out var options) &&
-                options.AnalyzerOptions.TryGetValue("generated_code", out var value) && bool.TryParse(value, out var generated)
-                    ? generated ? GeneratedKind.MarkedGenerated : GeneratedKind.NotGenerated
-                    : GeneratedKind.Unknown;
+        {
+            if (!files.TryGetValue(tree.FilePath, out var options))
+                options = configs.GetOptionsForSourcePath(tree.FilePath);
+            return options.AnalyzerOptions.TryGetValue("generated_code", out var value) && bool.TryParse(value, out var generated)
+                ? generated ? GeneratedKind.MarkedGenerated : GeneratedKind.NotGenerated
+                : GeneratedKind.Unknown;
+        }
 
         public override bool TryGetDiagnosticValue(SyntaxTree tree, string diagnosticId, CancellationToken cancellationToken,
             out ReportDiagnostic severity)
