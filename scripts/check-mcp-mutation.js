@@ -7,23 +7,51 @@ const { createInterface } = require('node:readline');
 const { setTimeout: delay } = require('node:timers/promises');
 const { withTool } = require('./check-release');
 
-async function idleBytes(pid) {
+function children(pid) {
   const tasks = `/proc/${pid}/task`;
-  const deadline = performance.now() + 20000;
-  function hasChildren(tid) {
+  return fs.readdirSync(tasks).flatMap((tid) => {
     try {
-      return fs.readFileSync(path.join(tasks, tid, 'children'), 'utf8').trim() !== '';
+      const ids = fs.readFileSync(path.join(tasks, tid, 'children'), 'utf8').trim();
+      return ids ? ids.split(/\s+/).map(Number) : [];
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      return false;
+      return [];
     }
-  }
-  while (fs.readdirSync(tasks).some(hasChildren)) {
+  });
+}
+
+async function idleBytes(pid) {
+  const deadline = performance.now() + 20000;
+  while (children(pid).length) {
     assert.ok(performance.now() < deadline, 'MCP worker did not exit while idle');
     await delay(100);
   }
   const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
   return Number(status.match(/^VmRSS:\s+(\d+) kB$/m)[1]) * 1024;
+}
+
+async function verifyBlockedWorkerExit(executable, cwd) {
+  const host = spawn(executable, ['mcp'], { cwd, timeout: 15000 });
+  const closed = once(host, 'close', { signal: AbortSignal.timeout(15000) });
+  let worker;
+  try {
+    host.stdin.write('{"jsonrpc":"2.0","method":"tools/list","id":1}\n');
+    await once(host.stdout, 'data', { signal: AbortSignal.timeout(10000) });
+    const pids = children(host.pid);
+    assert.equal(pids.length, 1);
+    assert.equal(fs.realpathSync(`/proc/${pids[0]}/exe`), fs.realpathSync(executable));
+    assert.ok(process.kill(pids[0], 'SIGSTOP'));
+    worker = pids[0];
+    assert.ok(host.kill('SIGKILL'));
+    await closed;
+    worker = undefined;
+  } finally {
+    if (!host.killed) host.kill('SIGKILL');
+    if (worker && fs.existsSync(`/proc/${worker}/exe`)) {
+      assert.equal(fs.realpathSync(`/proc/${worker}/exe`), fs.realpathSync(executable));
+      process.kill(worker, 'SIGCONT');
+    }
+  }
 }
 
 async function verify(executable, scratch) {
@@ -173,6 +201,7 @@ async function verify(executable, scratch) {
       });
       assert.match(text(resumed), /=> 2/);
       assert.ok(idleRss <= 40000000, `MCP idle RSS: ${idleRss} bytes`);
+      await verifyBlockedWorkerExit(executable, root);
     }
     return {
       initializeMs,

@@ -67,6 +67,12 @@ public static partial class CliApplication
     private static ProcessStartInfo QueryProcess(CliArguments host, CliWorkspace workspace, bool modern, int parent)
     {
         var start = CreateChild(workspace);
+        if (OperatingSystem.IsWindows() && Console.IsOutputRedirected && !host.Has("allow-mutations"))
+        {
+            start.RedirectStandardOutput = false;
+            start.KillOnParentExit = true;
+        }
+        if (OperatingSystem.IsLinux() && parent > 0) start.KillOnParentExit = true;
         start.ArgumentList.Add("--mcp-query-helper");
         start.ArgumentList.Add(workspace.IndexPath);
         start.ArgumentList.Add(modern ? "modern" : "legacy");

@@ -18,13 +18,14 @@ internal static class McpRelay
             try
             {
                 worker.StandardInput.NewLine = "\n";
-                var copy = worker.StandardOutput.BaseStream.CopyToAsync(output, token);
+                var exit = worker.WaitForExitAsync(token);
+                var response = start.RedirectStandardOutput ? worker.StandardOutput.BaseStream.CopyToAsync(output, token) : exit;
                 var idle = worker.StandardError.ReadLineAsync(token).AsTask();
                 long sent = 0;
                 while (true)
                 {
-                    var ready = await Task.WhenAny(next, idle, copy).WaitAsync(token);
-                    if (ready == copy) throw new InvalidOperationException("MCP worker stopped unexpectedly.");
+                    var ready = await Task.WhenAny(next, idle, response).WaitAsync(token);
+                    if (ready == response) throw new InvalidOperationException("MCP worker stopped unexpectedly.");
                     if (ready == idle)
                     {
                         var status = await idle ?? throw new InvalidOperationException("MCP worker stopped unexpectedly.");
@@ -43,7 +44,7 @@ internal static class McpRelay
                     next = input.ReadLineAsync(token).AsTask();
                 }
                 worker.StandardInput.Close();
-                await Task.WhenAll(copy, worker.WaitForExitAsync(token)).WaitAsync(TimeSpan.FromSeconds(5), token);
+                await Task.WhenAll(response, exit).WaitAsync(TimeSpan.FromSeconds(5), token);
                 if (worker.ExitCode != 0) throw new InvalidOperationException("MCP worker stopped unexpectedly.");
             }
             finally
