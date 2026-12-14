@@ -10,6 +10,7 @@
   </ItemGroup>
   <Target Name="PackStartupAssemblies" AfterTargets="SelectToolPayload" Condition="'$(Configuration)' == 'Release'">
     <PropertyGroup>
+      <_StartupOptions>-r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; --targetarch x64 -O --Os --strip-debug-info --strip-inlining-info</_StartupOptions>
       <_StartupDir>$(IntermediateOutputPath)startup/</_StartupDir>
       <_RuntimeDir>runtimes/$(_StartupRid)/lib/$(TargetFramework)/</_RuntimeDir>
       <_References>$(NuGetPackageRoot)/microsoft.netcore.app.runtime.$(_StartupRid)/$(BundledNETCoreAppPackageVersion)/$(_RuntimeDir)</_References>
@@ -18,21 +19,21 @@
       <_Crossgen Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(_Crossgen).exe</_Crossgen>
     </PropertyGroup>
     <ItemGroup>
-      <_Startup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SQLitePCLRaw.*.dll" />
-      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Roslyn.dll;$(PublishDir)SharpDeps.Analysis.Core.dll" />
+      <_SharedStartup Include="$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SQLitePCLRaw.*.dll" />
+      <_WindowsStartup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Analysis.Core.dll;@(_SharedStartup)" />
     </ItemGroup>
     <MakeDir Directories="$(_StartupDir);$(_StartupDir)linux-x64" />
-    <Exec Command="&quot;$(_Crossgen)&quot; &quot;$(PublishDir)SharpDeps.Mcp.dll&quot; -r:&quot;$(_LinuxReferences)*.dll&quot; --targetos linux --targetarch x64 -O --Os --strip-debug-info -o &quot;$(_StartupDir)linux-x64/SharpDeps.Mcp.dll&quot;" />
-    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; -r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; --targetos windows --targetarch x64 -O --Os --strip-debug-info -o &quot;$(_StartupDir)%(_Startup.Filename).dll&quot;" />
+    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_SharedStartup.FullPath)&quot; -r:&quot;$(_LinuxReferences)*.dll&quot; --targetos linux $(_StartupOptions) -o &quot;$(_StartupDir)linux-x64/%(_SharedStartup.Filename).dll&quot;" />
+    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_WindowsStartup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; --targetos windows $(_StartupOptions) -o &quot;$(_StartupDir)%(_WindowsStartup.Filename).dll&quot;" />
     <Csc Sources="$(MSBuildThisFileDirectory)PrepareToolManifest.cs" References="@(ReferencePath)" TargetType="Exe" NoStandardLib="true" NoConfig="true"
          OutputAssembly="$(_StartupDir)PrepareToolManifest.dll" />
-    <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; &quot;$(PublishDir)$(AssemblyName).deps.json&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; $(_StartupRid) $(TargetFramework) @(_Startup->'%(Filename).dll', ' ')" />
-    <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; linux-x64 $(TargetFramework) SharpDeps.Mcp.dll" />
+    <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; &quot;$(PublishDir)$(AssemblyName).deps.json&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; $(_StartupRid) $(TargetFramework) @(_WindowsStartup->'%(Filename).dll', ' ')" />
+    <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; linux-x64 $(TargetFramework) @(_SharedStartup->'%(Filename).dll', ' ')" />
     <ItemGroup>
-      <TfmSpecificPackageFile Include="$(_StartupDir)linux-x64/SharpDeps.Mcp.dll" PackagePath="tools/$(TargetFramework)/any/runtimes/linux-x64/lib/$(TargetFramework)/" />
+      <TfmSpecificPackageFile Include="@(_SharedStartup->'$(_StartupDir)linux-x64/%(Filename).dll')" PackagePath="tools/$(TargetFramework)/any/runtimes/linux-x64/lib/$(TargetFramework)/" />
       <TfmSpecificPackageFile Remove="$(PublishDir)$(AssemblyName).deps.json" />
       <TfmSpecificPackageFile Include="$(_StartupDir)$(AssemblyName).deps.json" PackagePath="tools/$(TargetFramework)/any/" />
-      <TfmSpecificPackageFile Include="@(_Startup->'$(_StartupDir)%(Filename).dll')" PackagePath="tools/$(TargetFramework)/any/$(_RuntimeDir)" />
+      <TfmSpecificPackageFile Include="@(_WindowsStartup->'$(_StartupDir)%(Filename).dll')" PackagePath="tools/$(TargetFramework)/any/$(_RuntimeDir)" />
     </ItemGroup>
   </Target>
   <Target Name="CompressToolPackage" AfterTargets="Pack" Condition="'$(Configuration)' == 'Release'">
