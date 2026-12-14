@@ -17,6 +17,7 @@ public sealed class McpHost
         Cite repository-relative paths. Builds require permission.
         """;
 
+    internal const int IdleMilliseconds = 8000;
     private const string Modern = "2026-07-28";
     private static readonly string Version = Assembly.GetEntryAssembly()!
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
@@ -27,6 +28,7 @@ public sealed class McpHost
 
     private Func<bool, ProcessStartInfo>? Launch { get; init; }
     private bool? WorkerMode { get; init; }
+    private int Parent { get; init; }
 
     internal McpHost(Stream output) => this.output = output;
 
@@ -34,12 +36,13 @@ public sealed class McpHost
         => RunAsync(adapter, token, null);
 
     internal static async Task<int> RunAsync(McpQueryAdapter? adapter, CancellationToken token,
-        Func<bool, ProcessStartInfo>? launch, bool? workerMode = null)
+        Func<bool, ProcessStartInfo>? launch, bool? workerMode = null, int parent = 0)
     {
         using var input = new BoundedMcpInput(Console.OpenStandardInput());
         using var output = Console.OpenStandardOutput();
-        await new McpHost(output) { Launch = launch, WorkerMode = workerMode }.ServeAsync(input, adapter, token);
-        return 0;
+        var host = new McpHost(output) { Launch = launch, WorkerMode = workerMode, Parent = parent };
+        await host.ServeAsync(input, adapter, token);
+        return input.Session?.ExitCode(host.modernSession) ?? 0;
     }
 
     internal async Task ServeAsync(Stream input, McpQueryAdapter? adapter, CancellationToken token)
@@ -51,15 +54,19 @@ public sealed class McpHost
         {
             var count = 0L;
             modernSession = WorkerMode == true;
+            if (Parent > 0)
+                ((BoundedMcpInput)input).Session = new(Parent, Idle);
+            bool Idle() => adapter!.Idle && calls.Values.All(call => call.Task.IsCompleted);
+
             while (true)
             {
                 var next = reader.ReadLineAsync(session.Token).AsTask();
-                while (WorkerMode.HasValue && count > 0 && !next.IsCompleted)
+                while (Parent == 0 && WorkerMode.HasValue && count > 0 && !next.IsCompleted)
                 {
-                    try { await next.WaitAsync(TimeSpan.FromSeconds(8), session.Token); }
+                    try { await next.WaitAsync(TimeSpan.FromMilliseconds(IdleMilliseconds), session.Token); }
                     catch (TimeoutException)
                     {
-                        if (!adapter!.Idle || calls.Values.Any(call => !call.Task.IsCompleted)) continue;
+                        if (!Idle()) continue;
                         var mode = modernSession ? "modern " : "legacy ";
                         await Console.Error.WriteLineAsync(mode + count.ToString(System.Globalization.CultureInfo.InvariantCulture));
                         break;

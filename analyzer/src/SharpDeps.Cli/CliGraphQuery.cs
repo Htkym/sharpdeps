@@ -32,17 +32,21 @@ internal sealed partial class CliArguments
 public static partial class CliApplication
 {
     internal static async Task<int> McpAsync(string[] args, TextWriter error, CancellationToken token,
-        string? expectedIndex = null, bool modern = false)
+        string? expectedIndex = null, bool modern = false, int parent = 0)
     {
         try
         {
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
             if (expectedIndex == null)
-                return await McpHost.RunAsync(null, token, mode => QueryProcess(host, workspace, mode));
+            {
+                var direct = OperatingSystem.IsLinux() && Console.IsInputRedirected;
+                ProcessStartInfo Launch(bool mode) => QueryProcess(host, workspace, mode, direct ? Environment.ProcessId : 0);
+                return direct ? LinuxMcpSession.Run(Launch, token) : await McpHost.RunAsync(null, token, Launch);
+            }
             if (!CliPaths.SamePath(workspace.IndexPath, expectedIndex) || workspace.WorktreeReadonly == host.Has("index"))
                 throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
-            return await RunQueriesAsync(host, workspace, modern, token);
+            return await RunQueriesAsync(host, workspace, modern, parent, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return 130; }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -53,19 +57,20 @@ public static partial class CliApplication
         }
     }
 
-    private static async Task<int> RunQueriesAsync(CliArguments host, CliWorkspace workspace, bool modern, CancellationToken token)
+    private static async Task<int> RunQueriesAsync(CliArguments host, CliWorkspace workspace, bool modern, int parent, CancellationToken token)
     {
         using var session = new IndexToolSession(workspace.IndexPath);
         await using var adapter = new McpQueryAdapter((tool, input, ct) => CallAsync(host, workspace, tool, input, ct, session));
-        return await McpHost.RunAsync(adapter, token, null, workerMode: modern);
+        return await McpHost.RunAsync(adapter, token, null, workerMode: modern, parent: parent);
     }
 
-    private static ProcessStartInfo QueryProcess(CliArguments host, CliWorkspace workspace, bool modern)
+    private static ProcessStartInfo QueryProcess(CliArguments host, CliWorkspace workspace, bool modern, int parent)
     {
         var start = CreateChild(workspace);
         start.ArgumentList.Add("--mcp-query-helper");
         start.ArgumentList.Add(workspace.IndexPath);
         start.ArgumentList.Add(modern ? "modern" : "legacy");
+        start.ArgumentList.Add(parent.ToString(System.Globalization.CultureInfo.InvariantCulture));
         start.ArgumentList.Add("mcp");
         start.ArgumentList.Add("--root");
         start.ArgumentList.Add(workspace.Root);

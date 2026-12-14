@@ -4,7 +4,27 @@ const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { createInterface } = require('node:readline');
+const { setTimeout: delay } = require('node:timers/promises');
 const { withTool } = require('./check-release');
+
+async function idleBytes(pid) {
+  const tasks = `/proc/${pid}/task`;
+  const deadline = performance.now() + 20000;
+  function hasChildren(tid) {
+    try {
+      return fs.readFileSync(path.join(tasks, tid, 'children'), 'utf8').trim() !== '';
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return false;
+    }
+  }
+  while (fs.readdirSync(tasks).some(hasChildren)) {
+    assert.ok(performance.now() < deadline, 'MCP worker did not exit while idle');
+    await delay(100);
+  }
+  const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
+  return Number(status.match(/^VmRSS:\s+(\d+) kB$/m)[1]) * 1024;
+}
 
 async function verify(executable, scratch) {
   const root = path.join(scratch, 'workspace');
@@ -45,12 +65,13 @@ async function verify(executable, scratch) {
     );
     return id;
   }
-  async function receive() {
+  async function receive(errorCode) {
     const line = await replies.next();
     assert.equal(line.done, false, 'MCP exited before responding: ' + Buffer.concat(diagnostics));
     const reply = JSON.parse(line.value);
     assert.equal(reply.jsonrpc, '2.0');
-    assert.equal(reply.error, undefined, JSON.stringify(reply.error));
+    if (errorCode === undefined) assert.equal(reply.error, undefined, JSON.stringify(reply.error));
+    else assert.equal(reply.error?.code, errorCode, JSON.stringify(reply.error));
     return reply;
   }
   async function request(method, params) {
@@ -135,7 +156,33 @@ async function verify(executable, scratch) {
     const status = await receive();
     assert.equal(status.id, id);
     assert.match(text(status.result), /^fresh/);
-    return { initializeMs, toolsListMs, schemaBytes, cold, syncResult, concurrentReads: 20 };
+    let idleRss;
+    if (process.platform === 'linux') {
+      const _meta = {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientCapabilities': {}
+      };
+      await request('tools/list', { _meta });
+      idleRss = await idleBytes(child.pid);
+      const missing = send('tools/list', {});
+      assert.equal((await receive(-32602)).id, missing);
+      const resumed = await request('tools/call', {
+        _meta,
+        name: 'read',
+        arguments: { targets: ['Service'] }
+      });
+      assert.match(text(resumed), /=> 2/);
+      assert.ok(idleRss <= 40000000, `MCP idle RSS: ${idleRss} bytes`);
+    }
+    return {
+      initializeMs,
+      toolsListMs,
+      schemaBytes,
+      cold,
+      syncResult,
+      concurrentReads: 20,
+      idleRss
+    };
   } finally {
     child.stdin.end();
     const [code] = await exited;
