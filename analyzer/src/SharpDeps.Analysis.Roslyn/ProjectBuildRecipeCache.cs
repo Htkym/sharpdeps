@@ -261,18 +261,33 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         async Task Compile(IEnumerable<string> selected)
         {
             var pending = selected.SelectMany(id => dependencies[id].Append(id)).Except(built.Keys).ToHashSet();
-            while (pending.Count != 0)
+            var checking = changes is null && pending.Count > 1 ? new ConcurrentBag<Task>() : null;
+            try
             {
-                var wave = pending.Where(id => !dependencies[id].Overlaps(pending)).ToArray();
-                if (wave.Length == 0) throw new InvalidDataException("Cyclic compiler recipe.");
-                await Parallel.ForEachAsync(wave, token, (id, cancellation) =>
+                while (pending.Count != 0)
                 {
-                    using var metrics = PhaseMetrics.Measure("semantic.compilation-get");
-                    var recipe = graph[id];
+                    var wave = pending.Where(id => !dependencies[id].Overlaps(pending)).ToArray();
+                    if (wave.Length == 0) throw new InvalidDataException("Cyclic compiler recipe.");
+                    await Parallel.ForEachAsync(wave, token, CompileProject);
+                    pending.ExceptWith(wave);
+                }
+            }
+            finally
+            {
+                if (checking is not null) await Task.WhenAll(checking);
+            }
+
+            ValueTask CompileProject(string id, CancellationToken cancellation)
+            {
+                var recipe = graph[id];
+                ProjectState? state = null;
+                Compilation compilation;
+                string[] indirect;
+                GeneratedSourceResult[] outputs;
+                using (PhaseMetrics.Measure("semantic.compilation-get"))
+                {
                     var refs = recipe.ProjectReferences.Select(r => directCompilations[r.Path]
                         .ToMetadataReference([.. r.Aliases], r.EmbedInteropTypes));
-                    ProjectState? state = null;
-                    Compilation compilation;
                     if (!affected.Contains(id))
                     {
                         compilation = references.GetOrAdd(id, _ =>
@@ -285,18 +300,27 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                         compilation = state.Compile(paths, refs, cancellation);
                     }
                     directCompilations[id] = compilation;
-                    var indirect = dependencies[id].Except(recipe.ProjectReferences.Select(r => r.Path)).ToArray();
+                    indirect = dependencies[id].Except(recipe.ProjectReferences.Select(r => r.Path)).ToArray();
                     if (indirect.Length != 0)
                         compilation = compilation.AddReferences(indirect.Select(key => built[key].ToMetadataReference()));
                     if (changes is null)
                         compilation = SemanticLoader.WithSemanticModelCache(compilation);
                     built[id] = compilation;
                     if (state is null) return ValueTask.CompletedTask;
-                    var outputs = state.Driver.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray();
+                    outputs = state.Driver.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray();
                     if (verifyGenerated.Contains(id) && !dependencies[id].Any(d => !direct.Contains(d) && variants.ContainsKey(d))
                         && state.Retained.Length == 0 && OutputsMatch(outputs, changes!.SavedGenerated(id)))
                         return ValueTask.CompletedTask;
-                    var errors = compilation.GetDiagnostics(cancellation).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+                }
+                if (checking is null) Diagnose();
+                else checking.Add(Task.Run(Diagnose, token));
+                return ValueTask.CompletedTask;
+
+                void Diagnose()
+                {
+                    using var diagnosis = PhaseMetrics.Measure("semantic.diagnostics");
+                    token.ThrowIfCancellationRequested();
+                    var errors = compilation.GetDiagnostics(token).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
                     if (errors.Length > 0)
                         limitations.Add(new("semantic.compilationErrors", errors[0].GetMessage(), errors.Length));
                     foreach (var retained in state.Retained) generated.Add(retained);
@@ -314,9 +338,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                         ErrorDiagnosticCount = errors.Length,
                         FirstCompilerErrorCode = errors.FirstOrDefault()?.Id
                     };
-                    return ValueTask.CompletedTask;
-                });
-                pending.ExceptWith(wave);
+                }
             }
         }
     }
