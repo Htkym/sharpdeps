@@ -33,30 +33,34 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
     Platform Platform, string? Main, string[] Usings, string[] Sources, string[] Additional, string[] Configs,
     string[] Analyzers, ReferenceRecipe[] References, ReferenceRecipe[] ProjectReferences)
 {
+    internal const string RegexIdentity = "System.Text.RegularExpressions.Generator/System.Text.RegularExpressions.Generator.RegexGenerator";
     internal const string RazorIdentity = "Microsoft.CodeAnalysis.Razor.Compiler/Microsoft.NET.Sdk.Razor.SourceGenerators.RazorSourceGenerator";
     public SourceHashAlgorithm ChecksumAlgorithm { get; init; } = SourceHashAlgorithm.Sha256;
     public bool SupportsLiteralReuse { get; init; }
     public string? GeneratorBaseDirectory { get; init; }
-    public string? RazorDeclarations { get; init; }
+    public string? GeneratorDeclarations { get; init; }
     public byte[]? BindingFilter { get; init; }
     public CompilerSettings? Settings { get; init; }
 
     internal ProjectBuildRecipe WithSyntaxInputs(Compilation compilation,
         IReadOnlyCollection<GeneratedSourceDocumentInfo> generated, CancellationToken token)
-        => this with
+    {
+        var filter = CaptureBindings(compilation, generated, token);
+        var reusable = Additional.Any(path => path.EndsWith(".razor", StringComparison.OrdinalIgnoreCase)) ||
+            filter != null && generated.Count > 0 && generated.All(d => d.GeneratorIdentity == RegexIdentity);
+        return this with
         {
-            RazorDeclarations = DeclarationHash(compilation, token),
-            BindingFilter = CaptureBindings(compilation, generated, token)
+            GeneratorDeclarations = reusable ? DeclarationHash(compilation, token) : null, BindingFilter = filter
         };
+    }
 
     private byte[]? CaptureBindings(Compilation compilation, IReadOnlyCollection<GeneratedSourceDocumentInfo> generated,
         CancellationToken token)
     {
         const string interop = "Microsoft.Interop.LibraryImportGenerator/Microsoft.Interop.LibraryImportGenerator";
-        const string regex = "System.Text.RegularExpressions.Generator/System.Text.RegularExpressions.Generator.RegexGenerator";
         if (!SupportsLiteralReuse || Variant.ErrorDiagnosticCount != 0 ||
             generated.Count != Variant.GeneratedDocumentCount ||
-            generated.Any(d => d.GeneratorIdentity is not (interop or regex))) return null;
+            generated.Any(d => d.GeneratorIdentity is not (interop or RegexIdentity))) return null;
 
         var names = new HashSet<string>(StringComparer.Ordinal);
         var imports = false;
@@ -124,7 +128,6 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
 
     internal string? DeclarationHash(Compilation compilation, CancellationToken token)
     {
-        if (!Additional.Any(path => path.EndsWith(".razor", StringComparison.OrdinalIgnoreCase))) return null;
         var paths = Sources.ToHashSet(StringComparer.Ordinal);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (var tree in compilation.SyntaxTrees.Where(t => paths.Contains(t.FilePath)))
@@ -136,7 +139,8 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
             foreach (var method in root.DescendantNodes(n => n is not MethodDeclarationSyntax).OfType<MethodDeclarationSyntax>())
             {
                 var body = (SyntaxNode?)method.Body ?? method.ExpressionBody;
-                if (body is null || body.ContainsDirectives) continue;
+                if (body is null || body.ContainsDirectives || body.DescendantNodes().Any(n => n is AttributeListSyntax
+                    or SimpleNameSyntax { Identifier.ValueText: "AddValidation" })) continue;
                 Append(text[start..body.SpanStart]);
                 start = body.Span.End;
             }
@@ -404,7 +408,6 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
     private static ApiImpact Impact(ProjectBuildRecipe recipe, PublicApiHashBuilder.AddedProperties names,
         GeneratedSourceDocumentInfo[] generated, CancellationToken token)
     {
-        const string regex = "System.Text.RegularExpressions.Generator/System.Text.RegularExpressions.Generator.RegexGenerator";
         if (recipe.Variant.ErrorDiagnosticCount != 0 || generated.Length != recipe.Variant.GeneratedDocumentCount ||
             recipe.Usings.Any(u => names.Members.Any(u.Contains) || names.BaseTypes.Any(u.Contains)))
             return ApiImpact.Binding;
@@ -415,7 +418,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         var parse = new CSharpParseOptions(recipe.LanguageVersion, recipe.DocumentationMode, preprocessorSymbols: recipe.Defines);
         foreach (var source in generated)
         {
-            if (source.GeneratorIdentity != regex) generate = true;
+            if (source.GeneratorIdentity != ProjectBuildRecipe.RegexIdentity) generate = true;
             if (source.Text == null || ReferencesChange(CSharpSyntaxTree.ParseText(source.Text, parse, cancellationToken: token)))
                 return ApiImpact.Binding;
         }
@@ -464,20 +467,26 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
     }
 
     private ProjectState Create(ProjectBuildRecipe recipe, IReadOnlySet<string> paths,
-        Func<string, GeneratedSourceDocumentInfo[]>? savedRazor, CancellationToken token)
+        Func<string, GeneratedSourceDocumentInfo[]>? savedGenerated, CancellationToken token)
     {
         var compilation = CreateCompilation(recipe, token, out var parse);
         var configs = AnalyzerConfigSet.Create(recipe.Configs.Select(path => AnalyzerConfig.Parse(Read(path, recipe.ChecksumAlgorithm, token), path)).ToImmutableArray());
         compilation = compilation.WithOptions(compilation.Options.WithSyntaxTreeOptionsProvider(new DiagnosticOptions(configs, recipe.Sources)));
         GeneratedSourceDocumentInfo[] retained = [];
         var analyzersToRun = recipe.Analyzers;
-        if (savedRazor is not null && recipe.RazorDeclarations is not null
+        if (savedGenerated is not null && recipe.GeneratorDeclarations is not null
             && paths.All(path => recipe.Sources.Contains(path) && !recipe.Additional.Contains(path))
-            && recipe.RazorDeclarations == recipe.DeclarationHash(compilation, token)
-            && SdkRazorCompiler(recipe.Analyzers) is { } razor)
+            && recipe.GeneratorDeclarations == recipe.DeclarationHash(compilation, token))
         {
-            retained = savedRazor(recipe.Variant.VariantKey);
-            if (retained.Any(d => d.GeneratorIdentity != ProjectBuildRecipe.RazorIdentity))
+            retained = savedGenerated(recipe.Variant.VariantKey);
+            if (recipe.SupportsLiteralReuse && recipe.BindingFilter != null && retained.Length > 0 &&
+                retained.Length == recipe.Variant.GeneratedDocumentCount && retained.All(d => d.GeneratorIdentity == ProjectBuildRecipe.RegexIdentity))
+            {
+                PhaseMetrics.Count("semantic.generated-reused", retained.Length);
+                return new(compilation, CSharpGeneratorDriver.Create(Array.Empty<ISourceGenerator>()), [], retained, recipe.ChecksumAlgorithm);
+            }
+            if (SdkRazorCompiler(recipe.Analyzers) is not { } razor ||
+                retained.Any(d => d.GeneratorIdentity != ProjectBuildRecipe.RazorIdentity))
                 retained = [];
             else if (retained.Length > 0)
             {

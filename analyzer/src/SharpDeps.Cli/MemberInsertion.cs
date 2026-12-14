@@ -61,8 +61,9 @@ public static partial class CliIndexer
         if (headers.Count != previous.Projects.Count ||
             headers.Values.Where(h => h.Recipe.Sources.Contains(absolute, PathComparer)).ToArray() is not [var header] ||
             headers.Values.Any(h => h.Recipe.Additional.Contains(absolute, PathComparer)) ||
-            header.Recipe is not { BindingFilter: { Length: >= 64 and <= 16384 } filter, RazorDeclarations: null } recipe ||
-            header.Generated.Any(d => d.GeneratorIdentity != "System.Text.RegularExpressions.Generator/System.Text.RegularExpressions.Generator.RegexGenerator"))
+            header.Recipe is not { BindingFilter: { Length: >= 64 and <= 16384 } filter } recipe ||
+            recipe.Additional.Any(IsRazor) ||
+            header.Generated.Any(d => d.GeneratorIdentity != ProjectBuildRecipe.RegexIdentity))
             return null;
         var key = recipe.Variant.VariantKey;
         var parse = new CSharpParseOptions(recipe.LanguageVersion, recipe.DocumentationMode, preprocessorSymbols: recipe.Defines);
@@ -261,7 +262,7 @@ public static partial class CliIndexer
         ProjectBuildRecipe.CheckBinding(filter, addition.Member.Name, add: true);
         return cached with
         {
-            ApiHash = api, Recipe = cached.Recipe with { BindingFilter = filter },
+            ApiHash = api, Recipe = cached.Recipe with { BindingFilter = filter, GeneratorDeclarations = null },
             Extraction = old with
             {
                 Symbols = old.Symbols with

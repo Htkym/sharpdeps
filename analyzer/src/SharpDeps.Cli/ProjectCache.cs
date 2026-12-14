@@ -60,7 +60,7 @@ internal static class ProjectCache
         w.Items(recipe.Sources, w.Text); w.Items(recipe.Additional, w.Text); w.Items(recipe.Configs, w.Text);
         w.Items(recipe.Analyzers, w.Text); w.Items(recipe.References, Reference); w.Items(recipe.ProjectReferences, Reference);
         w.Write7BitEncodedInt((int)recipe.ChecksumAlgorithm); w.Write(recipe.SupportsLiteralReuse);
-        w.Text(recipe.GeneratorBaseDirectory); w.Text(recipe.RazorDeclarations);
+        w.Text(recipe.GeneratorBaseDirectory); w.Text(recipe.GeneratorDeclarations);
         w.Write7BitEncodedInt(recipe.BindingFilter?.Length ?? 0);
         if (recipe.BindingFilter != null) w.Write(recipe.BindingFilter);
         if (w.Present(recipe.Settings))
@@ -126,7 +126,7 @@ internal static class ProjectCache
             Strings(), Strings(), Strings(), Strings(), Strings(), r.RequiredItems(Reference), r.RequiredItems(Reference))
         {
             ChecksumAlgorithm = (SourceHashAlgorithm)Number(), SupportsLiteralReuse = r.ReadBoolean(),
-            GeneratorBaseDirectory = r.Text(), RazorDeclarations = r.Text(),
+            GeneratorBaseDirectory = r.Text(), GeneratorDeclarations = r.Text(),
             BindingFilter = Number() switch
             {
                 0 => null, >= 64 and <= 16384 and var size => r.ReadBytes(size), _ => throw new InvalidDataException()

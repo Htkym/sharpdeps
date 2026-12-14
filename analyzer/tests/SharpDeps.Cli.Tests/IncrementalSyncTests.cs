@@ -35,6 +35,10 @@ public sealed partial class IncrementalSyncTests
             await Compare("tier1b-cascade");
         }, iter: 2, threads: 1);
 
+        var library = Path.Combine(fixture.Root, "Library/Library.cs");
+        File.WriteAllText(library, File.ReadAllText(library).Replace("""GeneratedRegex("ab")""", """GeneratedRegex("ab+")"""));
+        await Compare("tier1a-local");
+
         using (var current = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token))
         {
             var previous = current.Snapshot(token);
@@ -58,6 +62,7 @@ public sealed partial class IncrementalSyncTests
             delta.Publish(writer, token);
             var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
             var cold = await CliIndexer.BuildForPublicationAsync(oracle, previous, token);
+            Assert.Equal(cold.Snapshot.StoredGeneratedBodies, delta.Snapshot.StoredGeneratedBodies);
             using var independent = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
             independent.WriteFull(cold.Snapshot, token, cold.VerifySelection);
             Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));
