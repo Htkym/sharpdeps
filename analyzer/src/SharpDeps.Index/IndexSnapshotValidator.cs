@@ -550,10 +550,17 @@ public static class IndexSnapshotValidator
     private static void Identifier(string value, string label, int limit = 2048)
     {
         if (value is { Length: > 0 } && value.Length <= limit && value[0] != ' ' && value[^1] != ' ' &&
-            !value.AsSpan().ContainsAnyExceptInRange(' ', '~')) return;
+            PrintableAscii(value)) return;
         Text(value, label, limit);
         if (string.IsNullOrWhiteSpace(value) || value != value.Trim() || ContainsControlCharacters(value.AsSpan()))
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", label + " must be nonempty and owner-normalized.");
+    }
+
+    private static bool PrintableAscii(string value)
+    {
+        foreach (var c in value)
+            if (c is < ' ' or > '~') return false;
+        return true;
     }
 
     internal static bool ContainsControlCharacters(ReadOnlySpan<char> value)

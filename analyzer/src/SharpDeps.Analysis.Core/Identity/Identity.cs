@@ -20,12 +20,30 @@ public static class Identity
 
     private static string Hash(string prefix, params ReadOnlySpan<string> parts)
     {
-        var input = string.Join(UnitSeparator, parts);
-        var capacity = Encoding.UTF8.GetMaxByteCount(input.Length);
-        Span<byte> buffer = capacity <= 2048 ? stackalloc byte[capacity] : new byte[Encoding.UTF8.GetByteCount(input)];
+        var capacity = 0;
+        foreach (var part in parts)
+        {
+            var value = part.AsSpan();
+            capacity = checked(capacity + 1 + (value.Length < 256
+                ? Encoding.UTF8.GetMaxByteCount(value.Length) : Encoding.UTF8.GetByteCount(value)));
+        }
+        Span<byte> buffer = capacity <= 2048 ? stackalloc byte[capacity] : new byte[capacity];
+        var length = 0;
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (i != 0) buffer[length++] = (byte)UnitSeparator;
+            length += Encoding.UTF8.GetBytes(parts[i].AsSpan(), buffer[length..]);
+        }
         Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(buffer[..Encoding.UTF8.GetBytes(input, buffer)], digest);
-        return prefix + "_" + Convert.ToHexStringLower(digest[..(HashLength / 2)]);
+        SHA256.HashData(buffer[..length], digest);
+        return FormatId(prefix, digest[..(HashLength / 2)]);
+    }
+
+    internal static string FormatId(string prefix, ReadOnlySpan<byte> digest)
+    {
+        Span<char> hex = stackalloc char[SHA256.HashSizeInBytes * 2];
+        if (!Convert.TryToHexStringLower(digest, hex, out var length)) throw new ArgumentOutOfRangeException(nameof(digest));
+        return string.Concat(prefix.AsSpan(), "_", hex[..length]);
     }
 
     public static string NormalizeRelativePath(string relativePath)

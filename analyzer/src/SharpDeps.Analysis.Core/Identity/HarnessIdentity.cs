@@ -106,7 +106,7 @@ public static class HarnessIdentity
         foreach (var field in fields) remaining = Append(remaining, field);
         Span<byte> hash = stackalloc byte[32];
         SHA256.HashData(buffer[..(capacity - remaining.Length)], hash);
-        return prefix + "_" + Convert.ToHexStringLower(hash);
+        return Identity.FormatId(prefix, hash);
 
         static Span<byte> Append(Span<byte> output, string? field)
         {
