@@ -112,11 +112,14 @@ public static partial class CliApplication
         var timeout = update.Options.TimeoutSeconds;
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(token);
         if (timeout != 0) operation.CancelAfter(TimeSpan.FromSeconds(timeout));
+        Task? casingInitialization = null;
         try
         {
             // A missing identity on an existing index is never silently replaced.
             var existed = File.Exists(indexPath);
             if (mutation == "update" && !existed) throw new CliFailure("INDEX_MISSING", 3);
+            if ((!existed || update.Full) && OperatingSystem.IsWindows())
+                casingInitialization = Task.Run(static () => System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToUpper('a'));
             if (existed && !update.Full)
             {
                 var identity = Task.Factory.StartNew(() =>
@@ -137,6 +140,10 @@ public static partial class CliApplication
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { throw new CliFailure("TIMEOUT", 4); }
+        finally
+        {
+            if (casingInitialization is not null) await casingInitialization;
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
