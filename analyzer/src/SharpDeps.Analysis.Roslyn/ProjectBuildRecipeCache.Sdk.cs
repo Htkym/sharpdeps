@@ -76,25 +76,34 @@ internal sealed partial class ProjectBuildRecipeCache
         const string source = """
             using Microsoft.AspNetCore.Builder;
             using Microsoft.AspNetCore.Routing;
+            sealed class View : Microsoft.AspNetCore.Components.ComponentBase
+            {
+                [Microsoft.AspNetCore.Components.Parameter]
+                public string? Title { get; set; }
+            }
             static class Routes
             {
                 public static void Configure(IEndpointRouteBuilder app) => app.MapGet("/", () => "");
             }
             """;
-        var input = new Input(Path.Combine(root, "Component.razor"), SourceText.From("", Encoding.UTF8));
+        var input = new Input(Path.Combine(root, "Component.razor"),
+            SourceText.From("<h1>@Title</h1>\n@code { string Title => \"\"; }", Encoding.UTF8));
         var config = new SdkOptions(root, input);
         var compilation = CSharpCompilation.Create("Startup",
             [CSharpSyntaxTree.ParseText(source, parse, cancellationToken: token)], references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
         var groups = generators.GroupBy(g => g.GetGeneratorType().Name switch
         {
-            "RazorSourceGenerator" => 1,
-            "ValidationsGenerator" => 2,
-            _ => 0
+            "RazorSourceGenerator" => "razor",
+            "ValidationsGenerator" => "validation",
+            _ => "other"
         });
         Parallel.ForEach(groups, new ParallelOptions { CancellationToken = token }, group =>
-            CSharpGeneratorDriver.Create(group, [input], parse, config).RunGenerators(compilation, token));
-        _ = compilation.GetDiagnostics(token);
+        {
+            CSharpGeneratorDriver.Create(group, [input], parse, config)
+                .RunGeneratorsAndUpdateCompilation(compilation, out var generated, out _, token);
+            if (group.Key == "other") _ = SemanticLoader.WithSemanticModelCache(generated).GetDiagnostics(token);
+        });
         sdkFiles = stamps;
         sdkAnalyzers = paths;
         PhaseMetrics.Decision("semantic.preparation", "sdk");
