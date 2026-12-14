@@ -29,18 +29,20 @@ public sealed class IndexStage
         using (var json = new Utf8JsonWriter(buffer))
         {
             json.WriteStartArray();
-            foreach (var file in files.OrderBy(f => f.SourceId, StringComparer.Ordinal))
+            var ordered = files.ToArray();
+            Array.Sort(ordered, static (a,b) => string.CompareOrdinal(a.SourceId, b.SourceId));
+            foreach (var file in ordered)
             {
                 json.WriteStartObject();
-                json.WriteString("sourceId", file.SourceId);
-                json.WriteString("relativePath", file.RelativePath);
-                json.WriteString("kind", file.Kind);
-                json.WriteString("contentHash", file.ContentHash);
-                json.WriteNumber("byteLength", file.ByteLength);
-                if (file.Utf16Length is int length) json.WriteNumber("utf16Length", length);
-                else json.WriteNull("utf16Length");
-                json.WriteBoolean("deleted", file.Deleted);
-                json.WriteNumber("mtimeNs", 0);
+                json.WriteString("sourceId"u8, file.SourceId);
+                json.WriteString("relativePath"u8, file.RelativePath);
+                json.WriteString("kind"u8, file.Kind);
+                json.WriteString("contentHash"u8, file.ContentHash);
+                json.WriteNumber("byteLength"u8, file.ByteLength);
+                if (file.Utf16Length is int length) json.WriteNumber("utf16Length"u8, length);
+                else json.WriteNull("utf16Length"u8);
+                json.WriteBoolean("deleted"u8, file.Deleted);
+                json.WriteNumber("mtimeNs"u8, 0);
                 json.WriteEndObject();
             }
             json.WriteEndArray();

@@ -11,7 +11,8 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
     IReadOnlyDictionary<string,long> ExternalInputs, string? TrackedKey)
 {
     internal string? PreparedPath { get; init; }
-    internal IndexSnapshot? DocumentState { get; init; }
+    internal Task<IndexSnapshot?>? PendingDocument { get; init; }
+    internal IndexSnapshot? DocumentState => PendingDocument?.GetAwaiter().GetResult();
 
     static SyncInputs() => Batteries_V2.Init();
 
@@ -25,10 +26,29 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         IndexPaths.RejectLinks(path + "-wal");
         IndexPaths.RejectLinks(path + "-shm");
         var result = raw.sqlite3_open_v2(path, out var db, raw.SQLITE_OPEN_READONLY, null);
-        using var connection = db;
-        if (result != raw.SQLITE_OK) throw new IndexStoreException("INDEX_OPEN_FAILED","Cannot open the saved index.");
-        raw.sqlite3_busy_timeout(db,5000);
-        raw.sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;");
+        var transferred = false;
+        try
+        {
+            if (result != raw.SQLITE_OK) throw new IndexStoreException("INDEX_OPEN_FAILED","Cannot open the saved index.");
+            var saved = ReadInputs(db, workspace);
+            if (loadDocuments?.Invoke(saved) is not { } relative) return saved;
+            var pending = Task.Run(() =>
+            {
+                using var connection = db;
+                try { return MarkdownTransaction.Read(connection, saved, relative, [], token); }
+                catch (IndexStoreException) { return null; }
+            });
+            transferred = true;
+            return saved with { PreparedPath = relative, PendingDocument = pending };
+        }
+        finally { if (!transferred) db.Dispose(); }
+    }
+
+    private static SyncInputs ReadInputs(sqlite3 db, Task<Guid> workspace)
+    {
+        if (raw.sqlite3_busy_timeout(db, 5000) != raw.SQLITE_OK ||
+            raw.sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;") != raw.SQLITE_OK)
+            throw new IndexStoreException("INDEX_OPEN_FAILED", "Cannot configure the saved index.");
         const string query = $"""
             SELECT (SELECT user_version FROM pragma_user_version),
                 (SELECT application_id FROM pragma_application_id),
@@ -46,7 +66,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
                 (SELECT value FROM meta WHERE key='tracked_inputs'),
                 (SELECT value FROM meta WHERE key='manifest_documents')
             """;
-        result = raw.sqlite3_prepare_v2(db,query,out var statement);
+        var result = raw.sqlite3_prepare_v2(db,query,out var statement);
         using var command = statement;
         if (result != raw.SQLITE_OK || raw.sqlite3_step(statement) != raw.SQLITE_ROW)
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Cannot read sync inputs.");
@@ -66,12 +86,9 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
             !int.TryParse(Text(8), CultureInfo.InvariantCulture, out var edges) || edges is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
             string.IsNullOrWhiteSpace(Text(5)))
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Invalid sync metadata.");
-        var saved = new SyncInputs(uuid,Text(5),generation,(HarnessCoverage)coverage,nodes,edges,Text(9),
+        return new SyncInputs(uuid,Text(5),generation,(HarnessCoverage)coverage,nodes,edges,Text(9),
             Manifest(raw.sqlite3_column_blob(statement,10).ToArray(), () => raw.sqlite3_column_blob(statement,14).ToArray()),External(raw.sqlite3_column_blob(statement,11).ToArray()),
             raw.sqlite3_column_type(statement, 13) == raw.SQLITE_TEXT ? Text(13) : null);
-        if (loadDocuments?.Invoke(saved) is not { } relative) return saved;
-        try { return saved with { PreparedPath = relative, DocumentState = MarkdownTransaction.Read(db, saved, relative, [], token) }; }
-        catch (IndexStoreException) { return saved; }
     }
 
     internal static byte[] DocumentManifest(IReadOnlyList<IndexFile> files)

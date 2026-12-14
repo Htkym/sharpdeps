@@ -16,7 +16,7 @@ public static partial class CliIndexer
     internal static Task<PreparedAppend?>? PrepareAppendAsync(CliIndexOptions options, CancellationToken token)
     {
         if (options.MetricsDirectory is not null || SolutionFilterTarget.IsFilter(options.Target) ||
-            options.Plan is not { MarkdownOnly: true, Changed: [var relative], Previous: { DocumentState: not null } previous } plan ||
+            options.Plan is not { MarkdownOnly: true, Changed: [var relative], Previous: { PendingDocument: not null } previous } plan ||
             previous.PreparedPath != relative || previous.Generation != plan.Generation) return null;
         var path = InsideRoot(options.Root, relative);
         if (!plan.Inputs.Contains(path, StringComparer.Ordinal)) return null;

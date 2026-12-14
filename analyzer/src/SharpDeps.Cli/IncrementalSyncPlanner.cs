@@ -78,9 +78,9 @@ internal static class IncrementalSyncPlanner
         SyncPlan Inspect(CliIndexOptions options, SyncInputs saved) => Scan(options, saved.Files, saved.Generation,
             saved.OptionsHash, saved.ExternalInputs, token, discovery, saved.TrackedKey);
         var transferred = false;
+        SyncInputs? reader = null;
         try
         {
-            SyncInputs reader;
             try
             {
                 reader = SyncInputs.Load(update.Options.IndexPath, workspace, identity == null ? null : LoadDocuments, token);
@@ -105,8 +105,10 @@ internal static class IncrementalSyncPlanner
         {
             if (!transferred)
             {
-                try { checking?.GetAwaiter().GetResult(); }
-                finally { discovery.GetAwaiter().GetResult(); }
+                Task ready = discovery;
+                if (checking != null) ready = Task.WhenAll(ready, checking);
+                if (reader?.PendingDocument is { } reading) ready = Task.WhenAll(ready, reading);
+                ready.GetAwaiter().GetResult();
             }
         }
 

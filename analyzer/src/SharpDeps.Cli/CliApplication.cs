@@ -129,7 +129,8 @@ public static partial class CliApplication
                 }, operation.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 try { update = IncrementalSyncPlanner.Plan(update, operation.Token, identity); }
                 finally { identity.GetAwaiter().GetResult(); }
-                preparation = update.Options.Plan?.Confirmation;
+                preparation = update.Options.Plan is { Confirmation: { } checking, Previous.PendingDocument: { } reading }
+                    ? Task.WhenAll(checking, reading) : update.Options.Plan?.Confirmation;
                 if (update.Noop is { } noop) return await SyncReply(stdout, options, noop, mutation);
             }
             else update = update with
@@ -149,7 +150,12 @@ public static partial class CliApplication
         { throw new CliFailure("TIMEOUT", 4); }
         finally
         {
-            if (preparation is not null) await preparation;
+            if (preparation is not null)
+            {
+                try { await preparation; }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                { throw new CliFailure("TIMEOUT", 4); }
+            }
         }
     }
 
