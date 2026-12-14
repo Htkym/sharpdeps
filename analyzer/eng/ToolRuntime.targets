@@ -17,10 +17,10 @@
     </PropertyGroup>
     <ItemGroup>
       <_Startup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SQLitePCLRaw.*.dll" />
-      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SharpDeps.Analysis.Markdown.dll" />
+      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Roslyn.dll;$(PublishDir)SharpDeps.Analysis.Core.dll" />
     </ItemGroup>
     <MakeDir Directories="$(_StartupDir)" />
-    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; -r:&quot;$(PublishDir)*.dll&quot; --targetos windows --targetarch x64 -O --Os -o &quot;$(_StartupDir)%(_Startup.Filename).dll&quot;" />
+    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; -r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; --targetos windows --targetarch x64 -O --Os -o &quot;$(_StartupDir)%(_Startup.Filename).dll&quot;" />
     <Csc Sources="$(MSBuildThisFileDirectory)PrepareToolManifest.cs" References="@(ReferencePath)" TargetType="Exe" NoStandardLib="true" NoConfig="true"
          OutputAssembly="$(_StartupDir)PrepareToolManifest.dll" />
     <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; &quot;$(PublishDir)$(AssemblyName).deps.json&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; $(_StartupRid) $(TargetFramework) @(_Startup->'%(Filename).dll', ' ')" />

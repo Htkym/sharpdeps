@@ -16,6 +16,18 @@ public sealed class IndexStoreTests
     private const string HttpGetCode = "namespace App; partial class Service { partial void Before(); [HttpGet(\" /café/{id} \"), HttpGet(\"\"), HttpGet] partial void Before() { } }\n";
 
     [Fact]
+    public void LegacyJsonRetainsDocumentIdentityAndSymbolLinks()
+    {
+        using var fixture = new StoreFixture();
+        var snapshot = fixture.Snapshot(3, "Service");
+        var legacy = JsonSerializer.SerializeToUtf8Bytes(snapshot, JsonSerializerOptions.Web);
+        var restored = SavedEvidence.Decode(IndexDatabase.Compress(legacy), TestContext.Current.CancellationToken);
+        Assert.Equal(3, restored.Graph.Generation);
+        Assert.Equal(fixture.Document, Assert.Single(restored.Documents).DocumentUuid);
+        Assert.Equal(Assert.Single(snapshot.Graph.Edges), Assert.Single(restored.Graph.Edges));
+    }
+
+    [Fact]
     public void StagedRecipesSurviveBufferReuseAndReplacementBeforePublication()
     {
         using var fixture = new StoreFixture();

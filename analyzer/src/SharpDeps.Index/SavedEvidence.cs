@@ -141,7 +141,7 @@ internal static class SavedEvidence
             var data = IndexDatabase.Expand(bytes, 1L << 30);
             if (partitionKey != null && RelationChunk.KeyFor(data) != partitionKey) throw new InvalidDataException();
             if (data.Length > 0 && data[0] == '{')
-                return JsonSerializer.Deserialize(data, IndexReadJsonContext.Default.IndexSnapshot) ?? throw new InvalidDataException();
+                return JsonSerializer.Deserialize<IndexSnapshot>(data, IndexStage.Json) ?? throw new InvalidDataException();
             using var input = new MemoryStream(data);
             using var r = new SnapshotDecoder(input, token);
             var format = r.ReadByte();

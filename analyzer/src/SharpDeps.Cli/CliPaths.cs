@@ -2,7 +2,6 @@ namespace SharpDeps.Cli;
 
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 internal sealed class CliFailure(string code, int exitCode) : Exception(code)
 {
@@ -19,14 +18,19 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             CliPaths.RejectLinks(path);
-            var state = new CliWorkspaceState(1, Guid.NewGuid(), Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
             // Publish atomically: readers must never observe a partially written identity/key.
             var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    JsonSerializer.Serialize(stream, state, WorkspaceStateJson.Default.CliWorkspaceState);
+                    using var writer = new Utf8JsonWriter(stream);
+                    writer.WriteStartObject();
+                    writer.WriteNumber("schemaVersion"u8, 1);
+                    writer.WriteString("workspaceUuid"u8, Guid.NewGuid());
+                    writer.WriteBase64String("cursorKey"u8, RandomNumberGenerator.GetBytes(32));
+                    writer.WriteEndObject();
+                    writer.Flush();
                     stream.Flush(true);
                 }
                 if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
@@ -62,10 +66,6 @@ internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, 
         catch (UnauthorizedAccessException) when (Directory.Exists(path)) { throw new CliFailure("WORKSPACE_STATE_MISSING", 3); }
     }
 }
-
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-[JsonSerializable(typeof(CliWorkspaceState))]
-internal partial class WorkspaceStateJson : JsonSerializerContext;
 
 internal static class CliPaths
 {
