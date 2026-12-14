@@ -92,14 +92,17 @@ public static class HarnessIdentity
     }
 
     private static string Hash(string prefix, params ReadOnlySpan<string?> fields)
+        => HashFields(prefix, HarnessGraphContract.IdentityVersion, prefix, fields);
+
+    internal static string HashFields(string prefix, string domain, string first, params ReadOnlySpan<string?> fields)
     {
-        var capacity = 18 + HarnessGraphContract.IdentityVersion.Length + prefix.Length;
+        var capacity = checked(18 + StrictUtf8.GetByteCount(domain) + StrictUtf8.GetByteCount(first));
         foreach (var field in fields)
             capacity = checked(capacity + (field is null ? 1 : 9 + (field.Length < 256
                 ? StrictUtf8.GetMaxByteCount(field.Length) : StrictUtf8.GetByteCount(field))));
         Span<byte> buffer = capacity <= 2048 ? stackalloc byte[capacity] : new byte[capacity];
-        var remaining = Append(buffer, HarnessGraphContract.IdentityVersion);
-        remaining = Append(remaining, prefix);
+        var remaining = Append(buffer, domain);
+        remaining = Append(remaining, first);
         foreach (var field in fields) remaining = Append(remaining, field);
         Span<byte> hash = stackalloc byte[32];
         SHA256.HashData(buffer[..(capacity - remaining.Length)], hash);

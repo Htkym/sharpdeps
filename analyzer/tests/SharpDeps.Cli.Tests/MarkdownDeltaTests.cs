@@ -156,11 +156,13 @@ public sealed partial class IncrementalSyncTests
         var originalText = File.ReadAllText(path);
         var prefix = originalText[..^previous.Length];
         File.AppendAllText(path, "\nRetain 12Library references\n");
-        var symbolEdit = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        var symbolEdit = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
+            new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
         Assert.Equal(1, symbolEdit.MarkdownPrepareCalls);
         symbolEdit.DiscardPreparedState!();
         File.WriteAllText(path, prefix + edit);
-        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
+            new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
         Assert.Equal("markdown-delta", delta.SyncMode);
         Assert.Equal(0, delta.MarkdownPrepareCalls);
         if (anchor == "app")
@@ -221,7 +223,8 @@ public sealed partial class IncrementalSyncTests
         command.CommandText = "UPDATE meta SET value=zeroblob(length(value)) WHERE key='markdown_validated'";
         Assert.Equal(1, command.ExecuteNonQuery());
         File.AppendAllText(path, "\n## Another change\n");
-        var fallback = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        var fallback = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
+            new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
         Assert.Null(fallback.AppendedText);
         fallback.DiscardPreparedState!();
     }
@@ -250,7 +253,8 @@ public sealed partial class IncrementalSyncTests
         writer.WriteFull(snapshot, token, full.VerifySelection);
         using var executor = new CoordinatorExecutor(writer);
         File.AppendAllText(path, "\n## DurableGardenNotes\n");
-        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
+            new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
         Assert.NotNull(delta.AppendedText);
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {

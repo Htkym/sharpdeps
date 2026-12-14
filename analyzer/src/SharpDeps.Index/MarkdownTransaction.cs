@@ -194,6 +194,8 @@ internal sealed class MarkdownTransaction : IDisposable
                         resolved_file_id IS NULL AND raw_target NOT LIKE 'https://%' AND raw_target NOT LIKE 'http://%')
                     """) is not null)
                 return null;
+            if (previous.DocumentState is { MarkdownProof: { } stored } prepared && proof.AsSpan().SequenceEqual(stored))
+                return prepared;
             if (!proof.AsSpan().SequenceEqual(Fingerprint(db.db, token))) return null;
             var header = SavedEvidence.Decode((byte[])db.Meta("source_header"), token);
             var docs = SavedEvidence.Decode((byte[])db.Meta("markdown"), token);
@@ -210,10 +212,6 @@ internal sealed class MarkdownTransaction : IDisposable
                 return null;
             var nodes = new List<HarnessNode>(header.Graph.Nodes);
             nodes.AddRange(docs.Graph.Nodes);
-            using var targets = JsonDocument.Parse(IndexDatabase.Expand((byte[])db.Meta("markdown_targets")));
-            foreach (var target in targets.RootElement.EnumerateArray())
-                nodes.Add(new(target.GetProperty("Id").GetString()!, (HarnessNodeKind)target.GetProperty("Kind").GetInt32(),
-                    target.GetProperty("Name").GetString()!, null, null));
             if (nodes.Count >= previous.NodeCount) return null;
             var snapshot = docs with
             {

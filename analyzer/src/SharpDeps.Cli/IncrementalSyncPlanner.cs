@@ -46,17 +46,40 @@ internal static class IncrementalSyncPlanner
         token.ThrowIfCancellationRequested();
         var discovery = CliIndexer.DiscoverInputs(update.Options.Root, update.Options.IndexPath, token, dedicated: identity != null);
         var workspace = identity ?? Task.FromResult(update.Options.WorkspaceUuid);
+        Task<SyncPlan>? checking = null;
+        SyncPlan? plan = null;
+        bool LoadDocuments(SyncInputs saved)
+        {
+            var selection = ResolveWorkspace();
+            if (discovery.IsCompleted || saved.OptionsHash != OptionsHash(selection, selection.Root, selection.Target)) return false;
+            var directories = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var file in saved.Files)
+            {
+                if (file.Kind != "markdown" || file.Deleted || !CliIndexer.IsMarkdown(file.RelativePath)) continue;
+                if (discovery.IsCompleted) return false;
+                var info = CliPaths.Input(selection.Root, file.RelativePath, directories);
+                if (!info.Exists || info.Length == file.ByteLength) continue;
+                checking = Task.Run(() => Inspect(selection, saved), token);
+                return true;
+            }
+            return false;
+        }
+        SyncPlan Inspect(CliIndexOptions options, SyncInputs saved) => Scan(options, saved.Files, saved.Generation,
+            saved.OptionsHash, saved.ExternalInputs, token, discovery, saved.TrackedKey);
         try
         {
             SyncInputs reader;
-            try { reader = SyncInputs.Load(update.Options.IndexPath, workspace); }
+            try
+            {
+                reader = SyncInputs.Load(update.Options.IndexPath, workspace, identity == null ? null : LoadDocuments, token);
+            }
             catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT")
             {
                 return update with { Options = ResolveWorkspace() };
             }
+            finally { if (checking != null) plan = checking.GetAwaiter().GetResult(); }
             var options = ResolveWorkspace();
-            var plan = Scan(options, reader.Files, reader.Generation, reader.OptionsHash, reader.ExternalInputs,
-                token, discovery, reader.TrackedKey);
+            plan ??= Inspect(options, reader);
             return update with
             {
                 Options = options with { Plan = plan with { Previous = reader } },

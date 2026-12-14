@@ -384,7 +384,8 @@ public static partial class CliIndexer
                 paths = ResolveGit(root, options.IndexPath, inventory.Paths, token).ToArray();
                 trackedKey = inventory.TrackedKey;
             }
-            else paths = plan?.Inputs ?? WalkInputs(root, options.IndexPath, token, outputs).ToArray();
+            else paths = plan?.Inputs ?? WalkInputs(root, options.IndexPath, token, outputs,
+                warmed is null ? gitWorkspace : null).ToArray();
             var selected = paths.Where(path => (!scoped || IsMarkdown(path)) &&
                 (outputs == null || !outputs.Any(output => path.StartsWith(output + Path.DirectorySeparatorChar,
                     OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))));
@@ -1253,33 +1254,18 @@ public static partial class CliIndexer
 
     private static bool IsGitIgnoredDirectory(string root)
     {
-        var start = new System.Diagnostics.ProcessStartInfo(GitExecutable())
+        var start = new System.Diagnostics.ProcessStartInfo(GitExecutable(), ["check-ignore", "-q", "--", "."])
         {
             WorkingDirectory = root,
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
+            StartDetached = true
         };
-        foreach (var argument in new[] { "check-ignore", "-q", "--", "." })
-            start.ArgumentList.Add(argument);
         try
         {
-            using var git = System.Diagnostics.Process.Start(start);
-            if (git is null)
-                return true;
-            git.StandardInput.Close();
-            var output = git.StandardOutput.ReadToEndAsync();
-            var error = git.StandardError.ReadToEndAsync();
-            if (!git.WaitForExit(5000))
-            {
-                git.Kill(entireProcessTree: true);
-                return true;
-            }
-            _ = output.Wait(1000);
-            _ = error.Wait(1000);
-            return git.ExitCode != 1;
+            using var git = System.Diagnostics.Process.Start(start)!;
+            if (git.WaitForExit(5000)) return git.ExitCode != 1;
+            git.Kill(entireProcessTree: true);
+            git.WaitForExit();
+            return true;
         }
         catch (System.ComponentModel.Win32Exception)
         {
@@ -1311,11 +1297,9 @@ public static partial class CliIndexer
         var start = new System.Diagnostics.ProcessStartInfo(GitExecutable())
         {
             WorkingDirectory = root,
-            UseShellExecute = false,
-            RedirectStandardInput = true,
+            StartDetached = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            CreateNoWindow = true,
             StandardOutputEncoding = StrictUtf8
         };
         if (selected != null) start.ArgumentList.Add("--literal-pathspecs");
@@ -1327,8 +1311,7 @@ public static partial class CliIndexer
         foreach (var argument in new[] { "--others", "--exclude-standard", "--deduplicate", "-z", "--" })
             start.ArgumentList.Add(argument);
         foreach (var path in selected ?? ["."]) start.ArgumentList.Add(path);
-        using var git = System.Diagnostics.Process.Start(start) ?? throw new CliIndexException("CLI_GIT_INPUT_SCAN_FAILED");
-        git.StandardInput.Close();
+        using var git = System.Diagnostics.Process.Start(start)!;
         using var cancellation = token.Register(() => { if (!git.HasExited) git.Kill(entireProcessTree: true); });
         var errors = git.StandardError.ReadToEndAsync();
         var name = new StringBuilder();
@@ -1396,8 +1379,9 @@ public static partial class CliIndexer
         }
     }
 
-    internal static IEnumerable<string> WalkInputs(string root, string indexPath, CancellationToken token, IReadOnlySet<string>? outputs)
-        => IsGitWorkspace(root) ? ResolveGit(root, indexPath, GitInputs(root, token), token)
+    internal static IEnumerable<string> WalkInputs(string root, string indexPath, CancellationToken token,
+        IReadOnlySet<string>? outputs, bool? git = null)
+        => (git ?? IsGitWorkspace(root)) ? ResolveGit(root, indexPath, GitInputs(root, token), token)
             : WalkDirectories(root, indexPath, token, outputs);
 
     private static Inventory LocalInventory(string root, string indexPath, CancellationToken token)

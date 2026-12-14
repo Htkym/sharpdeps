@@ -1,6 +1,5 @@
 namespace SharpDeps.Analysis.Markdown;
 
-using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -181,7 +180,7 @@ public sealed partial class LithoSharpMarkdownAdapter
             var id = LocalId("code-fence", i.ToString(CultureInfo.InvariantCulture));
             var owner = Owner(source.RawSpan);
             var rawContent = request.RawText.Substring(source.ContentSpan.Start, source.ContentSpan.Length);
-            var rawHash = Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(rawContent))).ToLowerInvariant();
+            var rawHash = Convert.ToHexStringLower(SHA256.HashData(StrictUtf8.GetBytes(rawContent)));
             nodes.Add(new(id, HarnessNodeKind.CodeFence, source.Info ?? "plain", owner, Location(source.RawSpan)));
             AddEdge(owner, id, "contains", source.RawSpan, HarnessCertainty.Resolved);
             fences.Add(new(id, owner, rawHash, source));
@@ -276,21 +275,8 @@ public sealed partial class LithoSharpMarkdownAdapter
 
     internal static string OccurrenceId(string documentId, string scope, string source, string? version,
         string? contentHash, string parser, string options, string kind, string key)
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (var value in new string?[] { "sharpdeps-markdown-projection/1", documentId, scope, source,
-            version, contentHash, parser, options, kind, key })
-        {
-            hash.AppendData(new byte[] { value is null ? (byte)0 : (byte)1 });
-            if (value is null) continue;
-            var bytes = StrictUtf8.GetBytes(value);
-            var size = new byte[8];
-            BinaryPrimitives.WriteUInt64BigEndian(size, (ulong)bytes.Length);
-            hash.AppendData(size);
-            hash.AppendData(bytes);
-        }
-        return "hmdf_" + Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
-    }
+        => HarnessIdentity.HashFields("hmdf", "sharpdeps-markdown-projection/1", documentId, scope, source,
+            version, contentHash, parser, options, kind, key);
 
     private static IReadOnlyList<T> Freeze<T>(IEnumerable<T> values) => Array.AsReadOnly(values.ToArray());
 }

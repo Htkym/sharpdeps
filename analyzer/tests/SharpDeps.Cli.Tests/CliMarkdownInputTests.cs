@@ -42,6 +42,7 @@ public sealed class CliMarkdownInputTests
         {
             await RunGit(baseDir, "init");
             File.WriteAllText(Path.Combine(baseDir, ".gitignore"), ".local/\n");
+            await RunGit(baseDir, "update-index", "--add", "--info-only", "--", ".gitignore");
             var trackedSubdir = Path.Combine(baseDir, "src");
             var ignoredWorkspace = Path.Combine(baseDir, ".local", "workspace");
             Directory.CreateDirectory(trackedSubdir);
@@ -49,6 +50,9 @@ public sealed class CliMarkdownInputTests
             Assert.True(CliIndexer.IsGitWorkspace(baseDir));
             Assert.True(CliIndexer.IsGitWorkspace(trackedSubdir));
             Assert.False(CliIndexer.IsGitWorkspace(ignoredWorkspace));
+
+            await RunGit(baseDir, "config", "--local", "core.worktree", "../.local");
+            Assert.True(CliIndexer.IsGitWorkspace(ignoredWorkspace));
         }
         finally
         {
