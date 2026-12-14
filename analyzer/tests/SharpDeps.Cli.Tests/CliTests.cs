@@ -293,6 +293,7 @@ public sealed partial class CliTests
         await secondBuild.Task.WaitAsync(deadline.Token);
         Assert.Equal("INDEX_BUSY", Assert.Throws<IndexStoreException>(() =>
             IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true)).Code);
+        var nextClient = owner.UpdateAsync(update, "latest", deadline.Token);
         var shortOwner = FinishShortOwnerAsync();
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await canceledClient);
@@ -301,10 +302,11 @@ public sealed partial class CliTests
         Assert.Null(survivor.ErrorCode);
         Assert.Equal(original.Graph.Generation + 1, survivor.Result!.Generation);
         Assert.Equal(survivor.Result.Generation, (await shortOwner).Result!.Generation);
-        Assert.Equal(2, builds); // superseded extraction + one coalesced fresh extraction
+        Assert.Equal(survivor.Result.Generation, (await nextClient).Result!.Generation);
+        Assert.Equal(3, builds);
         Assert.Equal(1, publications);
         Assert.Equal(1, Volatile.Read(ref adopted));
-        Assert.Equal(2, Volatile.Read(ref discarded));
+        Assert.Equal(3, Volatile.Read(ref discarded));
         Assert.Equal(original.Graph.Generation, pinned.Snapshot().Graph.Generation);
         Assert.Contains(pinned.Search("Service"), hit => hit.NodeId == fixture.Symbol("Service"));
         using var current = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
@@ -736,6 +738,42 @@ public sealed partial class CliTests
                 IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true)).Code);
         }
         finally { foreach (var connection in connections) connection.Dispose(); }
+    }
+
+    [Fact]
+    public async Task WatchReconcilesAfterAnExplicitSyncSupersedesItsScan()
+    {
+        using var fixture = new Fixture();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), "<Project />");
+        var update = CoordinatorUpdate.Parse(CliArguments.Parse(["sync", "--trusted", "--target", "App.csproj"]),
+            fixture.Root, fixture.IndexPath, fixture.Uuid);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reconciled = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true);
+        await using var owner = new CliCoordinator(writer, async (request, ct) =>
+        {
+            using var reader = IndexReader.Open(fixture.IndexPath, fixture.Uuid, ct);
+            var saved = reader.Snapshot(ct);
+            if (request.Options.Plan is { } plan)
+            {
+                if (started.TrySetResult()) await release.Task.WaitAsync(ct);
+                return new(saved, () => reconciled.TrySetResult(plan.Generation)) { SyncMode = "noop" };
+            }
+            return new(saved with { Graph = saved.Graph with
+                { Generation = reader.Generation + 1, SnapshotId = Guid.NewGuid().ToString("N") } }, () => { });
+        });
+        owner.StartWatch(update, TimeSpan.FromHours(1), nativeNotifications: false);
+        await started.Task.WaitAsync(token);
+        var sync = owner.UpdateAsync(update, "sync", token);
+        release.SetResult();
+        var reply = await sync;
+        Assert.Null(reply.ErrorCode);
+        Assert.Equal(reply.Result!.Generation, await reconciled.Task.WaitAsync(token));
+        Assert.Null(owner.Status("status").ErrorCode);
     }
 
     [Fact]

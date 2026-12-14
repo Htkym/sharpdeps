@@ -147,7 +147,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
             {
                 batch = new(update, verifyWatchInputs);
                 pending.Add(batch);
-                desiredRevision = checked(desiredRevision + 1);
+                if (verifyWatchInputs == null) desiredRevision = checked(desiredRevision + 1);
                 signal.Release();
             }
             batch.Waiters.Add(waiter);
@@ -178,6 +178,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                     if (pending.Count == 0) continue;
                     batch = pending[0];
                     pending.RemoveAt(0);
+                    if (batch.VerifyWatchInputs != null) desiredRevision = checked(desiredRevision + 1);
                     captured = desiredRevision;
                     state = "updating";
                 }
@@ -196,7 +197,9 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 CliIndexBuild? built = null;
                 try
                 {
-                    var unchanged = executor != null && batch.VerifyWatchInputs != null && batch.Update.Noop is { } previous
+                    if (batch.VerifyWatchInputs != null || executor != null && !batch.Update.Full && Watch != null)
+                        batch.Update = IncrementalSyncPlanner.Plan(batch.Update, operation.Token);
+                    var unchanged = executor != null && batch.Update.Noop is { } previous
                         && Current(previous, operation.Token);
                     if (!unchanged) built = await build(batch.Update, operation.Token);
                     lock (gate)
@@ -206,7 +209,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         operation.Token.ThrowIfCancellationRequested();
                         // Keep revision admission locked through the entire transaction/publication.
                         if (built == null)
-                            batch.VerifyWatchInputs!(operation.Token);
+                            batch.VerifyWatchInputs?.Invoke(operation.Token);
                         else
                             built.Publish(writer, operation.Token, () => batch.VerifyWatchInputs?.Invoke(operation.Token));
                         // Acceleration-cache failures cannot turn a durable publication into a failed update.
@@ -253,7 +256,6 @@ internal sealed class CliCoordinator : IAsyncDisposable
                                 if (code == "SOURCE_CHANGED_SINCE_STAGING")
                                     matching.Update = matching.Update.RecheckInputs();
                                 matching.Waiters.AddRange(batch.Waiters);
-                                matching.Attempts = Math.Max(matching.Attempts, batch.Attempts);
                             }
                             state = "dirty";
                             signal.Release();

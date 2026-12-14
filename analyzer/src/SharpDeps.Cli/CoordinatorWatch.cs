@@ -117,11 +117,15 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                     }
                     var captured = Volatile.Read(ref revision);
                     var update = selection with { Full = false, Options = selection.Options with { AllowSemanticReuse = true } };
-                    update = IncrementalSyncPlanner.Plan(update, stopped.Token);
                     CoordinatorReply reply;
                     using (PhaseMetrics.Measure("watch.update-wait"))
                     {
                         reply = await owner.UpdateAsync(update, "watch", stopped.Token, _ => VerifyRevision(captured));
+                    }
+                    if (reply.ErrorCode == "COORDINATOR_SUPERSEDED")
+                    {
+                        metrics?.Fail(cancelled: false);
+                        continue;
                     }
                     if (reply.ErrorCode is { } code)
                     {
