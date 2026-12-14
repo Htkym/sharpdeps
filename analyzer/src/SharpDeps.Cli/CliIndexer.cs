@@ -261,7 +261,7 @@ public static partial class CliIndexer
             {
                 var path = QueryWorkspace.IsStored(file) ? file.RelativePath : Path.Combine(root, file.RelativePath);
                 manifest.Add(file.RelativePath, new(path, file, "", false));
-                inputBytes += file.ByteLength;
+                ReserveBytes(file.ByteLength);
             }
             foreach (var path in plan!.Inputs.Where(CliIndexer.IsMarkdown))
                 if (deltaPaths.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
@@ -614,7 +614,7 @@ public static partial class CliIndexer
                             if (saved != currentSource || file.RelativePath != document.RelativePath || file.ContentHash != info.ContentHash)
                                 throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
                             manifest.Add(file.RelativePath, new(file.RelativePath, file, info.Text, false));
-                            inputBytes = checked(inputBytes + file.ByteLength);
+                            ReserveBytes(file.ByteLength);
                         }
                     }
                 }
@@ -649,7 +649,7 @@ public static partial class CliIndexer
                         file = file with { ContentHash = pair.Value.ContentHash, ByteLength = pair.Value.ByteLength,
                             Utf16Length = pair.Value.Text!.Length };
                     manifest[file.RelativePath] = new(file.RelativePath, file, pair.Value.Text!, false);
-                    inputBytes += file.ByteLength;
+                    ReserveBytes(file.ByteLength);
                 }
             }
             foreach (var input in inputs)
@@ -680,9 +680,7 @@ public static partial class CliIndexer
                                 new(generated.Id, generated.RelativePath, IndexFileKinds.GeneratedSource,
                                     info.ContentHash, info.ByteLength, info.Text!.Length),
                                 info.Text!, false));
-                            inputBytes = checked(inputBytes + info.ByteLength);
-                            if (inputBytes > IndexSnapshotValidator.MaximumInputTotalBytes)
-                                throw CliIndexDiagnostics.Budget("total-bytes", IndexSnapshotValidator.MaximumInputTotalBytes, inputBytes);
+                            ReserveBytes(info.ByteLength);
                         }
                         continue;
                     }
@@ -704,9 +702,7 @@ public static partial class CliIndexer
                             manifest.Add(package.RelativePath, new InputText(package.RelativePath,
                                 new(package.Id, package.RelativePath, IndexFileKinds.PackageSource,
                                     info.ContentHash, info.ByteLength, info.Text.Length), info.Text, false));
-                            inputBytes = checked(inputBytes + info.ByteLength);
-                            if (inputBytes > IndexSnapshotValidator.MaximumInputTotalBytes)
-                                throw CliIndexDiagnostics.Budget("total-bytes", IndexSnapshotValidator.MaximumInputTotalBytes, inputBytes);
+                            ReserveBytes(info.ByteLength);
                         }
                         continue;
                     }
@@ -1172,9 +1168,7 @@ public static partial class CliIndexer
             var bytes = stream.Length;
             if (bytes > IndexSnapshotValidator.MaximumInputFileBytes)
                 throw CliIndexDiagnostics.Budget("file-bytes", IndexSnapshotValidator.MaximumInputFileBytes, bytes);
-            inputBytes = checked(inputBytes + bytes);
-            if (inputBytes > IndexSnapshotValidator.MaximumInputTotalBytes)
-                throw CliIndexDiagnostics.Budget("total-bytes", IndexSnapshotValidator.MaximumInputTotalBytes, inputBytes);
+            ReserveBytes(bytes);
             var content = new byte[checked((int)bytes)];
             await stream.ReadExactlyAsync(content, token);
             if (stream.ReadByte() != -1 || stream.Length != bytes)
@@ -1185,6 +1179,13 @@ public static partial class CliIndexer
             var hash = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
             RejectLinks(path);
             referenceFiles.Add(path, (new("cli-reference:" + relative, relative, "reference", hash, bytes, null) { MtimeNs = IncrementalSyncPlanner.Timestamp(path) }, moduleVersion));
+        }
+
+        void ReserveBytes(long bytes)
+        {
+            var total = Interlocked.Add(ref inputBytes, bytes);
+            if (total > IndexSnapshotValidator.MaximumInputTotalBytes)
+                throw CliIndexDiagnostics.Budget("total-bytes", IndexSnapshotValidator.MaximumInputTotalBytes, total);
         }
 
         async Task<InputText> Capture(string path, string kind)
@@ -1207,10 +1208,7 @@ public static partial class CliIndexer
             IndexSnapshotValidator.ValidateRelativePath(relative);
             using var inputMetrics = PhaseMetrics.Measure("input.capture-read-hash");
             var timestamp = IncrementalSyncPlanner.Timestamp(path);
-            var text = await ReadInput(path, cancellation);
-            var total = Interlocked.Add(ref inputBytes, text.Bytes);
-            if (total > IndexSnapshotValidator.MaximumInputTotalBytes)
-                throw CliIndexDiagnostics.Budget("total-bytes", IndexSnapshotValidator.MaximumInputTotalBytes, total);
+            var text = await ReadInput(path, cancellation, ReserveBytes);
             return new InputText(path, new("cli-input:" + relative, relative, kind, text.Hash,
                 text.Bytes, text.Text.Length) { MtimeNs = timestamp }, text.Text, text.HasBom, text.EncodingName);
         }
@@ -1486,14 +1484,17 @@ public static partial class CliIndexer
         ".csproj" or ".fsproj" or ".vbproj" or ".sln" or ".slnx" or ".slnf" or ".props" or ".targets" or ".editorconfig"
         || Path.GetFileName(path).ToLowerInvariant() is "global.json" or "nuget.config" or "packages.lock.json" or ".editorconfig";
 
-    private static async Task<(string Text, string Hash, long Bytes, bool HasBom, string EncodingName)> ReadInput(string path, CancellationToken token)
+    private static async Task<(string Text, string Hash, long Bytes, bool HasBom, string EncodingName)> ReadInput(
+        string path, CancellationToken token, Action<long>? reserve = null)
     {
         RejectLinks(path);
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, useAsync: true);
         using var readMetrics = PhaseMetrics.ObserveRead(PhaseMetrics.ReadCategory.Workspace, stream);
-        if (stream.Length > IndexSnapshotValidator.MaximumInputFileBytes)
-            throw CliIndexDiagnostics.Budget("file-bytes", IndexSnapshotValidator.MaximumInputFileBytes, stream.Length);
-        var bytes = new byte[checked((int)stream.Length)];
+        var length = stream.Length;
+        if (length > IndexSnapshotValidator.MaximumInputFileBytes)
+            throw CliIndexDiagnostics.Budget("file-bytes", IndexSnapshotValidator.MaximumInputFileBytes, length);
+        reserve?.Invoke(length);
+        var bytes = new byte[checked((int)length)];
         await stream.ReadExactlyAsync(bytes, token);
         if (await stream.ReadAsync(new byte[1], token) != 0)
             throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
