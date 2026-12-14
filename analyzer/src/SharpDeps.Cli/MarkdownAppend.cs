@@ -13,15 +13,59 @@ using Syntamark;
 
 public static partial class CliIndexer
 {
+    internal static Task<PreparedAppend?>? PrepareAppendAsync(CliIndexOptions options, CancellationToken token)
+    {
+        if (options.MetricsDirectory is not null || SolutionFilterTarget.IsFilter(options.Target) ||
+            options.Plan is not { MarkdownOnly: true, Changed: [var relative], Previous: { DocumentState: not null } previous } plan ||
+            previous.PreparedPath != relative || previous.Generation != plan.Generation) return null;
+        var path = InsideRoot(options.Root, relative);
+        if (!plan.Inputs.Contains(path, StringComparer.Ordinal)) return null;
+        return Task.Run(() =>
+        {
+            try { return PrepareAppend(options.WorkspaceUuid, previous, relative, path, null, token); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException
+                or CliIndexException or InvalidOperationException or ArgumentException or IndexStoreException)
+            { return null; }
+        });
+    }
+
     internal static CliIndexBuild? TryBuildAppend(CliIndexOptions options, IndexWriter writer, CancellationToken token)
     {
         if (options.Plan is not { MarkdownOnly: true, Changed: [var relative], Previous: { } previous } plan ||
             plan.Generation != previous.Generation || writer.WorkspaceUuid != options.WorkspaceUuid ||
             !PathComparer.Equals(writer.IndexPath, options.IndexPath) || SolutionFilterTarget.IsFilter(options.Target))
             return null;
-        var root = options.Root;
-        var path = InsideRoot(root, relative);
+        var path = InsideRoot(options.Root, relative);
         if (!plan.Inputs.Contains(path, StringComparer.Ordinal)) return null;
+        token.ThrowIfCancellationRequested();
+        var candidate = plan.PreparedDocument is { } pending ? pending.GetAwaiter().GetResult()
+            : PrepareAppend(options.WorkspaceUuid, previous, relative, path, writer, token);
+        if (candidate == null) return null;
+        var (file, text, saved, update, names) = candidate;
+        if (plan.PreparedDocument != null)
+        {
+            var verified = writer.ReadAppend(previous, relative, names, token);
+            if (verified == null || !ReferenceEquals(verified.MarkdownProof, saved.MarkdownProof)) return null;
+            saved = verified;
+            update = update with { Partition = verified.Partition };
+        }
+        CountPublication(update, file.ByteLength);
+        return new(update, () =>
+        {
+            if (IncrementalSyncPlanner.Timestamp(path) != file.MtimeNs || new FileInfo(path).Length != file.ByteLength)
+                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+            VerifyMembership(options, plan, previous.ExternalInputs, token);
+        })
+        {
+            SyncMode = "markdown-delta", PreviousSnapshot = saved, ChangedPaths = [relative], AppendedText = text
+        };
+    }
+
+    internal sealed record PreparedAppend(IndexFile File, string Text, IndexSnapshot Saved, IndexSnapshot Update, HashSet<string> Names);
+
+    private static PreparedAppend? PrepareAppend(Guid workspace, SyncInputs previous, string relative,
+        string path, IndexWriter? writer, CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         var timestamp = IncrementalSyncPlanner.Timestamp(path);
         byte[] bytes;
@@ -40,20 +84,14 @@ public static partial class CliIndexer
         var file = new IndexFile("cli-input:" + relative, relative, "markdown",
             Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length, text.Length) { MtimeNs = timestamp };
         var input = new InputText(path, file, text, text.StartsWith('\uFEFF'));
+        HashSet<string>? keys = null;
         var update = TryAppendMarkdown(previous.Files,
-            names => writer.ReadAppend(previous, relative, names, token), input,
-            options.WorkspaceUuid, Guid.NewGuid().ToString("N"), null, token, out var saved);
-        if (update == null) return null;
-        CountPublication(update, file.ByteLength);
-        return new(update, () =>
-        {
-            if (IncrementalSyncPlanner.Timestamp(path) != timestamp || new FileInfo(path).Length != file.ByteLength)
-                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
-            VerifyMembership(options, plan, previous.ExternalInputs, token);
-        })
-        {
-            SyncMode = "markdown-delta", PreviousSnapshot = saved, ChangedPaths = [relative], AppendedText = text
-        };
+            names =>
+            {
+                keys = names;
+                return writer == null ? previous.DocumentState : writer.ReadAppend(previous, relative, names, token);
+            }, input, workspace, Guid.NewGuid().ToString("N"), null, token, out var saved);
+        return update == null || saved == null || keys == null ? null : new(file, text, saved, update, keys);
     }
 
     private static int? TailStart(string text, MarkdownPreparedInput input)

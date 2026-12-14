@@ -278,7 +278,7 @@ public sealed partial class IncrementalSyncTests
         var options = fixture.Options;
         var path = Path.Combine(fixture.Root, "Guide.md");
         File.WriteAllText(path, "# Guide\n\nKeep these notes.\n");
-        if (changeDocument) File.WriteAllText(Path.Combine(fixture.Root, "Other.md"), "# Other\n\nSeparate notes.\n");
+        if (changeDocument) File.WriteAllText(Path.Combine(fixture.Root, "Other.md"), "# Other\n\n[Guide](Guide.md)\n");
         using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
         var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
         const string body = "sealed class GeneratedGuideSupport {}";
@@ -294,15 +294,29 @@ public sealed partial class IncrementalSyncTests
         writer.WriteFull(snapshot, token, full.VerifySelection);
         using var executor = new CoordinatorExecutor(writer);
         File.AppendAllText(path, "\n## DurableGardenNotes\n");
-        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
-            new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
-        Assert.NotNull(delta.AppendedText);
+        var request = IncrementalSyncPlanner.Plan(new(options, false), token, Task.FromResult(options.WorkspaceUuid));
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = options.IndexPath, Pooling = false, DefaultTimeout = 1
         }.ToString());
         db.Open();
         using var command = db.CreateCommand();
+        if (changeDocument)
+        {
+            var plan = request.Options.Plan!;
+            var preparation = CliIndexer.PrepareAppendAsync(request.Options, token);
+            Assert.NotNull(preparation);
+            Assert.NotNull(await preparation);
+            var staged = options with { Plan = plan with { PreparedDocument = preparation } };
+            command.CommandText = "UPDATE doc_links SET status=2 WHERE link_kind=1";
+            Assert.Equal(1, command.ExecuteNonQuery());
+            Assert.Null(CliIndexer.TryBuildAppend(staged, writer, token));
+            command.CommandText = "UPDATE doc_links SET status=1 WHERE link_kind=1";
+            Assert.Equal(1, command.ExecuteNonQuery());
+            request = request with { Options = staged };
+        }
+        var delta = await executor.BuildAsync(request, token);
+        Assert.NotNull(delta.AppendedText);
         command.CommandText = changeDocument
             ? "SELECT value FROM meta WHERE key=$key"
             : "SELECT body_compressed FROM generated_bodies WHERE content_hash=$key";

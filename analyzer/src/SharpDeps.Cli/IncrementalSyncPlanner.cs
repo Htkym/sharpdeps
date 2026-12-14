@@ -6,6 +6,7 @@ using SharpDeps.Index;
 internal sealed record SyncPlan(long Generation, string[] Inputs, string[] Changed, bool Rebuild, string? TrackedKey = null)
 {
     internal SyncInputs? Previous { get; init; }
+    internal Task<CliIndexer.PreparedAppend?>? PreparedDocument { get; init; }
     internal IReadOnlyDictionary<string, long>? DirectoryTimes { get; init; }
     internal bool DocumentsOnly { get; init; }
     internal bool MarkdownOnly => !Rebuild && Changed.Length != 0 && Changed.All(CliIndexer.IsMarkdown);
@@ -52,12 +53,16 @@ internal static class IncrementalSyncPlanner
         string? LoadDocuments(SyncInputs saved)
         {
             var selection = ResolveWorkspace();
-            if (discovery.IsCompleted || saved.OptionsHash != OptionsHash(selection, selection.Root, selection.Target)) return null;
+            if (saved.OptionsHash != OptionsHash(selection, selection.Root, selection.Target)) return null;
             var directories = new HashSet<string>(StringComparer.Ordinal);
             foreach (var file in saved.Files)
             {
                 if (file.Kind != "markdown" || file.Deleted || !CliIndexer.IsMarkdown(file.RelativePath)) continue;
-                if (discovery.IsCompleted) return null;
+                if (discovery.IsCompleted)
+                {
+                    plan = Inspect(selection, saved);
+                    return plan is { MarkdownOnly: true, Changed: [var relative] } ? relative : null;
+                }
                 var info = CliPaths.Input(selection.Root, file.RelativePath, directories);
                 if (!info.Exists || info.Length == file.ByteLength) continue;
                 checking = Task.Run(() => Inspect(selection, saved), token);

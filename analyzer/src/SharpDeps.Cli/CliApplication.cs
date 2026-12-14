@@ -112,14 +112,14 @@ public static partial class CliApplication
         var timeout = update.Options.TimeoutSeconds;
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(token);
         if (timeout != 0) operation.CancelAfter(TimeSpan.FromSeconds(timeout));
-        Task? casingInitialization = null;
+        Task? preparation = null;
         try
         {
             // A missing identity on an existing index is never silently replaced.
             var existed = File.Exists(indexPath);
             if (mutation == "update" && !existed) throw new CliFailure("INDEX_MISSING", 3);
             if ((!existed || update.Full) && OperatingSystem.IsWindows())
-                casingInitialization = Task.Run(static () => System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToUpper('a'));
+                preparation = Task.Run(static () => System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToUpper('a'));
             if (existed && !update.Full)
             {
                 var identity = Task.Factory.StartNew(() =>
@@ -136,13 +136,19 @@ public static partial class CliApplication
                 Options = update.Options with { WorkspaceUuid = CliWorkspaceState.Open(root, create: !existed).WorkspaceUuid }
             };
             if (timeout == 0) return await IndexExclusiveAsync(options, update, stdout, stderr, token, mutation);
+            if (update.Options.Plan is { MarkdownOnly: true } plan &&
+                CliIndexer.PrepareAppendAsync(update.Options, operation.Token) is { } pending)
+            {
+                preparation = pending;
+                update = update with { Options = update.Options with { Plan = plan with { PreparedDocument = pending } } };
+            }
             return await PublishSyncAsync(options, update, stdout, stderr, operation.Token, mutation);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { throw new CliFailure("TIMEOUT", 4); }
         finally
         {
-            if (casingInitialization is not null) await casingInitialization;
+            if (preparation is not null) await preparation;
         }
     }
 
