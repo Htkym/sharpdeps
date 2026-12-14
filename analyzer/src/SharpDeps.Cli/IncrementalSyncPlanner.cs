@@ -48,21 +48,21 @@ internal static class IncrementalSyncPlanner
         var workspace = identity ?? Task.FromResult(update.Options.WorkspaceUuid);
         Task<SyncPlan>? checking = null;
         SyncPlan? plan = null;
-        bool LoadDocuments(SyncInputs saved)
+        string? LoadDocuments(SyncInputs saved)
         {
             var selection = ResolveWorkspace();
-            if (discovery.IsCompleted || saved.OptionsHash != OptionsHash(selection, selection.Root, selection.Target)) return false;
+            if (discovery.IsCompleted || saved.OptionsHash != OptionsHash(selection, selection.Root, selection.Target)) return null;
             var directories = new HashSet<string>(StringComparer.Ordinal);
             foreach (var file in saved.Files)
             {
                 if (file.Kind != "markdown" || file.Deleted || !CliIndexer.IsMarkdown(file.RelativePath)) continue;
-                if (discovery.IsCompleted) return false;
+                if (discovery.IsCompleted) return null;
                 var info = CliPaths.Input(selection.Root, file.RelativePath, directories);
                 if (!info.Exists || info.Length == file.ByteLength) continue;
                 checking = Task.Run(() => Inspect(selection, saved), token);
-                return true;
+                return file.RelativePath;
             }
-            return false;
+            return null;
         }
         SyncPlan Inspect(CliIndexOptions options, SyncInputs saved) => Scan(options, saved.Files, saved.Generation,
             saved.OptionsHash, saved.ExternalInputs, token, discovery, saved.TrackedKey);

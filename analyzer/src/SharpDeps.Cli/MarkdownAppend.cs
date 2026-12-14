@@ -41,7 +41,7 @@ public static partial class CliIndexer
             Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length, text.Length) { MtimeNs = timestamp };
         var input = new InputText(path, file, text, text.StartsWith('\uFEFF'));
         var update = TryAppendMarkdown(previous.Files,
-            names => writer.ReadAppend(previous, names, token), input,
+            names => writer.ReadAppend(previous, relative, names, token), input,
             options.WorkspaceUuid, Guid.NewGuid().ToString("N"), null, token, out var saved);
         if (update == null) return null;
         CountPublication(update, file.ByteLength);

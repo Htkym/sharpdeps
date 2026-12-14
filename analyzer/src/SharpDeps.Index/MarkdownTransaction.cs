@@ -170,7 +170,7 @@ internal sealed class MarkdownTransaction : IDisposable
         if (rc != raw.SQLITE_DONE) throw Invalid();
     }
 
-    internal static IndexSnapshot? Read(sqlite3 connection, SyncInputs previous, HashSet<string> names, CancellationToken token)
+    internal static IndexSnapshot? Read(sqlite3 connection, SyncInputs previous, string relative, HashSet<string> names, CancellationToken token)
     {
         using var db = new MarkdownTransaction(connection, false, token);
         try
@@ -194,11 +194,13 @@ internal sealed class MarkdownTransaction : IDisposable
                         resolved_file_id IS NULL AND raw_target NOT LIKE 'https://%' AND raw_target NOT LIKE 'http://%')
                     """) is not null)
                 return null;
-            if (previous.DocumentState is { MarkdownProof: { } stored } prepared && proof.AsSpan().SequenceEqual(stored))
-                return prepared;
-            if (!proof.AsSpan().SequenceEqual(Fingerprint(db.db, token))) return null;
+            if (previous.DocumentState is { MarkdownProof: { } stored } prepared &&
+                previous.PreparedPath == relative && proof.AsSpan().SequenceEqual(stored))
+                return WithVersion(prepared);
+            if (!proof.AsSpan(32).SequenceEqual(DocumentFingerprint(db.db, proof.AsSpan(0, 32), token))) return null;
             var header = SavedEvidence.Decode((byte[])db.Meta("source_header"), token);
-            var docs = SavedEvidence.Decode((byte[])db.Meta("markdown"), token);
+            var docs = DocumentPartition.Decode((byte[])db.Meta("markdown"), key => (byte[])db.Meta(key), token, relative: relative);
+            var rest = docs.Partition;
             var edges = Convert.ToInt32(db.Meta("code_edge_count"));
             var search = Convert.ToInt64(db.Meta("code_search_length"));
             if (header.Graph.WorkspaceId != previous.WorkspaceId || header.Graph.SnapshotId != previous.SnapshotId ||
@@ -206,8 +208,8 @@ internal sealed class MarkdownTransaction : IDisposable
                 header.OptionsHash != previous.OptionsHash || docs.Graph.SnapshotId != previous.SnapshotId ||
                 docs.Graph.WorkspaceId != previous.WorkspaceId || docs.Graph.Generation != previous.Generation ||
                 docs.Graph.SnapshotId != (string)db.Meta("markdown_snapshot_id") ||
-                edges < 0 || edges + docs.Graph.Edges.Count != previous.EdgeCount ||
-                Convert.ToInt32(db.Meta("markdown_group_count")) + docs.Graph.Nodes.Count != previous.NodeCount ||
+                edges < 0 || edges + (rest?.Edges ?? 0) + docs.Graph.Edges.Count != previous.EdgeCount ||
+                Convert.ToInt32(db.Meta("markdown_group_count")) + (rest?.Nodes ?? 0) + docs.Graph.Nodes.Count != previous.NodeCount ||
                 search is < 0 or > IndexSnapshotValidator.MaximumSearchTextUtf16)
                 return null;
             var nodes = new List<HarnessNode>(header.Graph.Nodes);
@@ -218,11 +220,14 @@ internal sealed class MarkdownTransaction : IDisposable
                 Graph = header.Graph with { Nodes = nodes, Markdown = docs.Graph.Markdown, Edges = docs.Graph.Edges },
                 Files = previous.Files, MarkdownProof = proof,
                 OptionsHash = previous.OptionsHash, ExternalInputs = previous.ExternalInputs,
-                OmittedCodeNodes = previous.NodeCount - nodes.Count, DeferredCodeEdges = edges,
-                DeferredSearchLength = search
+                OmittedCodeNodes = previous.NodeCount - nodes.Count, DeferredCodeEdges = edges + (rest?.Edges ?? 0),
+                DeferredSearchLength = search + (rest?.Search ?? 0)
             };
             if (IndexStage.ComputeManifestHash(snapshot.Files) != (string)db.Meta("manifest")) throw Invalid();
-            return snapshot;
+            return WithVersion(snapshot);
+
+            IndexSnapshot WithVersion(IndexSnapshot state) => state.Partition is { } partition
+                ? state with { Partition = partition with { DataVersion = (long)db.Value("PRAGMA data_version")! } } : state;
         }
         catch (Exception error) when (error is InvalidCastException or InvalidDataException or ArgumentException or IOException
             or JsonException or FormatException or OverflowException or InvalidOperationException)
@@ -287,6 +292,13 @@ internal sealed class MarkdownTransaction : IDisposable
         if (db.Meta("markdown_validated") is not byte[] marker || !marker.AsSpan().SequenceEqual(proof) ||
             !proof.AsSpan(32).SequenceEqual(DocumentFingerprint(connection, proof.AsSpan(0, 32), token)))
             throw Invalid();
+        if (previous.Partition is { } partition)
+        {
+            if (current.Partition != partition || previous.Documents[partition.Selected].RelativePath != relative ||
+                db.Value("SELECT count(*) FROM meta WHERE key GLOB 'md:*'") is not long documentCount || documentCount != current.Documents.Count)
+                throw Invalid();
+            partition.Verify(previous.Documents, key => (byte[])db.Meta(key), (long)db.Value("PRAGMA data_version")!, token);
+        }
         writer.BeforePublish?.Invoke();
         var validation = Task.Run(() => IndexPaths.VerifyInputs(writer.CanonicalRoot, disk, token), token);
         var evidence = Task.Run(() => EvidenceParts.Encode(current, new Dictionary<string, int[]>(),
@@ -303,7 +315,10 @@ internal sealed class MarkdownTransaction : IDisposable
             db.Set("node_count", current.TotalNodes);
             db.Set("edge_count", current.TotalEdges);
             db.Set("markdown_snapshot_id", graph.SnapshotId);
-            db.Set("markdown", evidence.GetAwaiter().GetResult().Markdown ?? throw Invalid());
+            var parts = evidence.GetAwaiter().GetResult();
+            if (parts.DocumentParts != null)
+                foreach (var item in parts.DocumentParts) db.Set(item.Key, item.Value);
+            db.Set("markdown", parts.Markdown ?? throw Invalid());
             db.Set("manifest", manifest.GetAwaiter().GetResult().Hash);
             db.Set("manifest_documents", manifest.GetAwaiter().GetResult().Files);
             var next = Fingerprint(connection, token);
@@ -398,7 +413,7 @@ public sealed partial class IndexWriter
         return markdownConnection ?? opened?.Handle ?? (markdownConnection = MarkdownTransaction.Open(IndexPath, token));
     }
 
-    internal IndexSnapshot? ReadAppend(SyncInputs previous, HashSet<string> names, CancellationToken token)
+    internal IndexSnapshot? ReadAppend(SyncInputs previous, string relative, HashSet<string> names, CancellationToken token)
     {
         if (!Monitor.TryEnter(gate)) throw new IndexStoreException("INDEX_BUSY", "This writer already has an operation in progress.");
         try
@@ -406,7 +421,7 @@ public sealed partial class IndexWriter
             ObjectDisposedException.ThrowIf(disposed, this);
             if (previous.WorkspaceId != SharpDeps.Analysis.Core.Identity.HarnessIdentity.WorkspaceId(WorkspaceUuid))
                 throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "Staging belongs to a different workspace.");
-            return MarkdownTransaction.Read(MarkdownConnection(token), previous, names, token);
+            return MarkdownTransaction.Read(MarkdownConnection(token), previous, relative, names, token);
         }
         finally { Monitor.Exit(gate); }
     }

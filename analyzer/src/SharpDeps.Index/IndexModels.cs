@@ -71,6 +71,7 @@ public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<Ind
     internal (Dictionary<string, int> All, Dictionary<string, int> Documents)? MarkdownIds { get; init; }
     internal IReadOnlyList<HarnessEdge>? ProjectedRelations { get; init; }
     internal string? TrackedKey { get; init; }
+    internal DocumentPartition? Partition { get; init; }
     internal byte[]? MarkdownProof { get; init; }
     internal HarnessGraphEnvelope? DocumentGraph { get; init; }
     internal int OmittedCodeNodes { get; init; }

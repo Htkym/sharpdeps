@@ -112,6 +112,8 @@ public sealed partial class IndexWriter : IDisposable
         try
         {
             ObjectDisposedException.ThrowIf(disposed, this);
+            if (snapshot.Partition != null)
+                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A single document requires a document update.");
             var graph = snapshot.Graph;
             IndexValidationLookups lookups;
             using (PhaseMetrics.Measure("writer.validate"))
@@ -210,7 +212,13 @@ public sealed partial class IndexWriter : IDisposable
                             : SavedEvidence.Decode(evidence, cancellationToken);
                         previousSearch = saved.SearchText;
                         if (Scalar("SELECT value FROM meta WHERE key='markdown'") is byte[] docs)
-                            previousSearch = previousSearch.Concat(SavedEvidence.Decode(docs, cancellationToken, saved.Graph.SymbolOccurrences).SearchText).ToArray();
+                        {
+                            byte[] Part(string key) => IndexDatabase.Scalar(connection, transaction,
+                                "SELECT value FROM meta WHERE key=$key", ("$key", key)) as byte[] ??
+                                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing document partition.");
+                            var priorDocs = DocumentPartition.Decode(docs, Part, cancellationToken, saved.Graph.SymbolOccurrences);
+                            previousSearch = previousSearch.Concat(priorDocs.SearchText).ToArray();
+                        }
                     }
                     var oldTerms = contentless ? previousSearch?.ToDictionary(t => t.NodeId) : null;
                     SortedDictionary<string,List<int>>? retainedNames = null;
@@ -305,8 +313,11 @@ public sealed partial class IndexWriter : IDisposable
                     Execute("DELETE FROM meta WHERE key IN ('source_layouts','rebound_sources','member_insertion')");
                     if (parts.Layouts != null) Meta("source_layouts", parts.Layouts);
                 }
+                if (!snapshot.DeferredNodeCount.HasValue) Execute("DELETE FROM meta WHERE key GLOB 'md:*'");
                 if (parts.Markdown != null)
                 {
+                    if (parts.DocumentParts != null)
+                        foreach (var item in parts.DocumentParts) Meta(item.Key, item.Value);
                     Meta("markdown", parts.Markdown);
                     Meta("markdown_snapshot_id", graph.SnapshotId);
                     Meta("markdown_unscoped", parts.Unscoped ? 1 : 0);

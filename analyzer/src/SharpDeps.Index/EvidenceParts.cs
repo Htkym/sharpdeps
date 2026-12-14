@@ -8,6 +8,8 @@ using System.Text.Json;
 internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Markdown, int CodeEdges, byte[]? Layouts = null,
     byte[]? MarkdownInputs = null, long CodeSearchLength = 0, bool Unscoped = false, RelationChunk[]? Chunks = null)
 {
+    internal Dictionary<string, byte[]>? DocumentParts { get; init; }
+
     internal static bool IsDocumentNode(HarnessNode n, HashSet<string> sources)
         => n.Kind is HarnessNodeKind.Document or HarnessNodeKind.Section
                 or HarnessNodeKind.FrontMatter or HarnessNodeKind.CodeFence or HarnessNodeKind.LinkTarget
@@ -45,11 +47,14 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
             Edges = graph.Edges.Where(DocumentEdge).ToArray()
         }, [], snapshot.Documents, snapshot.Aliases, snapshot.SearchText.Where(t => docs.Contains(t.NodeId)).ToArray());
         var unscoped = documents.Graph.Edges.All(e => e.SourceOccurrenceId == null && e.TargetOccurrenceId == null);
-        var markdown = SavedEvidence.Encode(documents, token, unscoped ? [] : graph.SymbolOccurrences);
+        Dictionary<string, byte[]>? fragments = null;
+        var markdown = unscoped
+            ? DocumentPartition.Encode(snapshot, documents, token, out fragments)
+            : SavedEvidence.Encode(documents, token, graph.SymbolOccurrences);
         if (snapshot.DeferredCodeEdges is { } retained)
         {
             if (documents.Graph.Edges.Count != graph.Edges.Count) throw new InvalidDataException();
-            return new(null, null, markdown, retained, Unscoped: unscoped);
+            return new(null, null, markdown, retained, Unscoped: unscoped) { DocumentParts = fragments };
         }
         var semantic = snapshot with
         {
@@ -94,7 +99,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
             .ToDictionary(f => f.SourceId, f => Layout(lines[f.SourceId]));
         return new(detailBytes, edges, markdown, relations.Graph.Edges.Count,
             IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(layouts)),
-            lookupBytes, SearchLength(details.SearchText), unscoped, chunks);
+            lookupBytes, SearchLength(details.SearchText), unscoped, chunks) { DocumentParts = fragments };
     }
 
     internal static long SearchLength(IReadOnlyList<IndexSearchText> rows)
@@ -155,7 +160,7 @@ public sealed partial class IndexReader
             graph = code.Graph;
             relations = graph.Edges;
         }
-        var docs = SavedEvidence.Decode((byte[])Meta("markdown"), token, graph.SymbolOccurrences);
+        var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token, graph.SymbolOccurrences);
         if (docs.Graph.WorkspaceId != graph.WorkspaceId || deferred + docs.Graph.Edges.Count != EdgeCount
             || graph.Nodes.Count + docs.Graph.Nodes.Count != NodeCount) throw Invalid();
         var current = docs.Graph;

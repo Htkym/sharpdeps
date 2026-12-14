@@ -137,6 +137,7 @@ public sealed partial class IncrementalSyncTests
     [Theory]
     [InlineData("\n## Additional information\n", "additional-information")]
     [InlineData("\n## Additional information\n", "app")]
+    [InlineData("\n## Guide\n", "guide")]
     [InlineData("\r\n変更内容を保存。\r\n", "app")]
     [InlineData("\r\n変更内容を保存。\r\n", "app", "\r\nTemporary prose awaiting cleanup.\r\n")]
     public async Task LiteralTailKeepsDocumentAndSymbolEvidence(string edit, string anchor, string previous = "")
@@ -230,7 +231,46 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
-    public async Task GeneratedBodyChangedBetweenMarkdownStagingAndPublicationRollsBackTheEdit()
+    public async Task AlternatingDocumentEditsKeepTheOtherDocumentsLinksAndSearchText()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        var guide = Path.Combine(fixture.Root, "Guide.md");
+        var other = Path.Combine(fixture.Root, "Other.md");
+        File.WriteAllText(guide, "# Guide\n\n[Other](Other.md#other)\n\nOriginal text.\n");
+        File.WriteAllText(other, "# Other\n\n[Guide](Guide.md#guide)\n\nAnother entry.\n");
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        foreach (var (file, text) in new[] { (guide, "HarvestNotes"), (other, "## VineyardPlans"), (guide, "## GardenPlans") })
+        {
+            File.AppendAllText(file, $"\n{text}\n");
+            var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
+                new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
+            try
+            {
+                Assert.NotNull(delta.AppendedText);
+                delta.Publish(writer, token);
+                delta.AdoptCommittedState!();
+            }
+            finally { delta.DiscardPreparedState!(); }
+        }
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var actual = reader.Snapshot(token);
+        Assert.NotEmpty(reader.Search("HarvestNotes", token: token));
+        Assert.NotEmpty(reader.Search("VineyardPlans", token: token));
+        Assert.Equal(full.Snapshot.Graph.Edges.Count + 2, actual.Graph.Edges.Count);
+        Assert.Equal(3, actual.Documents.Single(d => d.RelativePath == "Other.md").Sections.Count);
+        Assert.Equal(3, actual.Documents.Single(d => d.RelativePath == "Guide.md").Sections.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoredBodyChangedBetweenMarkdownStagingAndPublicationRollsBackTheEdit(bool changeDocument)
     {
         using var fixture = new Fixture();
         var token = TestContext.Current.CancellationToken;
@@ -238,6 +278,7 @@ public sealed partial class IncrementalSyncTests
         var options = fixture.Options;
         var path = Path.Combine(fixture.Root, "Guide.md");
         File.WriteAllText(path, "# Guide\n\nKeep these notes.\n");
+        if (changeDocument) File.WriteAllText(Path.Combine(fixture.Root, "Other.md"), "# Other\n\nSeparate notes.\n");
         using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
         var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
         const string body = "sealed class GeneratedGuideSupport {}";
@@ -262,10 +303,16 @@ public sealed partial class IncrementalSyncTests
         }.ToString());
         db.Open();
         using var command = db.CreateCommand();
-        command.CommandText = "SELECT body_compressed FROM generated_bodies WHERE content_hash=$hash";
-        command.Parameters.AddWithValue("$hash", hash);
+        command.CommandText = changeDocument
+            ? "SELECT value FROM meta WHERE key=$key"
+            : "SELECT body_compressed FROM generated_bodies WHERE content_hash=$key";
+        command.Parameters.AddWithValue("$key", changeDocument
+            ? "md:" + snapshot.Documents.Single(d => d.RelativePath == "Other.md").DocumentUuid.ToString("N")
+            : hash);
         var stored = Assert.IsType<byte[]>(command.ExecuteScalar());
-        command.CommandText = "UPDATE generated_bodies SET body_compressed=$body WHERE content_hash=$hash";
+        command.CommandText = changeDocument
+            ? "UPDATE meta SET value=$body WHERE key=$key"
+            : "UPDATE generated_bodies SET body_compressed=$body WHERE content_hash=$key";
         var parameter = command.Parameters.AddWithValue("$body", new byte[stored.Length]);
         Assert.Equal(1, command.ExecuteNonQuery());
         Assert.Equal("INDEX_INVALID_SNAPSHOT", Assert.Throws<IndexStoreException>(() => delta.Publish(writer, token)).Code);

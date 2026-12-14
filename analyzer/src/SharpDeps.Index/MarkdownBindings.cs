@@ -244,7 +244,7 @@ public sealed partial class IndexReader
         try
         {
             var header = ReadSourceHeader(token, false);
-            var docs = SavedEvidence.Decode((byte[])Meta("markdown"), token);
+            var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token);
             if (docs.Graph.WorkspaceId != header.Graph.WorkspaceId ||
                 docs.Graph.SnapshotId != (string)Meta("markdown_snapshot_id") ||
                 docs.Graph.Generation > Generation || docs.Graph.Generation < Generation && ReadMap("rebound_sources") == null ||

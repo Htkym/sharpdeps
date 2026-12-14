@@ -9,6 +9,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
     int NodeCount, int EdgeCount, string OptionsHash, IReadOnlyList<IndexFile> Files,
     IReadOnlyDictionary<string,long> ExternalInputs, string? TrackedKey)
 {
+    internal string? PreparedPath { get; init; }
     internal IndexSnapshot? DocumentState { get; init; }
 
     static SyncInputs() => Batteries_V2.Init();
@@ -16,7 +17,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
     internal static SyncInputs Load(string indexPath, Guid workspace) => Load(indexPath, Task.FromResult(workspace));
 
     internal static SyncInputs Load(string indexPath, Task<Guid> workspace,
-        Func<SyncInputs, bool>? loadDocuments = null, CancellationToken token = default)
+        Func<SyncInputs, string?>? loadDocuments = null, CancellationToken token = default)
     {
         var path = IndexPaths.Absolute(indexPath);
         IndexDatabase.InspectHeader(path);
@@ -67,8 +68,8 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         var saved = new SyncInputs(uuid,Text(5),generation,(HarnessCoverage)coverage,nodes,edges,Text(9),
             Manifest(raw.sqlite3_column_blob(statement,10).ToArray(), () => raw.sqlite3_column_blob(statement,14).ToArray()),External(raw.sqlite3_column_blob(statement,11).ToArray()),
             raw.sqlite3_column_type(statement, 13) == raw.SQLITE_TEXT ? Text(13) : null);
-        if (loadDocuments?.Invoke(saved) != true) return saved;
-        try { return saved with { DocumentState = MarkdownTransaction.Read(db, saved, [], token) }; }
+        if (loadDocuments?.Invoke(saved) is not { } relative) return saved;
+        try { return saved with { PreparedPath = relative, DocumentState = MarkdownTransaction.Read(db, saved, relative, [], token) }; }
         catch (IndexStoreException) { return saved; }
     }
 
