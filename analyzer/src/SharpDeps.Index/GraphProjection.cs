@@ -35,8 +35,8 @@ internal static class GraphProjection
         pair => pair.Index, StringComparer.Ordinal);
 
     internal static (string Title, string Body) Terms(string name, string fullName, string path, IndexSearchText? metadata)
-        => (SearchTokenizer.Index($"{name} {fullName} {metadata?.Heading} {metadata?.Name}"),
-            SearchTokenizer.Index($"{metadata?.Signature} {metadata?.Body} {path}"));
+        => (SearchTokenizer.Index(name, fullName, metadata?.Heading, metadata?.Name),
+            SearchTokenizer.Index(metadata?.Signature, metadata?.Body, path));
 
     internal static void Write(IndexSnapshot snapshot, IndexValidationLookups lookups, string root, IReadOnlyDictionary<string, int[]> sourceLines, Insert insert,
         HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token,

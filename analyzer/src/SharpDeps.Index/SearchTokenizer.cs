@@ -1,18 +1,29 @@
 namespace SharpDeps.Index;
 
-using System.Text;
+using System.Runtime.CompilerServices;
 
 internal static class SearchTokenizer
 {
-    internal static string Index(string text)
+    internal static string Index(params ReadOnlySpan<string?> fields)
     {
-        var output = new StringBuilder(text.Length);
-        foreach (var (start, length) in Tokens(text, false))
+        var output = new DefaultInterpolatedStringHandler(0, 0, null, stackalloc char[256]);
+        try
         {
-            if (output.Length > 0) output.Append(' ');
-            output.Append(text, start, length);
+            foreach (var text in fields)
+            {
+                if (string.IsNullOrEmpty(text)) continue;
+                foreach (var (start, length) in Tokens(text, false))
+                {
+                    if (!output.Text.IsEmpty) output.AppendLiteral(" ");
+                    output.AppendFormatted(text.AsSpan(start, length));
+                }
+            }
+            return string.Create(output.Text.Length, output.Text, static (destination, text) =>
+            {
+                if (text.ToLowerInvariant(destination) != destination.Length) throw new InvalidDataException();
+            });
         }
-        return output.ToString().ToLowerInvariant();
+        finally { output.Clear(); }
     }
 
     internal static string Match(string text) => string.Join(" AND ", Tokens(text, true)
