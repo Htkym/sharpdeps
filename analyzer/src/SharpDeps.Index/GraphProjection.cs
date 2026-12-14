@@ -245,6 +245,7 @@ internal static class GraphProjection
             foreach (var (key,id) in removedCandidates)
                 if (key.StartsWith(':') && !ids.ContainsKey(key)) insert("DELETE FROM files WHERE file_id=$id", ("$id",id));
         }
+        if (changed == null) insert("INSERT INTO search_fts(search_fts) VALUES('optimize')");
         insert("INSERT OR REPLACE INTO meta VALUES('document_ids',$ids),('document_names',$names)",
             ("$ids",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentIds))),
             ("$names",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentNames))));
