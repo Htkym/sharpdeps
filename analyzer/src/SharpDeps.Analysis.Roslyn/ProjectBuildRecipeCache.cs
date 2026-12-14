@@ -467,6 +467,8 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         Func<string, GeneratedSourceDocumentInfo[]>? savedRazor, CancellationToken token)
     {
         var compilation = CreateCompilation(recipe, token, out var parse);
+        var configs = AnalyzerConfigSet.Create(recipe.Configs.Select(path => AnalyzerConfig.Parse(Read(path, recipe.ChecksumAlgorithm, token), path)).ToImmutableArray());
+        compilation = compilation.WithOptions(compilation.Options.WithSyntaxTreeOptionsProvider(new DiagnosticOptions(configs, recipe.Sources)));
         GeneratedSourceDocumentInfo[] retained = [];
         var analyzersToRun = recipe.Analyzers;
         if (savedRazor is not null && recipe.RazorDeclarations is not null
@@ -509,8 +511,6 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             supportsLiteralReuse = supportsLiteralReuse && loaded.All(g => KnownGenerator(g, analyzer.FullPath));
             generators.AddRange(loaded);
         }
-        var configs = AnalyzerConfigSet.Create(recipe.Configs.Select(path => AnalyzerConfig.Parse(Read(path, recipe.ChecksumAlgorithm, token), path)).ToImmutableArray());
-        compilation = compilation.WithOptions(compilation.Options.WithSyntaxTreeOptionsProvider(new DiagnosticOptions(configs, recipe.Sources)));
         var additional = recipe.Additional.Select(path => (AdditionalText)new Input(path, Read(path, recipe.ChecksumAlgorithm, token))).ToArray();
         var driver = CSharpGeneratorDriver.Create(generators, additional, parse, new Configs(configs),
             new GeneratorDriverOptions(IncrementalGeneratorOutputKind.None, false, recipe.GeneratorBaseDirectory));

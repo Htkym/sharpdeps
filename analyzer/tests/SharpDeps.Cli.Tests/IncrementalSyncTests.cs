@@ -78,7 +78,12 @@ public sealed partial class IncrementalSyncTests
             """);
         var source = Path.Combine(app, "App.cs");
         var markup = Path.Combine(app, "Page.razor");
-        File.WriteAllText(source, """namespace App; public partial class Page { public string Label() => "one"; }""");
+        File.WriteAllText(Path.Combine(app, ".editorconfig"), """
+            root = true
+            [App.cs]
+            dotnet_diagnostic.CS0168.severity = error
+            """);
+        File.WriteAllText(source, """namespace App; public partial class Page { public string Label() { return "one"; } }""");
         File.WriteAllText(markup, """
             @page "/editor"
             <b>@Label()</b>
@@ -89,7 +94,11 @@ public sealed partial class IncrementalSyncTests
         var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
         full.Publish(writer, token);
         Assert.Contains(full.Snapshot.StoredGeneratedBodies, b => b.Body.Contains("/editor"));
-        File.WriteAllText(source, """namespace App; public partial class Page { public string Label() => "one".Trim(); }""");
+        File.WriteAllText(source, """namespace App; public partial class Page { public string Label() { int unused; return "one"; } }""");
+        var invalid = await CliIndexer.BuildForPublicationAsync(options, full.Snapshot, token);
+        Assert.Equal("tier1a-local", invalid.SyncMode);
+        Assert.Contains(invalid.Snapshot.Graph.Diagnostics!, d => d is { Code: "cli.compilerErrors", Count: 1 });
+        File.WriteAllText(source, """namespace App; public partial class Page { public string Label() { return "one".Trim(); } }""");
         await Compare("/editor");
         File.WriteAllText(markup, """
             @page "/new"
