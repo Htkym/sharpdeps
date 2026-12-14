@@ -48,7 +48,8 @@ public static partial class CliIndexer
                 var ranges = new List<int>();
                 foreach (var method in root.DescendantNodes(n => n is not MethodDeclarationSyntax).OfType<MethodDeclarationSyntax>())
                 {
-                    if (method.Body is { } body)
+                    if (method.Body is { } body &&
+                        source.Text.AsSpan(offset + body.FullSpan.Start, body.FullSpan.Length).Contains("//", StringComparison.Ordinal))
                     {
                         foreach (var comment in body.DescendantTrivia().Where(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia)))
                             Include(comment.SpanStart + 2, comment.Span.Length - 2);
