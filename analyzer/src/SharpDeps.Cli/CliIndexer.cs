@@ -1070,13 +1070,14 @@ public static partial class CliIndexer
                     directories[directory] = IncrementalSyncPlanner.Timestamp(directory);
             return new(snapshot, () =>
             {
+                var checkedDirectories = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var file in snapshot.Files)
                 {
                     publicationToken.ThrowIfCancellationRequested();
                     if (QueryWorkspace.IsStored(file) || markdownOnly && !deltaPaths.Contains(file.RelativePath))
                         continue;
-                    var path = InsideRoot(root, file.RelativePath);
-                    if (IncrementalSyncPlanner.Timestamp(path) != file.MtimeNs || new FileInfo(path).Length != file.ByteLength)
+                    var info = CliPaths.Input(root, file.RelativePath, checkedDirectories);
+                    if (!IncrementalSyncPlanner.HasSameStamp(file, info))
                         throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
                 }
                 if (markdownOnly) VerifyMembership(options, plan!, external, publicationToken);

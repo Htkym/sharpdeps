@@ -57,7 +57,7 @@ public static partial class CliIndexer
         CountPublication(update, file.ByteLength);
         return new(update, () =>
         {
-            if (IncrementalSyncPlanner.Timestamp(path) != file.MtimeNs || new FileInfo(path).Length != file.ByteLength)
+            if (!IncrementalSyncPlanner.HasSameStamp(file, new FileInfo(path)))
                 throw new IndexStoreException("SOURCE_CHANGED_SINCE_STAGING", "The staged Markdown input changed.");
             var confirmed = plan.Confirmation?.GetAwaiter().GetResult() ?? plan;
             if (confirmed is not { MarkdownOnly: true, Changed: [var name] } || name != relative ||

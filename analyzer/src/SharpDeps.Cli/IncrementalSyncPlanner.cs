@@ -205,10 +205,13 @@ internal static class IncrementalSyncPlanner
         }
     }
 
+    internal static bool HasSameStamp(IndexFile file, FileInfo info) =>
+        info.Exists && file.ByteLength == info.Length && file.MtimeNs == (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100;
+
     private static bool Matches(IndexFile file, FileInfo info, bool recheckContent = false)
     {
+        if (!recheckContent && HasSameStamp(file, info)) return true;
         if (!info.Exists || file.ByteLength != info.Length) return false;
-        if (!recheckContent && file.MtimeNs == (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100) return true;
         CliPaths.RejectLinks(info.FullName);
         using var stream = info.OpenRead();
         return Convert.ToHexString(SHA256.HashData(stream)).Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase);
