@@ -122,7 +122,10 @@ internal sealed class MarkdownTransaction : IDisposable
         AppendRows(db, hash, """
             SELECT key, value FROM meta WHERE key IN ('workspace_id','options_hash','inputs','variant_ids',
                 'code_edge_count','code_search_length','markdown_unscoped','symbol_ids','member_insertion',
-                'fts_storage') OR key GLOB 'markdown_group_*' ORDER BY key
+                'fts_storage')
+            UNION ALL
+            SELECT key, value FROM meta WHERE key GLOB 'markdown_group_*'
+            ORDER BY key
             """, token);
         AppendRows(db, hash, "SELECT content_hash, body_compressed FROM generated_bodies ORDER BY content_hash", token, bodies);
         if (bodies?.Count > 0) throw Invalid();
@@ -235,7 +238,7 @@ internal sealed class MarkdownTransaction : IDisposable
                     state = state with { Partition = partition with { DataVersion = (long)db.Value("PRAGMA data_version")! } };
                 return names.Count == 0 ? state : state with
                 {
-                    HeadingBindings = MarkdownBindings.ForHeading(bits, previous.WorkspaceId, names, db.Meta, token)
+                    LiteralBindings = MarkdownBindings.ForLiteral(bits, previous.WorkspaceId, names, db.Meta, token)
                 };
             }
         }
@@ -414,6 +417,7 @@ internal sealed class MarkdownTransaction : IDisposable
                 if (raw.sqlite3_changes(db) != 1) throw Invalid();
                 if (prior[node.Id] == field) continue;
                 if (node.Kind != HarnessNodeKind.Section) throw Invalid();
+                if (current.LiteralBindings != null) UpdateEdges(sid, null, start);
                 var old = GraphProjection.Terms(node.Name, node.Name, path, prior[node.Id]);
                 Value("INSERT INTO search_fts(search_fts,rowid,title_tokens,body_tokens) VALUES('delete',?,?,?)",
                     sid, old.Title, old.Body);
@@ -425,27 +429,7 @@ internal sealed class MarkdownTransaction : IDisposable
                 sid = checked(Convert.ToInt32(Value("SELECT max((SELECT max(sid) FROM symbols),(SELECT max(file_id) FROM files))")) + 1);
                 Value("INSERT INTO symbols VALUES(?,NULL,?,11,?,?,?,NULL,?,?,0,0,0,NULL)",
                     sid, fileId, node.Name, node.Name, field.Signature, start, end);
-                var cached = Value("SELECT value FROM meta WHERE key='csr_children'") as byte[];
-                Value("INSERT INTO edges VALUES(?,?,20,?,?,1,1)", parent.GetInt32(), sid, fileId, start);
-                List<CsrGraphCache.Edge>? additions = cached == null ? null : [new(parent.GetInt32(), sid, 20)];
-                if (current.HeadingBindings is { } resolved)
-                {
-                    var targets = resolved.Values.SelectMany(t => t).DistinctBy(t => t.Id).ToDictionary(t => t.Id);
-                    var mentions = current.Graph.Edges.Where(e => e.Kind == "mentions_symbol" &&
-                        e.Evidence?.SourceId == file.SourceId && e.Evidence.RawSpan?.Start >= span.Start);
-                    foreach (var group in mentions.GroupBy(e => e.TargetNodeId).OrderBy(g => targets[g.Key].Sid))
-                    {
-                        var target = targets[group.Key].Sid;
-                        if (target == 0) continue;
-                        var hits = group.Count();
-                        Value("INSERT INTO edges VALUES(?,?,17,?,?,?,2)", sid, target, fileId, start, hits);
-                        additions?.Add(new(sid, target, 17, hits, 2));
-                    }
-                    AddTargets(targets);
-                }
-                if (additions != null)
-                    Value("INSERT OR REPLACE INTO meta VALUES('csr_children', ?)",
-                        CsrGraphCache.MergeChildren(cached!, CsrGraphCache.PackOrdered(additions.Count, additions)));
+                UpdateEdges(sid, parent.GetInt32(), start);
                 using var names = Map("document_names");
                 Add("document_names", names.RootElement, node.Name.ToLowerInvariant(), sid, true);
                 Add("document_ids", ids, node.Id, sid, false);
@@ -453,6 +437,45 @@ internal sealed class MarkdownTransaction : IDisposable
             var terms = GraphProjection.Terms(node.Name, node.Name, path, field);
             Value("INSERT INTO search_fts(rowid,sid,file_id,scope,title_tokens,body_tokens) VALUES(?,?,?,'docs',?,?)",
                 sid, sid, fileId, terms.Title, terms.Body);
+        }
+
+        void UpdateEdges(int sid, int? parent, int start)
+        {
+            var cached = Value("SELECT value FROM meta WHERE key='csr_children'") as byte[];
+            List<CsrGraphCache.Edge>? additions = cached == null ? null : [];
+            if (parent.HasValue)
+            {
+                Value("INSERT INTO edges VALUES(?,?,20,?,?,1,1)", parent.Value, sid, fileId, start);
+                additions?.Add(new(parent.Value, sid, 20));
+            }
+            if (current.LiteralBindings is { } resolved)
+            {
+                var targets = resolved.Values.SelectMany(t => t).DistinctBy(t => t.Id).ToDictionary(t => t.Id);
+                var mentions = current.Graph.Edges.Where(e => e.Kind == "mentions_symbol" &&
+                    e.Evidence?.SourceId == file.SourceId && e.Evidence.RawSpan?.Start >= oldFile.Utf16Length);
+                foreach (var group in mentions.GroupBy(e => e.TargetNodeId).OrderBy(g => targets[g.Key].Sid))
+                {
+                    var target = targets[group.Key].Sid;
+                    if (target == 0) continue;
+                    var hits = group.Count();
+                    var line = Line(group.Min(edge => edge.Evidence!.RawSpan!.Value.Start));
+                    Value("INSERT INTO edges VALUES(?,?,17,?,?,?,2) ON CONFLICT(src_sid,dst_sid,kind_id) DO NOTHING",
+                        sid, target, fileId, line, hits);
+                    if (raw.sqlite3_changes(db) == 1)
+                        additions?.Add(new(sid, target, 17, hits, 2));
+                    else
+                    {
+                        Value("UPDATE edges SET hit_count=hit_count+? WHERE src_sid=? AND dst_sid=? AND kind_id=17 AND site_file_id=?",
+                            hits, sid, target, fileId);
+                        if (raw.sqlite3_changes(db) != 1) throw Invalid();
+                        additions = null;
+                    }
+                }
+                AddTargets(targets);
+            }
+            if (additions is { Count: > 0 })
+                Value("INSERT OR REPLACE INTO meta VALUES('csr_children', ?)",
+                    CsrGraphCache.MergeChildren(cached!, CsrGraphCache.PackOrdered(additions.Count, additions)));
         }
     }
 }

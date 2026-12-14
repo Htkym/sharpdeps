@@ -202,7 +202,7 @@ internal static class MarkdownBindings
         }
     }
 
-    internal static Dictionary<string,Target[]>? ForHeading(int mask, string workspace,
+    internal static Dictionary<string,Target[]>? ForLiteral(int mask, string workspace,
         HashSet<string> names, Func<string,object> meta, CancellationToken token)
     {
         var matches = Matches(mask, workspace, names, meta, token).ToList();

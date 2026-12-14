@@ -31,12 +31,12 @@ public sealed class MarkdownSymbolResolution
 {
     internal MarkdownSymbolResolution(string workspaceId, string documentId, HarnessLocation documentLocation, string snapshotId, long generation,
         HarnessCoverage catalogCoverage,
-        IReadOnlyList<MarkdownSymbolMention> mentions, IReadOnlyList<string> reasons)
+        IReadOnlyList<MarkdownSymbolMention> mentions, IReadOnlyList<string> reasons, int headingStart)
     {
         WorkspaceId = workspaceId; DocumentId = documentId; DocumentLocation = documentLocation;
         SnapshotId = snapshotId; Generation = generation;
         CatalogCoverage = catalogCoverage;
-        Mentions = mentions; Reasons = reasons;
+        Mentions = mentions; Reasons = reasons; HeadingStart = headingStart;
         TokenIndex = Index(mentions.SelectMany(m => new[] { m.Token,
             m.Token.StartsWith("global::", StringComparison.Ordinal) ? m.Token[8..] : m.Token }.Select(t => (t, m.Id))));
         TargetIndex = Index(mentions.SelectMany(m => m.CandidateNodeIds.Select(t => (t, m.Id))));
@@ -49,6 +49,7 @@ public sealed class MarkdownSymbolResolution
     public long Generation { get; }
     public HarnessCoverage CatalogCoverage { get; }
     public IReadOnlyList<MarkdownSymbolMention> Mentions { get; }
+    internal int HeadingStart { get; }
     public IReadOnlyList<string> Reasons { get; }
     public IReadOnlyDictionary<string, IReadOnlyList<string>> TokenIndex { get; }
     public IReadOnlyDictionary<string, IReadOnlyList<string>> TargetIndex { get; }
@@ -191,6 +192,7 @@ public static partial class MarkdownSymbolResolver
                 AddText(fence.Source.Content, fence.Source.ContentSpan, fence.NodeId, MarkdownMentionOrigin.CodeFence);
         foreach (var region in facts.TextRegions.Where(r => r.Kind is "paragraph" or "tableCell"))
             AddText(region.Content, region.RawSpan, null, MarkdownMentionOrigin.BodyText);
+        var headingStart = mentions.Count;
         foreach (var heading in facts.Headings)
             AddText(heading.Text, heading.RawSpan, null, MarkdownMentionOrigin.BodyText);
         cancellationToken.ThrowIfCancellationRequested();
@@ -201,7 +203,7 @@ public static partial class MarkdownSymbolResolver
         if (facts.FrontMatter.State is MarkdownFrontMatterState.Invalid or MarkdownFrontMatterState.Unterminated or MarkdownFrontMatterState.Unknown)
             reasons.Add("front-matter-not-usable: no explicit symbol mapping was inferred from invalid/unknown YAML");
         if (catalog.Graph.Coverage != HarnessCoverage.CompleteWithinScope) reasons.Add(CatalogIncomplete);
-        var result = Result(projection.Graph, document.Id, mentions, reasons, catalog.Graph.Coverage);
+        var result = Result(projection.Graph, document.Id, mentions, reasons, catalog.Graph.Coverage, headingStart);
         cancellationToken.ThrowIfCancellationRequested();
         return result;
 
@@ -333,7 +335,7 @@ public static partial class MarkdownSymbolResolver
         if (catalog.Graph.Coverage != HarnessCoverage.CompleteWithinScope) reasons.Add(CatalogIncomplete);
         var result = new MarkdownSymbolResolution(previous.WorkspaceId, previous.DocumentId, previous.DocumentLocation,
             previous.SnapshotId, previous.Generation, catalog.Graph.Coverage,
-            Array.AsReadOnly(mentions), Array.AsReadOnly(reasons.ToArray()));
+            Array.AsReadOnly(mentions), Array.AsReadOnly(reasons.ToArray()), previous.HeadingStart);
         cancellationToken.ThrowIfCancellationRequested();
         return result;
 
@@ -533,9 +535,9 @@ public static partial class MarkdownSymbolResolver
     }
 
     private static MarkdownSymbolResolution Result(HarnessGraphEnvelope graph, string documentId,
-        List<MarkdownSymbolMention> mentions, IReadOnlyList<string> reasons, HarnessCoverage catalogCoverage)
+        List<MarkdownSymbolMention> mentions, IReadOnlyList<string> reasons, HarnessCoverage catalogCoverage, int headingStart)
         => new(graph.WorkspaceId, documentId, graph.Nodes.Single(n => n.Id == documentId).Location!, graph.SnapshotId, graph.Generation,
-            catalogCoverage, Array.AsReadOnly(mentions.ToArray()), Array.AsReadOnly(reasons.ToArray()));
+            catalogCoverage, Array.AsReadOnly(mentions.ToArray()), Array.AsReadOnly(reasons.ToArray()), headingStart);
 
     internal static string LocalId(params ReadOnlySpan<string> parts)
     {

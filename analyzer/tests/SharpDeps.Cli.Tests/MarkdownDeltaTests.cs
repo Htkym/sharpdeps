@@ -181,6 +181,7 @@ public sealed partial class IncrementalSyncTests
     [InlineData("\n## Additional information\n", "additional-information")]
     [InlineData("\n## Additional information\n", "app")]
     [InlineData("\n## Additional Library Read Library Pattern\n", "app")]
+    [InlineData("\nAdditional 12Library App App references.\n", "app")]
     [InlineData("\n## Guide\n", "guide")]
     [InlineData("\r\n変更内容を保存。\r\n", "app")]
     [InlineData("\r\n変更内容を保存。\r\n", "app", "\r\nTemporary prose awaiting cleanup.\r\n")]
@@ -200,7 +201,7 @@ public sealed partial class IncrementalSyncTests
         using var executor = new CoordinatorExecutor(writer);
         var originalText = File.ReadAllText(path);
         var prefix = originalText[..^previous.Length];
-        File.AppendAllText(path, "\nRetain 12Library references\n");
+        File.AppendAllText(path, "\nRetain 12Library.Read references\n");
         var symbolEdit = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
             new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
         Assert.Equal(1, symbolEdit.MarkdownPrepareCalls);

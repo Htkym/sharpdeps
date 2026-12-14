@@ -177,7 +177,7 @@ public static partial class CliIndexer
                 enterStage("markdown-extraction");
                 if (offeredPlan.Changed.Length == 1 && TryAppendMarkdown(markdownReader.Files(token),
                     names => markdownReader.ForLiteralMarkdown(names, token), stagedInput, options.WorkspaceUuid,
-                    snapshotId, allocateIdentity, token, out var original) is { } update)
+                    snapshotId, allocateIdentity, token, out var original, out _) is { } update)
                 {
                     previous = original;
                     appended = update;
@@ -997,6 +997,7 @@ public static partial class CliIndexer
             identities[firstChanged + i] = identities[firstChanged + i] with
             {
                 MentionCount = resolution.Mentions.Count,
+                HeadingStart = resolution.HeadingStart,
                 BindingNames = keys,
                 BindingHash = keys == null ? null : BindingHash(names!, keys, codeCatalog.Coverage, token),
                 Diagnostics = projection.ProjectionReasons.Concat(resolution.Reasons).Distinct(StringComparer.Ordinal).ToArray()
