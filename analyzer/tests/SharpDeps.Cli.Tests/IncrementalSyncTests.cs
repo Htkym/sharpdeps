@@ -94,6 +94,10 @@ public sealed partial class IncrementalSyncTests
         File.WriteAllText(markup, """
             @page "/new"
             <em>@Label()</em>
+            @code {
+                [global::System.Text.RegularExpressions.GeneratedRegexAttribute("abc")]
+                private static partial global::System.Text.RegularExpressions.Regex MatchLetters();
+            }
             """);
         await Compare("/new");
 
@@ -107,6 +111,12 @@ public sealed partial class IncrementalSyncTests
             delta.Publish(writer, token);
             var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
             var cold = await CliIndexer.BuildForPublicationAsync(oracle, previous, token);
+            if (route == "/new")
+            {
+                Assert.DoesNotContain(cold.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.compilerErrors");
+                Assert.Contains(cold.Snapshot.StoredGeneratedBodies, b =>
+                    b.Body.Contains("MatchLetters()") && !b.Body.Contains("GeneratedRegexAttribute(\"abc\")"));
+            }
             Assert.Equal(cold.Snapshot.StoredGeneratedBodies.Select(b => b.Body).Order(), delta.Snapshot.StoredGeneratedBodies.Select(b => b.Body).Order());
             using var independent = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
             independent.WriteFull(cold.Snapshot, token, cold.VerifySelection);
