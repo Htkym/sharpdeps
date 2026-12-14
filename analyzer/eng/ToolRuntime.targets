@@ -30,4 +30,8 @@
       <TfmSpecificPackageFile Include="@(_Startup->'$(_StartupDir)%(Filename).dll')" PackagePath="tools/$(TargetFramework)/any/$(_RuntimeDir)" />
     </ItemGroup>
   </Target>
+  <Target Name="CompressToolPackage" AfterTargets="Pack" Condition="'$(Configuration)' == 'Release'">
+    <Exec Condition="'%(NuGetPackOutput.Extension)' == '.nupkg'"
+          Command="dotnet exec --runtimeconfig &quot;$(TargetDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(IntermediateOutputPath)startup/PrepareToolManifest.dll&quot; --compress &quot;%(NuGetPackOutput.FullPath)&quot;" />
+  </Target>
 </Project>
