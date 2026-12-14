@@ -63,6 +63,7 @@ public sealed class MarkdownSymbolResolution
 /// <summary>Pure mention binding over shared parser facts. A code example never becomes a calls/conforms edge.</summary>
 public static partial class MarkdownSymbolResolver
 {
+    internal const string BodyReferenceReason = "inline-code-kind-unavailable: shared DTO merges inline code into body text; body bindings remain heuristic";
     private const string CatalogIncomplete = "catalog-incomplete";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     // Lexes names in already decoded shared projections; it does not parse Markdown or C#.
@@ -194,7 +195,7 @@ public static partial class MarkdownSymbolResolver
             AddText(heading.Text, heading.RawSpan, null, MarkdownMentionOrigin.BodyText);
         cancellationToken.ThrowIfCancellationRequested();
         if (mentions.Any(m => m.Origin == MarkdownMentionOrigin.BodyText))
-            reasons.Add("inline-code-kind-unavailable: shared DTO merges inline code into body text; body bindings remain heuristic");
+            reasons.Add(BodyReferenceReason);
         if (mentions.Any(m => m.Origin == MarkdownMentionOrigin.InlineCode))
             reasons.Add("inline-code-symbol-heuristic: shared syntax identifies code spans; symbol bindings remain heuristic");
         if (facts.FrontMatter.State is MarkdownFrontMatterState.Invalid or MarkdownFrontMatterState.Unterminated or MarkdownFrontMatterState.Unknown)
@@ -357,8 +358,14 @@ public static partial class MarkdownSymbolResolver
                 && (!graph.Variants.Any(v => v.Id == variant) || !graph.SymbolOccurrences.Any(o =>
                     o.LogicalSymbolId == id && o.VariantId == variant))))))
             throw new ArgumentException("The owner must merge all mention owners and selected symbol nodes/variants/occurrences before projection.");
-        var oldIds = resolution.Mentions.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
-        var retained = resolution.Mentions.Where(m => m.Origin == MarkdownMentionOrigin.ExplicitMetadata
+        return ProjectMentions(graph, resolution.Mentions, resolution.Reasons.Count != 0);
+    }
+
+    internal static HarnessGraphEnvelope ProjectMentions(HarnessGraphEnvelope graph,
+        IReadOnlyList<MarkdownSymbolMention> mentions, bool hasReasons)
+    {
+        var oldIds = mentions.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        var retained = mentions.Where(m => m.Origin == MarkdownMentionOrigin.ExplicitMetadata
             || m.CandidateNodeIds.Count > 0).ToArray();
         var nodes = graph.Nodes.Where(n => !oldIds.Contains(n.Id)).Concat(retained.Select(m =>
             new HarnessNode(m.Id, HarnessNodeKind.SymbolMention, m.Token, m.OwnerNodeId, m.Location))).ToArray();
@@ -375,7 +382,7 @@ public static partial class MarkdownSymbolResolver
                 m.Origin.ToString())))).ToArray();
         return graph with { Nodes = Array.AsReadOnly(nodes), Edges = Array.AsReadOnly(edges),
             Coverage = graph.Coverage == HarnessCoverage.Failed ? graph.Coverage
-                : resolution.Reasons.Count != 0 || resolution.Mentions.Any(m => m.Certainty != HarnessCertainty.Resolved)
+                : hasReasons || mentions.Any(m => m.Certainty != HarnessCertainty.Resolved)
                     ? HarnessCoverage.Partial : graph.Coverage };
     }
 

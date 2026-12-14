@@ -996,6 +996,7 @@ public static partial class CliIndexer
                 .Order(StringComparer.Ordinal).ToArray();
             identities[firstChanged + i] = identities[firstChanged + i] with
             {
+                MentionCount = resolution.Mentions.Count,
                 BindingNames = keys,
                 BindingHash = keys == null ? null : BindingHash(names!, keys, codeCatalog.Coverage, token),
                 Diagnostics = projection.ProjectionReasons.Concat(resolution.Reasons).Distinct(StringComparer.Ordinal).ToArray()

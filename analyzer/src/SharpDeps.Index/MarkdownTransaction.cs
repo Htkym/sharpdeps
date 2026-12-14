@@ -120,8 +120,8 @@ internal sealed class MarkdownTransaction : IDisposable
         }
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         AppendRows(db, hash, """
-            SELECT key, value FROM meta WHERE key IN ('workspace_id','options_hash','inputs','coverage','variant_ids',
-                'code_edge_count','code_search_length','markdown_unscoped','markdown_targets','member_insertion',
+            SELECT key, value FROM meta WHERE key IN ('workspace_id','options_hash','inputs','variant_ids',
+                'code_edge_count','code_search_length','markdown_unscoped','symbol_ids','member_insertion',
                 'fts_storage') OR key GLOB 'markdown_group_*' ORDER BY key
             """, token);
         AppendRows(db, hash, "SELECT content_hash, body_compressed FROM generated_bodies ORDER BY content_hash", token, bodies);
@@ -136,7 +136,7 @@ internal sealed class MarkdownTransaction : IDisposable
         hash.AppendData(stable);
         AppendRows(db, hash, """
             SELECT key, value FROM meta WHERE key IN ('state_epoch','snapshot_id','manifest','manifest_files','manifest_documents',
-                'source_header','node_count','edge_count','markdown','markdown_snapshot_id','document_ids','document_names')
+                'source_header','node_count','edge_count','coverage','markdown','markdown_snapshot_id','document_ids','document_names','markdown_targets')
             ORDER BY key
             """, token);
         return hash.GetHashAndReset();
@@ -191,7 +191,6 @@ internal sealed class MarkdownTransaction : IDisposable
                 !int.TryParse(mask, CultureInfo.InvariantCulture, out var bits) || bits is < 0 or > 255 ||
                 db.Value(MarkdownBindings.StoredMask) is not long storedMask || storedMask != bits ||
                 names.Any(name => name.StartsWith("hsym_", StringComparison.Ordinal)) ||
-                MarkdownBindings.Matches(bits, previous.WorkspaceId, names, db.Meta, token).Any() ||
                 db.Value("""
                     SELECT 1 FROM doc_links WHERE link_kind=1 AND (status<>1 OR
                         resolved_file_id IS NULL AND raw_target NOT LIKE 'https://%' AND raw_target NOT LIKE 'http://%')
@@ -230,8 +229,15 @@ internal sealed class MarkdownTransaction : IDisposable
             if (manifest != (string)db.Meta("manifest")) throw Invalid();
             return WithVersion(snapshot);
 
-            IndexSnapshot WithVersion(IndexSnapshot state) => state.Partition is { } partition
-                ? state with { Partition = partition with { DataVersion = (long)db.Value("PRAGMA data_version")! } } : state;
+            IndexSnapshot WithVersion(IndexSnapshot state)
+            {
+                if (state.Partition is { } partition)
+                    state = state with { Partition = partition with { DataVersion = (long)db.Value("PRAGMA data_version")! } };
+                return names.Count == 0 ? state : state with
+                {
+                    HeadingBindings = MarkdownBindings.ForHeading(bits, previous.WorkspaceId, names, db.Meta, token)
+                };
+            }
         }
         catch (Exception error) when (error is InvalidCastException or InvalidDataException or ArgumentException or IOException
             or JsonException or FormatException or OverflowException or InvalidOperationException)
@@ -315,6 +321,7 @@ internal sealed class MarkdownTransaction : IDisposable
             db.Set("updated_utc", DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture));
             db.Set("state_epoch", graph.Generation);
             db.Set("snapshot_id", graph.SnapshotId);
+            if (graph.Coverage != previous.Graph.Coverage) db.Set("coverage", (int)graph.Coverage);
             db.Set("node_count", current.TotalNodes);
             db.Set("edge_count", current.TotalEdges);
             db.Set("markdown_snapshot_id", graph.SnapshotId);
@@ -343,6 +350,33 @@ internal sealed class MarkdownTransaction : IDisposable
             catch (Exception) { }
             throw;
         }
+    }
+
+    private void AddTargets(Dictionary<string,MarkdownBindings.Target> targets)
+    {
+        using var document = Map("markdown_targets");
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartArray();
+            foreach (var item in document.RootElement.EnumerateArray())
+            {
+                targets.Remove(item.GetProperty("Id").GetString()!);
+                item.WriteTo(writer);
+            }
+            if (targets.Count == 0) return;
+            foreach (var target in targets.Values)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("Id", target.Id);
+                writer.WriteString("Name", target.Name);
+                writer.WriteNumber("Kind", (int)target.Kind);
+                writer.WriteNumber("Sid", target.Sid);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+        }
+        Set("markdown_targets", IndexDatabase.Compress(stream.ToArray()));
     }
 
     private void Project(IndexFile file, string text, IndexSnapshot previous, IndexSnapshot current)
@@ -393,8 +427,25 @@ internal sealed class MarkdownTransaction : IDisposable
                     sid, fileId, node.Name, node.Name, field.Signature, start, end);
                 var cached = Value("SELECT value FROM meta WHERE key='csr_children'") as byte[];
                 Value("INSERT INTO edges VALUES(?,?,20,?,?,1,1)", parent.GetInt32(), sid, fileId, start);
-                if (cached != null)
-                    Value("INSERT OR REPLACE INTO meta VALUES('csr_children', ?)", CsrGraphCache.InsertChild(cached, parent.GetInt32(), sid));
+                List<CsrGraphCache.Edge>? additions = cached == null ? null : [new(parent.GetInt32(), sid, 20)];
+                if (current.HeadingBindings is { } resolved)
+                {
+                    var targets = resolved.Values.SelectMany(t => t).DistinctBy(t => t.Id).ToDictionary(t => t.Id);
+                    var mentions = current.Graph.Edges.Where(e => e.Kind == "mentions_symbol" &&
+                        e.Evidence?.SourceId == file.SourceId && e.Evidence.RawSpan?.Start >= span.Start);
+                    foreach (var group in mentions.GroupBy(e => e.TargetNodeId).OrderBy(g => targets[g.Key].Sid))
+                    {
+                        var target = targets[group.Key].Sid;
+                        if (target == 0) continue;
+                        var hits = group.Count();
+                        Value("INSERT INTO edges VALUES(?,?,17,?,?,?,2)", sid, target, fileId, start, hits);
+                        additions?.Add(new(sid, target, 17, hits, 2));
+                    }
+                    AddTargets(targets);
+                }
+                if (additions != null)
+                    Value("INSERT OR REPLACE INTO meta VALUES('csr_children', ?)",
+                        CsrGraphCache.MergeChildren(cached!, CsrGraphCache.PackOrdered(additions.Count, additions)));
                 using var names = Map("document_names");
                 Add("document_names", names.RootElement, node.Name.ToLowerInvariant(), sid, true);
                 Add("document_ids", ids, node.Id, sid, false);

@@ -53,13 +53,16 @@ internal static class MarkdownBindings
     }
 
     private static Dictionary<string,int> Paths(BinaryReader reader)
+        => JsonSerializer.Deserialize<Dictionary<string,int>>(IndexDatabase.Expand(reader.ReadBytes(PathLength(reader))))!;
+
+    private static int PathLength(BinaryReader reader)
     {
         if (reader.ReadInt32() != Magic) throw new InvalidDataException();
         var length = reader.ReadInt32();
         var remaining = reader.BaseStream.Length - reader.BaseStream.Position - length;
         if (length <= 0 || remaining < 0 || remaining % Stride != 0)
             throw new InvalidDataException();
-        return JsonSerializer.Deserialize<Dictionary<string,int>>(IndexDatabase.Expand(reader.ReadBytes(length)))!;
+        return length;
     }
 
     private static (string Key, int Id) Entry(BinaryReader reader)
@@ -176,7 +179,8 @@ internal static class MarkdownBindings
                 if (!group.Any(name => Maybe(data, name))) continue;
                 data = data[(36 + FilterBits / 8)..];
             }
-            using var stream = new MemoryStream(IndexDatabase.Expand(data));
+            var bytes = IndexDatabase.Expand(data);
+            using var stream = new MemoryStream(bytes);
             using var reader = new SnapshotDecoder(stream, token);
             if (reader.Required() != workspace) throw new InvalidDataException();
             var count = reader.Read7BitEncodedInt() - 1;
@@ -185,15 +189,48 @@ internal static class MarkdownBindings
             {
                 token.ThrowIfCancellationRequested();
                 var ordinal = reader.Read7BitEncodedInt();
-                var key = ordinal == 0 ? "hsym_" + Convert.ToHexStringLower(reader.ReadBytes(32)) : null;
+                var offset = (int)stream.Position;
+                if (ordinal == 0) stream.Position += 32;
                 var kind = (HarnessNodeKind)reader.Read7BitEncodedInt();
                 var full = reader.Required();
                 var shortName = reader.Required();
                 if (names.Contains(shortName) ? bucket != Bucket(shortName) : !names.Contains(full) || bucket != Bucket(full)) continue;
+                var key = ordinal == 0 ? "hsym_" + Convert.ToHexStringLower(bytes.AsSpan(offset, 32)) : null;
                 yield return (ordinal, key, kind, full, shortName);
             }
             if (stream.Position != stream.Length) throw new InvalidDataException();
         }
+    }
+
+    internal static Dictionary<string,Target[]>? ForHeading(int mask, string workspace,
+        HashSet<string> names, Func<string,object> meta, CancellationToken token)
+    {
+        var matches = Matches(mask, workspace, names, meta, token).ToList();
+        if (matches.Count == 0) return null;
+        using var table = new BinaryReader(new MemoryStream((byte[])meta("symbol_ids")), Encoding);
+        var length = PathLength(table);
+        var start = table.BaseStream.Position + length;
+        var result = new Dictionary<string,List<Target>>(StringComparer.Ordinal);
+        foreach (var (ordinal, value, kind, full, shortName) in matches)
+        {
+            var (key, sid) = ordinal != 0 ? At(table, start, ordinal) : (value!, 0);
+            if (names.Contains(shortName)) Add(shortName);
+            if (full != shortName && names.Contains(full)) Add(full);
+            void Add(string token)
+            {
+                if (!result.TryGetValue(token, out var list)) result.Add(token, list = []);
+                list.Add(new(key, full, kind, sid));
+            }
+        }
+        return result.ToDictionary(p => p.Key, p => p.Value.DistinctBy(t => t.Id)
+            .OrderBy(t => t.Id, StringComparer.Ordinal).ToArray(), StringComparer.Ordinal);
+    }
+
+    private static (string Key, int Id) At(BinaryReader table, long start, int ordinal)
+    {
+        if (ordinal < 1 || ordinal > (table.BaseStream.Length - start) / Stride) throw new InvalidDataException();
+        table.BaseStream.Position = start + (ordinal - 1L) * Stride;
+        return Entry(table);
     }
 
     internal static Dictionary<string,int> Select(SqliteConnection connection, long row, int mask,
@@ -214,9 +251,7 @@ internal static class MarkdownBindings
             var key = value;
             if (ordinal != 0)
             {
-                if (ordinal < 1 || ordinal > (table.BaseStream.Length - start) / Stride) throw new InvalidDataException();
-                table.BaseStream.Position = start + (ordinal - 1L) * Stride;
-                var entry = Entry(table);
+                var entry = At(table, start, ordinal);
                 key = entry.Key;
                 ids[key] = entry.Id;
             }

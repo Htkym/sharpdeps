@@ -137,6 +137,7 @@ public sealed partial class IncrementalSyncTests
     [Theory]
     [InlineData("\n## Additional information\n", "additional-information")]
     [InlineData("\n## Additional information\n", "app")]
+    [InlineData("\n## Additional Library Read Library Pattern\n", "app")]
     [InlineData("\n## Guide\n", "guide")]
     [InlineData("\r\n変更内容を保存。\r\n", "app")]
     [InlineData("\r\n変更内容を保存。\r\n", "app", "\r\nTemporary prose awaiting cleanup.\r\n")]
@@ -202,6 +203,7 @@ public sealed partial class IncrementalSyncTests
             Assert.NotEmpty(saved);
             Assert.Equal(expected.Search("変更", token: token), saved);
         }
+        Assert.Equal(expected.ReadSummary().Coverage, actual.ReadSummary().Coverage);
         var differences = FullBuildOracle.Differences(new(expected.Snapshot(token), [], [], Environment.ProcessId),
             new(actual.Snapshot(token), [], [], Environment.ProcessId));
         Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(20)));

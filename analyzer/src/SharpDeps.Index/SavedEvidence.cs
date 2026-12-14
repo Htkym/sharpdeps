@@ -19,7 +19,7 @@ internal static class SavedEvidence
         var g = snapshot.Graph;
         var workspace = Guid.ParseExact(g.WorkspaceId[3..], "N");
         var tails = lookupNodes == null && snapshot.Documents.Count != 0;
-        w.Write((byte)(tails ? 5 : lookupNodes is null ? 2 : 3));
+        w.Write((byte)(tails ? 6 : lookupNodes is null ? 2 : 3));
         w.Text(g.WorkspaceId); w.Text(g.SnapshotId); w.Write(g.Generation); w.Write((int)g.Coverage);
         w.Items(g.Variants, v =>
         {
@@ -79,6 +79,7 @@ internal static class SavedEvidence
                 w.Write7BitEncodedInt((d.TailStart ?? -1) + 1);
                 w.Items(d.BindingNames, w.Text);
                 w.Text(d.BindingHash);
+                w.Write7BitEncodedInt((d.MentionCount ?? -1) + 1);
             }
         });
         w.Items(snapshot.Aliases, a =>
@@ -145,7 +146,7 @@ internal static class SavedEvidence
             using var input = new MemoryStream(data);
             using var r = new SnapshotDecoder(input, token);
             var format = r.ReadByte();
-            if (lookupNodes is null ? format is not (2 or 4 or 5) : format != 3) throw new InvalidDataException();
+            if (lookupNodes is null ? format is not (2 or 4 or 5 or 6) : format != 3) throw new InvalidDataException();
             var id = r.Required();
             var workspace = Guid.ParseExact(id[3..], "N");
             var snapshot = r.Required();
@@ -191,7 +192,8 @@ internal static class SavedEvidence
                     Diagnostics = r.RequiredItems(r.Required),
                     TailStart = format >= 4 && r.Read7BitEncodedInt() is > 0 and var tail ? tail - 1 : null,
                     BindingNames = format >= 5 ? r.Items(r.Required) : null,
-                    BindingHash = format >= 5 ? r.Text() : null
+                    BindingHash = format >= 5 ? r.Text() : null,
+                    MentionCount = format >= 6 && r.Read7BitEncodedInt() is > 0 and var count ? count - 1 : null
                 });
             var aliases = r.RequiredItems(() => new IndexAlias(r.Required(), r.Required(), r.Required(),
                 r.Required(), (HarnessCertainty)r.Read7BitEncodedInt()));

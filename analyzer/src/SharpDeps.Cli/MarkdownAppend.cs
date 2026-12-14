@@ -49,6 +49,11 @@ public static partial class CliIndexer
             saved = verified;
             update = update with { Partition = verified.Partition };
         }
+        if (saved.HeadingBindings != null)
+        {
+            if (BindHeading(options.WorkspaceUuid, file, text, saved, update, token) is not { } bound) return null;
+            update = bound;
+        }
         CountPublication(update, file.ByteLength);
         return new(update, () =>
         {
@@ -98,6 +103,70 @@ public static partial class CliIndexer
         return update == null || saved == null || keys == null ? null : new(file, text, saved, update, keys);
     }
 
+    private static IEnumerable<(string Word, int Offset)> Words(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (!char.IsAsciiLetter(value[i])) continue;
+            var end = i + 1;
+            while (end < value.Length && char.IsAsciiLetterOrDigit(value[end])) end++;
+            yield return (value[i..end], i);
+            i = end;
+        }
+    }
+
+    private static IndexSnapshot? BindHeading(Guid workspace, IndexFile file, string text, IndexSnapshot prior,
+        IndexSnapshot update, CancellationToken token)
+    {
+        var previous = prior.Documents.Single(d => d.RelativePath == file.RelativePath);
+        var changed = update.Documents.Single(d => d.RelativePath == file.RelativePath);
+        if (previous.MentionCount is not int ordinal || ordinal < 0 || ordinal > text.Length ||
+            changed.Sections.Count != previous.Sections.Count + 1 ||
+            update.Graph.Nodes[^1] is not { Kind: HarnessNodeKind.Section, Location.RawSpan: { } span } heading)
+            return null;
+        var start = text.Length - (text[^2] == '\r' ? 2 : 1) - heading.Name.Length;
+        if (start <= span.Start || !text.AsSpan(start, heading.Name.Length).SequenceEqual(heading.Name)) return null;
+        var document = HarnessIdentity.DocumentId(workspace, changed.DocumentUuid);
+        var mentions = new List<MarkdownSymbolMention>();
+        var fields = update.SearchText.ToList();
+        var remainingEdges = IndexSnapshotValidator.MaximumCollectionItems - update.TotalEdges;
+        foreach (var (word, offset) in Words(heading.Name))
+        {
+            token.ThrowIfCancellationRequested();
+            if (prior.HeadingBindings!.TryGetValue(word, out var matches))
+            {
+                remainingEdges -= 1 + matches.Length;
+                if (remainingEdges < 0) return null;
+                var id = MarkdownSymbolResolver.LocalId(document, file.ContentHash, "mention",
+                    (ordinal++).ToString(CultureInfo.InvariantCulture));
+                var fragment = new HarnessRawSpan(start + offset, word.Length);
+                var location = new HarnessLocation(file.SourceId, file.ContentHash, file.ContentHash, fragment);
+                mentions.Add(new(id, heading.Id, word, "auto", "mentions_symbol", MarkdownMentionOrigin.BodyText,
+                    new(), location, [fragment], MarkdownMappingPrecision.Exact, word, HarnessCertainty.Candidate,
+                    null, matches.Select(m => m.Id).ToArray(), null));
+                fields.Add(new(id, word, "", "", "", file.RelativePath));
+            }
+        }
+        if (mentions.Count == 0 || EvidenceParts.SearchLength(fields) + update.DeferredSearchLength >
+            IndexSnapshotValidator.MaximumSearchTextUtf16) return null;
+        var graph = MarkdownSymbolResolver.ProjectMentions(update.Graph, mentions, true);
+        var next = changed with { MentionCount = ordinal };
+        const string reason = MarkdownSymbolResolver.BodyReferenceReason;
+        if (!changed.Diagnostics.Contains(reason))
+        {
+            next = next with { Diagnostics = [.. changed.Diagnostics, reason] };
+            var diagnostics = graph.Diagnostics!.ToDictionary(d => d.Code, d => d.Count);
+            diagnostics["markdown." + reason] = diagnostics.GetValueOrDefault("markdown." + reason) + 1;
+            graph = graph with { Diagnostics = diagnostics.OrderBy(d => d.Key, StringComparer.Ordinal)
+                .Select(d => new HarnessGraphDiagnostic(d.Key, d.Value)).ToArray() };
+        }
+        return update with
+        {
+            Graph = graph, SearchText = fields, HeadingBindings = prior.HeadingBindings,
+            Documents = update.Documents.Select(d => d == changed ? next : d).ToArray()
+        };
+    }
+
     private static int? TailStart(string text, MarkdownPreparedInput input)
     {
         var facts = input.Facts;
@@ -137,15 +206,7 @@ public static partial class CliIndexer
         if (level > 6 || level > 0 && (!appended || level >= line.Length || line[level] != ' ')) return null;
         var value = line[(level == 0 ? 0 : level + 1)..];
         if (!Plain(value)) return null;
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < value.Length; i++)
-        {
-            if (!char.IsAsciiLetter(value[i])) continue;
-            var end = i + 1;
-            while (end < value.Length && char.IsAsciiLetterOrDigit(value[end])) end++;
-            names.Add(value[i..end]);
-            i = end;
-        }
+        var names = Words(value).Select(pair => pair.Word).ToHashSet(StringComparer.Ordinal);
         var saved = lookup(names);
         if (saved == null || saved.OmittedCodeNodes == 0 || saved.Catalog.Count != 0 ||
             saved.Documents.SingleOrDefault(d => d.RelativePath == file.RelativePath) is not { TailStart: int bodyStart } doc ||
@@ -206,7 +267,9 @@ public static partial class CliIndexer
         Rebind("code-fence", affected.Count(n => n.Kind == HarnessNodeKind.CodeFence));
         Rebind("edge", edgeCount);
         var mentions = affected.Count(n => n.Kind == HarnessNodeKind.SymbolMention);
-        for (var i = 0; i < mentions + links; i++)
+        var count = doc.MentionCount ?? mentions + links;
+        if (count < mentions || count > length) return null;
+        for (var i = 0; i < count; i++)
         {
             var key = i.ToString(CultureInfo.InvariantCulture);
             ids[MarkdownSymbolResolver.LocalId(document, old.ContentHash, "mention", key)] =

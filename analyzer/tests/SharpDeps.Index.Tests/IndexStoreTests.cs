@@ -591,10 +591,11 @@ public sealed class IndexStoreTests
                 n % 2 == 0 ? n + 1 : n + 4096, n % 2 + 1)).ToArray();
             var saved = Pack(edges);
             var changes = Pack([]);
-            foreach (var child in children)
-                changes = CsrGraphCache.InsertChild(changes, child.Source, child.Target);
+            var mentions = children.Select(child => new CsrGraphCache.Edge(child.Target, child.Source, 17, child.Source, 2)).ToArray();
+            foreach (var (child, mention) in children.Zip(mentions))
+                changes = CsrGraphCache.MergeChildren(changes, CsrGraphCache.PackOrdered(2, [child, mention]));
             var updated = CsrGraphCache.MergeChildren(saved, changes);
-            Assert.Equal(Pack([.. edges, .. children]), updated);
+            Assert.Equal(Pack([.. edges, .. children, .. mentions]), updated);
         }, iter: 100);
     }
 

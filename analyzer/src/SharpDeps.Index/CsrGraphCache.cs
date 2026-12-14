@@ -110,12 +110,6 @@ internal sealed class CsrGraphCache
             | ((ulong)(edge.Certainty - 1) << CertaintyShift) | ((ulong)hits << HitsShift);
     }
 
-    internal static byte[] InsertChild(byte[] data, int source, int target)
-    {
-        List<int>? large = null;
-        return Merge(data, [Encode(new(source, target, 20), ref large)]);
-    }
-
     internal static byte[] MergeChildren(byte[] data, byte[] children)
     {
         if (children.Length < sizeof(int)) throw Invalid();

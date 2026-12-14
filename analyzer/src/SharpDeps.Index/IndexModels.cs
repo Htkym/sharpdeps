@@ -42,6 +42,7 @@ public sealed record IndexDocumentIdentity(Guid DocumentUuid, string RelativePat
     string OptionsHash, IReadOnlyList<IndexSectionIdentity> Sections)
 {
     internal int? TailStart { get; init; }
+    internal int? MentionCount { get; init; }
     internal string[]? BindingNames { get; init; }
     internal string? BindingHash { get; init; }
     public string[] Diagnostics { get; init; } = [];
@@ -91,6 +92,7 @@ public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<Ind
     internal string? TrackedKey { get; init; }
     internal DocumentPartition? Partition { get; init; }
     internal byte[]? MarkdownProof { get; init; }
+    internal Dictionary<string,MarkdownBindings.Target[]>? HeadingBindings { get; init; }
     internal HarnessGraphEnvelope? DocumentGraph { get; init; }
     internal int OmittedCodeNodes { get; init; }
     internal int TotalNodes => DeferredNodeCount ?? checked(Graph.Nodes.Count + OmittedCodeNodes);
