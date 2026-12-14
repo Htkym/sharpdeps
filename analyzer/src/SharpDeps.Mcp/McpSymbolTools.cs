@@ -58,12 +58,15 @@ public sealed partial class McpQueryAdapter
         ]
         """u8);
 
-    private static readonly Dictionary<string,JsonElement> Schemas = Tools.EnumerateArray()
-        .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("inputSchema"));
+    private static class Schema
+    {
+        internal static readonly Dictionary<string, JsonElement> Fields = Tools.EnumerateArray()
+            .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("inputSchema"));
+    }
 
     public static void ValidateArguments(string operation, JsonElement request)
     {
-        if (!Schemas.TryGetValue(operation, out var schema))
+        if (!Schema.Fields.TryGetValue(operation, out var schema))
             throw Invalid("Use locate, inspect, relations, read, check_docs or sync.");
         if (request.ValueKind != JsonValueKind.Object) throw Invalid("Expected an arguments object.");
         var fields = schema.GetProperty("properties");

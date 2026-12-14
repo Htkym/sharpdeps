@@ -2,11 +2,16 @@ namespace SharpDeps.Index;
 
 using Microsoft.Data.Sqlite;
 using SharpDeps.Analysis.Contracts.Harness;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
 internal static class MarkdownBindings
 {
+    internal const string StoredMask = """
+        SELECT coalesce(sum(1 << CAST(substr(key, -1) AS INTEGER)), 0)
+        FROM meta WHERE key GLOB 'markdown_group_[0-7]'
+        """;
     private const int Stride = 36;
     private const int Magic = 0x31444953;
     private static readonly UTF8Encoding Encoding = new(false, true);
@@ -71,6 +76,29 @@ internal static class MarkdownBindings
         return start == name.Length ? 0 : name[start] & 7;
     }
 
+    private const int FilterBits = 64_000;
+
+    private static (int First, int Second) Bits(string name)
+    {
+        uint hash = 2166136261;
+        foreach (var ch in name) hash = unchecked((hash ^ ch) * 16777619);
+        return ((int)(hash % FilterBits), (int)((hash >> 16) % FilterBits));
+    }
+
+    private static void Mark(byte[] filter, string name)
+    {
+        var (first, second) = Bits(name);
+        filter[first >> 3] |= (byte)(1 << (first & 7));
+        filter[second >> 3] |= (byte)(1 << (second & 7));
+    }
+
+    private static bool Maybe(byte[] data, string name)
+    {
+        var (first, second) = Bits(name);
+        return (data[36 + (first >> 3)] & 1 << (first & 7)) != 0
+            && (data[36 + (second >> 3)] & 1 << (second & 7)) != 0;
+    }
+
     private static IEnumerable<int> Buckets(IndexReuseSymbol symbol)
     {
         var shortKey = Bucket(symbol.ShortName);
@@ -92,12 +120,19 @@ internal static class MarkdownBindings
         insert("INSERT OR REPLACE INTO meta VALUES('markdown_group_count',$count)", ("$count",count));
         foreach (var group in groups)
         {
+            var symbols = group.ToArray();
+            var filter = symbols.Length >= 512 ? new byte[FilterBits / 8] : null;
             using var stream = new MemoryStream();
             using var writer = new SnapshotEncoder(stream);
             writer.Text(snapshot.Graph.WorkspaceId);
-            writer.Items(group.ToArray(), symbol =>
+            writer.Items(symbols, symbol =>
             {
                 token.ThrowIfCancellationRequested();
+                if (filter != null)
+                {
+                    Mark(filter, symbol.FullName);
+                    Mark(filter, symbol.ShortName);
+                }
                 var sid = ids.GetValueOrDefault(symbol.NodeId);
                 writer.Write7BitEncodedInt(sid == 0 ? 0 : ordinals[sid]);
                 if (sid == 0) writer.Write(Convert.FromHexString(symbol.NodeId.AsSpan(5)));
@@ -105,8 +140,13 @@ internal static class MarkdownBindings
                 writer.Text(symbol.FullName);
                 writer.Text(symbol.ShortName);
             });
-            insert("INSERT INTO meta VALUES($name,$data)", ("$name", "markdown_group_" + group.Key),
-                ("$data",IndexDatabase.CompressCache(stream.GetBuffer().AsSpan(0, (int)stream.Length))));
+            var payload = IndexDatabase.CompressCache(stream.GetBuffer().AsSpan(0, (int)stream.Length));
+            if (filter != null)
+            {
+                payload = [.. "MGF1"u8, .. new byte[32], .. filter, .. payload];
+                SHA256.HashData(payload.AsSpan(36), payload.AsSpan(4, 32));
+            }
+            insert("INSERT INTO meta VALUES($name,$data)", ("$name", "markdown_group_" + group.Key), ("$data", payload));
         }
         insert("INSERT INTO meta VALUES('markdown_group_mask',$mask)", ("$mask", groups.Sum(g => 1 << g.Key)));
     }
@@ -119,6 +159,41 @@ internal static class MarkdownBindings
         var targets = graph.Edges.Where(e => e.Kind is "mentions_symbol" or "documents_symbol")
             .Select(e => e.TargetNodeId).Distinct().Select(id => new Target(id, nodes[id].Name, nodes[id].Kind, ids.GetValueOrDefault(id)));
         return IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(targets));
+    }
+
+    internal static IEnumerable<(int Ordinal, string? Key, HarnessNodeKind Kind, string Full, string ShortName)> Matches(
+        int mask, string workspace, HashSet<string> names, Func<string,object> meta, CancellationToken token)
+    {
+        foreach (var group in names.GroupBy(Bucket))
+        {
+            var bucket = group.Key;
+            if ((mask & (1 << bucket)) == 0) continue;
+            var data = (byte[])meta("markdown_group_" + bucket);
+            if (data.AsSpan().StartsWith("MGF1"u8))
+            {
+                if (data.Length <= 36 + FilterBits / 8 ||
+                    !data.AsSpan(4, 32).SequenceEqual(SHA256.HashData(data.AsSpan(36)))) throw new InvalidDataException();
+                if (!group.Any(name => Maybe(data, name))) continue;
+                data = data[(36 + FilterBits / 8)..];
+            }
+            using var stream = new MemoryStream(IndexDatabase.Expand(data));
+            using var reader = new SnapshotDecoder(stream, token);
+            if (reader.Required() != workspace) throw new InvalidDataException();
+            var count = reader.Read7BitEncodedInt() - 1;
+            if (count is < 0 or > IndexSnapshotValidator.MaximumCollectionItems) throw new InvalidDataException();
+            for (var i = 0; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var ordinal = reader.Read7BitEncodedInt();
+                var key = ordinal == 0 ? "hsym_" + Convert.ToHexStringLower(reader.ReadBytes(32)) : null;
+                var kind = (HarnessNodeKind)reader.Read7BitEncodedInt();
+                var full = reader.Required();
+                var shortName = reader.Required();
+                if (names.Contains(shortName) ? bucket != Bucket(shortName) : !names.Contains(full) || bucket != Bucket(full)) continue;
+                yield return (ordinal, key, kind, full, shortName);
+            }
+            if (stream.Position != stream.Length) throw new InvalidDataException();
+        }
     }
 
     internal static Dictionary<string,int> Select(SqliteConnection connection, long row, int mask,
@@ -134,36 +209,19 @@ internal static class MarkdownBindings
             nodes.Add(target.Id, new(target.Id,target.Kind,target.Name,null,null));
             if (target.Sid > 0) ids.Add(target.Id,target.Sid);
         }
-        foreach (var bucket in names.Select(Bucket).Distinct())
+        foreach (var (ordinal, value, kind, full, shortName) in Matches(mask, workspace, names, meta, token))
         {
-            if ((mask & (1 << bucket)) == 0) continue;
-            var data = (byte[])meta("markdown_group_" + bucket);
-            using var stream = new MemoryStream(IndexDatabase.Expand(data));
-            using var reader = new SnapshotDecoder(stream, token);
-            if (reader.Required() != workspace) throw new InvalidDataException();
-            var count = reader.Read7BitEncodedInt() - 1;
-            if (count is < 0 or > IndexSnapshotValidator.MaximumCollectionItems) throw new InvalidDataException();
-            for (var i = 0; i < count; i++)
+            var key = value;
+            if (ordinal != 0)
             {
-                token.ThrowIfCancellationRequested();
-                var ordinal = reader.Read7BitEncodedInt();
-                var key = ordinal == 0 ? "hsym_" + Convert.ToHexStringLower(reader.ReadBytes(32)) : null;
-                var kind = (HarnessNodeKind)reader.Read7BitEncodedInt();
-                var full = reader.Required();
-                var shortName = reader.Required();
-                if (names.Contains(shortName) ? bucket != Bucket(shortName) : !names.Contains(full) || bucket != Bucket(full)) continue;
-                if (ordinal != 0)
-                {
-                    if (ordinal < 1 || ordinal > (table.BaseStream.Length - start) / Stride) throw new InvalidDataException();
-                    table.BaseStream.Position = start + (ordinal - 1L) * Stride;
-                    var entry = Entry(table);
-                    key = entry.Key;
-                    ids[key] = entry.Id;
-                }
-                catalog.Add(new(key!, full, shortName, null, null, null, null, null));
-                nodes.TryAdd(key!, new(key!, kind, full, null, null));
+                if (ordinal < 1 || ordinal > (table.BaseStream.Length - start) / Stride) throw new InvalidDataException();
+                table.BaseStream.Position = start + (ordinal - 1L) * Stride;
+                var entry = Entry(table);
+                key = entry.Key;
+                ids[key] = entry.Id;
             }
-            if (stream.Position != stream.Length) throw new InvalidDataException();
+            catalog.Add(new(key!, full, shortName, null, null, null, null, null));
+            nodes.TryAdd(key!, new(key!, kind, full, null, null));
         }
         return ids;
     }
@@ -198,7 +256,11 @@ public sealed partial class IndexReader
             if (!int.TryParse((string)Meta("markdown_group_count"), out var count) || count + docs.Graph.Nodes.Count != NodeCount
                 || !int.TryParse((string)Meta("markdown_group_mask"), out var mask) || mask is < 0 or > 255)
                 throw Invalid();
+            if (IndexDatabase.Scalar(connection, transaction, MarkdownBindings.StoredMask) is not long saved || saved != mask)
+                return ForUpdate(true, token);
             var all = MarkdownBindings.Select(connection, row, mask, nodes, catalog, header.Graph.WorkspaceId, names, Meta, token);
+            if (Insertion is { } added && (names.Contains(added.Binding.ShortName) || names.Contains(added.Binding.FullName)))
+                return ForUpdate(true, token);
             var documentIds = Unpack<Dictionary<string,int>>("document_ids");
             foreach (var pair in documentIds) all.Add(pair.Key,pair.Value);
             if (nodes.Count > NodeCount) throw Invalid();

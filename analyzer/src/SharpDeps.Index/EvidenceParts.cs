@@ -120,6 +120,8 @@ public sealed partial class IndexReader
     private IndexSnapshot ReadEvidence(bool forUpdate, bool markdownOnly, CancellationToken token)
     {
         var rebound = ReadMap("rebound_sources");
+        var addition = Insertion;
+        var extra = addition == null ? 0 : 1;
         IndexSnapshot code;
         if (IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='markdown_inputs'") is byte[] inputs)
         {
@@ -130,7 +132,8 @@ public sealed partial class IndexReader
                 throw Invalid();
             code = markdownOnly ? lookup with { DeferredSearchLength = length }
                 : EvidenceParts.Merge(lookup, (byte[])Meta("evidence"), token);
-            if (!markdownOnly && EvidenceParts.SearchLength(code.SearchText) != length) throw Invalid();
+            if (!markdownOnly && EvidenceParts.SearchLength(code.SearchText) +
+                (addition == null ? 0 : EvidenceParts.SearchLength([addition.Search])) != length) throw Invalid();
         }
         else code = SavedEvidence.Decode((byte[])Meta("evidence"), token, rebound: rebound);
         if (IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='code_edge_count'") is not string count)
@@ -138,11 +141,22 @@ public sealed partial class IndexReader
             if (code.DeferredSearchLength != null || code.Graph.Nodes.Count != NodeCount || code.Graph.Edges.Count != EdgeCount) throw Invalid();
             return code;
         }
+        if (!int.TryParse(count, out var deferred) || deferred < extra || deferred > IndexSnapshotValidator.MaximumCollectionItems)
+            throw Invalid();
         var graph = code.Graph;
+        if (forUpdate && IndexDatabase.Scalar(connection, transaction,
+            "SELECT 1 FROM meta WHERE key='relations' AND typeof(value)='blob' AND length(value)>0") is null)
+            throw Invalid();
+        var relations = forUpdate ? null : RelationChunk.Read((byte[])Meta("relations"), graph, deferred - extra, rebound,
+            key => (byte[])Meta(key), token);
+        if (addition != null)
+        {
+            code = addition.Apply(code, rebound, relations);
+            graph = code.Graph;
+            relations = graph.Edges;
+        }
         var docs = SavedEvidence.Decode((byte[])Meta("markdown"), token, graph.SymbolOccurrences);
-        if (docs.Graph.WorkspaceId != graph.WorkspaceId || !int.TryParse(count, out var deferred)
-            || deferred is < 0 or > IndexSnapshotValidator.MaximumCollectionItems
-            || deferred + docs.Graph.Edges.Count != EdgeCount
+        if (docs.Graph.WorkspaceId != graph.WorkspaceId || deferred + docs.Graph.Edges.Count != EdgeCount
             || graph.Nodes.Count + docs.Graph.Nodes.Count != NodeCount) throw Invalid();
         var current = docs.Graph;
         if (current.Generation != Generation)
@@ -154,15 +168,7 @@ public sealed partial class IndexReader
             current = header;
         }
         var edges = docs.Graph.Edges;
-        if (forUpdate && IndexDatabase.Scalar(connection, transaction,
-            "SELECT 1 FROM meta WHERE key='relations' AND typeof(value)='blob' AND length(value)>0") is null)
-            throw Invalid();
-        if (!forUpdate)
-        {
-            var relations = RelationChunk.Read((byte[])Meta("relations"), graph, deferred, rebound,
-                key => (byte[])Meta(key), token);
-            edges = relations.Concat(edges).OrderBy(e => e.Id, StringComparer.Ordinal).ToArray();
-        }
+        if (!forUpdate) edges = relations!.Concat(edges).OrderBy(e => e.Id, StringComparer.Ordinal).ToArray();
         return code with
         {
             Graph = graph with
@@ -179,6 +185,9 @@ public sealed partial class IndexReader
             SearchText = code.SearchText.Concat(docs.SearchText).OrderBy(t => t.NodeId, StringComparer.Ordinal).ToArray()
         };
     }
+
+    private MemberInsertion? Insertion => IndexDatabase.Scalar(connection, transaction,
+        "SELECT value FROM meta WHERE key='member_insertion'") is byte[] bytes ? MemberInsertion.Decode(bytes) : null;
 
     internal SourceEdits? EditProofs => field ??= IndexDatabase.Scalar(connection, transaction,
         "SELECT value FROM meta WHERE key='edit_proofs'") is byte[] data

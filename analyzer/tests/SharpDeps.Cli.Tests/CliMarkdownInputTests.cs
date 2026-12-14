@@ -40,24 +40,6 @@ public sealed class CliMarkdownInputTests
         Directory.CreateDirectory(baseDir);
         try
         {
-            static async Task RunGit(string cwd, params string[] args)
-            {
-                var start = new ProcessStartInfo("git")
-                {
-                    WorkingDirectory = cwd,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                };
-                foreach (var arg in args) start.ArgumentList.Add(arg);
-                using var p = Process.Start(start) ?? throw new InvalidOperationException("git failed to start.");
-                var ct = TestContext.Current.CancellationToken;
-                var stdout = p.StandardOutput.ReadToEndAsync(ct);
-                var stderr = p.StandardError.ReadToEndAsync(ct);
-                await p.WaitForExitAsync(ct);
-                Assert.True(p.ExitCode == 0, await stdout + await stderr);
-            }
             await RunGit(baseDir, "init");
             File.WriteAllText(Path.Combine(baseDir, ".gitignore"), ".local/\n");
             var trackedSubdir = Path.Combine(baseDir, "src");
@@ -72,6 +54,58 @@ public sealed class CliMarkdownInputTests
         {
             Directory.Delete(baseDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task TrackedInputsRespectGitRemovalAndDiscoverNewDocuments()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await RunGit(fixture.Root, "init");
+        File.WriteAllText(Path.Combine(fixture.Root, ".gitignore"), "README.md\nignored/\n");
+        await RunGit(fixture.Root, "update-index", "--add", "--info-only", "--", "README.md", "global.json", "App.csproj", "Example.cs");
+        await RunGit(fixture.Root, "update-index", "--index-version=2");
+        var baseline = await Discover(null);
+        Assert.Contains("README.md", baseline.Paths);
+        Assert.NotNull(baseline.TrackedKey);
+        File.SetLastWriteTimeUtc(Path.Combine(fixture.Root, "README.md"), DateTime.UtcNow.AddMinutes(-2));
+        await RunGit(fixture.Root, "update-index", "--info-only", "--", "README.md");
+        var refreshed = await Discover(baseline.TrackedKey);
+        Assert.Contains("README.md", refreshed.Paths);
+        Assert.Equal(baseline.TrackedKey, refreshed.TrackedKey);
+        await RunGit(fixture.Root, "update-index", "--force-remove", "--", "README.md");
+        Assert.DoesNotContain("README.md", (await Discover(baseline.TrackedKey)).Paths);
+        SdkProfileTestData.Write(fixture.Root, "ignored/Private.md", "# Private");
+        SdkProfileTestData.Write(fixture.Root, "docs/Guide.md", "# Guide");
+        var changed = await Discover(baseline.TrackedKey);
+        Assert.Contains("docs/Guide.md", changed.Paths);
+        Assert.DoesNotContain("ignored/Private.md", changed.Paths);
+        var discovered = await CliIndexer.DiscoverInputs(fixture.Root, fixture.Options.IndexPath, token);
+        var markdown = discovered.MarkdownPaths(fixture.Root, fixture.Options.IndexPath, baseline.TrackedKey, token);
+        Assert.Equal(Path.Combine(fixture.Root, "docs", "Guide.md"), Assert.Single(markdown));
+
+        async Task<CliIndexer.Inventory> Discover(string? key)
+            => (await CliIndexer.DiscoverInputs(fixture.Root, fixture.Options.IndexPath, token))
+                .Confirm(fixture.Root, key, token);
+    }
+
+    private static async Task RunGit(string cwd, params string[] args)
+    {
+        var start = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = cwd,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        using var p = Process.Start(start) ?? throw new InvalidOperationException("git failed to start.");
+        var ct = TestContext.Current.CancellationToken;
+        var stdout = p.StandardOutput.ReadToEndAsync(ct);
+        var stderr = p.StandardError.ReadToEndAsync(ct);
+        await p.WaitForExitAsync(ct);
+        Assert.True(p.ExitCode == 0, await stdout + await stderr);
     }
 
     [Fact]
@@ -101,7 +135,7 @@ public sealed class CliMarkdownInputTests
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
         Directory.CreateDirectory(Path.Combine(fixture.Root, "Contracts"));
         Directory.CreateDirectory(Path.Combine(fixture.Root, "Command"));
-        const string sdk = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>""";
+        const string sdk = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>""";
         File.WriteAllText(Path.Combine(fixture.Root, "Contracts/Contracts.csproj"), sdk + "</Project>");
         File.WriteAllText(Path.Combine(fixture.Root, "Command/Command.csproj"),
             sdk + """<ItemGroup><ProjectReference Include="../Contracts/Contracts.csproj"/></ItemGroup></Project>""");
@@ -504,7 +538,7 @@ public sealed class CliMarkdownInputTests
         {
             Directory.CreateDirectory(Root);
             CliTests.PinRegisteredSdk(Root);
-            File.WriteAllText(Path.Combine(Root, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+            File.WriteAllText(Path.Combine(Root, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>");
             File.WriteAllText(Path.Combine(Root, "Example.cs"), "public sealed class Example { }");
             File.WriteAllText(MarkdownPath, "`IReadOnlyState<T>`");
             var state = CliWorkspaceState.Open(Root, create: true);

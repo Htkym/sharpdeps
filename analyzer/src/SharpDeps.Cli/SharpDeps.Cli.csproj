@@ -25,7 +25,7 @@
     <Reference Include="Microsoft.Build" HintPath="$(MSBuildBinPath)/Microsoft.Build.dll" Private="false" />
     <Reference Include="Microsoft.Build.Framework" HintPath="$(MSBuildBinPath)/Microsoft.Build.Framework.dll" Private="false" />
     <PackageReference Include="NuGet.Frameworks" ExcludeAssets="runtime" PrivateAssets="all" Publish="true" />
-    <PackageReference Include="NuGet.Packaging" />
+    <PackageReference Include="NuGet.Packaging" ExcludeAssets="runtime" PrivateAssets="all" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" />
     <None Include="..\..\..\resources\icon.png" Pack="true" PackagePath="/" />
     <None Update="README.md" Pack="true" PackagePath="/" />
@@ -36,9 +36,11 @@
   <Target Name="SelectToolPayload" AfterTargets="PackTool">
     <ItemGroup>
       <TfmSpecificPackageFile Remove="$(PublishDir)/**/*.pdb;$(PublishDir)/BuildHost-*/**;$(PublishDir)/**/Microsoft.CodeAnalysis*.dll" />
+      <TfmSpecificPackageFile Remove="$(PublishDir)/**/System.Security.Cryptography.Pkcs.dll;$(PublishDir)Humanizer.dll;$(PublishDir)Microsoft.VisualStudio.SolutionPersistence.dll" />
       <_UnsupportedRuntime Include="$(PublishDir)/runtimes/**"
                            Exclude="$(PublishDir)/runtimes/win/**;$(PublishDir)/runtimes/win-x64/**;$(PublishDir)/runtimes/win-arm64/**;$(PublishDir)/runtimes/linux-x64/**;$(PublishDir)/runtimes/linux-arm64/**;$(PublishDir)/runtimes/linux-musl-x64/**;$(PublishDir)/runtimes/linux-musl-arm64/**;$(PublishDir)/runtimes/osx-x64/**;$(PublishDir)/runtimes/osx-arm64/**" />
       <TfmSpecificPackageFile Remove="@(_UnsupportedRuntime)" />
     </ItemGroup>
   </Target>
+  <Import Project="../../eng/ToolRuntime.targets" />
 </Project>

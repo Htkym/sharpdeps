@@ -16,10 +16,23 @@ public sealed record HarnessProjectVariant(string Key, string ProjectId, string 
 public static class HarnessGraphProjector
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private readonly record struct EdgeDraft(HarnessSymbolOccurrence Source, HarnessSymbolOccurrence Target,
+        string Kind, HarnessCertainty Certainty, string Producer, HarnessLocation Location, string? Origin,
+        HarnessExtensionBinding? Extension, HarnessHttpGetDeclaration? Http)
+    {
+        internal HarnessEdge Identify(string workspace)
+        {
+            var id = HarnessIdentity.EdgeId(workspace, Source.Id, Target.Id, Kind, Location.SourceId,
+                Location.ContentHash!, Location.RawSpan, Producer);
+            return new(id, Source.LogicalSymbolId, Target.LogicalSymbolId, Source.Id, Target.Id, Source.VariantId,
+                Kind, Certainty, Producer, Location, Origin, Extension, Http);
+        }
+    }
+
     public static HarnessGraphEnvelope Project(Guid workspaceUuid, string snapshotId, long generation,
         HarnessCoverage coverage, IReadOnlyList<HarnessProjectVariant> projects,
         SymbolIndex index, IReadOnlyList<CollectedEvidence> evidence, OperationCollectionStats stats,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, IReadOnlySet<string>? utf8BomSources = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (generation < 0 || string.IsNullOrWhiteSpace(snapshotId) || !Enum.IsDefined(coverage))
@@ -136,8 +149,8 @@ public static class HarnessGraphProjector
             var target = symbols.GetValueOrDefault(implementation.Evidence.TargetEntityId) ?? External(implementation.TargetSymbol!, implementation.SourceVariantId);
             var kind = service.Evidence.Kind[..^8];
             var span = service.Evidence.PhysicalSpan!;
-            var location = new HarnessLocation(group.Key.DocumentId, null, group.Key.SourceContentHash, new(span.Start, span.Length));
-            var id = HarnessIdentity.EdgeId(workspaceUuid, source.Id, target.Id, kind, location.SourceId,
+            var location = new HarnessLocation(group.Key.DocumentId, null, group.Key.SourceContentHash, Raw(group.Key.DocumentId, span.Start, span.Length));
+            var id = HarnessIdentity.EdgeId(workspaceId, source.Id, target.Id, kind, location.SourceId,
                 location.ContentHash!, location.RawSpan, service.Producer! + registrationVariant.Id);
             edges[id] = new(id, source.LogicalSymbolId, target.LogicalSymbolId, source.Id, target.Id,
                 source.VariantId, kind, HarnessCertainty.Resolved, service.Producer!, location, service.Evidence.Origin);
@@ -153,7 +166,7 @@ public static class HarnessGraphProjector
             var id = HarnessIdentity.LogicalSymbolId(workspaceUuid, project.ProjectId, "route", name);
             var site = mapping.Evidence;
             var location = new HarnessLocation(site.DocumentId, null, site.SourceContentHash,
-                site.PhysicalSpan is { } span ? new(span.Start, span.Length) : null);
+                site.PhysicalSpan is { } span ? Raw(site.DocumentId, span.Start, span.Length) : null);
             nodes.Add(id, new(id, HarnessNodeKind.Route, name, project.ProjectId, location, name, "route"));
             var variant = variants[mapping.SourceVariantId].Id;
             var occurrenceId = HarnessIdentity.SymbolOccurrenceId(workspaceUuid, id, variant);
@@ -162,6 +175,7 @@ public static class HarnessGraphProjector
             routes.Add(name, occurrence);
         }
 
+        var drafts = evidence.Count < 1024 ? null : new List<EdgeDraft>(evidence.Count);
         foreach (var entry in evidence)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -216,7 +230,7 @@ public static class HarnessGraphProjector
             if (string.IsNullOrEmpty(record.SourceContentHash) || record.PhysicalSpan is null)
                 Count("roslyn.sourceEvidenceUnavailable", 1);
             var location = new HarnessLocation(record.DocumentId, null, record.SourceContentHash,
-                record.PhysicalSpan is { } span ? new(span.Start, span.Length) : null);
+                record.PhysicalSpan is { } span ? Raw(record.DocumentId, span.Start, span.Length) : null);
             var first = entry.Access switch
             {
                 "read" or "readWrite" => "reads", "write" => "writes",
@@ -233,33 +247,51 @@ public static class HarnessGraphProjector
 
             void ProjectEdge(string kind)
             {
-                var id = HarnessIdentity.EdgeId(workspaceUuid, source.Id, target.Id, kind,
-                    record.DocumentId, record.SourceContentHash, location.RawSpan, entry.Producer ?? "roslyn");
-                var edge = new HarnessEdge(id, source.LogicalSymbolId, target.LogicalSymbolId,
-                    source.Id, target.Id, source.VariantId, kind, certainty,
+                var draft = new EdgeDraft(source, target, kind, certainty,
                     entry.Producer ?? "roslyn", location, record.Origin,
                     kind == "calls" && certainty == HarnessCertainty.Resolved && entry.Producer == "roslyn-operation"
                         && location.RawSpan is not null && !string.IsNullOrEmpty(location.ContentHash)
                         ? entry.ExtensionBinding : null,
                     ProjectHttpGetDeclaration(entry, kind, certainty, sourceKey, source, location));
-                // Duplicate evidence keeps the least certain classification.
-                if (edges.TryGetValue(id, out var previous))
-                {
-                    var conflictingBinding = previous.ExtensionBinding != edge.ExtensionBinding;
-                    var conflictingHttpGet = previous.HttpGetDeclaration != edge.HttpGetDeclaration;
-                    if ((int)previous.Certainty > (int)edge.Certainty) edge = previous;
-                    if (edge.Certainty != HarnessCertainty.Resolved) edge = edge with { ExtensionBinding = null, HttpGetDeclaration = null };
-                    else
-                    {
-                        if (conflictingBinding) edge = edge with
-                        { ExtensionBinding = new(HarnessExtensionBindingState.Omitted, OmissionReason: "semantic-unavailable") };
-                        if (conflictingHttpGet) edge = edge with
-                        { HttpGetDeclaration = new(HarnessHttpGetDeclarationState.Omitted, OmissionReason: "semantic-unavailable") };
-                    }
-                }
-                edges[id] = edge;
+                if (drafts == null) AddEdge(draft.Identify(workspaceId));
+                else drafts.Add(draft);
             }
         }
+
+        if (drafts != null)
+        {
+            var batch = new HarnessEdge[drafts.Count];
+            try
+            {
+                Parallel.For(0, batch.Length, new ParallelOptions { CancellationToken = cancellationToken },
+                    i => batch[i] = drafts[i].Identify(workspaceId));
+            }
+            catch (AggregateException error)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.Flatten().InnerExceptions[0]);
+            }
+            foreach (var edge in batch) AddEdge(edge);
+        }
+
+        void AddEdge(HarnessEdge edge)
+        {
+            if (edges.TryAdd(edge.Id, edge)) return;
+            var previous = edges[edge.Id];
+            var conflictingBinding = previous.ExtensionBinding != edge.ExtensionBinding;
+            var conflictingHttpGet = previous.HttpGetDeclaration != edge.HttpGetDeclaration;
+            if ((int)previous.Certainty > (int)edge.Certainty) edge = previous;
+            if (edge.Certainty != HarnessCertainty.Resolved) edge = edge with { ExtensionBinding = null, HttpGetDeclaration = null };
+            else
+            {
+                if (conflictingBinding) edge = edge with
+                { ExtensionBinding = new(HarnessExtensionBindingState.Omitted, OmissionReason: "semantic-unavailable") };
+                if (conflictingHttpGet) edge = edge with
+                { HttpGetDeclaration = new(HarnessHttpGetDeclarationState.Omitted, OmissionReason: "semantic-unavailable") };
+            }
+            edges[edge.Id] = edge;
+        }
+
         if (coverage == HarnessCoverage.CompleteWithinScope && diagnostics.Count > 0) coverage = HarnessCoverage.Partial;
         var bindingDisplayChars = 0;
         var httpGetTemplateChars = 0;
@@ -274,6 +306,9 @@ public static class HarnessGraphProjector
         HarnessGraphContract.ValidateHeader(graph);
         cancellationToken.ThrowIfCancellationRequested();
         return graph;
+
+        HarnessRawSpan Raw(string sourceId, int start, int length)
+            => new(checked(start + (utf8BomSources?.Contains(sourceId) == true ? 1 : 0)), length);
 
         HarnessProjectVariant ProjectFor(string key) => projectByKey.TryGetValue(key, out var p) ? p
             : throw new ArgumentException("Every indexed declaration needs an explicit project variant.", nameof(projects));
@@ -303,6 +338,8 @@ public static class HarnessGraphProjector
                 || location.RawSpan is not { Length: > 0 } nameSpan || string.IsNullOrEmpty(location.ContentHash)
                 || !documents.TryGetValue(location.SourceId, out var document) || document.ContentHash != location.ContentHash)
                 return null;
+            if (declaration.TemplateSpan is { } templateSpan && utf8BomSources?.Contains(location.SourceId) == true)
+                declaration = declaration with { TemplateSpan = Raw(location.SourceId, templateSpan.Start, templateSpan.Length) };
             var locations = source.Declarations ?? (source.Location is { } primary ? new[] { primary } : []);
             var sameDeclaration = locations.Any(saved => saved.SourceId == location.SourceId
                 && saved.SourceVersion == location.SourceVersion && saved.ContentHash == location.ContentHash
@@ -356,7 +393,7 @@ public static class HarnessGraphProjector
             if (!documents.TryGetValue(declaration.DocumentId, out var document))
                 throw new ArgumentException("A declaration's source document is missing.", nameof(index));
             if (string.IsNullOrEmpty(document.ContentHash)) Count("roslyn.sourceEvidenceUnavailable", 1);
-            return new(document.Id, null, document.ContentHash, new(declaration.Start, declaration.Length));
+            return new(document.Id, null, document.ContentHash, Raw(document.Id, declaration.Start, declaration.Length));
         }
         HarnessSymbolOccurrence External(HarnessTargetSymbol symbol, string key)
         {

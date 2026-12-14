@@ -1,5 +1,6 @@
 namespace SharpDeps.Index;
 
+using System.Runtime.InteropServices;
 using System.Text;
 using SharpDeps.Analysis.Contracts.Harness;
 
@@ -10,8 +11,9 @@ internal sealed class SnapshotEncoder(Stream output) : BinaryWriter(output, new 
     internal void Text(string? value)
     {
         if (value is null) { Write7BitEncodedInt(0); return; }
-        if (strings.TryGetValue(value, out var index)) { Write7BitEncodedInt(index); return; }
-        strings.Add(value, strings.Count + 2);
+        ref var index = ref CollectionsMarshal.GetValueRefOrAddDefault(strings, value, out var exists);
+        if (exists) { Write7BitEncodedInt(index); return; }
+        index = strings.Count + 1;
         Write7BitEncodedInt(1);
         Write(value);
     }

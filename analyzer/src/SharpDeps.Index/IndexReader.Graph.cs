@@ -32,6 +32,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         internal readonly Dictionary<Edge,string> Sites = [];
         internal CsrGraphCache? Graph;
         internal Dictionary<string,int[]>? Catalog;
+        internal Dictionary<string,int[]>? DocumentCatalog;
     }
 
     private readonly StringBuilder output = new();
@@ -71,8 +72,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
                         results.Add(symbol);
                         output.AppendLine(symbol.ToString());
                         if (symbol.Kind is "document" or "section")
-                            foreach (var edge in Graph.Adjacent(symbol.Sid,"outgoing").Where(e => e.Kind is 16 or 17)
-                                .Where(Visible).Take(5)) output.AppendLine($"  -> {Get(edge.Target)}");
+                            AppendDocumentTargets(symbol.Sid);
                     }
                 }
                 break;
@@ -114,6 +114,17 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         return json ? JsonSerializer.Serialize(new { epoch,mode,results,text,truncated },JsonSerializerOptions.Web) : text;
     }
 
+    private void AppendDocumentTargets(int sid)
+    {
+        using var command = reader.Command("""
+            SELECT e.dst_sid FROM edges e LEFT JOIN symbols s ON e.dst_sid=s.sid
+            WHERE e.src_sid=$sid AND e.kind_id IN (16,17) AND ($tests OR s.is_test=0 OR s.sid IS NULL)
+            ORDER BY e.dst_sid,e.kind_id LIMIT 5
+            """, ("$sid",sid), ("$tests", Flag("includeTests")));
+        using var rows = command.ExecuteReader();
+        while (rows.Read()) output.AppendLine($"  -> {Get(rows.GetInt32(0))}");
+    }
+
     private Symbol Get(int sid)
     {
         if (cache.Symbols.TryGetValue(sid,out var saved)) return saved;
@@ -138,17 +149,22 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             if (Match(symbol)) yield return symbol;
             yield break;
         }
-        if (cache.Catalog is null)
+        if (cache.Catalog is null && cache.DocumentCatalog is null)
+        {
+            using var docs = reader.Command("SELECT value FROM meta WHERE key='document_names'");
+            if (docs.ExecuteScalar() is byte[] bytes)
+                cache.DocumentCatalog = JsonSerializer.Deserialize<Dictionary<string,int[]>>(IndexDatabase.Expand(bytes))!;
+        }
+        if (cache.Catalog is null && (scope != "docs" || cache.DocumentCatalog is null))
         {
             using var cmd = reader.Command("SELECT blob FROM exact_catalog WHERE id=1");
             var catalog = JsonSerializer.Deserialize<Dictionary<string,int[]>>(IndexDatabase.Expand((byte[])cmd.ExecuteScalar()!))!;
-            using var docs = reader.Command("SELECT value FROM meta WHERE key='document_names'");
-            if (docs.ExecuteScalar() is byte[] bytes)
-                foreach (var (name, matches) in JsonSerializer.Deserialize<Dictionary<string,int[]>>(IndexDatabase.Expand(bytes))!)
+            if (cache.DocumentCatalog != null)
+                foreach (var (name, matches) in cache.DocumentCatalog)
                     catalog[name] = catalog.TryGetValue(name, out var code) ? [.. code, .. matches] : matches;
             cache.Catalog = catalog;
         }
-        var ids = cache.Catalog.GetValueOrDefault(query.ToLowerInvariant());
+        var ids = (cache.Catalog ?? cache.DocumentCatalog!).GetValueOrDefault(query.ToLowerInvariant());
         if (ids != null)
         {
             var exact = ids.Select(Get).Where(Match).OrderBy(x => x.IsTest).ThenByDescending(x => x.Degree).Take(limit).ToArray();

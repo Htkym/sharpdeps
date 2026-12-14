@@ -23,6 +23,9 @@ public sealed record IndexDocumentIdentity(Guid DocumentUuid, string RelativePat
     string ContentHash, string ScopeId, string ParserVersion, string ContractVersion, string ProfileId,
     string OptionsHash, IReadOnlyList<IndexSectionIdentity> Sections)
 {
+    internal int? TailStart { get; init; }
+    internal string[]? BindingNames { get; init; }
+    internal string? BindingHash { get; init; }
     public string[] Diagnostics { get; init; } = [];
 }
 public sealed record IndexAlias(string Kind, string OldId, string NewId, string Reason, HarnessCertainty Certainty);
@@ -61,11 +64,15 @@ public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<Ind
     internal IReadOnlyDictionary<string, string>? SourceLayouts { get; init; }
     internal SourceEdits? EditProofs { get; init; }
     internal IReadOnlyDictionary<string, string>? ReboundSources { get; init; }
+    internal MemberInsertion? Insertion { get; init; }
     internal bool ContentOnly { get; init; }
     internal long? DeferredSearchLength { get; init; }
     internal int? DeferredNodeCount { get; init; }
     internal (Dictionary<string, int> All, Dictionary<string, int> Documents)? MarkdownIds { get; init; }
     internal IReadOnlyList<HarnessEdge>? ProjectedRelations { get; init; }
+    internal string? TrackedKey { get; init; }
+    internal byte[]? MarkdownProof { get; init; }
+    internal HarnessGraphEnvelope? DocumentGraph { get; init; }
     internal int OmittedCodeNodes { get; init; }
     internal int TotalNodes => DeferredNodeCount ?? checked(Graph.Nodes.Count + OmittedCodeNodes);
     internal int? DeferredCodeEdges { get; init; }

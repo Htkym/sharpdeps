@@ -520,6 +520,20 @@ public sealed class IndexStoreTests
         }, iter: 12, threads: 1);
     }
 
+    [Fact]
+    public void NewSectionMaintainsForwardOrderAndOverflowCounts()
+    {
+        Gen.Int[0, 143].Array[30].Sample(input =>
+        {
+            var parent = input[0] % 12 + 1;
+            var edges = input.Skip(1).Select(n => new CsrGraphCache.Edge(n / 12 + 1, n % 12 + 1, 4,
+                n % 2 == 0 ? n + 1 : n + 4096, n % 2 + 1)).ToArray();
+            var saved = CsrGraphCache.Pack(edges.Length, edges);
+            var updated = CsrGraphCache.InsertChild(saved, parent, 13);
+            Assert.Equal(CsrGraphCache.Pack(edges.Length + 1, [.. edges, new(parent, 13, 20)]), updated);
+        }, iter: 100);
+    }
+
     [Fact(DisplayName = "Bidirectional shortest paths agree with directed breadth-first distances")]
     public void DirectedDistances()
     {

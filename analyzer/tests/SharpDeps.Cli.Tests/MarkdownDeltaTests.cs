@@ -1,11 +1,283 @@
 namespace SharpDeps.Cli.Tests;
 
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SharpDeps.Index;
 using Xunit;
 
 public sealed partial class IncrementalSyncTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BodyEditsReuseDocumentsUntilAnUnresolvedNameGainsACandidate(bool explicitReference)
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        File.WriteAllText(Path.Combine(fixture.Root, "Guide.md"),
+            (explicitReference ? "---\nsharpdeps:\n  symbols: [Library.Read, System.Math.Abs]\n---\n\n# Guide\n"
+                : "# Guide\n\nUses `System.Math.Abs`.\n") + "\n[Library](Library/Library.cs)\n");
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        await Compare("System.String.Empty.Length", 0, 0);
+        await Compare("System.Math.Abs(-1)", 1, 0);
+        await Compare("System.String.Empty.Length", 0, 1);
+
+        async Task Compare(string body, int prepared, int cacheHits)
+        {
+            fixture.WriteLibrary(body, 0);
+            var update = IncrementalSyncPlanner.Plan(new(options, false), token);
+            var delta = await executor.BuildAsync(update, token);
+            try
+            {
+                Assert.Equal("tier1a-local", delta.SyncMode);
+                Assert.Equal(prepared, delta.MarkdownPrepareCalls);
+                Assert.Equal(cacheHits, delta.MarkdownPreparedCacheHits);
+                delta.Publish(writer, token);
+                delta.AdoptCommittedState?.Invoke();
+            }
+            finally { delta.DiscardPreparedState?.Invoke(); }
+            var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
+            var cold = await CliIndexer.BuildForPublicationAsync(oracle, delta.Snapshot, token);
+            using var independent = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
+            independent.WriteFull(cold.Snapshot, token, cold.VerifySelection);
+            Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));
+        }
+    }
+
+    [Fact]
+    public async Task ReplacingTheLastRepeatedParagraphKeepsTheFirstSearchHit()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        var path = Path.Combine(fixture.Root, "Guide.md");
+        const string prefix = "# Guide\n\n## Notes\n\nPreservedGarden.\n\n";
+        File.WriteAllText(path, prefix + "PreservedGarden.\n");
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        File.WriteAllText(path, prefix + "SecondPhrase.\n");
+        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        try { delta.Publish(writer, token); }
+        finally { delta.DiscardPreparedState?.Invoke(); }
+        using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.NotEmpty(actual.Search("PreservedGarden", token: token));
+        Assert.NotEmpty(actual.Search("SecondPhrase", token: token));
+    }
+
+    [Theory]
+    [InlineData("App/Later.md", "# New document")]
+    [InlineData("Library/Later.cs", "class Later {}")]
+    public async Task MarkdownPublicationRechecksInputMembershipAfterPlanning(string relative, string text)
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        File.WriteAllText(Path.Combine(fixture.Root, "Guide.md"), "# Guide\n\nOriginal.\n");
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        File.AppendAllText(Path.Combine(fixture.Root, "Guide.md"), "\n## Another paragraph\n");
+        var plan = IncrementalSyncPlanner.Plan(new(options, false), token);
+        File.WriteAllText(Path.Combine(fixture.Root, relative), text);
+        var delta = await executor.BuildAsync(plan, token);
+        try
+        {
+            Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<CliIndexException>(() => delta.Publish(writer, token)).Code);
+            using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            Assert.Equal(full.Snapshot.Graph.Generation, actual.Generation);
+        }
+        finally { delta.DiscardPreparedState?.Invoke(); }
+    }
+
+    [Fact]
+    public async Task SyncJoiningADocumentWriterRechecksTheCommittedGeneration()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        var path = Path.Combine(fixture.Root, "Guide.md");
+        File.WriteAllText(path, "# Guide\n\nExisting description.\n");
+        var output = new StringWriter();
+        Task<int> pending;
+        long expected;
+        using (var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true))
+        {
+            var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+            full.Publish(writer, token);
+            File.AppendAllText(path, "\n## New information\n");
+            using var executor = new CoordinatorExecutor(writer);
+            var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+            try
+            {
+                pending = CliApplication.RunAsync(["sync", "--trusted", "--root", fixture.Root, "--target",
+                    options.Target, "--index", options.IndexPath, "--configuration", options.Configuration, "--json"],
+                    output, TextWriter.Null, token);
+                delta.Publish(writer, token);
+                expected = delta.Snapshot.Graph.Generation;
+            }
+            finally { delta.DiscardPreparedState?.Invoke(); }
+        }
+        Assert.Equal(0, await pending);
+        using var result = JsonDocument.Parse(output.ToString());
+        Assert.Equal("noop", result.RootElement.GetProperty("syncMode").GetString());
+        Assert.Equal(expected, result.RootElement.GetProperty("epoch").GetInt64());
+    }
+
+    [Theory]
+    [InlineData("\n## Additional information\n", "additional-information")]
+    [InlineData("\n## Additional information\n", "app")]
+    [InlineData("\r\n変更内容を保存。\r\n", "app")]
+    [InlineData("\r\n変更内容を保存。\r\n", "app", "\r\nTemporary prose awaiting cleanup.\r\n")]
+    public async Task LiteralTailKeepsDocumentAndSymbolEvidence(string edit, string anchor, string previous = "")
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        var path = Path.Combine(fixture.Root, "Guide.md");
+        File.WriteAllText(path, "---\nsharpdeps:\n  symbols: [Library.Read]\n---\n\n# Guide\n\n## Inner\n\n" +
+            "[external](https://example.org/) `Library`.\n\n```csharp\nLibrary.Read();\n```\n\n### App\n\n[Doc](Other.md)\n" + previous);
+        File.WriteAllText(Path.Combine(fixture.Root, "Other.md"), $"[Read](Guide.md#{anchor})\n");
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        var originalText = File.ReadAllText(path);
+        var prefix = originalText[..^previous.Length];
+        File.AppendAllText(path, "\nRetain 12Library references\n");
+        var symbolEdit = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        Assert.Equal(1, symbolEdit.MarkdownPrepareCalls);
+        symbolEdit.DiscardPreparedState!();
+        File.WriteAllText(path, prefix + edit);
+        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        Assert.Equal("markdown-delta", delta.SyncMode);
+        Assert.Equal(0, delta.MarkdownPrepareCalls);
+        if (anchor == "app")
+        {
+            Assert.NotNull(delta.AppendedText);
+            var timestamp = File.GetLastWriteTimeUtc(path);
+            File.WriteAllText(path, prefix + edit.Replace("Additional", "Mdditional").Replace("変更", "追加"));
+            File.SetLastWriteTimeUtc(path, timestamp);
+            var error = Assert.Throws<IndexStoreException>(() => delta.Publish(writer, token));
+            Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", error.Code);
+            using var unchanged = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            Assert.Equal(full.Snapshot.Graph.Generation, unchanged.Generation);
+            File.WriteAllText(path, prefix + edit);
+            File.SetLastWriteTimeUtc(path, timestamp);
+        }
+        delta.Publish(writer, token);
+        if (delta.AppendedText != null)
+            Assert.Equal("INDEX_GENERATION_CONFLICT", Assert.Throws<IndexStoreException>(() => delta.Publish(writer, token)).Code);
+        delta.AdoptCommittedState!();
+        delta.DiscardPreparedState!();
+        using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
+        var original = full.Snapshot.Documents.Single(d => d.RelativePath == "Guide.md");
+        var added = delta.Snapshot.Documents.Single(d => d.RelativePath == "Guide.md").Sections.Skip(original.Sections.Count);
+        var ids = new Queue<Guid>(new[] { Guid.ParseExact(delta.Snapshot.Graph.SnapshotId, "N") }
+            .Concat(added.Select(s => Guid.ParseExact(s.Token, "N"))));
+        var cold = await CliIndexer.BuildForPublicationAsync(oracle, full.Snapshot, token, null, ids.Dequeue);
+        using var oracleWriter = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
+        oracleWriter.WriteFull(cold.Snapshot, token, cold.VerifySelection);
+        using var expected = IndexReader.Open(oracle.IndexPath, options.WorkspaceUuid, token);
+        Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));
+        if (previous.Length > 0)
+        {
+            Assert.Empty(actual.Search("awaiting", token: token));
+            var saved = actual.Search("変更", token: token);
+            Assert.NotEmpty(saved);
+            Assert.Equal(expected.Search("変更", token: token), saved);
+        }
+        var differences = FullBuildOracle.Differences(new(expected.Snapshot(token), [], [], Environment.ProcessId),
+            new(actual.Snapshot(token), [], [], Environment.ProcessId));
+        Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(20)));
+        using var session = new IndexToolSession(options.IndexPath);
+        string Locate(string scope) => session.Query(fixture.Root, "locate",
+            JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, queries = new[] { "App" }, scope }), token: token);
+        var docs = Locate("docs");
+        Assert.Contains("Guide.md:", docs);
+        Assert.Contains("App.cs:", docs);
+        var code = Locate("code");
+        Assert.Contains("App.cs:", code);
+        Assert.DoesNotContain("Guide.md:", code);
+        if (anchor != "app" || !edit.StartsWith('\n')) return;
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = options.IndexPath, Pooling = false
+        }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = "UPDATE meta SET value=zeroblob(length(value)) WHERE key='markdown_validated'";
+        Assert.Equal(1, command.ExecuteNonQuery());
+        File.AppendAllText(path, "\n## Another change\n");
+        var fallback = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        Assert.Null(fallback.AppendedText);
+        fallback.DiscardPreparedState!();
+    }
+
+    [Fact]
+    public async Task GeneratedBodyChangedBetweenMarkdownStagingAndPublicationRollsBackTheEdit()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        var path = Path.Combine(fixture.Root, "Guide.md");
+        File.WriteAllText(path, "# Guide\n\nKeep these notes.\n");
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        const string body = "sealed class GeneratedGuideSupport {}";
+        var bytes = System.Text.Encoding.UTF8.GetBytes(body);
+        var hash = System.Security.Cryptography.SHA256.HashData(bytes);
+        var generated = new IndexFile("cli-generated:guide", "virtual/Guide.g.cs", IndexFileKinds.GeneratedSource,
+            Convert.ToHexStringLower(hash), bytes.Length, body.Length);
+        var snapshot = full.Snapshot with
+        {
+            Files = [.. full.Snapshot.Files, generated],
+            GeneratedBodies = [.. full.Snapshot.StoredGeneratedBodies, new(generated.SourceId, body)]
+        };
+        writer.WriteFull(snapshot, token, full.VerifySelection);
+        using var executor = new CoordinatorExecutor(writer);
+        File.AppendAllText(path, "\n## DurableGardenNotes\n");
+        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        Assert.NotNull(delta.AppendedText);
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = options.IndexPath, Pooling = false, DefaultTimeout = 1
+        }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = "SELECT body_compressed FROM generated_bodies WHERE content_hash=$hash";
+        command.Parameters.AddWithValue("$hash", hash);
+        var stored = Assert.IsType<byte[]>(command.ExecuteScalar());
+        command.CommandText = "UPDATE generated_bodies SET body_compressed=$body WHERE content_hash=$hash";
+        var parameter = command.Parameters.AddWithValue("$body", new byte[stored.Length]);
+        Assert.Equal(1, command.ExecuteNonQuery());
+        Assert.Equal("INDEX_INVALID_SNAPSHOT", Assert.Throws<IndexStoreException>(() => delta.Publish(writer, token)).Code);
+        parameter.Value = stored;
+        Assert.Equal(1, command.ExecuteNonQuery());
+        using var unchanged = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.Equal(snapshot.Graph.Generation, unchanged.Generation);
+        Assert.Empty(unchanged.Search("DurableGardenNotes", token: token));
+        delta.Publish(writer, token);
+        delta.AdoptCommittedState!();
+        delta.DiscardPreparedState!();
+        using var committed = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.NotEmpty(committed.Search("DurableGardenNotes", token: token));
+        Assert.Contains(committed.Snapshot(token).StoredGeneratedBodies, input => input.SourceId == generated.SourceId && input.Body == body);
+    }
+
     [Fact]
     public async Task PlannedMarkdownAppendMatchesColdPublicationAndRejectsStaleInput()
     {

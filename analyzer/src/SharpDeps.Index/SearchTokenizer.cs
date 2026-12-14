@@ -1,11 +1,24 @@
 namespace SharpDeps.Index;
 
+using System.Text;
+
 internal static class SearchTokenizer
 {
-    internal static string Index(string text) => string.Join(' ', Tokens(text, false));
-    internal static string Match(string text) => string.Join(" AND ", Tokens(text, true).Distinct().Select(t => $"\"{t}\""));
+    internal static string Index(string text)
+    {
+        var output = new StringBuilder(text.Length);
+        foreach (var (start, length) in Tokens(text, false))
+        {
+            if (output.Length > 0) output.Append(' ');
+            output.Append(text, start, length);
+        }
+        return output.ToString().ToLowerInvariant();
+    }
 
-    private static IEnumerable<string> Tokens(string text, bool query)
+    internal static string Match(string text) => string.Join(" AND ", Tokens(text, true)
+        .Select(t => text.Substring(t.Start, t.Length).ToLowerInvariant()).Distinct().Select(t => $"\"{t}\""));
+
+    private static IEnumerable<(int Start, int Length)> Tokens(string text, bool query)
     {
         for (var i = 0; i < text.Length;)
         {
@@ -15,8 +28,8 @@ internal static class SearchTokenizer
                 while (i < text.Length && Cjk(text[i])) i++;
                 for (var j = start; j < i; j++)
                 {
-                    if (j + 1 < i) yield return text.Substring(j, 2);
-                    if ((!query || i == start + 1) && Kanji(text[j])) yield return text[j].ToString();
+                    if (j + 1 < i) yield return (j, 2);
+                    if ((!query || i == start + 1) && Kanji(text[j])) yield return (j, 1);
                 }
                 continue;
             }
@@ -27,11 +40,11 @@ internal static class SearchTokenizer
             {
                 if (!char.IsUpper(text[j]) || !(char.IsLower(text[j - 1]) || char.IsDigit(text[j - 1])
                     || j + 1 < i && char.IsLower(text[j + 1]))) continue;
-                yield return text[part..j].ToLowerInvariant();
+                yield return (part, j - part);
                 part = j;
             }
-            if (part != start) yield return text[part..i].ToLowerInvariant();
-            if (part == start || !query) yield return text[start..i].ToLowerInvariant();
+            if (part != start) yield return (part, i - part);
+            if (part == start || !query) yield return (start, i - start);
         }
     }
 

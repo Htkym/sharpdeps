@@ -10,16 +10,17 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 
 /// <summary>Acquire before extraction. One lease covers analysis, staging and commit; never delete its lock file.</summary>
-public sealed class IndexWriter : IDisposable
+public sealed partial class IndexWriter : IDisposable
 {
     private readonly FileStream lease;
-    private readonly SqliteConnection connection;
+    private SqliteConnection? opened;
+    private SqliteConnection connection => opened ??= Connect(IndexPath, HarnessIdentity.WorkspaceId(WorkspaceUuid), true, schemaVersion);
     private readonly int schemaVersion;
     private readonly object gate = new();
     private bool disposed;
     private bool published;
-    private IndexWriter(string root, string path, Guid workspace, FileStream lease, SqliteConnection connection, int schemaVersion)
-    { CanonicalRoot=root;IndexPath=path;WorkspaceUuid=workspace;this.lease=lease;this.connection=connection;this.schemaVersion=schemaVersion; }
+    private IndexWriter(string root, string path, Guid workspace, FileStream lease, SqliteConnection? connection, int schemaVersion)
+    { CanonicalRoot=root;IndexPath=path;WorkspaceUuid=workspace;this.lease=lease;opened=connection;this.schemaVersion=schemaVersion; }
     public string CanonicalRoot { get; }
     public string IndexPath { get; }
     public Guid WorkspaceUuid { get; }
@@ -27,6 +28,12 @@ public sealed class IndexWriter : IDisposable
     internal Action? BeforePublish { get; set; }
 
     public static IndexWriter Open(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted)
+        => OpenCore(canonicalRoot, indexPath, workspaceUuid, isTrusted, false);
+
+    internal static IndexWriter OpenForMarkdown(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted)
+        => OpenCore(canonicalRoot, indexPath, workspaceUuid, isTrusted, true);
+
+    private static IndexWriter OpenCore(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted, bool defer)
     {
         RequireTrust(isTrusted);
         var workspace=HarnessIdentity.WorkspaceId(workspaceUuid);
@@ -39,14 +46,34 @@ public sealed class IndexWriter : IDisposable
         FileStream lease;
         try { lease=new FileStream(path+".writer.lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None); }
         catch (IOException error) { throw new IndexStoreException("INDEX_BUSY", "Another storage owner holds this index lease.",error); }
-        SqliteConnection? connection=null;
         try
         {
             using var process=Process.GetCurrentProcess();
             var existing=File.Exists(path);
             var schemaVersion=existing ? IndexDatabase.InspectHeader(path) : IndexDatabase.CurrentSchemaVersion;
-            var owner=new IndexWriterOwner(Environment.ProcessId,process.StartTime.ToUniversalTime().ToString("o"),root,path,schemaVersion);
-            lease.SetLength(0); JsonSerializer.Serialize(lease,owner,IndexStage.Json);lease.Flush(true);
+            lease.SetLength(0);
+            using (var json = new Utf8JsonWriter(lease))
+            {
+                json.WriteStartObject();
+                json.WriteNumber("processId", Environment.ProcessId);
+                json.WriteString("processStartUtc", process.StartTime.ToUniversalTime().ToString("o"));
+                json.WriteString("canonicalRoot", root);
+                json.WriteString("indexPath", path);
+                json.WriteNumber("schemaVersion", schemaVersion);
+                json.WriteEndObject();
+            }
+            lease.Flush();
+            var connection = defer && existing ? null : Connect(path, workspace, existing, schemaVersion);
+            return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion);
+        }
+        catch { lease.Dispose();throw; }
+    }
+
+    private static SqliteConnection Connect(string path, string workspace, bool existing, int schemaVersion)
+    {
+        SqliteConnection? connection = null;
+        try
+        {
             if (existing)
             {
                 using var probe=IndexDatabase.Open(path,readOnly:true);
@@ -61,9 +88,9 @@ public sealed class IndexWriter : IDisposable
             if (!OperatingSystem.IsWindows())
                 foreach (var file in new[]{path,path+"-wal",path+"-shm",path+".writer.lock"})
                     if (File.Exists(file)) File.SetUnixFileMode(file,UnixFileMode.UserRead|UnixFileMode.UserWrite);
-            return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion);
+            return connection;
         }
-        catch { connection?.Dispose();lease.Dispose();throw; }
+        catch { connection?.Dispose();throw; }
     }
 
     public void Commit(IndexStage stage, CancellationToken cancellationToken=default, Action? verifySelection=null)
@@ -86,7 +113,9 @@ public sealed class IndexWriter : IDisposable
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             var graph = snapshot.Graph;
-            IndexSnapshotValidator.Validate(snapshot, cancellationToken);
+            IndexValidationLookups lookups;
+            using (PhaseMetrics.Measure("writer.validate"))
+                lookups = IndexSnapshotValidator.ValidateWithLookups(snapshot, cancellationToken);
             var storedBodies=snapshot.StoredGeneratedBodies.Select(body=>(body.SourceId,body.Body))
                 .Concat(snapshot.StoredPackageBodies.Select(body=>(body.SourceId,body.Body)))
                 .ToDictionary(body=>body.SourceId,body=>body.Body,StringComparer.Ordinal);
@@ -101,7 +130,7 @@ public sealed class IndexWriter : IDisposable
                     .SequenceEqual(snapshot.Projects.Select(p => p.Path))))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A content update requires matching project identities.");
             if (snapshot.DeferredNodeCount.HasValue && (!snapshot.ContentOnly ||
-                previous!.DeferredNodeCount != snapshot.DeferredNodeCount || snapshot.TotalNodes < graph.Nodes.Count))
+                previous!.DeferredNodeCount + (snapshot.Insertion == null ? 0 : 1) != snapshot.DeferredNodeCount || snapshot.TotalNodes < graph.Nodes.Count))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A source edit must retain the existing graph.");
             var verified = snapshot.ContentOnly ? snapshot.Files.Where(f => changed!.Contains(f.RelativePath)).ToArray()
                 : markdownOnly ? snapshot.Files.Where(f => f.Kind == "markdown").ToArray() : snapshot.Files;
@@ -118,6 +147,9 @@ public sealed class IndexWriter : IDisposable
                 while (rows.Read()) existing.Add(rows.GetString(0), rows[1] as byte[] ?? []);
             }
             var encoding = Task.Run(() => EvidenceParts.Encode(snapshot, sourceLines, existing, cancellationToken), cancellationToken);
+            var manifest = Task.Run(() => (Hash: IndexStage.ComputeManifestHash(snapshot.Files),
+                Files: IndexDatabase.CompressCache(SyncInputs.EncodeManifest(snapshot.Files), quality: 4),
+                Documents: SyncInputs.DocumentManifest(snapshot.Files)), cancellationToken);
             var statements = new Dictionary<string, sqlite3_stmt>(StringComparer.Ordinal);
             try
             {
@@ -126,10 +158,11 @@ public sealed class IndexWriter : IDisposable
                     throw new IndexStoreException("INDEX_GENERATION_CONFLICT", "The new snapshot must advance the current epoch.");
                 if (previous != null && (previous.Graph.Generation != prior || previous.Graph.SnapshotId != (string?)Scalar("SELECT value FROM meta WHERE key='snapshot_id'")))
                     throw new IndexStoreException("INDEX_GENERATION_CONFLICT", "The previous snapshot no longer matches the index.");
-                if (snapshot.ContentOnly)
-                    UpdateContent();
-                else
-                    ProjectGraph();
+                using (PhaseMetrics.Measure("writer.project"))
+                {
+                    if (snapshot.ContentOnly) UpdateContent();
+                    else ProjectGraph();
+                }
 
                 void UpdateContent()
                 {
@@ -138,7 +171,7 @@ public sealed class IndexWriter : IDisposable
                     foreach (var file in verified)
                     {
                         if (file.Kind != "source" || !previous!.SourceLayouts!.TryGetValue(file.SourceId, out var shape)
-                            || shape != EvidenceParts.Layout(sourceLines[file.SourceId]))
+                            || snapshot.Insertion == null && shape != EvidenceParts.Layout(sourceLines[file.SourceId]))
                             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Source layout changed.");
                         rebound[file.SourceId] = file.ContentHash;
                         Execute("UPDATE files SET sha256=$hash,size=$size,mtime_ns=$mtime WHERE path=$path",
@@ -146,12 +179,19 @@ public sealed class IndexWriter : IDisposable
                             ("$mtime",file.MtimeNs), ("$path",file.RelativePath));
                     }
                     Meta("rebound_sources", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(rebound)));
+                    if (snapshot.Insertion is { } added)
+                    {
+                        if (verified.Count != 1 || verified[0].SourceId != added.SourceId || snapshot.SourceLayouts == null)
+                            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A declaration must belong to the edited source.");
+                        added.Write(sourceLines[added.SourceId], Execute, Scalar);
+                        Meta("source_layouts", IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(snapshot.SourceLayouts)));
+                    }
                     for (var i = 0; i < snapshot.Projects.Count; i++)
                     {
                         var project = snapshot.Projects[i];
                         if (ReferenceEquals(previous!.Projects[i], project)) continue;
-                        Execute("UPDATE projects SET build_cache_blob=$cache WHERE path=$path",
-                            ("$cache",IndexDatabase.CompressCache(project.BuildCache)), ("$path",project.Path));
+                        Execute("UPDATE projects SET api_hash=$api,build_cache_blob=$cache WHERE path=$path",
+                            ("$api",project.ApiHash), ("$cache",IndexDatabase.CompressCache(project.BuildCache)), ("$path",project.Path));
                     }
                 }
 
@@ -190,7 +230,7 @@ public sealed class IndexWriter : IDisposable
                             if (ids.Count != 0) retainedNames.Add(name, ids);
                         }
                     }
-                    GraphProjection.Write(snapshot, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
+                    GraphProjection.Write(snapshot, lookups, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
                         contentless, RemoveTerms, previous?.Projects, retainedNames, markdownOnly ? priorDocuments : null,
                         loaded == null ? 0 : Convert.ToInt32(Scalar("SELECT coalesce(max(sid),0) FROM symbols")),
                         () => IndexDatabase.Command(connection, transaction,
@@ -223,15 +263,21 @@ public sealed class IndexWriter : IDisposable
                 Meta("updated_utc", DateTimeOffset.UtcNow.ToString("o"));
                 Meta("state_epoch", graph.Generation);
                 Meta("snapshot_id", graph.SnapshotId);
-                Meta("manifest", IndexStage.ComputeManifestHash(snapshot.Files));
+                Meta("manifest", manifest.GetAwaiter().GetResult().Hash);
                 Meta("coverage", (int)graph.Coverage);
                 Meta("variant_ids", JsonSerializer.Serialize(variants));
                 Meta("node_count", snapshot.TotalNodes);
                 Meta("edge_count", snapshot.TotalEdges);
                 Meta("options_hash", snapshot.OptionsHash ?? "");
-                Meta("inputs", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(snapshot.ExternalInputs)));
-                Meta("manifest_files", IndexDatabase.CompressCache(SyncInputs.EncodeManifest(snapshot.Files), quality: 4));
-                var parts = encoding.GetAwaiter().GetResult();
+                if (snapshot.TrackedKey is { } inputKey) Meta("tracked_inputs", inputKey);
+                else if (changed == null) Execute("DELETE FROM meta WHERE key='tracked_inputs'");
+                Meta("inputs", SyncInputs.EncodeExternal(snapshot.ExternalInputs));
+                Meta("manifest_files", manifest.GetAwaiter().GetResult().Files);
+                Meta("manifest_documents", manifest.GetAwaiter().GetResult().Documents);
+                EvidenceParts parts;
+                using (PhaseMetrics.Measure("writer.await-encoding"))
+                    parts = encoding.GetAwaiter().GetResult();
+
                 if (snapshot.DeferredNodeCount.HasValue || parts.Markdown != null &&
                     (parts.MarkdownInputs != null || Scalar("SELECT 1 FROM meta WHERE key='markdown_inputs'") != null))
                     Meta("source_header", EvidenceParts.Header(snapshot, cancellationToken));
@@ -256,7 +302,7 @@ public sealed class IndexWriter : IDisposable
                         Meta("code_search_length", parts.CodeSearchLength);
                     }
                     else Execute("DELETE FROM meta WHERE key IN ('markdown_inputs','code_search_length')");
-                    Execute("DELETE FROM meta WHERE key IN ('source_layouts','rebound_sources')");
+                    Execute("DELETE FROM meta WHERE key IN ('source_layouts','rebound_sources','member_insertion')");
                     if (parts.Layouts != null) Meta("source_layouts", parts.Layouts);
                 }
                 if (parts.Markdown != null)
@@ -272,13 +318,22 @@ public sealed class IndexWriter : IDisposable
                 }
                 else if (!snapshot.DeferredNodeCount.HasValue)
                     Execute("DELETE FROM meta WHERE key IN ('relations','markdown','code_edge_count','source_header','markdown_snapshot_id')");
+                if (parts.Markdown != null && parts.Unscoped && snapshot.OptionsHash != null &&
+                    snapshot.Documents.Any(d => d.TailStart.HasValue))
+                    Meta("markdown_validated", MarkdownTransaction.Fingerprint(connection.Handle!, cancellationToken, snapshot.Files));
+                else Execute("DELETE FROM meta WHERE key='markdown_validated'");
                 BeforePublish?.Invoke();
-                verifySelection?.Invoke();
-                IndexPaths.VerifyInputs(CanonicalRoot, snapshot.Files, cancellationToken, storedBodies);
+                using (PhaseMetrics.Measure("writer.verify-selection"))
+                    verifySelection?.Invoke();
+                using (PhaseMetrics.Measure("writer.verify-final"))
+                    IndexPaths.VerifyInputs(CanonicalRoot, snapshot.Files, cancellationToken, storedBodies);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (Convert.ToInt64(Scalar("PRAGMA freelist_count")) > 32)
-                    Execute("PRAGMA incremental_vacuum");
-                transaction.Commit();
+                using (PhaseMetrics.Measure("writer.commit"))
+                {
+                    if (Convert.ToInt64(Scalar("PRAGMA freelist_count")) > 32)
+                        Execute("PRAGMA incremental_vacuum");
+                    transaction.Commit();
+                }
                 published = true;
 
                 object? Scalar(string sql) => IndexDatabase.Scalar(connection, transaction, sql);
@@ -322,7 +377,8 @@ public sealed class IndexWriter : IDisposable
             finally
             {
                 foreach (var command in statements.Values) command.Dispose();
-                encoding.GetAwaiter().GetResult();
+                try { manifest.GetAwaiter().GetResult(); }
+                finally { encoding.GetAwaiter().GetResult(); }
             }
         }
         catch (SqliteException error) { throw new IndexStoreException(error.SqliteErrorCode is 5 or 6 ? "INDEX_BUSY" : "INDEX_WRITE_FAILED", "The staged index transaction was not published.",error); }
@@ -357,14 +413,18 @@ public sealed class IndexWriter : IDisposable
             if(disposed)return;disposed=true;
             try
             {
-                if (published && connection.Handle is { } database &&
+                if (published && (opened?.Handle ?? markdownConnection) is { } database &&
                     SQLitePCL.raw.sqlite3_busy_timeout(database, 0) == SQLitePCL.raw.SQLITE_OK)
                 {
                     // A pinned reader retains its WAL. The committed generation is already durable.
                     _ = SQLitePCL.raw.sqlite3_wal_checkpoint_v2(database, "main", SQLitePCL.raw.SQLITE_CHECKPOINT_TRUNCATE, out _, out _);
                 }
             }
-            finally { try { connection.Dispose(); } finally { lease.Dispose(); } }
+            finally
+            {
+                try { opened?.Dispose(); }
+                finally { try { markdownConnection?.Dispose(); } finally { lease.Dispose(); } }
+            }
         }
     }
 }

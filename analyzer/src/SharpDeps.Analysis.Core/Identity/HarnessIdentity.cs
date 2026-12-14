@@ -43,8 +43,12 @@ public static class HarnessIdentity
 
     public static string EdgeId(Guid workspaceUuid, string sourceOccurrenceId, string targetOccurrenceId,
         string kind, string sourceId, string contentHash, HarnessRawSpan? span, string producer)
-        => Hash("hedg", WorkspaceId(workspaceUuid), RequireId(sourceOccurrenceId, "hocc"),
-            RequireId(targetOccurrenceId, "hocc"), Required(kind), Required(producer), Required(sourceId), contentHash,
+        => EdgeId(WorkspaceId(workspaceUuid), RequireId(sourceOccurrenceId, "hocc"),
+            RequireId(targetOccurrenceId, "hocc"), kind, sourceId, contentHash, span, producer);
+
+    internal static string EdgeId(string workspaceId, string sourceOccurrenceId, string targetOccurrenceId,
+        string kind, string sourceId, string contentHash, HarnessRawSpan? span, string producer)
+        => Hash("hedg", workspaceId, sourceOccurrenceId, targetOccurrenceId, Required(kind), Required(producer), Required(sourceId), contentHash,
             span?.Start.ToString(System.Globalization.CultureInfo.InvariantCulture),
             span?.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
@@ -81,17 +85,18 @@ public static class HarnessIdentity
     private static string RequireId(string value, string prefix)
     {
         value = Required(value);
-        if (value.Length != prefix.Length + 65 || !value.StartsWith(prefix + "_", StringComparison.Ordinal)
+        if (value.Length != prefix.Length + 65 || !value.StartsWith(prefix, StringComparison.Ordinal) || value[prefix.Length] != '_'
             || value.AsSpan(prefix.Length + 1).ContainsAnyExcept("0123456789abcdef"))
             throw new ArgumentException("Expected a harness " + prefix + " identity.");
         return value;
     }
 
-    private static string Hash(string prefix, params string?[] fields)
+    private static string Hash(string prefix, params ReadOnlySpan<string?> fields)
     {
         var capacity = 18 + HarnessGraphContract.IdentityVersion.Length + prefix.Length;
         foreach (var field in fields)
-            capacity = checked(capacity + (field is null ? 1 : 9 + StrictUtf8.GetByteCount(field)));
+            capacity = checked(capacity + (field is null ? 1 : 9 + (field.Length < 256
+                ? StrictUtf8.GetMaxByteCount(field.Length) : StrictUtf8.GetByteCount(field))));
         Span<byte> buffer = capacity <= 2048 ? stackalloc byte[capacity] : new byte[capacity];
         var remaining = Append(buffer, HarnessGraphContract.IdentityVersion);
         remaining = Append(remaining, prefix);

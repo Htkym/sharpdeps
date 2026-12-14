@@ -4,8 +4,11 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using SharpDeps.Index;
 
-internal sealed record SyncPlan(long Generation, string[] Inputs, string[] Changed, bool Rebuild)
+internal sealed record SyncPlan(long Generation, string[] Inputs, string[] Changed, bool Rebuild, string? TrackedKey = null)
 {
+    internal SyncInputs? Previous { get; init; }
+    internal IReadOnlyDictionary<string, long>? DirectoryTimes { get; init; }
+    internal bool DocumentsOnly { get; init; }
     internal bool MarkdownOnly => !Rebuild && Changed.Length != 0 && Changed.All(CliIndexer.IsMarkdown);
 }
 
@@ -38,30 +41,34 @@ internal static class IncrementalSyncPlanner
         return valid;
     }
 
-    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token, Task<(string[] Paths, bool Git)>? discovery = null)
+    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token, Task<Guid>? identity = null)
     {
-        var options = update.Options;
+        token.ThrowIfCancellationRequested();
+        var discovery = CliIndexer.DiscoverInputs(update.Options.Root, update.Options.IndexPath, token, dedicated: identity != null);
+        var workspace = identity ?? Task.FromResult(update.Options.WorkspaceUuid);
         try
         {
-            token.ThrowIfCancellationRequested();
-            discovery ??= CliIndexer.DiscoverInputs(options.Root, options.IndexPath, token);
             SyncInputs reader;
-            SyncPlan plan;
-            try
+            try { reader = SyncInputs.Load(update.Options.IndexPath, workspace); }
+            catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT")
             {
-                reader = SyncInputs.Load(options.IndexPath, options.WorkspaceUuid);
-                plan = Scan(options, reader.Files, reader.Generation, reader.OptionsHash, reader.ExternalInputs, token, discovery);
+                return update with { Options = ResolveWorkspace() };
             }
-            finally { discovery.GetAwaiter().GetResult(); }
+            var options = ResolveWorkspace();
+            var plan = Scan(options, reader.Files, reader.Generation, reader.OptionsHash, reader.ExternalInputs,
+                token, discovery, reader.TrackedKey);
             return update with
             {
-                Options = options with { Plan = plan },
+                Options = options with { Plan = plan with { Previous = reader } },
                 Noop = !plan.Rebuild && plan.Changed.Length == 0
                     ? new(reader.WorkspaceId, reader.SnapshotId, reader.Generation, reader.Coverage.ToString(),
                         "noop", reader.Files.Count, reader.NodeCount, reader.EdgeCount) : null
             };
         }
-        catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { return update; }
+        finally { discovery.GetAwaiter().GetResult(); }
+
+        CliIndexOptions ResolveWorkspace() => identity == null ? update.Options
+            : update.Options with { WorkspaceUuid = identity.GetAwaiter().GetResult() };
     }
 
     internal static SyncPlan Scan(CliIndexOptions options, IReadOnlyList<IndexFile> files, long generation,
@@ -73,11 +80,12 @@ internal static class IncrementalSyncPlanner
     }
 
     private static SyncPlan Scan(CliIndexOptions options, IReadOnlyList<IndexFile> files, long generation,
-        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token, Task<(string[] Paths, bool Git)> discovery)
+        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token, Task<CliIndexer.Inventory> discovery, string? trackedKey = null)
     {
         var root = options.Root;
         var rebuild = OptionsHash(options, root, options.Target) != optionsHash;
-        var previous = rebuild ? [] : files.Where(f => !f.Deleted && !SharpDeps.Query.QueryWorkspace.IsStored(f)).ToArray();
+        var previous = rebuild ? [] : files.Where(f => !f.Deleted && f.Kind is not (IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource)).ToArray();
+        var inventory = discovery.GetAwaiter().GetResult().Confirm(root, trackedKey, token);
         var stats = new FileInfo[previous.Length];
         var changed = new ConcurrentBag<string>();
         const int batch = 128;
@@ -97,15 +105,18 @@ internal static class IncrementalSyncPlanner
         }
         var prior = new Dictionary<string, (IndexFile File, FileInfo Info)>(previous.Length, StringComparer.Ordinal);
         for (var i = 0; i < previous.Length; i++) prior.Add(previous[i].RelativePath, (previous[i], stats[i]));
-        var (pathsFound, git) = discovery.GetAwaiter().GetResult();
-        if (!rebuild && git && changed.IsEmpty)
+        var pathsFound = inventory.Paths;
+        var git = inventory.Git;
+        var missingPackages = files.Any(file => file.Kind == IndexFileKinds.PackageSource)
+            && !external.Keys.Any(path => path.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase));
+        if (!rebuild && git)
         {
             var documents = 0;
             var unchanged = true;
             foreach (var name in pathsFound)
             {
                 token.ThrowIfCancellationRequested();
-                if (!prior.TryGetValue(name, out var known) || CliIndexer.IsIndexOutput(known.Info.FullName, options.IndexPath))
+                if (!prior.TryGetValue(name, out var known) || !known.Info.Exists || CliIndexer.IsIndexOutput(known.Info.FullName, options.IndexPath))
                 {
                     unchanged = false;
                     break;
@@ -113,20 +124,24 @@ internal static class IncrementalSyncPlanner
                 if (known.File.Kind == "markdown") documents++;
             }
             if (unchanged && documents == previous.Count(f => f.Kind == "markdown"))
-                return new(generation, [], [], false);
+            {
+                if (changed.IsEmpty) return new(generation, [], [], false);
+                if (!missingPackages && changed.Count == 1 && changed.TryPeek(out var doc) && CliIndexer.IsMarkdown(doc))
+                    return new(generation, Array.ConvertAll(pathsFound, p => prior[p].Info.FullName), [doc], false, inventory.TrackedKey)
+                        { DirectoryTimes = inventory.DirectoryTimes };
+            }
         }
         var inputs = git ? CliIndexer.ResolveGit(root, options.IndexPath, pathsFound, token, prior).ToArray() : pathsFound;
         if (rebuild)
-            return new(generation, inputs, [], true);
+            return new(generation, inputs, [], true, inventory.TrackedKey);
         var discovered = inputs.Select(path => Path.GetRelativePath(root, path).Replace('\\', '/')).ToHashSet(StringComparer.Ordinal);
         var paths = changed.Concat(discovered.Except(prior.Keys))
             .Concat(previous.Where(f => f.Kind == "markdown" && !discovered.Contains(f.RelativePath)).Select(f => f.RelativePath))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        rebuild = files.Any(file => file.Kind == IndexFileKinds.PackageSource)
-            && !external.Keys.Any(path => path.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase)) || paths.Any(path => !CliIndexer.IsMarkdown(path)
+        rebuild = missingPackages || paths.Any(path => !CliIndexer.IsMarkdown(path)
             && (!prior.TryGetValue(path, out var saved) || saved.File.Kind is not ("source" or "razor")
                 || !saved.Info.Exists));
-        return new(generation, inputs, paths, rebuild);
+        return new(generation, inputs, paths, rebuild, inventory.TrackedKey) { DirectoryTimes = inventory.DirectoryTimes };
 
         void CheckBatch(int part)
         {
@@ -135,43 +150,41 @@ internal static class IncrementalSyncPlanner
             {
                 token.ThrowIfCancellationRequested();
                 var file = previous[i];
-                var info = stats[i] = CliPaths.Input(root, file.RelativePath, directories);
-                if (!info.Exists || file.ByteLength != info.Length)
-                {
-                    changed.Add(file.RelativePath);
-                    continue;
-                }
-                if (file.MtimeNs == (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100)
-                    continue;
-                using var stream = info.OpenRead();
-                if (!Convert.ToHexString(SHA256.HashData(stream)).Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase))
+                var info = stats[i] = inventory.Entries?.GetValueOrDefault(file.RelativePath) ??
+                    CliPaths.Input(root, file.RelativePath, directories);
+                if (!Matches(file, info))
                     changed.Add(file.RelativePath);
             }
         }
     }
 
+    private static bool Matches(IndexFile file, FileInfo info)
+    {
+        if (!info.Exists || file.ByteLength != info.Length) return false;
+        if (file.MtimeNs == (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100) return true;
+        CliPaths.RejectLinks(info.FullName);
+        using var stream = info.OpenRead();
+        return Convert.ToHexString(SHA256.HashData(stream)).Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static async Task<bool> SyncMarkdownAsync(string root, string indexPath, CancellationToken token)
     {
         var state = CliWorkspaceState.Open(root, create: false);
-        using var reader = IndexReader.Open(indexPath, state.WorkspaceUuid, token);
-        var files = reader.Files(token);
-        var (found, git) = await CliIndexer.DiscoverInputs(root, indexPath, token);
-        var documentsFound = found.Where(CliIndexer.IsMarkdown).ToArray();
-        var paths = git ? CliIndexer.ResolveGit(root, indexPath, documentsFound, token).ToArray() : documentsFound;
+        token.ThrowIfCancellationRequested();
+        var previous = SyncInputs.Load(indexPath, state.WorkspaceUuid);
+        var files = previous.Files;
+        var inventory = await CliIndexer.DiscoverInputs(root, indexPath, token);
+        var paths = inventory.MarkdownPaths(root, indexPath, previous.TrackedKey, token);
         var documents = files.Where(f => f.Kind == "markdown" && !f.Deleted).ToDictionary(f => f.RelativePath);
         var changed = new List<string>();
         foreach (var path in paths)
         {
             var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
-            if (!documents.Remove(relative, out var file) || Timestamp(path) != file.MtimeNs || new FileInfo(path).Length != file.ByteLength)
+            if (!documents.Remove(relative, out var file) || !Matches(file, new FileInfo(path)))
                 changed.Add(relative);
         }
         changed.AddRange(documents.Keys);
         if (changed.Count == 0)
-            return false;
-        using var writer = IndexWriter.Open(root, indexPath, state.WorkspaceUuid, true);
-        using var latest = IndexReader.Open(indexPath, state.WorkspaceUuid, token);
-        if (latest.Generation != reader.Generation)
             return false;
         var target = files.FirstOrDefault(f => f.Kind == "project");
         if (target is null)
@@ -179,8 +192,21 @@ internal static class IncrementalSyncPlanner
         var options = new CliIndexOptions(root, CliPaths.InRoot(root, target.RelativePath), indexPath,
             state.WorkspaceUuid, AllowSemanticReuse: true)
         {
-            Plan = new(latest.Generation, paths, changed.ToArray(), false)
+            Plan = new(previous.Generation, paths, changed.ToArray(), false, inventory.TrackedKey)
+            {
+                Previous = previous, DocumentsOnly = true,
+                DirectoryTimes = inventory.TrackedKey == previous.TrackedKey ? inventory.DirectoryTimes : null
+            }
         };
+        using var writer = IndexWriter.OpenForMarkdown(root, indexPath, state.WorkspaceUuid, true);
+        if (CliIndexer.TryBuildAppend(options, writer, token) is { } fast)
+        {
+            fast.Publish(writer, token);
+            return true;
+        }
+        using var latest = IndexReader.Open(indexPath, state.WorkspaceUuid, token);
+        if (latest.Generation != previous.Generation)
+            return false;
         var built = await CliIndexer.BuildForPublicationAsync(options, null, token, null, markdownReader: latest);
         built.Publish(writer, token);
         return true;

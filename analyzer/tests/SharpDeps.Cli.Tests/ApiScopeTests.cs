@@ -7,6 +7,84 @@ using Xunit;
 public sealed partial class IncrementalSyncTests
 {
     [Fact]
+    public async Task InsertedPropertyPreservesShiftedSitesAndBindsLaterConsumers()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        var library = Path.Combine(fixture.Root, "Library/Library.cs");
+        var guide = Path.Combine(fixture.Root, "Guide.md");
+        var initial = """
+            public class Library
+            {
+                public static int Number => 0;
+                public static int Read() => System.Math.Abs(Number);
+            }
+            """;
+        File.WriteAllText(library, initial);
+        File.WriteAllText(guide, "# Guide\n");
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        using var executor = new CoordinatorExecutor(writer);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        var updated = initial.Replace("public static int Read()", "public static int Threshold => 5;\n    public static int Read()");
+        File.WriteAllText(library, updated);
+        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        Assert.Equal("tier1b-cascade", delta.SyncMode);
+        delta.Publish(writer, token);
+        delta.AdoptCommittedState?.Invoke();
+        delta.DiscardPreparedState?.Invoke();
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = options.IndexPath, Pooling = false }.ToString());
+        db.Open();
+        using var query = db.CreateCommand();
+        query.CommandText = "SELECT count(*) FROM meta WHERE key='member_insertion'";
+        Assert.Equal(1L, query.ExecuteScalar());
+
+        var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
+        var cold = await CliIndexer.BuildForPublicationAsync(oracle, full.Snapshot, token);
+        using var independent = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
+        independent.WriteFull(cold.Snapshot, token, cold.VerifySelection);
+        Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));
+        using (var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token))
+        using (var expected = IndexReader.Open(oracle.IndexPath, options.WorkspaceUuid, token))
+        {
+            var saved = actual.Snapshot(token);
+            var rebuilt = expected.Snapshot(token);
+            Assert.Equal(rebuilt.Graph.Edges, saved.Graph.Edges);
+            Assert.Equal(rebuilt.Graph.Nodes, saved.Graph.Nodes);
+            Assert.Equal(rebuilt.Graph.SymbolOccurrences.SelectMany(o => o.Declarations ?? []),
+                saved.Graph.SymbolOccurrences.SelectMany(o => o.Declarations ?? []));
+            Assert.Equal(rebuilt.Projects.Select(p => p.ApiHash), saved.Projects.Select(p => p.ApiHash));
+            Assert.Equal(expected.Search("Threshold", token: token), actual.Search("Threshold", token: token));
+        }
+        var inserted = delta.Snapshot.Graph.Nodes.Single(n => n.Name == "Threshold");
+        var occurrence = delta.Snapshot.Graph.SymbolOccurrences.Single(o => o.LogicalSymbolId == inserted.Id);
+        File.WriteAllText(guide, "---\nsharpdeps:\n  symbols:\n    - fullName: Library.Threshold\n      variant: "
+            + occurrence.VariantId + "\n---\n\n# Guide\n\nLibrary.Threshold\n");
+        var markdown = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        markdown.Publish(writer, token);
+        markdown.AdoptCommittedState!();
+        markdown.DiscardPreparedState!();
+        using (var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token))
+        {
+            var graph = reader.Snapshot(token).Graph;
+            var property = graph.Nodes.Single(n => n.Name == "Threshold" && n.Kind == SharpDeps.Analysis.Contracts.Harness.HarnessNodeKind.Member);
+            Assert.Contains(graph.Edges, edge => edge.TargetNodeId == property.Id && edge.Kind == "mentions_symbol");
+            Assert.Contains(graph.Edges, edge => edge.TargetNodeId == property.Id && edge.TargetOccurrenceId == occurrence.Id
+                && edge.Kind == "documents_symbol");
+        }
+        File.WriteAllText(Path.Combine(fixture.Root, "App/App.cs"), "class App { public int Use() => Library.Threshold; }");
+        var consumer = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        consumer.Publish(writer, token);
+        consumer.DiscardPreparedState!();
+        Assert.Equal(0L, query.ExecuteScalar());
+        using var final = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var result = final.Snapshot(token).Graph;
+        Assert.Contains(result.Edges, e => e.Kind == "reads" && result.Nodes.Any(n => n.Id == e.TargetNodeId && n.Name == "Threshold"));
+    }
+
+    [Fact]
     public async Task NewStaticPropertyCanMakeAnEscapedReferenceAmbiguous()
     {
         using var fixture = new Fixture();

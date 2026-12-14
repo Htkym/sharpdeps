@@ -107,6 +107,31 @@ public sealed class McpTests
     }
 
     [Fact]
+    public async Task ShutdownDoesNotRequireAnotherLineFromTheClient()
+    {
+        using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        using var idle = new IdleInput();
+        using var input = new BoundedMcpInput(idle);
+        await using var adapter = new McpQueryAdapter((_, _, _) => throw new InvalidOperationException());
+        var serving = new McpHost(Stream.Null).ServeAsync(input, adapter, shutdown.Token);
+        try
+        {
+            Assert.False(serving.IsCompleted);
+            shutdown.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                serving.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken));
+        }
+        finally { idle.Pending.TrySetResult(0); }
+    }
+
+    private sealed class IdleInput : MemoryStream
+    {
+        internal TaskCompletionSource<int> Pending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => new(Pending.Task);
+    }
+
+    [Fact]
     public async Task StdioInputBoundsBytesAndRejectsIncompleteUtf8BeforeJsonAllocation()
     {
         var buffer = new byte[4096];

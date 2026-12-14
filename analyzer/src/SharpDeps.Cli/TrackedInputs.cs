@@ -1,0 +1,165 @@
+namespace SharpDeps.Cli;
+
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
+
+public static partial class CliIndexer
+{
+    internal sealed record Inventory(string[] Paths, bool Git, string? TrackedKey = null,
+        Dictionary<string, FileInfo>? Entries = null, Dictionary<string, long>? DirectoryTimes = null)
+    {
+        internal Inventory Confirm(string root, string? expected, CancellationToken token)
+            => Entries == null || TrackedKey == expected ? this : GitInventory(root, token);
+
+        internal string[] MarkdownPaths(string root, string indexPath, string? expected, CancellationToken token)
+        {
+            var names = Paths.Where(IsMarkdown).ToArray();
+            if (!Git || names.Length == 0) return names;
+            if (Entries != null && TrackedKey != expected)
+            {
+                var selected = names.Sum(name => (long)name.Length + 3) <= 8192 ? names : null;
+                names = GitPaths(root, token, selected: selected).Where(path => IsMarkdown(path) && Included(path)).ToArray();
+            }
+            return ResolveGit(root, indexPath, names, token).ToArray();
+        }
+    }
+
+    private static void VerifyMembership(CliIndexOptions options, SyncPlan plan,
+        IReadOnlyDictionary<string, long> external, CancellationToken token)
+    {
+        if (!IncrementalSyncPlanner.ExternalUnchanged(external))
+            throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+        if (plan.DirectoryTimes is { } times &&
+            (plan.TrackedKey == null || GitStamp(options.Root) is { } stamp && plan.TrackedKey.StartsWith(stamp, StringComparison.Ordinal)) &&
+            IncrementalSyncPlanner.ExternalUnchanged(times))
+            return;
+        var paths = WalkInputs(options.Root, options.IndexPath, token, null);
+        if (plan.DocumentsOnly) paths = paths.Where(IsMarkdown);
+        if (!paths.ToHashSet(PathComparer).SetEquals(plan.Inputs))
+            throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+    }
+
+    private static Inventory GitInventory(string root, CancellationToken token)
+    {
+        var stamp = GitStamp(root);
+        var paths = GitPaths(root, token, stamp == null ? null : () => stamp = null)
+            .Where(Included).Distinct(StringComparer.Ordinal).ToArray();
+        if (stamp != null && stamp == GitStamp(root))
+            return new(paths, true, Fingerprint(stamp, paths.Order(StringComparer.Ordinal)));
+        return new(paths, true);
+    }
+
+    private static bool Included(string path) => IsInput(path) &&
+        !path.Split('/').SkipLast(1).Any(ExcludedDirectories.Contains);
+
+    private static string Fingerprint(string stamp, IEnumerable<string> sortedPaths)
+        => stamp + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0', sortedPaths))));
+
+    private static string? GitStamp(string root)
+    {
+        try
+        {
+            var git = Path.Combine(root, ".git");
+            if (!Directory.Exists(git) || Path.EndsInDirectorySeparator(root)
+                || Environment.GetEnvironmentVariable("GIT_DIR") != null || Environment.GetEnvironmentVariable("GIT_INDEX_FILE") != null
+                || Environment.GetEnvironmentVariable("GIT_GLOB_PATHSPECS") != null || Environment.GetEnvironmentVariable("GIT_ICASE_PATHSPECS") != null
+                || Environment.GetEnvironmentVariable("GIT_COMMON_DIR") != null || Environment.GetEnvironmentVariable("GIT_WORK_TREE") != null
+                || Environment.GetEnvironmentVariable("GIT_CONFIG_COUNT") != null || Environment.GetEnvironmentVariable("GIT_CONFIG_PARAMETERS") != null)
+                return null;
+            var index = CliPaths.InRoot(root, ".git/index");
+            var config = CliPaths.InRoot(root, ".git/config");
+            if (!File.Exists(index) || !File.Exists(config) || File.Exists(Path.Combine(git, "index.lock"))
+                || File.Exists(Path.Combine(root, ".gitmodules")) || File.Exists(Path.Combine(git, "commondir"))
+                || Directory.EnumerateFiles(git, "sharedindex.*").Any()) return null;
+            return Digest(index, 64 * 1024 * 1024, indexFile: true) + Digest(config, 65536);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or CliFailure) { return null; }
+
+        static string Digest(string path, int limit, bool indexFile = false)
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (file.Length > limit) throw new IOException();
+            if (!indexFile) return Convert.ToHexStringLower(SHA256.HashData(file));
+            var bytes = new byte[file.Length];
+            file.ReadExactly(bytes);
+            if (bytes.Length < 32 || !bytes.AsSpan(0, 4).SequenceEqual("DIRC"u8) ||
+                BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(4)) != 2 ||
+                !SHA1.HashData(bytes.AsSpan(0, bytes.Length - 20)).AsSpan().SequenceEqual(bytes.AsSpan(bytes.Length - 20)))
+                return Convert.ToHexStringLower(SHA256.HashData(bytes));
+            return GitEntries(bytes.AsSpan(0, bytes.Length - 20));
+        }
+    }
+
+    // https://git-scm.com/docs/gitformat-index#_index_entry
+    private static string GitEntries(Span<byte> index)
+    {
+        var count = BinaryPrimitives.ReadUInt32BigEndian(index[8..]);
+        var entries = index[12..];
+        for (var i = 0u; i < count; i++)
+        {
+            if (entries.Length < 64) throw new InvalidDataException();
+            var flags = BinaryPrimitives.ReadUInt16BigEndian(entries[60..]);
+            var length = (flags & 0xfff) == 0xfff ? entries[62..].IndexOf((byte)0) : flags & 0xfff;
+            var size = (62 + length + 8) & ~7;
+            if (length <= 0 || size > entries.Length || entries[62 + length] != 0) throw new InvalidDataException();
+            entries[..24].Clear();
+            entries[28..40].Clear();
+            entries = entries[size..];
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(index));
+    }
+
+    private static Inventory? TrackedInventory(string root, CancellationToken token)
+    {
+        if (GitStamp(root) is not { } stamp) return null;
+        var files = new Dictionary<string, FileInfo>(StringComparer.Ordinal);
+        var times = new Dictionary<string, long>(PathComparer);
+        var options = new ParallelOptions { CancellationToken = token };
+        var dirs = new List<DirectoryInfo> { new(root) };
+        var remaining = MaximumWalkEntries;
+        try
+        {
+            while (dirs.Count != 0)
+            {
+                var pending = new List<DirectoryInfo>();
+                Parallel.ForEach(dirs, options, dir =>
+                {
+                    var timestamp = (dir.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100;
+                    var names = new List<FileInfo>();
+                    var subdirs = new List<DirectoryInfo>();
+                    foreach (var entry in dir.EnumerateFileSystemInfos())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (Interlocked.Decrement(ref remaining) < 0 || !OperatingSystem.IsWindows() && entry.Name.Contains('\\') ||
+                            entry.Name.Equals(".git", StringComparison.OrdinalIgnoreCase) && dir.FullName != root ||
+                            (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                            throw new IOException();
+                        if (entry is DirectoryInfo child)
+                        {
+                            if (!ExcludedDirectories.Contains(child.Name)) subdirs.Add(child);
+                        }
+                        else if (entry is FileInfo file && IsInput(file.Name)) names.Add(file);
+                    }
+                    lock (pending)
+                    {
+                        times.Add(dir.FullName, timestamp);
+                        pending.AddRange(subdirs);
+                        foreach (var file in names)
+                            files.Add(string.Create(file.FullName.Length - root.Length - 1, file.FullName, static (destination, name) =>
+                            {
+                                name.AsSpan(name.Length - destination.Length).CopyTo(destination);
+                                destination.Replace('\\', '/');
+                            }), file);
+                    }
+                });
+                dirs = pending;
+            }
+        }
+        catch (AggregateException error) when (error.Flatten().InnerExceptions.All(e => e is IOException or UnauthorizedAccessException))
+        { return null; }
+        if (stamp != GitStamp(root)) return null;
+        var paths = files.Keys.Order(StringComparer.Ordinal).ToArray();
+        return new(paths, true, Fingerprint(stamp, paths), files, times);
+    }
+}

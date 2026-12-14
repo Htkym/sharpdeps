@@ -41,7 +41,7 @@ public sealed class McpHost
         var calls = new Dictionary<string,(Task Task,CancellationTokenSource Cancellation)>();
         try
         {
-            while (await reader.ReadLineAsync(session.Token) is { } line)
+            while (await reader.ReadLineAsync(session.Token).AsTask().WaitAsync(session.Token) is { } line)
             {
                 JsonElement request;
                 try
@@ -103,46 +103,7 @@ public sealed class McpHost
                 modernSession = modern;
                 if (method == "tools/call")
                 {
-                    if (Text(args, "name") is not { } name)
-                    {
-                        Error(id, -32602, "Expected a tool name.");
-                        continue;
-                    }
-                    foreach (var completed in calls.Where(pair => pair.Value.Task.IsCompleted).ToArray())
-                    {
-                        calls.Remove(completed.Key);
-                        completed.Value.Cancellation.Dispose();
-                        await completed.Value.Task;
-                    }
-                    if (calls.Count >= 256 || calls.ContainsKey(key))
-                    {
-                        Error(id, -32600, "Too many pending calls or a duplicate request id.");
-                        continue;
-                    }
-                    var cancellation = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
-                    var arguments = args.TryGetProperty("arguments",out var supplied) ? supplied : Empty;
-                    var task = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            var result = await adapter.CallAsync(name,arguments,cancellation.Token);
-                            Reply(id,modern,w =>
-                            {
-                                w.WriteStartArray("content");
-                                w.WriteStartObject();
-                                w.WriteString("type","text");
-                                w.WriteString("text",result.Text);
-                                w.WriteEndObject();
-                                w.WriteEndArray();
-                                w.WriteBoolean("isError",result.Error);
-                            },cancellation.Token);
-                        }
-                        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-                        catch (McpArgumentException error) { Error(id,-32602,error.Message, token:cancellation.Token); }
-                        catch (Exception error) when (error is not OutOfMemoryException)
-                        { Error(id,-32603,"Tool call failed.", token:cancellation.Token); }
-                    });
-                    calls.Add(key, (task,cancellation));
+                    await StartCall(args, id, key, modern);
                 }
                 else if (method == "tools/list")
                     Reply(id,modern,w =>
@@ -188,6 +149,50 @@ public sealed class McpHost
             await session.CancelAsync();
             try { await Task.WhenAll(calls.Values.Select(call => call.Task)); }
             finally { foreach (var call in calls.Values) call.Cancellation.Dispose(); }
+        }
+
+        async ValueTask StartCall(JsonElement args, JsonElement id, string key, bool modern)
+        {
+            if (Text(args, "name") is not { } name)
+            {
+                Error(id, -32602, "Expected a tool name.");
+                return;
+            }
+            foreach (var completed in calls.Where(pair => pair.Value.Task.IsCompleted).ToArray())
+            {
+                calls.Remove(completed.Key);
+                completed.Value.Cancellation.Dispose();
+                await completed.Value.Task;
+            }
+            if (calls.Count >= 256 || calls.ContainsKey(key))
+            {
+                Error(id, -32600, "Too many pending calls or a duplicate request id.");
+                return;
+            }
+            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+            var arguments = args.TryGetProperty("arguments",out var supplied) ? supplied : Empty;
+            var task = Task.Run(async () =>
+            {
+                try
+                {
+                    var result = await adapter.CallAsync(name,arguments,cancellation.Token);
+                    Reply(id,modern,w =>
+                    {
+                        w.WriteStartArray("content");
+                        w.WriteStartObject();
+                        w.WriteString("type","text");
+                        w.WriteString("text",result.Text);
+                        w.WriteEndObject();
+                        w.WriteEndArray();
+                        w.WriteBoolean("isError",result.Error);
+                    },cancellation.Token);
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+                catch (McpArgumentException error) { Error(id,-32602,error.Message, token:cancellation.Token); }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                { Error(id,-32603,"Tool call failed.", token:cancellation.Token); }
+            });
+            calls.Add(key, (task,cancellation));
         }
     }
 

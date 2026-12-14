@@ -18,11 +18,14 @@ public static class Identity
 
     private const int HashLength = 16;
 
-    private static string Hash(string prefix, params string[] parts)
+    private static string Hash(string prefix, params ReadOnlySpan<string> parts)
     {
         var input = string.Join(UnitSeparator, parts);
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(input));
-        return prefix + "_" + Convert.ToHexString(digest)[..HashLength].ToLowerInvariant();
+        var capacity = Encoding.UTF8.GetMaxByteCount(input.Length);
+        Span<byte> buffer = capacity <= 2048 ? stackalloc byte[capacity] : new byte[Encoding.UTF8.GetByteCount(input)];
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(buffer[..Encoding.UTF8.GetBytes(input, buffer)], digest);
+        return prefix + "_" + Convert.ToHexStringLower(digest[..(HashLength / 2)]);
     }
 
     public static string NormalizeRelativePath(string relativePath)

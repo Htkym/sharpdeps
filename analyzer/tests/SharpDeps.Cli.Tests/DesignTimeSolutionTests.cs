@@ -1,0 +1,139 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.MSBuild;
+using SharpDeps.Analysis.Roslyn;
+using Xunit;
+
+namespace SharpDeps.Cli.Tests;
+
+public sealed partial class IncrementalSyncTests
+{
+    [Fact]
+    public async Task ThreadedDesignTimeBuildPreservesReferencesAndGeneratedSources()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        Assert.SkipUnless(SemanticEnvironment.SupportsThreadedBuild, "The registered SDK does not support threaded builds.");
+        using var candidate = MSBuildWorkspace.Create();
+        var actual = DesignTimeSolution.TryOpen(new(() => candidate), candidate.Properties, fixture.Options.Target, null, token);
+        Assert.NotNull(actual);
+        var options = new SemanticLoadOptions(fixture.Options.Target);
+        var result = await SemanticLoader.EvaluateAsync(actual, options, [], token);
+        Assert.NotEmpty(result.GeneratedDocuments);
+        using var reference = MSBuildWorkspace.Create();
+        var expected = await reference.OpenSolutionAsync(fixture.Options.Target, cancellationToken: token);
+        Assert.Equal(expected.ProjectIds.Count, actual.ProjectIds.Count);
+        foreach (var project in expected.Projects)
+        {
+            var loaded = actual.Projects.Single(p => p.FilePath == project.FilePath);
+            Assert.Equal(project.ProjectReferences.Select(r => expected.GetProject(r.ProjectId)!.FilePath),
+                loaded.ProjectReferences.Select(r => actual.GetProject(r.ProjectId)!.FilePath));
+            var before = await project.GetCompilationAsync(token);
+            var after = result.Compilations[SemanticLoader.VariantKeyFor(loaded, options)];
+            Assert.NotNull(before);
+            Assert.DoesNotContain(after.GetDiagnostics(token), d => d.Severity == DiagnosticSeverity.Error);
+            Assert.Equal(before.SyntaxTrees.Select(t => (t.FilePath, t.GetText(token).ToString())),
+                after.SyntaxTrees.Select(t => (t.FilePath, t.GetText(token).ToString())));
+        }
+    }
+
+    [Fact]
+    public async Task CustomDesignTimeTargetsRunOnlyOnceDuringFallback()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        Assert.SkipUnless(SemanticEnvironment.SupportsThreadedBuild, "The registered SDK does not support threaded builds.");
+        var project = Path.Combine(fixture.Root, "Library", "Library.csproj");
+        var marker = Path.Combine(fixture.Root, "Library", "marker.txt");
+        File.WriteAllText(project, File.ReadAllText(project).Replace("</Project>", """
+            <Target Name="RecordBuild" BeforeTargets="CoreCompile">
+              <WriteLinesToFile File="$(MSBuildProjectDirectory)/marker.txt" Lines="run" />
+            </Target>
+            </Project>
+            """, StringComparison.Ordinal));
+        using var candidate = MSBuildWorkspace.Create();
+        Assert.Null(DesignTimeSolution.TryOpen(new(() => candidate), candidate.Properties, project, null, token));
+        var result = await SemanticLoader.LoadAsync(new SemanticLoadOptions(project), token);
+        Assert.Single(result.Compilations);
+        Assert.Equal(["run"], File.ReadAllLines(marker));
+    }
+
+    [Fact]
+    public async Task SharedEvaluationKeepsImportedOutputExclusions()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var props = Path.Combine(fixture.Root, "Directory.Build.props");
+        File.WriteAllText(props, """
+            <Project><PropertyGroup><BaseOutputPath>generated-site/</BaseOutputPath></PropertyGroup></Project>
+            """);
+        await fixture.Restore(token);
+        Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        Assert.SkipUnless(SemanticEnvironment.SupportsThreadedBuild, "The registered SDK does not support threaded builds.");
+        var options = fixture.Options;
+        using var prepared = CliOutputDirectories.TryPrepare(fixture.Root, options.Target, options, token);
+        Assert.NotNull(prepared);
+        var expected = CliOutputDirectories.Evaluate(fixture.Root, options.Target, new HashSet<string>(), options, token);
+        var actual = CliOutputDirectories.Evaluate(fixture.Root, options.Target, new HashSet<string>(), options, token, prepared);
+        Assert.Contains(Path.Combine(fixture.Root, "App", "generated-site"), actual.Paths);
+        Assert.Contains(props, actual.Imports);
+        Assert.True(expected.Paths.SetEquals(actual.Paths));
+        Assert.True(expected.Imports.SetEquals(actual.Imports));
+        using var loaded = await SemanticLoader.LoadCandidateAsync(
+            new SemanticLoadOptions(options.Target, options.Configuration, options.Platform), token, prepared);
+        Assert.Equal(2, loaded.Result.Compilations.Count);
+        Assert.NotEmpty(loaded.Result.GeneratedDocuments);
+    }
+
+    [Fact]
+    public void OutputScanKeepsItsOwnConditionsWhenCompilerGlobalsDiffer()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var props = Path.Combine(fixture.Root, "Directory.Build.props");
+        File.WriteAllText(props, """
+            <Project>
+              <PropertyGroup Condition="'$(SkipCompilerExecution)' != 'true'">
+                <BaseOutputPath>generated-site/</BaseOutputPath>
+              </PropertyGroup>
+            </Project>
+            """);
+        Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        var options = fixture.Options;
+        using var prepared = CliOutputDirectories.TryPrepare(fixture.Root, options.Target, options, token);
+        Assert.Null(prepared);
+        var outputs = CliOutputDirectories.Evaluate(fixture.Root, options.Target, new HashSet<string>(), options, token);
+        Assert.Contains(Path.Combine(fixture.Root, "App", "generated-site"), outputs.Paths);
+    }
+
+    [Fact]
+    public async Task ChangedImportWithSameTimestampForcesFreshEvaluation()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var props = Path.Combine(fixture.Root, "Directory.Build.props");
+        const string build = "<Project><PropertyGroup><DefineConstants>OLD</DefineConstants></PropertyGroup></Project>";
+        File.WriteAllText(props, build);
+        File.WriteAllText(Path.Combine(fixture.Root, "Library", "Extra.cs"), """
+            #if NEW
+            public class Extra { }
+            #endif
+            """);
+        await fixture.Restore(token);
+        Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        Assert.SkipUnless(SemanticEnvironment.SupportsThreadedBuild, "The registered SDK does not support threaded builds.");
+        var options = fixture.Options;
+        using var prepared = CliOutputDirectories.TryPrepare(fixture.Root, options.Target, options, token);
+        Assert.NotNull(prepared);
+        var stamp = File.GetLastWriteTimeUtc(props);
+        File.WriteAllText(props, build.Replace("OLD", "NEW", StringComparison.Ordinal));
+        File.SetLastWriteTimeUtc(props, stamp);
+        using var loaded = await SemanticLoader.LoadCandidateAsync(
+            new SemanticLoadOptions(options.Target, options.Configuration, options.Platform), token, prepared);
+        var library = loaded.Result.Compilations.Values.Single(c => c.AssemblyName == "Library");
+        Assert.NotNull(library.GetTypeByMetadataName("Extra"));
+    }
+}

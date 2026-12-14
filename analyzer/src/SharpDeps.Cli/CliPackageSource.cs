@@ -19,7 +19,9 @@ internal static class CliPackageSource
 
     internal sealed record RestorePaths(string Assets, string Extensions, string? Packages, string? LockFile)
     {
-        internal static RestorePaths Evaluate(string projectPath, string framework, string configuration, string? platform)
+        internal static RestorePaths Evaluate(Microsoft.Build.Evaluation.ProjectCollection collection,
+            Microsoft.Build.Evaluation.Context.EvaluationContext context,
+            string projectPath, string framework, string configuration, string? platform)
         {
             var properties = new Dictionary<string, string>
             {
@@ -29,8 +31,8 @@ internal static class CliPackageSource
             };
             if (!string.IsNullOrEmpty(platform))
                 properties["Platform"] = platform;
-            using var collection = new Microsoft.Build.Evaluation.ProjectCollection(properties);
-            var project = collection.LoadProject(projectPath);
+            var project = Microsoft.Build.Execution.ProjectInstance.FromFile(projectPath,
+                new() { GlobalProperties = properties, ProjectCollection = collection, EvaluationContext = context });
             var directory = Path.GetDirectoryName(projectPath)!;
             string? Resolve(string name) => project.GetPropertyValue(name) is { Length: > 0 } value
                 ? Path.GetFullPath(CliOutputDirectories.NormalizeSeparator(value), directory) : null;
@@ -57,6 +59,7 @@ internal static class CliPackageSource
 
         private readonly List<(string Path, string Text)> files = [];
         internal bool HasFiles => files.Count != 0;
+        internal bool NeedsEvaluation => cached == null;
 
         internal void Register()
         {
@@ -64,10 +67,11 @@ internal static class CliPackageSource
             registrations.Clear();
         }
 
-        internal void Process(CancellationToken token, bool verify)
+        internal void Process(CancellationToken token, bool verify,
+            Func<string, string, string, string?, RestorePaths>? evaluate)
         {
             token.ThrowIfCancellationRequested();
-            var paths = cached ?? RestorePaths.Evaluate(project, framework, configuration, platform);
+            var paths = cached ?? evaluate!(project, framework, configuration, platform);
             if (verify && Paths != paths) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
             Paths = paths;
             for (var i = 0; i < files.Count; i++)
@@ -89,15 +93,32 @@ internal static class CliPackageSource
 
     internal static void Run(List<ProjectBatch> batches, CancellationToken token, bool verify)
     {
+        if (batches.Any(batch => batch.NeedsEvaluation)) Evaluate(batches, token, verify);
+        else Process(batches, token, verify, null);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void Evaluate(List<ProjectBatch> batches, CancellationToken token, bool verify)
+    {
+        using var projects = new Microsoft.Build.Evaluation.ProjectCollection();
+        var context = Microsoft.Build.Evaluation.Context.EvaluationContext.Create(
+            Microsoft.Build.Evaluation.Context.EvaluationContext.SharingPolicy.Shared);
+        Process(batches, token, verify, (path, tfm, config, platform) =>
+            RestorePaths.Evaluate(projects, context, path, tfm, config, platform));
+    }
+
+    private static void Process(List<ProjectBatch> batches, CancellationToken token, bool verify,
+        Func<string, string, string, string?, RestorePaths>? evaluate)
+    {
         if (batches.Count < 2)
         {
-            if (batches.Count == 1) batches[0].Process(token, verify);
+            if (batches.Count == 1) batches[0].Process(token, verify, evaluate);
             return;
         }
         var options = new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 4) };
         try
         {
-            Parallel.ForEach(batches, options, batch => batch.Process(token, verify));
+            Parallel.ForEach(batches, options, batch => batch.Process(token, verify, evaluate));
         }
         catch (AggregateException error)
         {
@@ -143,17 +164,19 @@ internal static class CliPackageSource
             Require(confirmed);
             var targets = assets.RootElement.GetProperty("targets");
             Require(targets.TryGetProperty(framework, out var selected));
+            var expectedPath = id + "/" + version;
             var matches = new List<(string Id, string Version, string Source, string Hash)>();
             foreach (var library in assets.RootElement.GetProperty("libraries").EnumerateObject())
             {
                 token.ThrowIfCancellationRequested();
                 var identity = library.Name.Split('/');
                 if (identity.Length != 2 || library.Value.GetProperty("type").GetString() != "package"
+                    || library.Value.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String &&
+                        !path.ValueEquals(expectedPath)
                     || !selected.TryGetProperty(library.Name, out var target)
                     || target.GetProperty("type").GetString() != "package") continue;
                 var libraryPath = library.Value.GetProperty("path").GetString()!;
-                // Do not inspect irrelevant file entries: even malformed/nonexistent non-trees are ignored.
-                if (!string.Equals(libraryPath, id + "/" + version, StringComparison.Ordinal)) continue;
+                if (libraryPath != expectedPath) continue;
                 Require(identity[0].ToLowerInvariant() == id && NormalizeVersion(identity[1]) == version
                     && SafeRelative(libraryPath));
                 foreach (var file in library.Value.GetProperty("files").EnumerateArray())
@@ -170,7 +193,7 @@ internal static class CliPackageSource
             if (matches.Distinct().Count() != 1)
                 throw new PackageDocumentRegistrationException(PackageDocumentRegistrationException.IdentityAmbiguous,
                     $"Package '{label}' at CliPackageSource.Bind has multiple restore identities.");
-            var packageDirectory = CliPaths.InRoot(cache, id + "/" + version);
+            var packageDirectory = CliPaths.InRoot(cache, expectedPath);
             CliPaths.RejectLinks(packageDirectory);
             using var metadata = JsonDocument.Parse(ReadEvidence(Path.Combine(packageDirectory, ".nupkg.metadata")));
             var archivePath = Path.Combine(packageDirectory, id + "." + version + ".nupkg");

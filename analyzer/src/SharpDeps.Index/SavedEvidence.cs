@@ -18,7 +18,8 @@ internal static class SavedEvidence
         using var w = new SnapshotEncoder(output);
         var g = snapshot.Graph;
         var workspace = Guid.ParseExact(g.WorkspaceId[3..], "N");
-        w.Write((byte)(lookupNodes is null ? 2 : 3));
+        var tails = lookupNodes == null && snapshot.Documents.Count != 0;
+        w.Write((byte)(tails ? 5 : lookupNodes is null ? 2 : 3));
         w.Text(g.WorkspaceId); w.Text(g.SnapshotId); w.Write(g.Generation); w.Write((int)g.Coverage);
         w.Items(g.Variants, v =>
         {
@@ -73,6 +74,12 @@ internal static class SavedEvidence
             w.Text(d.ScopeId); w.Text(d.ParserVersion); w.Text(d.ContractVersion); w.Text(d.ProfileId); w.Text(d.OptionsHash);
             w.Items(d.Sections, s => { w.Text(s.LocalKey); w.Text(s.Token); w.Text(s.HeadingKey); w.Text(s.BodyHash); });
             w.Items(d.Diagnostics, w.Text);
+            if (tails)
+            {
+                w.Write7BitEncodedInt((d.TailStart ?? -1) + 1);
+                w.Items(d.BindingNames, w.Text);
+                w.Text(d.BindingHash);
+            }
         });
         w.Items(snapshot.Aliases, a =>
         {
@@ -116,7 +123,7 @@ internal static class SavedEvidence
         }
     }
 
-    private static string? EdgeId(Guid workspace, HarnessEdge e)
+    internal static string? EdgeId(Guid workspace, HarnessEdge e)
     {
         if (e.Kind.Length > 128 || e.Producer.Length > 256 || e.Evidence?.SourceId.Length > 2048 ||
             e.Evidence?.ContentHash?.Length > 64) throw new InvalidDataException();
@@ -137,7 +144,8 @@ internal static class SavedEvidence
                 return JsonSerializer.Deserialize(data, IndexReadJsonContext.Default.IndexSnapshot) ?? throw new InvalidDataException();
             using var input = new MemoryStream(data);
             using var r = new SnapshotDecoder(input, token);
-            if (r.ReadByte() != (lookupNodes is null ? 2 : 3)) throw new InvalidDataException();
+            var format = r.ReadByte();
+            if (lookupNodes is null ? format is not (2 or 4 or 5) : format != 3) throw new InvalidDataException();
             var id = r.Required();
             var workspace = Guid.ParseExact(id[3..], "N");
             var snapshot = r.Required();
@@ -179,7 +187,12 @@ internal static class SavedEvidence
             var documents = r.RequiredItems(() => new IndexDocumentIdentity(new Guid(r.ReadBytes(16)), r.Required(),
                 r.Text(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(),
                 r.RequiredItems(() => new IndexSectionIdentity(r.Required(), r.Required(), r.Text(), r.Text())))
-                { Diagnostics = r.RequiredItems(r.Required) });
+                {
+                    Diagnostics = r.RequiredItems(r.Required),
+                    TailStart = format >= 4 && r.Read7BitEncodedInt() is > 0 and var tail ? tail - 1 : null,
+                    BindingNames = format >= 5 ? r.Items(r.Required) : null,
+                    BindingHash = format >= 5 ? r.Text() : null
+                });
             var aliases = r.RequiredItems(() => new IndexAlias(r.Required(), r.Required(), r.Required(),
                 r.Required(), (HarnessCertainty)r.Read7BitEncodedInt()));
             var search = r.RequiredItems(() =>

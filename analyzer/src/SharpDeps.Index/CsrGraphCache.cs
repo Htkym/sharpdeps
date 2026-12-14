@@ -73,18 +73,7 @@ internal sealed class CsrGraphCache
         var index = 0;
         foreach (var edge in input.OrderBy(e => e.Source).ThenBy(e => e.Target).ThenBy(e => e.Kind))
         {
-            if (edge.Kind < 1 || edge.Kind > KindMask || edge.Kind >= GraphProjection.Kinds.Length ||
-                edge.Source is < 1 or > 8_000_000 || edge.Target is < 1 or > 8_000_000 ||
-                edge.Hits < 1 || edge.Certainty is not (1 or 2))
-                throw Invalid();
-            var hits = edge.Hits;
-            if (hits >= HitsLimit)
-            {
-                (large ??= []).Add(hits);
-                hits = 0;
-            }
-            edges[index++] = (uint)edge.Source | ((ulong)edge.Target << IdBits) | ((ulong)edge.Kind << KindShift)
-                | ((ulong)(edge.Certainty - 1) << CertaintyShift) | ((ulong)hits << HitsShift);
+            edges[index++] = Encode(edge, ref large);
         }
         if (large != null)
         {
@@ -93,6 +82,48 @@ internal sealed class CsrGraphCache
             CollectionsMarshal.AsSpan(large).CopyTo(MemoryMarshal.Cast<byte,int>(data.AsSpan(offset)));
         }
         return data;
+    }
+
+    private static ulong Encode(Edge edge, ref List<int>? large)
+    {
+        if (edge.Kind < 1 || edge.Kind > KindMask || edge.Kind >= GraphProjection.Kinds.Length ||
+            edge.Source is < 1 or > 8_000_000 || edge.Target is < 1 or > 8_000_000 ||
+            edge.Hits < 1 || edge.Certainty is not (1 or 2))
+            throw Invalid();
+        var hits = edge.Hits;
+        if (hits >= HitsLimit)
+        {
+            (large ??= []).Add(hits);
+            hits = 0;
+        }
+        return (uint)edge.Source | ((ulong)edge.Target << IdBits) | ((ulong)edge.Kind << KindShift)
+            | ((ulong)(edge.Certainty - 1) << CertaintyShift) | ((ulong)hits << HitsShift);
+    }
+
+    internal static byte[] InsertChild(byte[] data, int source, int target)
+    {
+        if (data.Length < sizeof(int)) throw Invalid();
+        var count = MemoryMarshal.Read<int>(data);
+        if (count is < 0 or >= MaximumEdges || data.Length < sizeof(int) + count * sizeof(ulong)) throw Invalid();
+        var rows = MemoryMarshal.Cast<byte,ulong>(data.AsSpan(sizeof(int), count * sizeof(ulong)));
+        var lo = 0;
+        var hi = count;
+        while (lo < hi)
+        {
+            var mid = (lo + hi) / 2;
+            if (Source(rows[mid]) <= source) lo = mid + 1;
+            else hi = mid;
+        }
+        var offset = sizeof(int) + lo * sizeof(ulong);
+        var result = new byte[data.Length + sizeof(ulong)];
+        count++;
+        MemoryMarshal.Write(result, in count);
+        data.AsSpan(sizeof(int), offset - sizeof(int)).CopyTo(result.AsSpan(sizeof(int)));
+        List<int>? large = null;
+        var edge = Encode(new(source, target, 20), ref large);
+        MemoryMarshal.Write(result.AsSpan(offset), in edge);
+        data.AsSpan(offset).CopyTo(result.AsSpan(offset + sizeof(ulong)));
+        return result;
     }
 
     internal CsrGraphCache(Edge[] input) : this(Pack(input.Length, input), default) { }

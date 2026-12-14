@@ -113,6 +113,10 @@ public static class SymbolIndexBuilder
         SourceDocumentRegistry documents,
         IReadOnlyList<SymbolIndexInput> inputs,
         CancellationToken cancellationToken = default)
+        => Build(documents, inputs, null, cancellationToken);
+
+    internal static SymbolIndex Build(SourceDocumentRegistry documents, IReadOnlyList<SymbolIndexInput> inputs,
+        INamedTypeSymbol? selected, CancellationToken cancellationToken)
     {
         var namespaces = new List<IndexedNamespace>();
         var types = new List<IndexedType>();
@@ -131,7 +135,7 @@ public static class SymbolIndexBuilder
                 hasTopLevelStatements = true;
             }
 
-            foreach (var typeSymbol in EnumerateTypes(input.Compilation.Assembly.GlobalNamespace))
+            foreach (var typeSymbol in selected is null ? EnumerateTypes(input.Compilation.Assembly.GlobalNamespace) : [selected])
             {
                 // Implicit types stay out of the model, except the synthesized entry
                 // point that owns top-level statements: those statements are real code

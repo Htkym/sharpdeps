@@ -42,13 +42,20 @@ internal static class IndexPaths
         var rootPrefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
         if (files.Count < 128)
         {
-            foreach (var input in files) Verify(input);
+            foreach (var input in files) Verify(input, null);
         }
         else
         {
             try
             {
-                Parallel.ForEach(files, new ParallelOptions { CancellationToken = token }, Verify);
+                const int batch = 64;
+                Parallel.For(0, (files.Count + batch - 1) / batch, new ParallelOptions { CancellationToken = token }, part =>
+                {
+                    var directories = new HashSet<string>(StringComparer.Ordinal);
+                    for (int i = part * batch; i < Math.Min((part + 1) * batch, files.Count); i++)
+                        Verify(files[i], directories);
+                    foreach (var directory in directories) ExistingAttributes(directory);
+                });
             }
             catch (AggregateException error)
             {
@@ -56,7 +63,7 @@ internal static class IndexPaths
             }
         }
 
-        void Verify(IndexFile input)
+        void Verify(IndexFile input, HashSet<string>? directories)
         {
             token.ThrowIfCancellationRequested();
             if (input.Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource)
@@ -80,7 +87,9 @@ internal static class IndexPaths
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!path.StartsWith(rootPrefix, comparison))
                 throw new IndexStoreException("INDEX_INVALID_PATH", "Input is outside the declared workspace.");
-            RejectLinks(path);
+            ExistingAttributes(path);
+            for (var dir = Path.GetDirectoryName(path); !string.IsNullOrEmpty(dir) && directories?.Add(dir) != false; dir = Path.GetDirectoryName(dir))
+                ExistingAttributes(dir);
             if (input.Deleted)
             {
                 if (File.Exists(path) || Directory.Exists(path)) Changed();
@@ -88,22 +97,31 @@ internal static class IndexPaths
             }
             try
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
-                if (stream.Length != input.ByteLength) Changed();
+                if (input.ByteLength is < 0 or > IndexSnapshotValidator.MaximumInputFileBytes) Changed();
                 var size = checked((int)input.ByteLength);
-                var buffer = ArrayPool<byte>.Shared.Rent(size);
+                using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var buffer = ArrayPool<byte>.Shared.Rent(size + 1);
                 try
                 {
+                    var count = 0;
+                    while (count <= size)
+                    {
+                        var read = RandomAccess.Read(handle, buffer.AsSpan(count, size + 1 - count), count);
+                        if (read == 0) break;
+                        count += read;
+                    }
+                    if (count != size) Changed();
                     var bytes = buffer.AsSpan(0, size);
-                    stream.ReadExactly(bytes);
-                    if (stream.ReadByte() != -1 || stream.Length != input.ByteLength ||
-                        Convert.ToHexStringLower(SHA256.HashData(bytes)) != input.ContentHash)
-                        Changed();
+                    Span<byte> actual = stackalloc byte[32];
+                    Span<char> expected = stackalloc char[64];
+                    SHA256.HashData(bytes, actual);
+                    if (!Convert.TryToHexStringLower(actual, expected, out _) ||
+                        !expected.SequenceEqual(input.ContentHash.AsSpan())) Changed();
                     if (input.Utf16Length is not { } length) return;
                     if (recordText == null && !bytes.Contains((byte)0) &&
                         !bytes.StartsWith(Encoding.Unicode.Preamble) && !bytes.StartsWith(Encoding.BigEndianUnicode.Preamble))
                     {
-                        if (StrictUtf8.GetCharCount(bytes) != length) Changed();
+                        if ((size != length || !Ascii.IsValid(bytes)) && StrictUtf8.GetCharCount(bytes) != length) Changed();
                         return;
                     }
                     var text = SourceTextEncoding.Decode(bytes);

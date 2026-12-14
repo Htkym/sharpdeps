@@ -3,7 +3,6 @@ namespace SharpDeps.Index;
 using SharpDeps.Analysis.Core.Diagnostics;
 
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 /// <summary>Serialized outside the write transaction so caller mutations cannot change staged facts.</summary>
@@ -25,6 +24,27 @@ public sealed class IndexStage
     }
     internal IndexSnapshot Materialize() => JsonSerializer.Deserialize<IndexSnapshot>(serialized, Json)!;
     internal static string ComputeManifestHash(IReadOnlyList<IndexFile> files)
-        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(
-            files.OrderBy(f => f.SourceId, StringComparer.Ordinal).Select(f => f with { MtimeNs = 0 }).ToArray(), Json)))).ToLowerInvariant();
+    {
+        using var buffer = new MemoryStream();
+        using (var json = new Utf8JsonWriter(buffer))
+        {
+            json.WriteStartArray();
+            foreach (var file in files.OrderBy(f => f.SourceId, StringComparer.Ordinal))
+            {
+                json.WriteStartObject();
+                json.WriteString("sourceId", file.SourceId);
+                json.WriteString("relativePath", file.RelativePath);
+                json.WriteString("kind", file.Kind);
+                json.WriteString("contentHash", file.ContentHash);
+                json.WriteNumber("byteLength", file.ByteLength);
+                if (file.Utf16Length is int length) json.WriteNumber("utf16Length", length);
+                else json.WriteNull("utf16Length");
+                json.WriteBoolean("deleted", file.Deleted);
+                json.WriteNumber("mtimeNs", 0);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length)));
+    }
 }

@@ -1,6 +1,9 @@
 namespace SharpDeps.Cli;
 
 using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Text;
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Roslyn;
@@ -22,20 +25,116 @@ internal static class ProjectCache
     {
         using var input = new MemoryStream(bytes);
         using var reader = new SnapshotDecoder(input, token);
-        if (reader.ReadByte() != 2) throw new InvalidDataException();
+        var version = reader.ReadByte();
+        if (version is not (2 or 3)) throw new InvalidDataException();
         if (reader.Read7BitEncodedInt() != 2)
             return Decode(bytes, token).Select(Header.From).ToArray();
-        return [JsonSerializer.Deserialize<Header>(reader.ReadString()) ?? throw new InvalidDataException()];
+        return [version == 3 ? ReadHeader(reader) : LegacyHeader(reader, bytes)];
+    }
+
+    private static Header LegacyHeader(SnapshotDecoder reader, byte[] bytes)
+    {
+        var length = reader.Read7BitEncodedInt();
+        var start = checked((int)reader.BaseStream.Position);
+        if ((uint)length > bytes.Length - start) throw new InvalidDataException();
+        reader.BaseStream.Position += length;
+        return JsonSerializer.Deserialize<Header>(bytes.AsSpan(start, length)) ?? throw new InvalidDataException();
+    }
+
+    private static void WriteHeader(SnapshotEncoder w, Cached project)
+    {
+        var recipe = project.Recipe;
+        var variant = recipe.Variant;
+        w.Text(variant.ProjectName); w.Text(variant.ProjectPath); w.Text(variant.TargetFramework);
+        w.Text(variant.Configuration); w.Text(variant.VariantKey); w.Text(variant.LoadState);
+        w.Write7BitEncodedInt(variant.DocumentCount); w.Items(variant.Documents, w.Text); w.Write(variant.DocumentsTruncated);
+        w.Write7BitEncodedInt(variant.GeneratedDocumentCount); w.Text(variant.GeneratedDocumentError);
+        w.Write7BitEncodedInt(variant.MetadataReferenceCount); w.Write7BitEncodedInt(variant.AddedTransitiveReferences);
+        w.Write(variant.CompilationObtained); w.Write7BitEncodedInt(variant.ErrorDiagnosticCount);
+        w.Text(variant.FailureReason); w.Text(variant.Kind); w.Text(variant.FirstCompilerErrorCode);
+        w.Text(recipe.AssemblyName); w.Text(recipe.Output); w.Write7BitEncodedInt((int)recipe.LanguageVersion);
+        w.Write7BitEncodedInt((int)recipe.DocumentationMode); w.Items(recipe.Defines, w.Text);
+        w.Write7BitEncodedInt((int)recipe.OutputKind); w.Write7BitEncodedInt((int)recipe.Nullable);
+        w.Write(recipe.Unsafe); w.Write(recipe.Checked); w.Write7BitEncodedInt((int)recipe.Optimization);
+        w.Write7BitEncodedInt((int)recipe.Platform); w.Text(recipe.Main); w.Items(recipe.Usings, w.Text);
+        w.Items(recipe.Sources, w.Text); w.Items(recipe.Additional, w.Text); w.Items(recipe.Configs, w.Text);
+        w.Items(recipe.Analyzers, w.Text); w.Items(recipe.References, Reference); w.Items(recipe.ProjectReferences, Reference);
+        w.Write7BitEncodedInt((int)recipe.ChecksumAlgorithm); w.Write(recipe.SupportsLiteralReuse);
+        w.Text(recipe.GeneratorBaseDirectory); w.Text(recipe.RazorDeclarations);
+        w.Write7BitEncodedInt(recipe.BindingFilter?.Length ?? 0);
+        if (recipe.BindingFilter != null) w.Write(recipe.BindingFilter);
+        if (project.ApiHash.Length != 32) throw new InvalidDataException();
+        w.Write(project.ApiHash);
+        w.Items(project.Generated, g =>
+        {
+            w.Text(g.VariantKey); w.Text(g.ProjectName); w.Text(g.HintName); w.Text(g.FilePath);
+            w.Text(g.ContentHash); w.Write(g.ByteLength); w.Text(g.Text); w.Write(g.TextTruncated); w.Text(g.GeneratorIdentity);
+        });
+        if (w.Present(project.RestorePaths))
+        {
+            var paths = project.RestorePaths!;
+            w.Text(paths.Assets); w.Text(paths.Extensions); w.Text(paths.Packages); w.Text(paths.LockFile);
+        }
+        w.Items(project.Packages, p =>
+        {
+            w.Text(p.Path); w.Text(p.SourceId); w.Text(p.EvidenceHash); w.Write7BitEncodedInt(p.Offset);
+        });
+        if (w.Present(project.Extraction.Operations))
+        {
+            var op = project.Extraction.Operations!;
+            w.Text(op.Declarations);
+            w.Items(op.Trees, t =>
+            {
+                w.Write7BitEncodedInt(t.Primary); w.Write7BitEncodedInt(t.Additional);
+                w.Write7BitEncodedInt(t.Stats.BodiesScanned); w.Write7BitEncodedInt(t.Stats.UnresolvedOperations);
+                w.Write7BitEncodedInt(t.Stats.DynamicReferences); w.Write7BitEncodedInt(t.Stats.CandidateOnlySymbols);
+            });
+        }
+
+        void Reference(ReferenceRecipe reference)
+        {
+            w.Text(reference.Path); w.Items(reference.Aliases, w.Text); w.Write(reference.EmbedInteropTypes);
+        }
+    }
+
+    private static Header ReadHeader(SnapshotDecoder r)
+    {
+        int Number() => r.Read7BitEncodedInt();
+        string[] Strings() => r.RequiredItems(r.Required);
+        ReferenceRecipe Reference() => new(r.Required(), Strings(), r.ReadBoolean());
+        var variant = new ProjectVariantInfo(r.Required(), r.Required(), r.Text(), r.Required(), r.Required(), r.Required(),
+            Number(), Strings(), r.ReadBoolean(), Number(), r.Text(), Number(), Number(), r.ReadBoolean(), Number(),
+            r.Text(), r.Required()) { FirstCompilerErrorCode = r.Text() };
+        var recipe = new ProjectBuildRecipe(variant, r.Required(), r.Text(), (LanguageVersion)Number(),
+            (DocumentationMode)Number(), Strings(), (OutputKind)Number(), (NullableContextOptions)Number(),
+            r.ReadBoolean(), r.ReadBoolean(), (OptimizationLevel)Number(), (Platform)Number(), r.Text(),
+            Strings(), Strings(), Strings(), Strings(), Strings(), r.RequiredItems(Reference), r.RequiredItems(Reference))
+        {
+            ChecksumAlgorithm = (SourceHashAlgorithm)Number(), SupportsLiteralReuse = r.ReadBoolean(),
+            GeneratorBaseDirectory = r.Text(), RazorDeclarations = r.Text(),
+            BindingFilter = Number() switch
+            {
+                0 => null, >= 64 and <= 16384 and var size => r.ReadBytes(size), _ => throw new InvalidDataException()
+            }
+        };
+        var api = r.ReadBytes(32);
+        var generated = r.RequiredItems(() => new GeneratedSourceDocumentInfo(r.Required(), r.Required(), r.Required(),
+            r.Text(), r.Required(), r.ReadInt64(), r.Text(), r.ReadBoolean(), r.Required()));
+        var restore = r.ReadBoolean() ? new CliPackageSource.RestorePaths(r.Required(), r.Required(), r.Text(), r.Text()) : null;
+        var packages = r.RequiredItems(() => new PackageInput(r.Required(), r.Required(), r.Required(), Number()));
+        var operations = r.ReadBoolean() ? new OperationPartition(r.Required(), r.RequiredItems(() =>
+            new OperationSlice(Number(), Number(), new(Number(), Number(), Number(), Number())))) : null;
+        return new(recipe, api, generated, restore, packages, operations);
     }
 
     internal static byte[] Encode(Cached[] projects)
     {
         using var output = new MemoryStream();
         using var w = new SnapshotEncoder(output);
-        w.Write((byte)2);
+        w.Write((byte)3);
         w.Items(projects, project =>
         {
-            w.Write(JsonSerializer.Serialize(Header.From(project)));
+            WriteHeader(w, project);
             var symbols = project.Extraction.Symbols;
             w.Items(symbols.Namespaces, x =>
             {
@@ -77,7 +176,9 @@ internal static class ProjectCache
         void Evidence(CollectedEvidence x)
         {
             var e = x.Evidence;
-            w.Text(e.Id == EvidenceId(e) ? null : e.Id); w.Text(e.RelationId); w.Text(e.SourceEntityId); w.Text(e.TargetEntityId);
+            var derived = e.PhysicalSpan != null && x.Producer is "roslyn-operation" or "roslyn-declaration" or "roslyn-di-registration";
+            w.Text(derived ? null : e.Id);
+            w.Text(e.RelationId); w.Text(e.SourceEntityId); w.Text(e.TargetEntityId);
             w.Text(e.SourceTypeId); w.Text(e.SourceMemberId); w.Text(e.TargetTypeId); w.Text(e.TargetMemberId);
             w.Text(e.Kind); w.Text(e.Origin); w.Text(e.DocumentId);
             if (w.Present(e.PhysicalSpan) && e.PhysicalSpan is { } p)
@@ -107,10 +208,11 @@ internal static class ProjectCache
     {
         using var input = new MemoryStream(bytes);
         using var r = new SnapshotDecoder(input, token);
-        if (r.ReadByte() != 2) throw new InvalidDataException();
+        var version = r.ReadByte();
+        if (version is not (2 or 3)) throw new InvalidDataException();
         var projects = r.RequiredItems(() =>
         {
-            var header = JsonSerializer.Deserialize<Header>(r.ReadString()) ?? throw new InvalidDataException();
+            var header = version == 3 ? ReadHeader(r) : LegacyHeader(r, bytes);
             var namespaces = r.RequiredItems(() => new IndexedNamespace(r.Required(), r.Required(), r.Required(), N(), r.Text()));
             var types = r.RequiredItems(() => new IndexedType(r.Required(), r.Required(), r.Text(), r.Text(),
                 r.Required(), r.Required(), r.Text(), r.Required(), r.Required(), r.ReadBoolean(), r.ReadBoolean(),

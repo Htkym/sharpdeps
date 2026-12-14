@@ -163,7 +163,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
     {
         using var fixture = new Fixture();
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"),
-            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>"
             + "<ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>", Fixture.Utf8);
         const string source = """
             using Microsoft.AspNetCore.Mvc;
@@ -250,7 +250,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
     {
         using var fixture = new Fixture();
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"),
-            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>"
             + "<ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>", Fixture.Utf8);
         const string site = "services.AddScoped<IWork, Worker>()";
         File.WriteAllText(fixture.SourcePath, """
@@ -261,7 +261,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             {
                 public void Configure(IServiceCollection services) { services.AddScoped<IWork, Worker>(); } // 😀
             }
-            """, Fixture.Utf8);
+            """, new UTF8Encoding(true, true));
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         await fixture.Restore(deadline.Token);
         var built = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token);
@@ -447,7 +447,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             Directory.CreateDirectory(Root);
             CliTests.PinRegisteredSdk(Root);
             File.WriteAllText(Path.Combine(Root, "App.csproj"),
-                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>", Utf8);
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>", Utf8);
             File.WriteAllText(Path.Combine(Root, "Anchor.cs"), "public sealed class Anchor { }", Utf8);
             File.WriteAllText(RestoreConfig, "<configuration><packageSources><clear /></packageSources></configuration>", Utf8);
             Write(OriginalField, OriginalEvent, "Changed");

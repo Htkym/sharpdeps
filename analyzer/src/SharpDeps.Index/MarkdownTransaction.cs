@@ -1,0 +1,430 @@
+namespace SharpDeps.Index;
+
+using System.Security.Cryptography;
+using System.Text.Json;
+using SharpDeps.Analysis.Contracts.Harness;
+using SQLitePCL;
+
+internal sealed class MarkdownTransaction : IDisposable
+{
+    private readonly sqlite3 db;
+    private readonly CancellationToken token;
+    private readonly bool writable;
+
+    private bool pending;
+
+    internal static sqlite3 Open(string indexPath, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var path = IndexPaths.Absolute(indexPath);
+        IndexDatabase.InspectHeader(path);
+        IndexPaths.RejectLinks(path + "-wal");
+        IndexPaths.RejectLinks(path + "-shm");
+        var rc = raw.sqlite3_open_v2(path, out var db, raw.SQLITE_OPEN_READWRITE, null);
+        try
+        {
+            if (rc != raw.SQLITE_OK || raw.sqlite3_busy_timeout(db, 5000) != raw.SQLITE_OK ||
+                raw.sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=0") != raw.SQLITE_OK)
+                throw new IndexStoreException("INDEX_OPEN_FAILED", "Cannot open the saved index.");
+            if (!OperatingSystem.IsWindows())
+                foreach (var name in new[] { path, path + "-wal", path + "-shm", path + ".writer.lock" })
+                    if (File.Exists(name)) File.SetUnixFileMode(name, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            return db;
+        }
+        catch { db.Dispose(); throw; }
+    }
+
+    private MarkdownTransaction(sqlite3 db, bool write, CancellationToken token)
+    {
+        this.db = db;
+        this.token = token;
+        writable = write;
+        token.ThrowIfCancellationRequested();
+        var rc = raw.sqlite3_exec(db, write ? "BEGIN IMMEDIATE" : "BEGIN");
+        pending = rc == raw.SQLITE_OK;
+        try
+        {
+            Check(rc);
+            if (Value("PRAGMA journal_mode") is not "wal")
+                throw new IndexStoreException("INDEX_WAL_UNAVAILABLE", "The index requires WAL mode.");
+            if (Value("PRAGMA user_version") is not (long)IndexDatabase.CurrentSchemaVersion ||
+                Value("PRAGMA application_id") is not (long)IndexDatabase.ApplicationId || Meta("schema_version") is not "5")
+                throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The saved schema has changed.");
+        }
+        catch { Dispose(); throw; }
+    }
+
+    public void Dispose()
+    {
+        if (!pending) return;
+        pending = false;
+        _ = raw.sqlite3_exec(db, "ROLLBACK");
+    }
+
+    private void Check(int rc)
+    {
+        token.ThrowIfCancellationRequested();
+        if (rc != raw.SQLITE_OK)
+            throw new IndexStoreException(rc is raw.SQLITE_BUSY or raw.SQLITE_LOCKED ? "INDEX_BUSY"
+                : writable ? "INDEX_WRITE_FAILED" : "INDEX_INVALID_SNAPSHOT", "Markdown transaction failed.");
+    }
+
+    private object? Value(string sql, params ReadOnlySpan<object> values)
+    {
+        token.ThrowIfCancellationRequested();
+        var rc = raw.sqlite3_prepare_v2(db, sql, out var statement);
+        using var command = statement;
+        Check(rc);
+        if (raw.sqlite3_bind_parameter_count(statement) != values.Length) throw new InvalidDataException();
+        for (var i = 0; i < values.Length; i++)
+        {
+            Check(values[i] switch
+            {
+                int n => raw.sqlite3_bind_int(statement, i + 1, n),
+                long n => raw.sqlite3_bind_int64(statement, i + 1, n),
+                string text => raw.sqlite3_bind_text(statement, i + 1, text),
+                byte[] blob => raw.sqlite3_bind_blob(statement, i + 1, blob),
+                _ => throw new InvalidDataException()
+            });
+        }
+        var result = raw.sqlite3_step(statement);
+        if (result == raw.SQLITE_DONE) return null;
+        if (result != raw.SQLITE_ROW) Check(result);
+        return raw.sqlite3_column_type(statement, 0) switch
+        {
+            raw.SQLITE_TEXT => raw.sqlite3_column_text(statement, 0).utf8_to_string(),
+            raw.SQLITE_INTEGER => raw.sqlite3_column_int64(statement, 0),
+            raw.SQLITE_BLOB => raw.sqlite3_column_blob(statement, 0).ToArray(),
+            _ => null
+        };
+    }
+
+    private object Meta(string key) => Value("SELECT value FROM meta WHERE key=?", key) ?? throw Invalid();
+    private void Set(string key, object value)
+    {
+        Value("UPDATE meta SET value=? WHERE key=?", value, key);
+        if (raw.sqlite3_changes(db) != 1) throw Invalid();
+    }
+    private static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Markdown evidence is incomplete.");
+
+    internal static byte[] Fingerprint(sqlite3 db, CancellationToken token, IReadOnlyList<IndexFile>? files = null)
+    {
+        Dictionary<string, long>? bodies = null;
+        if (files != null)
+        {
+            bodies = new(StringComparer.Ordinal);
+            foreach (var file in files)
+                if (!file.Deleted && file.Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource)
+                    bodies[file.ContentHash] = file.ByteLength;
+        }
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendRows(db, hash, """
+            SELECT key, value FROM meta WHERE key IN ('workspace_id','options_hash','inputs','coverage','variant_ids',
+                'code_edge_count','code_search_length','markdown_unscoped','markdown_targets','member_insertion',
+                'fts_storage') OR key GLOB 'markdown_group_*' ORDER BY key
+            """, token);
+        AppendRows(db, hash, "SELECT content_hash, body_compressed FROM generated_bodies ORDER BY content_hash", token, bodies);
+        if (bodies?.Count > 0) throw Invalid();
+        var stable = hash.GetHashAndReset();
+        return [.. stable, .. DocumentFingerprint(db, stable, token)];
+    }
+
+    private static byte[] DocumentFingerprint(sqlite3 db, ReadOnlySpan<byte> stable, CancellationToken token)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(stable);
+        AppendRows(db, hash, """
+            SELECT key, value FROM meta WHERE key IN ('state_epoch','snapshot_id','manifest','manifest_files','manifest_documents',
+                'source_header','node_count','edge_count','markdown','markdown_snapshot_id','document_ids','document_names')
+            ORDER BY key
+            """, token);
+        return hash.GetHashAndReset();
+    }
+
+    private static void AppendRows(sqlite3 db, IncrementalHash hash, string sql, CancellationToken token,
+        Dictionary<string, long>? bodies = null)
+    {
+        var rc = raw.sqlite3_prepare_v2(db, sql, out var statement);
+        using var command = statement;
+        if (rc != raw.SQLITE_OK) throw Invalid();
+        Span<byte> prefix = stackalloc byte[5];
+        while ((rc = raw.sqlite3_step(statement)) == raw.SQLITE_ROW)
+        {
+            token.ThrowIfCancellationRequested();
+            for (var column = 0; column < 2; column++)
+            {
+                prefix[0] = (byte)raw.sqlite3_column_type(statement, column);
+                var value = raw.sqlite3_column_blob(statement, column);
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(prefix[1..], value.Length);
+                hash.AppendData(prefix);
+                hash.AppendData(value);
+            }
+            if (bodies == null) continue;
+            var expected = raw.sqlite3_column_blob(statement, 0);
+            if (!bodies.Remove(Convert.ToHexStringLower(expected), out var size)) continue;
+            if (prefix[0] != raw.SQLITE_BLOB || size < 0 || size > IndexSnapshotValidator.MaximumInputFileBytes)
+                throw Invalid();
+            var bytes = IndexDatabase.Expand(raw.sqlite3_column_blob(statement, 1).ToArray(), size);
+            if (bytes.LongLength != size || !SHA256.HashData(bytes).AsSpan().SequenceEqual(expected)) throw Invalid();
+        }
+        if (rc != raw.SQLITE_DONE) throw Invalid();
+    }
+
+    internal static IndexSnapshot? Read(sqlite3 connection, SyncInputs previous, HashSet<string> names, CancellationToken token)
+    {
+        using var db = new MarkdownTransaction(connection, false, token);
+        try
+        {
+            if (db.Value("SELECT value FROM meta WHERE key='markdown_validated'") is not byte[] { Length: 64 } proof ||
+                db.Value("SELECT 1 FROM meta WHERE key='member_insertion'") != null ||
+                db.Meta("workspace_id") as string != previous.WorkspaceId || db.Meta("snapshot_id") as string != previous.SnapshotId ||
+                Convert.ToInt64(db.Meta("state_epoch")) != previous.Generation || db.Meta("options_hash") as string != previous.OptionsHash ||
+                db.Value("""
+                    SELECT count(*) FROM meta WHERE key IN ('markdown','markdown_inputs','relations','evidence',
+                        'source_header','document_ids','document_names','markdown_targets','symbol_ids','manifest_documents')
+                        AND typeof(value)='blob' AND length(value)>0
+                    """) is not 10L || db.Meta("fts_storage") is not "contentless" || db.Meta("markdown_unscoped") is not "1" ||
+                db.Value("SELECT value FROM meta WHERE key='markdown_group_mask'") is not string mask ||
+                !int.TryParse(mask, out var bits) || bits is < 0 or > 255 ||
+                db.Value(MarkdownBindings.StoredMask) is not long storedMask || storedMask != bits ||
+                names.Any(name => name.StartsWith("hsym_", StringComparison.Ordinal)) ||
+                MarkdownBindings.Matches(bits, previous.WorkspaceId, names, db.Meta, token).Any() ||
+                db.Value("""
+                    SELECT 1 FROM doc_links WHERE link_kind=1 AND (status<>1 OR
+                        resolved_file_id IS NULL AND raw_target NOT LIKE 'https://%' AND raw_target NOT LIKE 'http://%')
+                    """) is not null)
+                return null;
+            if (!proof.AsSpan().SequenceEqual(Fingerprint(db.db, token))) return null;
+            var header = SavedEvidence.Decode((byte[])db.Meta("source_header"), token);
+            var docs = SavedEvidence.Decode((byte[])db.Meta("markdown"), token);
+            var edges = Convert.ToInt32(db.Meta("code_edge_count"));
+            var search = Convert.ToInt64(db.Meta("code_search_length"));
+            if (header.Graph.WorkspaceId != previous.WorkspaceId || header.Graph.SnapshotId != previous.SnapshotId ||
+                header.Graph.Generation != previous.Generation || header.Graph.Coverage != previous.Coverage ||
+                header.OptionsHash != previous.OptionsHash || docs.Graph.SnapshotId != previous.SnapshotId ||
+                docs.Graph.WorkspaceId != previous.WorkspaceId || docs.Graph.Generation != previous.Generation ||
+                docs.Graph.SnapshotId != (string)db.Meta("markdown_snapshot_id") ||
+                edges < 0 || edges + docs.Graph.Edges.Count != previous.EdgeCount ||
+                Convert.ToInt32(db.Meta("markdown_group_count")) + docs.Graph.Nodes.Count != previous.NodeCount ||
+                search is < 0 or > IndexSnapshotValidator.MaximumSearchTextUtf16)
+                return null;
+            var nodes = new List<HarnessNode>(header.Graph.Nodes);
+            nodes.AddRange(docs.Graph.Nodes);
+            using var targets = JsonDocument.Parse(IndexDatabase.Expand((byte[])db.Meta("markdown_targets")));
+            foreach (var target in targets.RootElement.EnumerateArray())
+                nodes.Add(new(target.GetProperty("Id").GetString()!, (HarnessNodeKind)target.GetProperty("Kind").GetInt32(),
+                    target.GetProperty("Name").GetString()!, null, null));
+            if (nodes.Count >= previous.NodeCount) return null;
+            var snapshot = docs with
+            {
+                Graph = header.Graph with { Nodes = nodes, Markdown = docs.Graph.Markdown, Edges = docs.Graph.Edges },
+                Files = previous.Files, MarkdownProof = proof,
+                OptionsHash = previous.OptionsHash, ExternalInputs = previous.ExternalInputs,
+                OmittedCodeNodes = previous.NodeCount - nodes.Count, DeferredCodeEdges = edges,
+                DeferredSearchLength = search
+            };
+            if (IndexStage.ComputeManifestHash(snapshot.Files) != (string)db.Meta("manifest")) throw Invalid();
+            return snapshot;
+        }
+        catch (Exception error) when (error is InvalidCastException or InvalidDataException or ArgumentException or IOException
+            or JsonException or FormatException or OverflowException or InvalidOperationException)
+        {
+            throw Invalid();
+        }
+    }
+
+    private JsonDocument Map(string key) => JsonDocument.Parse(IndexDatabase.Expand((byte[])Meta(key)));
+
+    private void Add(string key, JsonElement map, string field, int value, bool array)
+    {
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream))
+        {
+            json.WriteStartObject();
+            foreach (var item in map.EnumerateObject())
+                if (!item.NameEquals(field)) item.WriteTo(json);
+
+            if (!array) json.WriteNumber(field, value);
+            else
+            {
+                json.WriteStartArray(field);
+                if (map.TryGetProperty(field, out var prior))
+                    foreach (var element in prior.EnumerateArray()) element.WriteTo(json);
+                json.WriteNumberValue(value);
+                json.WriteEndArray();
+            }
+            json.WriteEndObject();
+        }
+        Set(key, IndexDatabase.Compress(stream.ToArray()));
+    }
+
+    internal static void Publish(sqlite3 connection, IndexWriter writer, IndexSnapshot previous, IndexSnapshot current,
+        string relative, string text, CancellationToken token, Action verify)
+    {
+        var file = current.Files.Single(f => f.RelativePath == relative);
+        var graph = current.Graph;
+        if (file.Kind != "markdown" || graph.WorkspaceId != previous.Graph.WorkspaceId ||
+            graph.Generation != previous.Graph.Generation + 1 || current.DeferredCodeEdges != previous.DeferredCodeEdges ||
+            current.OmittedCodeNodes != previous.OmittedCodeNodes || current.DeferredSearchLength != previous.DeferredSearchLength ||
+            !ReferenceEquals(current.Projects, previous.Projects) || previous.MarkdownProof is not { Length: 64 } proof ||
+            !ReferenceEquals(current.MarkdownProof, proof) || current.Files.Count != previous.Files.Count)
+            throw Invalid();
+        if (current.TotalNodes > IndexSnapshotValidator.MaximumCollectionItems ||
+            current.TotalEdges > IndexSnapshotValidator.MaximumCollectionItems ||
+            current.SearchText.Count > IndexSnapshotValidator.MaximumCollectionItems ||
+            current.SearchText.Any(t => t.Body.Length > IndexSnapshotValidator.MaximumSearchFieldUtf16))
+            throw Invalid();
+        var disk = new List<IndexFile>(current.Files.Count);
+        for (var i = 0; i < current.Files.Count; i++)
+        {
+            var input = current.Files[i];
+            if (input.RelativePath != relative && !ReferenceEquals(input, previous.Files[i])) throw Invalid();
+            if (input.RelativePath != relative && input.Kind is not (IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource)) disk.Add(input);
+        }
+        using var db = new MarkdownTransaction(connection, true, token);
+        if (db.Meta("workspace_id") as string != graph.WorkspaceId ||
+            db.Meta("snapshot_id") as string != previous.Graph.SnapshotId ||
+            Convert.ToInt64(db.Meta("state_epoch")) != previous.Graph.Generation)
+            throw new IndexStoreException("INDEX_GENERATION_CONFLICT", "The previous snapshot no longer matches the index.");
+        if (db.Meta("markdown_validated") is not byte[] marker || !marker.AsSpan().SequenceEqual(proof) ||
+            !proof.AsSpan(32).SequenceEqual(DocumentFingerprint(connection, proof.AsSpan(0, 32), token)))
+            throw Invalid();
+        writer.BeforePublish?.Invoke();
+        var validation = Task.Run(() => IndexPaths.VerifyInputs(writer.CanonicalRoot, disk, token), token);
+        var evidence = Task.Run(() => EvidenceParts.Encode(current, new Dictionary<string, int[]>(),
+            new Dictionary<string, byte[]>(), token), token);
+        var manifest = Task.Run(() => (Hash: IndexStage.ComputeManifestHash(current.Files),
+            Files: SyncInputs.DocumentManifest(current.Files)), token);
+        try
+        {
+            db.Project(file, text, previous, current);
+            db.Set("source_header", EvidenceParts.Header(current, token));
+            db.Set("updated_utc", DateTimeOffset.UtcNow.ToString("o"));
+            db.Set("state_epoch", graph.Generation);
+            db.Set("snapshot_id", graph.SnapshotId);
+            db.Set("node_count", current.TotalNodes);
+            db.Set("edge_count", current.TotalEdges);
+            db.Set("markdown_snapshot_id", graph.SnapshotId);
+            db.Set("markdown", evidence.GetAwaiter().GetResult().Markdown ?? throw Invalid());
+            db.Set("manifest", manifest.GetAwaiter().GetResult().Hash);
+            db.Set("manifest_documents", manifest.GetAwaiter().GetResult().Files);
+            var next = Fingerprint(connection, token);
+            if (!next.AsSpan(0, 32).SequenceEqual(proof.AsSpan(0, 32))) throw Invalid();
+            db.Set("markdown_validated", next);
+            validation.GetAwaiter().GetResult();
+            verify();
+            IndexPaths.VerifyInputs(writer.CanonicalRoot, [file], token);
+            if (db.Value("PRAGMA freelist_count") is long count && count > 32)
+                db.Check(raw.sqlite3_exec(connection, "PRAGMA incremental_vacuum(64)"));
+            token.ThrowIfCancellationRequested();
+            var result = raw.sqlite3_exec(connection, "COMMIT");
+            if (result != raw.SQLITE_OK) db.Check(result);
+            db.pending = false;
+        }
+        catch
+        {
+            try { Task.WhenAll(validation, manifest, evidence).GetAwaiter().GetResult(); }
+            catch (Exception) { }
+            throw;
+        }
+    }
+
+    private void Project(IndexFile file, string text, IndexSnapshot previous, IndexSnapshot current)
+    {
+        var path = file.RelativePath;
+        using var saved = Map("document_ids");
+        var ids = saved.RootElement;
+        var fileId = ids.GetProperty(":" + path).GetInt32();
+        var oldFile = previous.Files.Single(f => f.RelativePath == path);
+        Value("UPDATE files SET sha256=?,size=?,mtime_ns=? WHERE file_id=? AND path=? AND kind=3 AND sha256=?",
+            Convert.FromHexString(file.ContentHash), file.ByteLength, file.MtimeNs, fileId, path, Convert.FromHexString(oldFile.ContentHash));
+        if (raw.sqlite3_changes(db) != 1) throw Invalid();
+        var lines = GraphProjection.LineStarts(text);
+        int Line(int offset)
+        {
+            var line = Array.BinarySearch(lines, offset);
+            return line < 0 ? ~line : line + 1;
+        }
+        var prior = previous.SearchText.Where(f => f.Path == path).ToDictionary(f => f.NodeId);
+        var fields = current.SearchText.Where(f => f.Path == path).ToDictionary(f => f.NodeId);
+        foreach (var node in current.Graph.Nodes)
+        {
+            if (node.Location?.SourceId != file.SourceId || node.Location.RawSpan is not { } span ||
+                node.Kind is not (HarnessNodeKind.SourceFile or HarnessNodeKind.Document or HarnessNodeKind.Section))
+                continue;
+            var start = Line(span.Start);
+            var end = Line(span.Length == 0 ? span.Start : span.End - 1);
+            var field = fields[node.Id];
+            int sid;
+            if (ids.TryGetProperty(node.Id, out var id))
+            {
+                sid = id.GetInt32();
+                if (span.End <= oldFile.Utf16Length && span.End != text.Length) continue;
+                Value("UPDATE symbols SET end_line=? WHERE sid=? AND file_id=? AND start_line=?", end, sid, fileId, start);
+                if (raw.sqlite3_changes(db) != 1) throw Invalid();
+                if (prior[node.Id] == field) continue;
+                if (node.Kind != HarnessNodeKind.Section) throw Invalid();
+                var old = GraphProjection.Terms(node.Name, node.Name, path, prior[node.Id]);
+                Value("INSERT INTO search_fts(search_fts,rowid,title_tokens,body_tokens) VALUES('delete',?,?,?)",
+                    sid, old.Title, old.Body);
+            }
+            else
+            {
+                if (node.Kind != HarnessNodeKind.Section || span.Start <= oldFile.Utf16Length ||
+                    node.ParentId == null || !ids.TryGetProperty(node.ParentId, out var parent)) throw Invalid();
+                sid = checked(Convert.ToInt32(Value("SELECT max((SELECT max(sid) FROM symbols),(SELECT max(file_id) FROM files))")) + 1);
+                Value("INSERT INTO symbols VALUES(?,NULL,?,11,?,?,?,NULL,?,?,0,0,0,NULL)",
+                    sid, fileId, node.Name, node.Name, field.Signature, start, end);
+                var cached = Value("SELECT value FROM meta WHERE key='csr_v1'") as byte[];
+                Value("INSERT INTO edges VALUES(?,?,20,?,?,1,1)", parent.GetInt32(), sid, fileId, start);
+                if (cached != null)
+                    Value("INSERT OR REPLACE INTO meta VALUES('csr_v1', ?)", CsrGraphCache.InsertChild(cached, parent.GetInt32(), sid));
+                using var names = Map("document_names");
+                Add("document_names", names.RootElement, node.Name.ToLowerInvariant(), sid, true);
+                Add("document_ids", ids, node.Id, sid, false);
+            }
+            var terms = GraphProjection.Terms(node.Name, node.Name, path, field);
+            Value("INSERT INTO search_fts(rowid,sid,file_id,scope,title_tokens,body_tokens) VALUES(?,?,?,'docs',?,?)",
+                sid, sid, fileId, terms.Title, terms.Body);
+        }
+    }
+}
+
+public sealed partial class IndexWriter
+{
+    private sqlite3? markdownConnection;
+
+    private sqlite3 MarkdownConnection(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return markdownConnection ?? opened?.Handle ?? (markdownConnection = MarkdownTransaction.Open(IndexPath, token));
+    }
+
+    internal IndexSnapshot? ReadAppend(SyncInputs previous, HashSet<string> names, CancellationToken token)
+    {
+        if (!Monitor.TryEnter(gate)) throw new IndexStoreException("INDEX_BUSY", "This writer already has an operation in progress.");
+        try
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (previous.WorkspaceId != SharpDeps.Analysis.Core.Identity.HarnessIdentity.WorkspaceId(WorkspaceUuid))
+                throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "Staging belongs to a different workspace.");
+            return MarkdownTransaction.Read(MarkdownConnection(token), previous, names, token);
+        }
+        finally { Monitor.Exit(gate); }
+    }
+
+    internal void PublishAppend(IndexSnapshot previous, IndexSnapshot current, string relative, string text,
+        CancellationToken token, Action verify)
+    {
+        if (!Monitor.TryEnter(gate)) throw new IndexStoreException("INDEX_BUSY", "This writer already has an operation in progress.");
+        try
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (current.Graph.WorkspaceId != SharpDeps.Analysis.Core.Identity.HarnessIdentity.WorkspaceId(WorkspaceUuid))
+                throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "Staging belongs to a different workspace.");
+            MarkdownTransaction.Publish(MarkdownConnection(token), this, previous, current, relative, text, token, verify);
+            published = true;
+        }
+        finally { Monitor.Exit(gate); }
+    }
+}

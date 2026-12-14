@@ -4,11 +4,15 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SharpDeps.Analysis.Contracts.Harness;
+using SharpDeps.Analysis.Core.Diagnostics;
 
 internal static class GraphProjection
 {
     internal delegate void Insert(string sql, params (string Name, object? Value)[] values);
     private sealed record Position(string Source, string Path, int Start, int Length, int First, int Last);
+
+    private sealed record SymbolRow(HarnessNode Node, Position[] Locations, string Name, string FullName,
+        int Kind, bool IsTest, IndexSearchText? Metadata, (string Title, string Body)? Tokens, byte[]? Outline);
 
     internal static int[] LineStarts(string text)
     {
@@ -27,18 +31,29 @@ internal static class GraphProjection
         "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service",
         "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute"];
 
+    private static readonly Dictionary<string,int> KindIds = Kinds.Index().ToDictionary(pair => pair.Item,
+        pair => pair.Index, StringComparer.Ordinal);
+
     internal static (string Title, string Body) Terms(string name, string fullName, string path, IndexSearchText? metadata)
         => (SearchTokenizer.Index($"{name} {fullName} {metadata?.Heading} {metadata?.Name}"),
             SearchTokenizer.Index($"{metadata?.Signature} {metadata?.Body} {path}"));
 
-    internal static void Write(IndexSnapshot snapshot, string root, IReadOnlyDictionary<string, int[]> sourceLines, Insert insert,
+    internal static void Write(IndexSnapshot snapshot, IndexValidationLookups lookups, string root, IReadOnlyDictionary<string, int[]> sourceLines, Insert insert,
         HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token,
         bool contentless, Func<string, int, (string Title, string Body)?, bool> removeTerms, IReadOnlyList<IndexProject>? priorProjects,
         SortedDictionary<string,List<int>>? retainedNames, Dictionary<string,int>? priorDocuments, int maxSid, Func<SqliteCommand> readEdges)
     {
         var markdownOnly = snapshot.DeferredCodeEdges.HasValue;
         if (markdownOnly)
-            insert("DELETE FROM edges WHERE site_file_id IN (SELECT file_id FROM files WHERE kind=3)");
+        {
+            if (priorDocuments == null)
+                insert("DELETE FROM edges WHERE site_file_id IN (SELECT file_id FROM files WHERE kind=3)");
+            else
+                foreach (var (key, sid) in priorDocuments)
+                    if (!key.StartsWith(':'))
+                        insert("DELETE FROM edges WHERE src_sid=$sid AND EXISTS(SELECT 1 FROM files WHERE file_id=site_file_id AND kind=3)",
+                            ("$sid", sid));
+        }
         if (changed == null)
         {
             insert(contentless ? "INSERT INTO search_fts(search_fts) VALUES('delete-all')" : "DELETE FROM search_fts");
@@ -49,6 +64,7 @@ internal static class GraphProjection
             priorProjects.Select(p => p.Path).SequenceEqual(snapshot.Projects.Select(p => p.Path));
         if (!stableProjects) insert("DELETE FROM projects");
         var compressed = new byte[]?[snapshot.Projects.Count];
+        using (PhaseMetrics.Measure("projection.recipes"))
         Parallel.For(0, compressed.Length, new ParallelOptions { CancellationToken = token }, i =>
         {
             var project = snapshot.Projects[i];
@@ -66,10 +82,13 @@ internal static class GraphProjection
                 ("$csproj",project.CsprojHash), ("$assets",project.AssetsHash), ("$api",project.ApiHash),
                 ("$cache",compressed[id - 1]));
         }
+        var folders = projectIds.Keys.Select(p => (Path: p, Directory: p[..(p.LastIndexOf('/') + 1)]))
+            .OrderByDescending(p => p.Directory.Length).ToArray();
         var graph = snapshot.Graph;
-        var files = snapshot.Files.ToDictionary(f => f.SourceId);
-        var fileIds = new Dictionary<string,int>();
-        var ids = new Dictionary<string,int>();
+        var files = lookups.Files;
+        var fileIds = new Dictionary<string,int>(files.Count);
+        var fileProjects = new Dictionary<int,int?>(files.Count);
+        var ids = new Dictionary<string,int>(files.Count + graph.Nodes.Count);
         var documentIds = new Dictionary<string,int>();
         var next = Math.Max(maxSid, previous?.Values.DefaultIfEmpty().Max() ?? 0);
         int Id(string key) => previous?.GetValueOrDefault(key) is > 0 and var existing ? existing : ++next;
@@ -85,13 +104,13 @@ internal static class GraphProjection
             {
                 ".cs" => 1, ".razor" => 2, ".md" or ".markdown" or ".mdx" => 3, _ => 5
             };
+            var project = kind == 3 ? null : folders.FirstOrDefault(p => path.StartsWith(p.Directory, StringComparison.Ordinal)).Path;
+            var projectId = fileProjects[id] = project == null ? null : projectIds[project];
             if (changed != null && !changed.Contains(path) && (!stored || markdownOnly) && previous!.ContainsKey(":" + path)) continue;
             var stamp = stored ? 0 : file.MtimeNs != 0 ? file.MtimeNs :
                 (File.GetLastWriteTimeUtc(Path.Combine(root,path)).Ticks - DateTime.UnixEpoch.Ticks) * 100;
-            var project = kind == 3 ? null : projectIds.Keys.Where(p => path == p || path.StartsWith(
-                p[..(p.LastIndexOf('/') + 1)], StringComparison.Ordinal)).MaxBy(p => p.LastIndexOf('/'));
             insert("INSERT OR REPLACE INTO files VALUES($id,$project,$path,$kind,$size,$time,$hash,$test)",
-                ("$id",id), ("$project",project == null ? null : projectIds[project]), ("$path",path), ("$kind",kind),
+                ("$id",id), ("$project",projectId), ("$path",path), ("$kind",kind),
                 ("$size",file.ByteLength), ("$time",stamp), ("$hash",Convert.FromHexString(file.ContentHash)),
                 ("$test",project?.Contains("Tests", StringComparison.OrdinalIgnoreCase) == true));
         }
@@ -105,47 +124,41 @@ internal static class GraphProjection
         var codeNames = retainedNames ?? new SortedDictionary<string,List<int>>(StringComparer.Ordinal);
         var recoverable = true;
         var documentNames = new SortedDictionary<string,List<int>>(StringComparer.Ordinal);
-        var positions = new Dictionary<string,Position>();
-        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var positions = new Dictionary<string,Position>(graph.Nodes.Count);
+        var nodes = lookups.Nodes;
         var variants = graph.Variants.ToDictionary(v => v.Id);
-        var search = snapshot.SearchText.ToDictionary(s => s.NodeId);
+        var search = lookups.Search;
         var projectTests = graph.Nodes.Where(n => n.Kind == HarnessNodeKind.Project)
             .ToDictionary(n => n.Id, n => n.Name.EndsWith("Tests", StringComparison.OrdinalIgnoreCase)
                 || n.Name.EndsWith(".Test", StringComparison.OrdinalIgnoreCase));
-        var symbolProjects = graph.SymbolOccurrences.GroupBy(o => o.LogicalSymbolId)
-            .ToDictionary(g => g.Key, g => variants[g.First().VariantId].ProjectId);
         var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var filesByPath = snapshot.Files.Where(f => !f.Deleted).ToDictionary(f => f.RelativePath,f => fileIds[f.SourceId],pathComparer);
         var headings = new Dictionary<string, HashSet<string>>(pathComparer);
         var targets = graph.Edges.Where(e => e.Kind is "documents_symbol" or "mentions_symbol")
             .ToLookup(e => e.SourceNodeId);
-        foreach (var node in graph.Nodes.Where(n => n.Kind is HarnessNodeKind.Type or HarnessNodeKind.Member
-                     or HarnessNodeKind.Document or HarnessNodeKind.Section or HarnessNodeKind.Route or HarnessNodeKind.SourceFile))
+        SymbolRow? Prepare(HarnessNode node)
         {
             token.ThrowIfCancellationRequested();
             if (markdownOnly && (node.Location == null || files[node.Location.SourceId].Kind != "markdown"))
             {
                 if (previous!.TryGetValue(node.Id, out var existing))
                     ids.Add(node.Id, existing);
-                continue;
+                return null;
             }
-            var locations = declarations[node.Id].SelectMany(o => o.Declarations ?? (o.Location == null ? [] : [o.Location]))
+            var owners = declarations[node.Id];
+            var locations = owners.SelectMany(o => o.Declarations ?? (o.Location == null ? [] : [o.Location]))
                 .Append(node.Location).Select(Locate).OfType<Position>().DistinctBy(p => (p.Source,p.First))
                 .OrderBy(p => Role(p)).ToArray();
-            if (locations.Length == 0) continue;
-            var primary = positions[node.Id] = locations[0];
-            var sid = Id(node.Id);
-            ids.Add(node.Id, sid);
-            var isDocument = files[primary.Source].Kind == "markdown";
-            var catalog = isDocument ? documentNames : codeNames;
-            if (isDocument) documentIds.Add(node.Id, sid);
+            if (locations.Length == 0) return null;
+            var primary = locations[0];
             var metadata = search.GetValueOrDefault(node.Id);
             var fullName = node.Kind == HarnessNodeKind.Member && node.ParentId is {} parent
                 ? nodes[parent].Name + "." + node.Name : node.Kind == HarnessNodeKind.Document && node.Location is {} document
                 ? files[document.SourceId].RelativePath : node.Name;
-            var name = node.Kind == HarnessNodeKind.Type ? node.Name.Split('.').Last()
+            var name = node.Kind == HarnessNodeKind.Type ? node.Name[(node.Name.LastIndexOf('.') + 1)..]
                 : node.Kind == HarnessNodeKind.Document ? Path.GetFileName(fullName) : node.Name;
-            var isTest = metadata?.IsTest == true || symbolProjects.TryGetValue(node.Id,out var project) && projectTests.GetValueOrDefault(project);
+            var isTest = metadata?.IsTest == true || owners.FirstOrDefault() is { } ownerOccurrence &&
+                projectTests.GetValueOrDefault(variants[ownerOccurrence.VariantId].ProjectId);
             var kind = node.Kind switch
             {
                 HarnessNodeKind.Document => 10, HarnessNodeKind.Section => 11, HarnessNodeKind.Route => 12,
@@ -156,26 +169,50 @@ internal static class GraphProjection
                     "field" => 8, "event" => 9, _ => metadata?.IsInterface == true ? 1 : node.Kind == HarnessNodeKind.Member ? 6 : 2
                 }
             };
+            var write = changed == null || !previous!.ContainsKey(node.Id) ||
+                locations.Any(p => changed.Contains(p.Path) || Role(p) == 4);
+            return new(node, locations, name, fullName, kind, isTest, metadata,
+                write ? Terms(name, fullName, primary.Path, metadata) : null,
+                write && node.Outline != null ? IndexDatabase.Compress(Encoding.UTF8.GetBytes(node.Outline)) : null);
+        }
+
+        var symbols = graph.Nodes.Where(n => n.Kind is HarnessNodeKind.Type or HarnessNodeKind.Member
+            or HarnessNodeKind.Document or HarnessNodeKind.Section or HarnessNodeKind.Route or HarnessNodeKind.SourceFile);
+        var rowsToWrite = !markdownOnly && graph.Nodes.Count >= 1024
+            ? symbols.AsParallel().AsOrdered().WithCancellation(token).Select(Prepare).AsSequential()
+            : symbols.Select(Prepare);
+        using (PhaseMetrics.Measure("projection.symbols"))
+        foreach (var row in rowsToWrite)
+        {
+            if (row is null) continue;
+            var (node, locations, name, fullName, kind, isTest, metadata, tokens, outline) = row;
+            var primary = positions[node.Id] = locations[0];
+            var sid = Id(node.Id);
+            ids.Add(node.Id, sid);
+            var isDocument = files[primary.Source].Kind == "markdown";
+            var catalog = isDocument ? documentNames : codeNames;
+            if (isDocument) documentIds.Add(node.Id, sid);
             if (!isDocument && (metadata is not { Heading.Length: 0, Body.Length: 0 } ||
                 metadata.Name != (kind <= 5 ? fullName : name))) recoverable = false;
             if (kind <= 5 && metadata?.IsPublic == true) publicTypes.Add(sid);
-            foreach (var key in new[] {name.ToLowerInvariant(), fullName.ToLowerInvariant()}.Distinct())
+            var shortKey = name.ToLowerInvariant();
+            var fullKey = fullName.ToLowerInvariant();
+            AddName(shortKey);
+            if (fullKey != shortKey) AddName(fullKey);
+            void AddName(string key)
             {
                 if (!catalog.TryGetValue(key, out var bucket)) catalog.Add(key, bucket = []);
                 bucket.Add(sid);
             }
-            if (changed != null && previous!.ContainsKey(node.Id) &&
-                !locations.Any(p => changed.Contains(p.Path) || Role(p) == 4)) continue;
-            var terms = Terms(name, fullName, primary.Path, metadata);
+            if (tokens is not { } terms) continue;
             var updateTerms = previous?.ContainsKey(node.Id) != true || RemoveSymbol(node.Id, sid, terms);
             var file = fileIds[primary.Source];
             insert("""
-                INSERT INTO symbols SELECT $sid,project_id,file_id,$kind,$name,$full,$signature,$route,$start,$end,0,$test,$generated,$outline
-                FROM files WHERE file_id=$file
-                """, ("$sid",sid), ("$kind",kind), ("$name",name), ("$full",fullName), ("$signature",metadata?.Signature ?? node.Signature),
+                INSERT INTO symbols VALUES($sid,$project,$file,$kind,$name,$full,$signature,$route,$start,$end,0,$test,$generated,$outline)
+                """, ("$sid",sid), ("$project",fileProjects[file]), ("$file",file), ("$kind",kind),
+                ("$name",name), ("$full",fullName), ("$signature",metadata?.Signature ?? node.Signature),
                 ("$route",kind == 12 ? name : null), ("$start",primary.First), ("$end",primary.Last), ("$test",isTest),
-                ("$generated",Role(primary) == 4), ("$outline",node.Outline is null ? null : IndexDatabase.Compress(Encoding.UTF8.GetBytes(node.Outline))),
-                ("$file",file));
+                ("$generated",Role(primary) == 4), ("$outline",outline));
             foreach (var pos in locations.Skip(1))
                 insert("INSERT INTO symbol_partials VALUES($sid,$file,$role,$start,$end)",
                     ("$sid",sid), ("$file",fileIds[pos.Source]), ("$role",Role(pos)), ("$start",pos.First), ("$end",pos.Last));
@@ -196,6 +233,7 @@ internal static class GraphProjection
             ("$names",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentNames))));
         insert("INSERT OR REPLACE INTO meta VALUES('markdown_targets',$targets)",
             ("$targets", MarkdownBindings.Targets(graph, nodes, ids)));
+        using (PhaseMetrics.Measure("projection.catalog"))
         if (!markdownOnly || retainedNames != null)
         {
             var codeIds = ids.Where(pair => !documentIds.ContainsKey(pair.Key)).ToDictionary();
@@ -235,15 +273,27 @@ internal static class GraphProjection
             }
         }
         var edges = new Dictionary<(int Source,int Target,int Kind),(int File,int Line,int Hits,int Certainty)>();
+        using (PhaseMetrics.Measure("projection.aggregate"))
         foreach (var edge in graph.Edges)
         {
             token.ThrowIfCancellationRequested();
-            var src = nodes[edge.SourceNodeId];
-            var target = nodes[edge.TargetNodeId];
-            var pos = Locate(edge.Evidence) ?? positions.GetValueOrDefault(src.Id);
-            if (pos == null) continue;
-            var site = fileIds[pos.Source];
-            if (edge.Origin == "ExplicitMetadata" && target.Kind == HarnessNodeKind.SymbolMention)
+            var hasTarget = ids.TryGetValue(edge.TargetNodeId, out var to);
+            if (!hasTarget && edge.Kind != "markdown-link" && edge.Origin != "ExplicitMetadata") continue;
+            string source;
+            int line;
+            if (edge.Evidence is { RawSpan: { } span } location && sourceLines.TryGetValue(location.SourceId, out var lines))
+            {
+                source = location.SourceId;
+                line = Line(lines, span.Start);
+            }
+            else if (positions.TryGetValue(edge.SourceNodeId, out var pos))
+            {
+                source = pos.Source;
+                line = pos.First;
+            }
+            else continue;
+            var site = fileIds[source];
+            if (edge.Origin == "ExplicitMetadata" && nodes[edge.TargetNodeId] is { Kind: HarnessNodeKind.SymbolMention } target)
             {
                 var resolved = targets[target.Id].Select(e => ids.GetValueOrDefault(e.TargetNodeId)).FirstOrDefault(id => id > 0);
                 Link(target.Name, 2, null, resolved == 0 ? null : resolved, resolved == 0 ? 3 : 1);
@@ -251,17 +301,23 @@ internal static class GraphProjection
             if (edge.Kind == "markdown-link")
             {
                 int? resolved = null;
-                var issue = edge.Certainty == HarnessCertainty.Unresolved ? "unresolved-reference" : LinkIssue(pos.Path,target.Name,out resolved);
-                Link(target.Name, 1, resolved, null, issue == null ? 1 : 2);
+                var link = nodes[edge.TargetNodeId].Name;
+                var issue = edge.Certainty == HarnessCertainty.Unresolved ? "unresolved-reference" : LinkIssue(files[source].RelativePath,link,out resolved);
+                Link(link, 1, resolved, null, issue == null ? 1 : 2);
             }
             void Link(string raw, int kind, int? file, int? symbol, int status) =>
                 insert("INSERT INTO doc_links VALUES($site,$line,$raw,$kind,$file,$sid,$status)",
-                    ("$site",site), ("$line",pos.First), ("$raw",raw), ("$kind",kind), ("$file",file), ("$sid",symbol), ("$status",status));
+                    ("$site",site), ("$line",line), ("$raw",raw), ("$kind",kind), ("$file",file), ("$sid",symbol), ("$status",status));
+            var sourceId = edge.SourceNodeId;
             if (edge.Kind is "documents_symbol" or "mentions_symbol")
+            {
+                var src = nodes[sourceId];
                 while (src.Kind is not (HarnessNodeKind.Section or HarnessNodeKind.Document) && src.ParentId is {} ancestor)
                     src = nodes[ancestor];
-            if (!ids.TryGetValue(src.Id,out var from) || !ids.TryGetValue(target.Id,out var to)) continue;
-            var kind = Array.IndexOf(Kinds,edge.Kind switch
+                sourceId = src.Id;
+            }
+            if (!hasTarget || !ids.TryGetValue(sourceId, out var from)) continue;
+            var kind = KindIds.GetValueOrDefault(edge.Kind switch
             {
                 "typeUse" => "type_use", "references_member" or "reads" or "writes" or "memberAccess" => "member_access",
                 "constructs" or "creates" or "objectCreation" => "instantiates", _ => edge.Kind
@@ -270,8 +326,8 @@ internal static class GraphProjection
             var key = (from,to,kind);
             var certainty = edge.Certainty == HarnessCertainty.Resolved ? 1 : 2;
             var prior = edges.GetValueOrDefault(key);
-            edges[key] = prior.Hits == 0 || (certainty,site,pos.First).CompareTo((prior.Certainty,prior.File,prior.Line)) < 0
-                ? (site,pos.First,prior.Hits+1,certainty) : (prior.File,prior.Line,prior.Hits+1,prior.Certainty);
+            edges[key] = prior.Hits == 0 || (certainty,site,line).CompareTo((prior.Certainty,prior.File,prior.Line)) < 0
+                ? (site,line,prior.Hits+1,certainty) : (prior.File,prior.Line,prior.Hits+1,prior.Certainty);
         }
         if (!markdownOnly)
         foreach (var node in graph.Nodes)
@@ -302,12 +358,14 @@ internal static class GraphProjection
                 insert("DELETE FROM edges WHERE src_sid=$src AND dst_sid=$dst AND kind_id=$kind",
                     ("$src",key.Source), ("$dst",key.Target), ("$kind",key.Kind));
         }
-        foreach (var (key,value) in edges)
+        using (PhaseMetrics.Measure("projection.relations"))
+        foreach (var (key,value) in edges.OrderBy(pair => pair.Key))
             if (!retained.Contains(key))
                 insert("INSERT OR REPLACE INTO edges VALUES($src,$dst,$kind,$file,$line,$hits,$certainty)",
                     ("$src",key.Source), ("$dst",key.Target), ("$kind",key.Kind), ("$file",value.File), ("$line",value.Line),
                     ("$hits",value.Hits), ("$certainty",value.Certainty));
         if (markdownOnly) return;
+        using var adjacency = PhaseMetrics.Measure("projection.adjacency");
         if (edges.Count >= 1024)
         {
             insert("""
@@ -325,8 +383,9 @@ internal static class GraphProjection
             WITH degree AS MATERIALIZED (
               SELECT dst_sid, COUNT(*) AS n FROM edges e JOIN symbols s ON s.sid=e.src_sid
               WHERE s.is_test=0 AND e.kind_id NOT IN (16,17,20) AND e.certainty=1 GROUP BY dst_sid)
-            UPDATE symbols SET in_degree=coalesce((SELECT n FROM degree WHERE dst_sid=sid),0)
-            WHERE in_degree<>coalesce((SELECT n FROM degree WHERE dst_sid=sid),0)
+            UPDATE symbols AS current SET in_degree=coalesce(d.n,0)
+            FROM symbols AS s LEFT JOIN degree AS d ON d.dst_sid=s.sid
+            WHERE current.sid=s.sid AND current.in_degree<>coalesce(d.n,0)
             """);
 
         string? LinkIssue(string source,string target,out int? resolved)
@@ -363,9 +422,14 @@ internal static class GraphProjection
         Position? Locate(HarnessLocation? location)
         {
             if (location?.RawSpan is not {} span || !sourceLines.TryGetValue(location.SourceId,out var lines)) return null;
-            int Line(int offset) { var i = Array.BinarySearch(lines,offset); return i < 0 ? ~i : i+1; }
-            return new(location.SourceId,files[location.SourceId].RelativePath,span.Start,span.Length,Line(span.Start),
-                Line(span.Length == 0 ? span.Start : span.End-1));
+            return new(location.SourceId, files[location.SourceId].RelativePath, span.Start, span.Length, Line(lines, span.Start),
+                Line(lines, span.Length == 0 ? span.Start : span.End - 1));
+        }
+
+        static int Line(int[] lines, int offset)
+        {
+            var i = Array.BinarySearch(lines, offset);
+            return i < 0 ? ~i : i + 1;
         }
     }
 

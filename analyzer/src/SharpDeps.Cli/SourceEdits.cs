@@ -139,10 +139,9 @@ public static partial class CliIndexer
         var previous = reader.ForSourceEdit(token);
         if (previous.DeferredCodeEdges == null || previous.SourceLayouts is not { } layouts ||
             !hashes.Keys.All(layouts.ContainsKey)) return null;
-        var packages = previous.StoredPackageBodies.ToDictionary(b => b.SourceId);
         var headers = JsonSerializer.Deserialize<PackageCheck[]>(edits.PackageInputs);
         if (headers == null || !headers.SelectMany(h => h.Packages).Select(p => p.SourceId)
-                .Order(StringComparer.Ordinal).SequenceEqual(packages.Keys.Order(StringComparer.Ordinal))) return null;
+                .Order(StringComparer.Ordinal).SequenceEqual(previous.StoredPackageBodies.Select(b => b.SourceId).Order(StringComparer.Ordinal))) return null;
         var graph = previous.Graph;
         var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
             && d.Code != "cli.semanticGraphReused").ToList();
@@ -152,26 +151,28 @@ public static partial class CliIndexer
         var snapshot = RebindContent(previous, files, hashes, Guid.NewGuid().ToString("N"),
             checked(graph.Generation + 1), diagnostics);
         PhaseMetrics.Count("projects.reused", graph.Variants.Count);
-        return new(snapshot, () =>
-        {
-            foreach (var header in headers)
-            {
-                foreach (var input in header.Packages)
-                {
-                    if (header.RestorePaths == null) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
-                    var body = packages[input.SourceId].Body;
-                    var binding = CliPackageSource.Bind(header.ProjectPath, header.Framework, input.Path,
-                        body[input.Offset..], header.RestorePaths, token);
-                    if (binding.EvidenceHash != input.EvidenceHash || binding.Text != body || binding.CompilationOffset != input.Offset)
-                        throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
-                }
-            }
-            if (!IncrementalSyncPlanner.ExternalUnchanged(snapshot.ExternalInputs) ||
-                !WalkInputs(options.Root, options.IndexPath, token, null).ToHashSet(PathComparer).SetEquals(plan.Inputs))
-                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
-        })
+        return new(snapshot, () => VerifyRetained(options, plan, snapshot, headers, token))
         {
             SyncMode = "tier1a-local", ChangedPaths = plan.Changed, PreviousSnapshot = previous
         };
+    }
+
+    private static void VerifyRetained(CliIndexOptions options, SyncPlan plan, IndexSnapshot snapshot,
+        PackageCheck[] headers, CancellationToken token)
+    {
+        var packages = snapshot.StoredPackageBodies.ToDictionary(b => b.SourceId);
+        foreach (var header in headers)
+        {
+            foreach (var input in header.Packages)
+            {
+                if (header.RestorePaths == null) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+                var body = packages[input.SourceId].Body;
+                var binding = CliPackageSource.Bind(header.ProjectPath, header.Framework, input.Path,
+                    body[input.Offset..], header.RestorePaths, token);
+                if (binding.EvidenceHash != input.EvidenceHash || binding.Text != body || binding.CompilationOffset != input.Offset)
+                    throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+            }
+        }
+        VerifyMembership(options, plan, snapshot.ExternalInputs, token);
     }
 }

@@ -2,6 +2,7 @@ namespace SharpDeps.Cli;
 
 using System.Buffers.Binary;
 using System.IO.Pipes;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -95,13 +96,40 @@ internal static class CoordinatorProtocol
         if (stream.Length is < 2 or > 8192) throw new CliFailure("COORDINATOR_OWNER_INVALID", 6);
         var bytes = new byte[checked((int)stream.Length)];
         stream.ReadExactly(bytes);
-        var owner = Decode<CoordinatorOwner>(bytes);
+        CoordinatorOwner owner;
+        try { owner = ReadOwner(bytes); }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException)
+        { throw new CliFailure("COORDINATOR_FRAME_INVALID", 6); }
         if (owner.Protocol != Version) throw new CliFailure("COORDINATOR_PROTOCOL_MISMATCH", 6);
         if (owner.Instance == Guid.Empty || owner.WorkspaceUuid != uuid || !CliPaths.SamePath(owner.Root, root) || !CliPaths.SamePath(owner.IndexPath, indexPath)
             || owner.Endpoint != "sharpdeps-" + owner.Instance.ToString("N") || owner.ProcessId < 1
-            || !DateTimeOffset.TryParse(owner.ProcessStartUtc, out _))
+            || !DateTime.TryParseExact(owner.ProcessStartUtc, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out _))
             throw new CliFailure("COORDINATOR_OWNER_INVALID", 6);
         return owner;
+    }
+
+    private static CoordinatorOwner ReadOwner(byte[] bytes)
+    {
+        using var json = JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 8 });
+        int protocol = 0, processId = 0;
+        Guid instance = default, workspaceUuid = default;
+        string root = "", indexPath = "", endpoint = "", processStartUtc = "";
+        foreach (var field in json.RootElement.EnumerateObject())
+        {
+            switch (field.Name)
+            {
+                case "protocol": protocol = field.Value.GetInt32(); break;
+                case "instance": instance = field.Value.GetGuid(); break;
+                case "workspaceUuid": workspaceUuid = field.Value.GetGuid(); break;
+                case "root": root = field.Value.GetString() ?? ""; break;
+                case "indexPath": indexPath = field.Value.GetString() ?? ""; break;
+                case "endpoint": endpoint = field.Value.GetString() ?? ""; break;
+                case "processId": processId = field.Value.GetInt32(); break;
+                case "processStartUtc": processStartUtc = field.Value.GetString() ?? ""; break;
+                default: throw new CliFailure("COORDINATOR_FRAME_INVALID", 6);
+            }
+        }
+        return new(protocol, instance, workspaceUuid, root, indexPath, endpoint, processId, processStartUtc);
     }
 
     internal static string MetadataPath(string indexPath) => indexPath + ".owner.json";
@@ -115,8 +143,18 @@ internal static class CoordinatorProtocol
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(stream, owner, Json);
-                stream.Flush(true);
+                using var json = new Utf8JsonWriter(stream);
+                json.WriteStartObject();
+                json.WriteNumber("protocol", owner.Protocol);
+                json.WriteString("instance", owner.Instance);
+                json.WriteString("workspaceUuid", owner.WorkspaceUuid);
+                json.WriteString("root", owner.Root);
+                json.WriteString("indexPath", owner.IndexPath);
+                json.WriteString("endpoint", owner.Endpoint);
+                json.WriteNumber("processId", owner.ProcessId);
+                json.WriteString("processStartUtc", owner.ProcessStartUtc);
+                json.WriteEndObject();
+                json.Flush();
             }
             if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             CliPaths.RejectLinks(path);

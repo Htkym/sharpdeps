@@ -8,16 +8,21 @@ internal static class SdkRoslyn
 {
     private static readonly Lazy<string?> DirectoryPath = new(Find);
 
+    [System.Runtime.CompilerServices.ModuleInitializer]
     internal static void Register() => AssemblyLoadContext.Default.Resolving += Resolve;
 
     private static Assembly? Resolve(AssemblyLoadContext context, AssemblyName name)
     {
-        if (name.Name == "NuGet.Frameworks" && name.Version?.Major == 8 && DirectoryPath.Value is { } tools)
+        if ((name.Name is "NuGet.Frameworks" or "NuGet.Packaging" or "NuGet.Common" or "NuGet.Configuration" or "NuGet.Versioning"
+                && name.Version?.Major == 8 || name.Name == "Newtonsoft.Json" && name.Version?.Major == 13
+                || name.Name == "System.Security.Cryptography.Pkcs" && name.Version?.Major == 11)
+            && DirectoryPath.Value is { } tools)
         {
-            var path = Path.GetFullPath("../../NuGet.Frameworks.dll", tools);
+            var path = Path.GetFullPath("../../" + name.Name + ".dll", tools);
             return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
         }
-        if (name.Name is not ("Microsoft.CodeAnalysis" or "Microsoft.CodeAnalysis.CSharp"
+        if (name.Name is not ("Humanizer" or "Microsoft.VisualStudio.SolutionPersistence"
+            or "Microsoft.CodeAnalysis" or "Microsoft.CodeAnalysis.CSharp"
             or "Microsoft.CodeAnalysis.Workspaces" or "Microsoft.CodeAnalysis.CSharp.Workspaces"
             or "Microsoft.CodeAnalysis.ExternalAccess.RazorCompiler" or "Microsoft.CodeAnalysis.Workspaces.MSBuild"
             or "Microsoft.CodeAnalysis.Workspaces.MSBuild.Contracts") || DirectoryPath.Value is not { } directory)

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.MSBuild;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Core.Xml;
@@ -88,7 +89,7 @@ public static class SemanticLoader
 
     internal static async Task<SemanticColdLoad> LoadCandidateAsync(
         SemanticLoadOptions options,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, DesignTimeSolution.Evaluation? prepared = null)
     {
         using var loadMetrics = PhaseMetrics.Measure("semantic.load");
         if (!Microsoft.Build.Locator.MSBuildLocator.IsRegistered)
@@ -126,20 +127,34 @@ public static class SemanticLoader
         static ProbeDiagnostic Describe(WorkspaceDiagnostic diagnostic) => new(diagnostic.Kind.ToString(), diagnostic.Message);
         var limitations = new List<ProbeLimitation>();
 
-        var workspace = MSBuildWorkspace.Create(properties);
-        workspace.RegisterWorkspaceFailedHandler(args => diagnostics.Enqueue(args.Diagnostic));
+        var owner = new Lazy<MSBuildWorkspace>(() =>
+        {
+            var created = MSBuildWorkspace.Create(properties);
+            created.RegisterWorkspaceFailedHandler(args => diagnostics.Enqueue(args.Diagnostic));
+            return created;
+        });
 
+        MSBuildWorkspace? workspace = null;
         Solution solution;
         try
         {
             using var openMetrics = PhaseMetrics.Measure("semantic.msbuild-open");
             using var progress = SemanticLoadMetrics.TryCreate();
-            solution = await OpenAsync(workspace, targetPath, options.SelectedProjectPaths, progress, cancellationToken);
+            var loading = SemanticEnvironment.SupportsThreadedBuild && options.SelectedProjectPaths is not { Count: > 0 }
+                ? Task.Run(() => DesignTimeSolution.TryOpen(owner, properties, targetPath, progress, cancellationToken, prepared), cancellationToken)
+                : null;
+            Solution? inProcess = null;
+            try { workspace = owner.Value; }
+            finally
+            {
+                if (loading is not null) inProcess = await loading;
+            }
+            solution = inProcess ?? await OpenAsync(workspace, targetPath, options.SelectedProjectPaths, progress, cancellationToken);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
             limitations.Add(new ProbeLimitation("semantic.loadFailed", error.Message, null));
-            workspace.Dispose();
+            workspace?.Dispose();
             var failures = diagnostics.Select(Describe).ToArray();
             return new SemanticColdLoad(null, null, options, failures, new SemanticLoadResult(
                 new SemanticProbeReport(
@@ -160,7 +175,7 @@ public static class SemanticLoader
         }
         catch
         {
-            workspace.Dispose();
+            workspace?.Dispose();
             throw;
         }
 
@@ -707,7 +722,6 @@ public static class SemanticLoader
                         compilation = compilation.AddReferences(additions);
                         transitive[key] = additions.Length;
                     }
-                    result[key] = compilation;
                     return compilation;
                 }, cancellationToken);
             }
@@ -723,6 +737,9 @@ public static class SemanticLoader
             await Task.Run(() =>
             {
                 using var metrics = PhaseMetrics.Measure("semantic.diagnostics");
+                compilation = compilation.WithAnalyzers([], new CompilationWithAnalyzersOptions(
+                    new AnalyzerOptions([]), null, compilation.Options.ConcurrentBuild, false, compilation.Options.ReportSuppressedDiagnostics)).Compilation;
+                result[key] = compilation;
                 errors[key] = compilation.GetDiagnostics(cancellationToken)
                     .Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
             }, cancellationToken);

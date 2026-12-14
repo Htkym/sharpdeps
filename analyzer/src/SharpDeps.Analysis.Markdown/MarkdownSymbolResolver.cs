@@ -78,10 +78,15 @@ public static class MarkdownSymbolResolver
 
     internal static HashSet<string> LookupNames(MarkdownPreparedInput input, CancellationToken token)
     {
-        var keys = new HashSet<string>(StringComparer.Ordinal);
         var facts = input.Facts;
-        foreach (var text in facts.TextRegions.Select(r => r.Content.Text)
-            .Concat(facts.Headings.Select(h => h.Text.Text)).Concat(facts.Fences.Select(f => f.Content.Text)))
+        return LookupNames(facts.TextRegions.Select(r => r.Content.Text)
+            .Concat(facts.Headings.Select(h => h.Text.Text)).Concat(facts.Fences.Select(f => f.Content.Text)), token);
+    }
+
+    internal static HashSet<string> LookupNames(IEnumerable<string?> texts, CancellationToken token)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var text in texts)
         {
             if (text == null) continue;
             foreach (Match match in Names.Matches(text))
@@ -395,12 +400,18 @@ public static class MarkdownSymbolResolver
         }
     }
 
+    internal static string? LookupKey(MarkdownSymbolMention mention, IReadOnlyDictionary<string, string>? aliases)
+    {
+        var token = mention.Token.StartsWith("global::", StringComparison.Ordinal) ? mention.Token[8..] : mention.Token;
+        return mention.Selector == "sourceId" ? aliases?.GetValueOrDefault(token) : token;
+    }
+
     private static MarkdownSymbolMention Bind(MarkdownSymbolMention mention, MarkdownSymbolCatalog catalog,
         ILookup<string, MarkdownSymbolCandidate>? names = null)
     {
         var globallyQualified = mention.Token.StartsWith("global::", StringComparison.Ordinal);
         var token = globallyQualified ? mention.Token[8..] : mention.Token;
-        var key = mention.Selector == "sourceId" ? catalog.CodeFileAliases?.GetValueOrDefault(token) : token;
+        var key = LookupKey(mention, catalog.CodeFileAliases);
         var selected = names is null ? catalog.Symbols : key is null ? [] : names[key];
         var candidates = selected.Where(s => MatchesScope(s, mention.Scope));
         candidates = mention.Selector switch
@@ -517,7 +528,7 @@ public static class MarkdownSymbolResolver
         => new(graph.WorkspaceId, documentId, graph.Nodes.Single(n => n.Id == documentId).Location!, graph.SnapshotId, graph.Generation,
             catalogCoverage, Array.AsReadOnly(mentions.ToArray()), Array.AsReadOnly(reasons.ToArray()));
 
-    private static string LocalId(params string[] parts)
+    internal static string LocalId(params string[] parts)
         => "hmdf_" + Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(
             string.Concat(parts.Select(p => p.Length + ":" + p))))).ToLowerInvariant();
 }

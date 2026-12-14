@@ -237,7 +237,8 @@ public sealed partial class LithoSharpMarkdownAdapter
             edges.Add(new(id, from, to, null, null, null, kind, certainty, "sharpdeps-markdown/1", Location(evidence)));
             return id;
         }
-        string LocalId(string kind, string key) => OccurrenceId(documentId, request, facts, kind, key);
+        string LocalId(string kind, string key) => OccurrenceId(documentId, request.ScopeId, request.SourceId,
+            request.SourceVersion, facts.TextHash, facts.ParserVersion, facts.OptionsHash, kind, key);
         void AddMetadataSearch(string key, MarkdownYamlNode value)
         {
             if (value.Kind == MarkdownYamlKind.Scalar) search.Add(new(documentId, "metadata:" + key, value.Scalar));
@@ -273,11 +274,12 @@ public sealed partial class LithoSharpMarkdownAdapter
         }
     }
 
-    private static string OccurrenceId(string documentId, MarkdownGraphRequest request, MarkdownDocument facts, string kind, string key)
+    internal static string OccurrenceId(string documentId, string scope, string source, string? version,
+        string? contentHash, string parser, string options, string kind, string key)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (var value in new string?[] { "sharpdeps-markdown-projection/1", documentId, request.ScopeId, request.SourceId,
-            request.SourceVersion, facts.TextHash, facts.ParserVersion, facts.OptionsHash, kind, key })
+        foreach (var value in new string?[] { "sharpdeps-markdown-projection/1", documentId, scope, source,
+            version, contentHash, parser, options, kind, key })
         {
             hash.AppendData(new byte[] { value is null ? (byte)0 : (byte)1 });
             if (value is null) continue;

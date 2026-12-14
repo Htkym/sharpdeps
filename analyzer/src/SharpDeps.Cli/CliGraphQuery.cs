@@ -37,9 +37,16 @@ public static partial class CliApplication
         {
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
-            using var session = new IndexToolSession(workspace.IndexPath);
-            await using var adapter = new McpQueryAdapter((tool, input, ct) => CallAsync(host, workspace, tool, input, ct, session));
-            return await McpHost.RunAsync(adapter, token);
+            var session = new Lazy<McpSession>(() => Start(host, workspace));
+            try
+            {
+                await using var adapter = new McpQueryAdapter((tool, input, ct) => session.Value.Execute(tool, input, ct));
+                return await McpHost.RunAsync(adapter, token);
+            }
+            finally
+            {
+                if (session.IsValueCreated) session.Value.Index.Dispose();
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return 130; }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -48,6 +55,15 @@ public static partial class CliApplication
             await error.WriteLineAsync(failure.Code);
             return failure.ExitCode;
         }
+    }
+
+    private sealed record McpSession(IDisposable Index,
+        Func<string, JsonElement, CancellationToken, Task<(string Text, bool Error)>> Execute);
+
+    private static McpSession Start(CliArguments host, CliWorkspace workspace)
+    {
+        var session = new IndexToolSession(workspace.IndexPath);
+        return new(session, (tool, input, ct) => CallAsync(host, workspace, tool, input, ct, session));
     }
 
     internal static async Task<(string Text, bool Error)> CallAsync(CliArguments host, CliWorkspace workspace,
@@ -104,7 +120,7 @@ public static partial class CliApplication
             RedirectStandardError = true, RedirectStandardInput = true, WorkingDirectory = workspace.Root
         };
         if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            start.ArgumentList.Add(typeof(CliApplication).Assembly.Location);
+            start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, Path.GetFileName(typeof(CliApplication).Assembly.Location)));
         foreach (var argument in new[] { "sync", "--root", workspace.Root, "--index", workspace.IndexPath, "--trusted", "--quiet" })
             start.ArgumentList.Add(argument);
         if (full) start.ArgumentList.Add("--full");

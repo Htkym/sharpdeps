@@ -28,6 +28,8 @@ public static class SemanticEnvironment
 {
     private static Microsoft.Build.Locator.VisualStudioInstance? registeredInstance;
 
+    internal static bool SupportsThreadedBuild => registeredInstance?.Version.Major >= 11;
+
     /// <summary>
     /// Locates and registers an MSBuild instance. Returns false with a reason when
     /// no usable instance exists; the caller must then report a diagnosable

@@ -208,10 +208,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         {
                             PhaseMetrics.Decision("index.prepared-state", "adoption-failed");
                         }
-                        var snapshot = built.Snapshot;
-                        result = new(snapshot.Graph.WorkspaceId, snapshot.Graph.SnapshotId, snapshot.Graph.Generation,
-                            snapshot.Graph.Coverage.ToString(), built.SyncMode,
-                            snapshot.Files.Count, snapshot.TotalNodes, snapshot.TotalEdges);
+                        result = built.Result();
                         metrics?.Complete();
                         committed = result;
                         verifyQueryInputs = built.VerifyQueryInputs;

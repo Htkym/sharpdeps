@@ -115,10 +115,10 @@ public sealed class PackageSourceTests
         entry.ExtractToFile(source);
         var compilationText = File.ReadAllText(source, Encoding.UTF8);
         fixture.Assets["libraries"] = new JsonObject { [library.Key] = library.Value.DeepClone() };
-        fixture.Assets["targets"] = new JsonObject { ["net10.0"] = new JsonObject
+        fixture.Assets["targets"] = new JsonObject { ["net11.0"] = new JsonObject
             { [library.Key] = new JsonObject { ["type"] = "package" } } };
         fixture.SaveAssets();
-        var binding = CliPackageSource.Bind(fixture.ProjectPath, "net10.0", source, compilationText, fixture.Paths);
+        var binding = CliPackageSource.Bind(fixture.ProjectPath, "net11.0", source, compilationText, fixture.Paths);
         Assert.Equal(id, binding.PackageId);
         Assert.Equal(compilationText, binding.Text[binding.CompilationOffset..]);
         Assert.Equal(expectedHash, JsonNode.Parse(File.ReadAllText(Path.Combine(directory, ".nupkg.metadata")))!["contentHash"]!.GetValue<string>());
@@ -133,7 +133,7 @@ public sealed class PackageSourceTests
         {
             ["dependencies"] = new JsonObject
             {
-                ["net10.0"] = new JsonObject { ["Test.Package"] = new JsonObject
+                ["net11.0"] = new JsonObject { ["Test.Package"] = new JsonObject
                     { ["resolved"] = "1.0.0", ["contentHash"] = metadata["contentHash"]!.DeepClone() } },
                 ["net8.0"] = new JsonObject { ["Test.Package"] = new JsonObject
                     { ["resolved"] = "2.0.0", ["contentHash"] = "another-version" } },
@@ -145,20 +145,20 @@ public sealed class PackageSourceTests
         var workspace = Guid.NewGuid();
         var rootId = Identity.WorkspaceRootId(fixture.Root);
         var project = HarnessIdentity.ProjectId(workspace, "App.csproj");
-        var variant = HarnessIdentity.VariantId(workspace, project, "net10.0", "Debug");
+        var variant = HarnessIdentity.VariantId(workspace, project, "net11.0", "Debug");
         SourceDocumentRegistry Registry() => new(rootId, fixture.Root, HarnessIdentity.WorkspaceId(workspace));
         SharpDeps.Analysis.Contracts.SourceDocument Register(SourceDocumentRegistry registry, string key, string stable)
             => registry.RegisterPackage(key, "App", stable, info.PackageId, info.Version, info.RelativePath,
                 fixture.SourcePath, info.ContentHash, info.ByteLength);
         var forward = Registry();
-        var first = Register(forward, "absolute-original|net10.0", variant);
+        var first = Register(forward, "absolute-original|net11.0", variant);
         var other = Register(forward, "other", "other-stable-variant");
         var relocatedRoot = fixture.Root + "-relocated";
         var reverse = new SourceDocumentRegistry(Identity.WorkspaceRootId(relocatedRoot), relocatedRoot,
             HarnessIdentity.WorkspaceId(workspace));
         Assert.Equal(other, Register(reverse, "other", "other-stable-variant"));
-        Assert.Equal(first, Register(reverse, "relocated-absolute|net10.0", variant));
-        Assert.Equal(first, forward.ResolveTreeDocument("absolute-original|net10.0", fixture.Tree));
+        Assert.Equal(first, Register(reverse, "relocated-absolute|net11.0", variant));
+        Assert.Equal(first, forward.ResolveTreeDocument("absolute-original|net11.0", fixture.Tree));
         Assert.Equal("packageSource", first.Origin);
         Assert.Equal(2, forward.Documents.Count);
 
@@ -189,8 +189,8 @@ public sealed class PackageSourceTests
     }
 
     [Theory]
-    [InlineData("net10.0", "2.0.0")]
-    [InlineData("net10.0", "1.0.0")]
+    [InlineData("net11.0", "2.0.0")]
+    [InlineData("net11.0", "1.0.0")]
     [InlineData("net8.0", "1.0.0")]
     [InlineData("net8.0", "not-a-version")]
     public void MatchingLockEntriesWithoutHashesCannotBypassProvenance(string framework, string version)
@@ -207,7 +207,7 @@ public sealed class PackageSourceTests
     }
 
     [Theory]
-    [InlineData("net10.0")]
+    [InlineData("net11.0")]
     [InlineData("net8.0")]
     public void MatchingLockEntriesRequireResolvedVersionEvenWithValidHash(string framework)
     {
@@ -237,11 +237,11 @@ public sealed class PackageSourceTests
         if (missing == "framework")
             dependencies.Clear();
         else if (missing == "package")
-            dependencies["net10.0"] = new JsonObject();
+            dependencies["net11.0"] = new JsonObject();
         else
         {
-            dependencies["net8.0"] = dependencies["net10.0"]!.DeepClone();
-            dependencies.Remove("net10.0");
+            dependencies["net8.0"] = dependencies["net11.0"]!.DeepClone();
+            dependencies.Remove("net11.0");
         }
         File.WriteAllText(lockPath, locked.ToJsonString());
         var error = Assert.Throws<PackageDocumentRegistrationException>(() => fixture.Bind());
@@ -400,7 +400,7 @@ public sealed class PackageSourceTests
         {
             Directory.CreateDirectory(Path.Combine(Root, "obj"));
             Directory.CreateDirectory(Path.GetDirectoryName(SourcePath)!);
-            File.WriteAllText(ProjectPath, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
+            File.WriteAllText(ProjectPath, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>"
                 + "<ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>");
             CliTests.PinRegisteredSdk(Root);
             Assert.True(SemanticEnvironment.TryRegister(Root, out var reason), reason);
@@ -411,7 +411,7 @@ public sealed class PackageSourceTests
             Assets = new JsonObject
             {
                 ["project"] = new JsonObject { ["restore"] = new JsonObject { ["projectPath"] = ProjectPath, ["packagesPath"] = Cache } },
-                ["targets"] = new JsonObject { ["net10.0"] = new JsonObject { ["test.package/1.0.0"] = new JsonObject { ["type"] = "package" } } },
+                ["targets"] = new JsonObject { ["net11.0"] = new JsonObject { ["test.package/1.0.0"] = new JsonObject { ["type"] = "package" } } },
                 ["libraries"] = new JsonObject { ["test.package/1.0.0"] = new JsonObject
                 {
                     ["type"] = "package", ["path"] = "test.package/1.0.0",
@@ -424,7 +424,7 @@ public sealed class PackageSourceTests
         }
 
         public CliPackageSource.Binding Bind(string? text = null)
-            => CliPackageSource.Bind(ProjectPath, "net10.0", Tree.FilePath, text ?? Tree.GetText().ToString(), Paths);
+            => CliPackageSource.Bind(ProjectPath, "net11.0", Tree.FilePath, text ?? Tree.GetText().ToString(), Paths);
 
         public void SaveAssets() => File.WriteAllText(Path.Combine(Root, "obj", "project.assets.json"), Assets.ToJsonString());
 
@@ -436,7 +436,7 @@ public sealed class PackageSourceTests
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, new JsonObject
             {
-                ["dependencies"] = new JsonObject { ["net10.0"] = new JsonObject
+                ["dependencies"] = new JsonObject { ["net11.0"] = new JsonObject
                     { ["Test.Package"] = new JsonObject { ["resolved"] = "1.0.0", ["contentHash"] = hash } } }
             }.ToJsonString());
         }
@@ -459,7 +459,7 @@ public sealed class PackageSourceTests
             var assetsPath = Path.Combine(Root, customIntermediate ? ".obj/custom" : "obj", "project.assets.json");
             var restored = JsonNode.Parse(File.ReadAllText(assetsPath))!;
             restored["libraries"]!["test.package/1.0.0"] = Assets["libraries"]!["test.package/1.0.0"]!.DeepClone();
-            restored["targets"]!["net10.0"]!["test.package/1.0.0"] = Assets["targets"]!["net10.0"]!["test.package/1.0.0"]!.DeepClone();
+            restored["targets"]!["net11.0"]!["test.package/1.0.0"] = Assets["targets"]!["net11.0"]!["test.package/1.0.0"]!.DeepClone();
             File.WriteAllText(assetsPath, restored.ToJsonString());
         }
 

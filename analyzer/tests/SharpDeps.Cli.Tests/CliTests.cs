@@ -20,7 +20,7 @@ public sealed partial class CliTests
     {
         using var fixture = new Fixture(seed: false);
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), "<Project />");
-        File.Copy(Path.Combine(SemanticBaselineFixture().Root, "global.json"), Path.Combine(fixture.Root, "global.json"));
+        PinRegisteredSdk(fixture.Root);
         var size = IndexSnapshotValidator.MaximumInputFileBytes + 1;
         using (var input = File.Create(Path.Combine(fixture.Root, "private-guide.md")))
             input.SetLength(size);
@@ -200,6 +200,18 @@ public sealed partial class CliTests
         Assert.DoesNotContain(fixture.Root, invalid.Json, StringComparison.Ordinal);
         using var document = JsonDocument.Parse(invalid.Json);
         Assert.Single(document.RootElement.GetProperty("errors").EnumerateArray());
+        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"), "<Project/>");
+        var state = Path.Combine(fixture.Root, ".sharpdeps/workspace.json");
+        Assert.Equal("WORKSPACE_STATE_INVALID", Code((await Run("sync", "--trusted", "--root", fixture.Root)).Json));
+        File.Delete(state);
+        Assert.Equal("WORKSPACE_STATE_MISSING", Code((await Run("sync", "--trusted", "--root", fixture.Root)).Json));
+        Assert.False(File.Exists(state));
+        File.WriteAllText(state, JsonSerializer.Serialize(new { schemaVersion = 1, workspaceUuid = Guid.NewGuid(),
+            cursorKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)) }));
+        Assert.Equal("INDEX_WORKSPACE_MISMATCH", Code((await Run("sync", "--trusted", "--root", fixture.Root)).Json));
+        Assert.False(File.Exists(CoordinatorProtocol.MetadataPath(fixture.IndexPath)));
+        using var latest = IndexReader.Open(fixture.IndexPath, fixture.Uuid, TestContext.Current.CancellationToken);
+        Assert.Equal(1, latest.Generation);
     }
 
     [Fact]
@@ -408,7 +420,7 @@ public sealed partial class CliTests
             File.WriteAllText(target, $$"""
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup>
-                    <TargetFramework>net10.0</TargetFramework>
+                    <TargetFramework>net11.0</TargetFramework>
                     <EnableNETAnalyzers>false</EnableNETAnalyzers>
                   </PropertyGroup>
                   <UsingTask TaskName="HoldSharedPublication" TaskFactory="RoslynCodeTaskFactory"
@@ -647,6 +659,22 @@ public sealed partial class CliTests
         Assert.Throws<CliFailure>(() => CoordinatorProtocol.Decode<CoordinatorRequest>([0xff, 0xfe]));
         using var tooLarge = new MemoryStream([0xff, 0xff, 0xff, 0x7f]);
         await Assert.ThrowsAsync<CliFailure>(() => CoordinatorProtocol.ReadAsync<CoordinatorRequest>(tooLarge, deadline.Token));
+        Assert.Equal(owner.Owner, CoordinatorProtocol.Discover(fixture.Root, fixture.IndexPath, fixture.Uuid));
+        var descriptor = CoordinatorProtocol.MetadataPath(fixture.IndexPath);
+        var valid = File.ReadAllText(descriptor);
+        foreach (var (malformed, diagnostic) in new[]
+        {
+            ("{\"protocol\":1," + valid[1..], "COORDINATOR_FRAME_INVALID"),
+            ("{\"unexpected\":1," + valid[1..], "COORDINATOR_FRAME_INVALID"),
+            ("""{"protocol":"1"}""", "COORDINATOR_FRAME_INVALID"),
+            ("""{"protocol":1}""", "COORDINATOR_OWNER_INVALID"),
+            ("{}", "COORDINATOR_PROTOCOL_MISMATCH")
+        })
+        {
+            File.WriteAllText(descriptor, malformed);
+            Assert.Equal(diagnostic, Assert.Throws<CliFailure>(() =>
+                CoordinatorProtocol.Discover(fixture.Root, fixture.IndexPath, fixture.Uuid)).Code);
+        }
         using var reader = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
         Assert.Equal(1, reader.Snapshot().Graph.Generation);
     }
@@ -880,6 +908,7 @@ public sealed partial class CliTests
         try
         {
             CopyFixture(fixtureRoot, root);
+            PinRegisteredSdk(root);
             var target = Path.Combine(root, "SemanticBaseline.sln");
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(5));
             await RestoreAndBuildAsync(root, target, deadline.Token);
@@ -926,6 +955,7 @@ public sealed partial class CliTests
             // Work on a copy: the marker below changes what the generator emits, and
             // no other test may observe that state.
             CopyFixture(fixtureRoot, root);
+            PinRegisteredSdk(root);
             var domainProject = Path.Combine(root, "src", "Domain", "Domain.csproj");
             File.WriteAllText(domainProject, File.ReadAllText(domainProject).Replace("</Project>",
                 "  <ItemGroup>\n    <AdditionalFiles Include=\"*.overbudget\" />\n  </ItemGroup>\n</Project>",
@@ -992,11 +1022,11 @@ public sealed partial class CliTests
             """);
         Write("Unused.csproj", "<invalid");
         Write("Services/Services.csproj", """
-            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>
             """);
         Write("Api/Api.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
-              <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
               <Import Project="../.nuget/used.props" />
               <ItemGroup><ProjectReference Include="../Services/Services.csproj" /></ItemGroup>
             </Project>
@@ -1014,7 +1044,7 @@ public sealed partial class CliTests
             }
             """);
         Write("Services/Service.cs", "public static class Service { public static int Read() => 1; public static int ReadNew() => 2; }");
-        File.Copy(Path.Combine(SemanticBaselineFixture().Root, "global.json"), Path.Combine(root, "global.json"));
+        PinRegisteredSdk(root);
         Write("restore.config", "<configuration><packageSources><clear /></packageSources></configuration>");
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         await OracleProcess.ExecuteAsync(root, ["restore", "Api/Api.csproj", "--configfile", "restore.config"],
@@ -1050,7 +1080,7 @@ public sealed partial class CliTests
         Assert.Equal("semantic-load", detail.GetProperty("stage").GetString());
         Assert.Equal("compilation-errors", detail.GetProperty("reason").GetString());
         Assert.Equal("Services.csproj", detail.GetProperty("project").GetString());
-        Assert.Equal("net10.0", detail.GetProperty("targetFramework").GetString());
+        Assert.Equal("net11.0", detail.GetProperty("targetFramework").GetString());
         Assert.False(string.IsNullOrEmpty(detail.GetProperty("sdkVersion").GetString()));
         Assert.Equal("CS1029", detail.GetProperty("representativeDiagnostic").GetString());
         Assert.DoesNotContain("PRIVATE_DIAGNOSTIC_TEXT", failed.Json);
@@ -1088,13 +1118,13 @@ public sealed partial class CliTests
         File.Copy(typeof(HarnessGraphEnvelope).Assembly.Location, reference);
         File.WriteAllText(project, """
             <Project Sdk="Microsoft.NET.Sdk">
-              <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
               <ItemGroup>
                 <Reference Include="SharpDeps.Analysis.Contracts"><HintPath>.nuget/SharpDeps.Analysis.Contracts.dll</HintPath></Reference>
               </ItemGroup>
             </Project>
             """);
-        File.Copy(Path.Combine(SemanticBaselineFixture().Root, "global.json"), Path.Combine(root, "global.json"));
+        PinRegisteredSdk(root);
         File.WriteAllText(Path.Combine(root, "NuGet.Config"), "<configuration><packageSources><clear /></packageSources></configuration>");
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         await OracleProcess.ExecuteAsync(root, ["restore", project], deadline.Token);
@@ -1160,8 +1190,7 @@ public sealed partial class CliTests
 
     internal static void PinRegisteredSdk(string root)
     {
-        var (sdkRoot, _) = SemanticBaselineFixture();
-        Assert.True(SharpDeps.Analysis.Roslyn.SemanticEnvironment.TryRegister(sdkRoot, out var reason), reason);
+        Assert.True(SharpDeps.Analysis.Roslyn.SemanticEnvironment.TryRegister(AppContext.BaseDirectory, out var reason), reason);
         var sdk = SharpDeps.Analysis.Roslyn.SemanticEnvironment.Describe(root).SdkVersion;
         Assert.NotNull(sdk);
         File.WriteAllText(Path.Combine(root, "global.json"), JsonSerializer.Serialize(new

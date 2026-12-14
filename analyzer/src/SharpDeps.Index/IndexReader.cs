@@ -65,7 +65,7 @@ public sealed partial class IndexReader : IDisposable
     {
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed, this);
-        return manifest ??= Array.AsReadOnly(SyncInputs.Manifest((byte[])Meta("manifest_files")).ToArray());
+        return manifest ??= Array.AsReadOnly(SyncInputs.Manifest((byte[])Meta("manifest_files"), () => (byte[])Meta("manifest_documents")).ToArray());
     }
 
     public IndexSnapshot Snapshot(CancellationToken token = default)
@@ -79,6 +79,7 @@ public sealed partial class IndexReader : IDisposable
     {
         if (IndexDatabase.Scalar(connection, transaction, """
             SELECT count(*) FROM meta WHERE key IN ('markdown_unscoped','code_terms_recoverable') AND value='1'
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key='member_insertion')
             """) is not 2L)
             return ForUpdate(false, token);
 
@@ -93,7 +94,8 @@ public sealed partial class IndexReader : IDisposable
             {
                 Nodes = header.Graph.Nodes.Concat(docs.Graph.Nodes).ToArray(), Markdown = docs.Graph.Markdown
             },
-            Documents = docs.Documents, SearchText = docs.SearchText, ReboundSources = ReadMap("rebound_sources")
+            DocumentGraph = docs.Graph, Documents = docs.Documents, SearchText = docs.SearchText,
+            ReboundSources = ReadMap("rebound_sources")
         };
         return ReadSnapshot(true, false, token, selected: prior);
     }

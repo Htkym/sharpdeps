@@ -117,48 +117,116 @@ public static partial class CliApplication
             // A missing identity on an existing index is never silently replaced.
             var existed = File.Exists(indexPath);
             if (mutation == "update" && !existed) throw new CliFailure("INDEX_MISSING", 3);
-            var discovery = existed && !update.Full
-                ? CliIndexer.DiscoverInputs(root, indexPath, operation.Token)
-                : null;
-            CliWorkspaceState state;
-            try { state = CliWorkspaceState.Open(root, create: !existed); }
-            catch
-            {
-                operation.Cancel();
-                if (discovery != null) await ((Task)discovery).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                throw;
-            }
-            update = update with { Options = update.Options with { WorkspaceUuid = state.WorkspaceUuid } };
             if (existed && !update.Full)
             {
-                update = IncrementalSyncPlanner.Plan(update, operation.Token, discovery);
+                var identity = Task.Factory.StartNew(() =>
+                {
+                    try { return CliWorkspaceState.Open(root, create: false).WorkspaceUuid; }
+                    catch { operation.Cancel(); throw; }
+                }, operation.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                try { update = IncrementalSyncPlanner.Plan(update, operation.Token, identity); }
+                finally { identity.GetAwaiter().GetResult(); }
                 if (update.Noop is { } noop) return await SyncReply(stdout, options, noop, mutation);
             }
+            else update = update with
+            {
+                Options = update.Options with { WorkspaceUuid = CliWorkspaceState.Open(root, create: !existed).WorkspaceUuid }
+            };
             if (timeout == 0) return await IndexExclusiveAsync(options, update, stdout, stderr, token, mutation);
-            var discovered = CoordinatorProtocol.Discover(root, indexPath, state.WorkspaceUuid);
-            CoordinatorReply? reply = null;
-            if (discovered is not null)
-            {
-                reply = await CoordinatorProtocol.TrySendAsync(discovered, new(CoordinatorProtocol.Version, discovered.Instance,
-                    state.WorkspaceUuid, options.RequestId, "update", root, indexPath, true, update.Arguments()), operation.Token);
-            }
-            if (reply is null)
-            {
-                // A stale descriptor never authorizes takeover: this Open must actually acquire the OS lease.
-                using var writer = IndexWriter.Open(root, indexPath, state.WorkspaceUuid, isTrusted: true);
-                await using var owner = new CliCoordinator(writer);
-                if (!options.Has("quiet")) await stderr.WriteLineAsync("sharpdeps: extraction started (no automatic restore)");
-                try { reply = await owner.UpdateAsync(update, options.RequestId, operation.Token); }
-                finally { await owner.DrainAsync(); } // client cancellation cannot terminate other admitted clients
-            }
-            if (reply.ErrorCode is { } code)
-                throw CliIndexDiagnostics.Attach(new CliFailure(code, ExitFor(code)), reply.IndexDiagnostic ?? new("unknown"));
-            var result = reply.Result ?? throw new CliFailure("COORDINATOR_REPLY_INVALID", 6);
-            if (!options.Has("quiet")) await stderr.WriteLineAsync($"sharpdeps: {result.UpdateMode} committed");
-            return await SyncReply(stdout, options, result, mutation);
+            return await PublishSyncAsync(options, update, stdout, stderr, operation.Token, mutation);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { throw new CliFailure("TIMEOUT", 4); }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<int> PublishSyncAsync(CliArguments options, CoordinatorUpdate update,
+        TextWriter stdout, TextWriter stderr, CancellationToken token, string? mutation)
+    {
+        var root = update.Options.Root;
+        var indexPath = update.Options.IndexPath;
+        var workspaceUuid = update.Options.WorkspaceUuid;
+        CoordinatorReply? reply;
+        for (var attempt = 0; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            var discovered = CoordinatorProtocol.Discover(root, indexPath, workspaceUuid);
+            if (discovered is not null)
+            {
+                reply = await CoordinatorProtocol.TrySendAsync(discovered, new(CoordinatorProtocol.Version, discovered.Instance,
+                    workspaceUuid, options.RequestId, "update", root, indexPath, true, update.Arguments()), token);
+                if (reply != null) break;
+            }
+            var singleDocument = update.Options.Plan is { MarkdownOnly: true, Changed.Length: 1 };
+            IndexWriter writer;
+            try
+            {
+                writer = singleDocument
+                    ? IndexWriter.OpenForMarkdown(root, indexPath, workspaceUuid, isTrusted: true)
+                    : IndexWriter.Open(root, indexPath, workspaceUuid, isTrusted: true);
+            }
+            catch (IndexStoreException error) when (error.Code == "INDEX_BUSY" && attempt < 6)
+            {
+                await Task.Delay(5 << attempt, token);
+                if (!update.Full && File.Exists(indexPath))
+                {
+                    update = IncrementalSyncPlanner.Plan(update, token);
+                    if (update.Noop is { } noop) return await SyncReply(stdout, options, noop, mutation);
+                }
+                continue;
+            }
+            using (writer)
+            {
+                if (singleDocument && TryCommitDocument(writer, ref update, token) is { } document)
+                {
+                    if (!options.Has("quiet")) await stderr.WriteLineAsync($"sharpdeps: {document.UpdateMode} committed");
+                    return await SyncReply(stdout, options, document, mutation);
+                }
+                await using var owner = new CliCoordinator(writer);
+                if (!options.Has("quiet")) await stderr.WriteLineAsync("sharpdeps: extraction started (no automatic restore)");
+                try { reply = await owner.UpdateAsync(update, options.RequestId, token); }
+                finally { await owner.DrainAsync(); }
+            }
+            break;
+        }
+        if (reply.ErrorCode is { } code)
+            throw CliIndexDiagnostics.Attach(new CliFailure(code, ExitFor(code)), reply.IndexDiagnostic ?? new("unknown"));
+        var result = reply.Result ?? throw new CliFailure("COORDINATOR_REPLY_INVALID", 6);
+        if (!options.Has("quiet")) await stderr.WriteLineAsync($"sharpdeps: {result.UpdateMode} committed");
+        return await SyncReply(stdout, options, result, mutation);
+    }
+
+    private static CoordinatorResult? TryCommitDocument(IndexWriter writer, ref CoordinatorUpdate update, CancellationToken token)
+    {
+        var options = update.Options;
+        using var metrics = PhaseMetrics.TryStart(options.MetricsDirectory, "index.update", options.Root);
+        try
+        {
+            if (CliIndexer.TryBuildAppend(options, writer, token) is { } build)
+            {
+                build.Publish(writer, token);
+                metrics?.Complete();
+                return build.Result();
+            }
+            PhaseMetrics.Count("markdown.fallback", 1);
+            metrics?.Complete();
+            update = update with { Options = options with { Plan = options.Plan! with { Previous = null } } };
+            return null;
+        }
+        catch (Exception error) when (error is IndexStoreException { Code: "SOURCE_CHANGED_SINCE_STAGING" } or
+            CliIndexException { Code: "SOURCE_CHANGED_SINCE_STAGING" })
+        {
+            metrics?.Fail(false);
+            token.ThrowIfCancellationRequested();
+            update = update with { Options = options with { Plan = null } };
+            return null;
+        }
+        catch (Exception error)
+        {
+            metrics?.Fail(error is OperationCanceledException);
+            CliIndexDiagnostics.Attach(error, CliIndexDiagnostics.Get(error) ?? new("publication", "snapshot-validation"));
+            throw;
+        }
     }
 
     private static async Task<int> SyncReply(TextWriter output, CliArguments options, CoordinatorResult result, string? mutation)
@@ -209,10 +277,7 @@ public static partial class CliApplication
             throw;
         }
         metrics?.Complete();
-        var snapshot = built.Snapshot;
-        return await SyncReply(stdout, options, new(snapshot.Graph.WorkspaceId, snapshot.Graph.SnapshotId,
-            snapshot.Graph.Generation, snapshot.Graph.Coverage.ToString(), built.SyncMode, snapshot.Files.Count,
-            snapshot.TotalNodes, snapshot.TotalEdges), mutation);
+        return await SyncReply(stdout, options, built.Result(), mutation);
     }
 
     private static async Task<int> WatchAsync(CliArguments options, string root, string indexPath,

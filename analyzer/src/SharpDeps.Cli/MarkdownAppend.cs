@@ -1,0 +1,276 @@
+namespace SharpDeps.Cli;
+
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using SharpDeps.Analysis.Contracts;
+using SharpDeps.Analysis.Contracts.Harness;
+using SharpDeps.Analysis.Core.Diagnostics;
+using SharpDeps.Analysis.Core.Identity;
+using SharpDeps.Analysis.Markdown;
+using SharpDeps.Index;
+using Syntamark;
+
+public static partial class CliIndexer
+{
+    internal static CliIndexBuild? TryBuildAppend(CliIndexOptions options, IndexWriter writer, CancellationToken token)
+    {
+        if (options.Plan is not { MarkdownOnly: true, Changed: [var relative], Previous: { } previous } plan ||
+            plan.Generation != previous.Generation || writer.WorkspaceUuid != options.WorkspaceUuid ||
+            !PathComparer.Equals(writer.IndexPath, options.IndexPath) || SolutionFilterTarget.IsFilter(options.Target))
+            return null;
+        var root = options.Root;
+        var path = InsideRoot(root, relative);
+        if (!plan.Inputs.Contains(path, StringComparer.Ordinal)) return null;
+        token.ThrowIfCancellationRequested();
+        var timestamp = IncrementalSyncPlanner.Timestamp(path);
+        byte[] bytes;
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1))
+        {
+            if (stream.Length is < 3 or > 65_536) return null;
+            using var metrics = PhaseMetrics.ObserveRead(PhaseMetrics.ReadCategory.Workspace, stream);
+            bytes = new byte[checked((int)stream.Length)];
+            stream.ReadExactly(bytes);
+            if (stream.ReadByte() != -1 || bytes.AsSpan().Contains((byte)0)) return null;
+        }
+        string text;
+        try { text = StrictUtf8.GetString(bytes); }
+        catch (DecoderFallbackException) { return null; }
+        RejectLinks(path);
+        var file = new IndexFile("cli-input:" + relative, relative, "markdown",
+            Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length, text.Length) { MtimeNs = timestamp };
+        var input = new InputText(path, file, text, text.StartsWith('\uFEFF'));
+        var update = TryAppendMarkdown(previous.Files,
+            names => writer.ReadAppend(previous, names, token), input,
+            options.WorkspaceUuid, Guid.NewGuid().ToString("N"), null, token, out var saved);
+        if (update == null) return null;
+        CountPublication(update, file.ByteLength);
+        return new(update, () =>
+        {
+            if (IncrementalSyncPlanner.Timestamp(path) != timestamp || new FileInfo(path).Length != file.ByteLength)
+                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+            VerifyMembership(options, plan, previous.ExternalInputs, token);
+        })
+        {
+            SyncMode = "markdown-delta", PreviousSnapshot = saved, ChangedPaths = [relative], AppendedText = text
+        };
+    }
+
+    private static int? TailStart(string text, MarkdownPreparedInput input)
+    {
+        var facts = input.Facts;
+        if (text.Length > 16_384 || !text.EndsWith('\n') || facts.Sections.Count is < 2 or > 128 ||
+            input.SyntaxRoot?.Children.LastOrDefault() is not
+                { Kind: MarkdownSyntaxKind.Paragraph or MarkdownSyntaxKind.Heading, RawSpan: { } block } ||
+            block.End > text.Length || text.AsSpan(block.End).IndexOfAnyExcept('\r','\n') >= 0) return null;
+        return facts.Sections[^1].DirectBodySpan?.Start;
+    }
+
+    private static IndexSnapshot? TryAppendMarkdown(IReadOnlyList<IndexFile> files,
+        Func<HashSet<string>, IndexSnapshot?> lookup, InputText input, Guid workspace, string snapshotId, Func<Guid>? allocate, CancellationToken token, out IndexSnapshot? prior)
+    {
+        prior = null;
+        var file = input.File;
+        var text = input.Text;
+        if (input.HasBom || input.EncodingName != "utf8" || text.Length > 16_384 ||
+            files.FirstOrDefault(f => f.RelativePath == file.RelativePath) is not
+                { Kind: "markdown", Deleted: false, Utf16Length: > 0 and int length } old ||
+            old.SourceId != file.SourceId || text.Length < 3 || !text.EndsWith('\n') ||
+            Math.Abs((long)text.Length - length) > 512) return null;
+        var lineEnd = text.Length - (text[^2] == '\r' ? 2 : 1);
+        var appended = lineEnd > length && text[length - 1] == '\n' &&
+            text[length] is '\r' or '\n' && Hash(0, length) == old.ContentHash;
+        var start = appended ? length : text.LastIndexOf('\n', lineEnd - 1) + 1;
+        if (appended)
+        {
+            while (start < lineEnd && text[start] is '\r' or '\n') start++;
+        }
+        else if (start < 2 || start >= length || length - start > 512 || lineEnd - start > 512 ||
+                 text[start - 2] != '\n' && (start < 3 || text[start - 2] != '\r' || text[start - 3] != '\n'))
+            return null;
+        if (start >= lineEnd) return null;
+        var line = text[start..lineEnd];
+        var level = 0;
+        while (level < line.Length && line[level] == '#') level++;
+        if (level > 6 || level > 0 && (!appended || level >= line.Length || line[level] != ' ')) return null;
+        var value = line[(level == 0 ? 0 : level + 1)..];
+        if (!Plain(value)) return null;
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (!char.IsAsciiLetter(value[i])) continue;
+            var end = i + 1;
+            while (end < value.Length && char.IsAsciiLetterOrDigit(value[end])) end++;
+            names.Add(value[i..end]);
+            i = end;
+        }
+        var saved = lookup(names);
+        if (saved == null || saved.OmittedCodeNodes == 0 || saved.Catalog.Count != 0 ||
+            saved.Documents.SingleOrDefault(d => d.RelativePath == file.RelativePath) is not { TailStart: int bodyStart } doc ||
+            bodyStart < 0 || bodyStart > length || doc.ScopeId != saved.Graph.WorkspaceId || doc.ContentHash != old.ContentHash ||
+            doc.Sections.Count is < 2 or > 128 || doc.Sections[0].HeadingKey != "preamble" ||
+            saved.Graph.Markdown is not { ComponentVersion: MarkdownRuntimePin.ComponentVersion,
+                CanonicalSourceHash: MarkdownRuntimePin.CanonicalSourceHash, ParserVersion: MarkdownRuntimePin.ParserVersion,
+                ProfileId: MarkdownRuntimePin.ProfileId, ContractVersion: MarkdownRuntimePin.ContractVersion } ||
+            saved.Files.Sum(f => f.Deleted ? 0 : f.ByteLength) + file.ByteLength - old.ByteLength >
+                IndexSnapshotValidator.MaximumInputTotalBytes) return null;
+        MarkdownRuntimePin.RequireLoaded(doc.ParserVersion);
+        var graph = saved.Graph;
+        var document = HarnessIdentity.DocumentId(workspace, doc.DocumentUuid);
+        var headingKey = level.ToString(CultureInfo.InvariantCulture) + ":" + value;
+        var existing = new HashSet<string>(StringComparer.Ordinal);
+        var sectionLevels = new Dictionary<string,int>();
+        var parent = document;
+        var last = document;
+        foreach (var section in doc.Sections.Skip(1))
+        {
+            if (section.HeadingKey is not { Length: >= 2 } key || key[0] is < '1' or > '6' || key[1] != ':' ||
+                !existing.Add(key) || key == headingKey) return null;
+            var sectionLevel = key[0] - '0';
+            last = HarnessIdentity.SectionId(workspace, document, section.Token);
+            sectionLevels.Add(last, sectionLevel);
+            if (level > sectionLevel) parent = last;
+        }
+        var sections = doc.Sections.ToList();
+        var affected = graph.Nodes.Where(n => n.Location?.SourceId == file.SourceId).ToArray();
+        var replaced = 0;
+        if (appended)
+        {
+            if (BodyHash(length) != sections[^1].BodyHash) return null;
+        }
+        else
+        {
+            if (bodyStart > start ||
+                affected.Any(n => n.Kind is not (HarnessNodeKind.Section or HarnessNodeKind.Document or HarnessNodeKind.SourceFile)
+                    && (n.Location?.RawSpan is not { } span || span.End > start)) ||
+                saved.SearchText.SingleOrDefault(f => f.NodeId == last) is not { } field) return null;
+            replaced = field.Body.LastIndexOf('\n') + 1;
+            var tail = field.Body[replaced..];
+            if (!Plain(tail)) return null;
+            var prefix = text.AsSpan(bodyStart, start - bodyStart);
+            if (prefix.Contains(tail, StringComparison.Ordinal) || prefix.IndexOfAny("\\&*_`~") >= 0)
+                return null;
+            var eol = (length - start - tail.Length) switch { 1 => "\n", 2 => "\r\n", _ => null };
+            if (eol == null) return null;
+            var priorText = text[..start] + tail + eol;
+            if (Digest(priorText) != old.ContentHash || Digest(priorText[bodyStart..]) != sections[^1].BodyHash) return null;
+        }
+        sections[^1] = sections[^1] with { BodyHash = BodyHash(level > 0 ? start : text.Length) };
+        var links = affected.Count(n => n.Kind == HarnessNodeKind.LinkTarget);
+        var edgeCount = graph.Edges.Count(e => e.Producer == "sharpdeps-markdown/1" && e.Evidence?.SourceId == file.SourceId);
+        var ids = new Dictionary<string,string>(StringComparer.Ordinal);
+        Rebind("frontmatter", affected.Count(n => n.Kind == HarnessNodeKind.FrontMatter));
+        Rebind("link-target", links);
+        Rebind("code-fence", affected.Count(n => n.Kind == HarnessNodeKind.CodeFence));
+        Rebind("edge", edgeCount);
+        var mentions = affected.Count(n => n.Kind == HarnessNodeKind.SymbolMention);
+        for (var i = 0; i < mentions + links; i++)
+        {
+            var key = i.ToString(CultureInfo.InvariantCulture);
+            ids[MarkdownSymbolResolver.LocalId(document, old.ContentHash, "mention", key)] =
+                MarkdownSymbolResolver.LocalId(document, file.ContentHash, "mention", key);
+        }
+        var nodes = new List<HarnessNode>(graph.Nodes.Count + 1);
+        var edges = new List<HarnessEdge>(graph.Edges.Count + 1);
+        var fields = new List<IndexSearchText>(saved.SearchText.Count + 1);
+        foreach (var n in graph.Nodes)
+        {
+            if (n.Location?.SourceId != file.SourceId) { nodes.Add(n); continue; }
+            if (n.Kind is not (HarnessNodeKind.Section or HarnessNodeKind.Document or HarnessNodeKind.SourceFile) &&
+                !ids.ContainsKey(n.Id)) return null;
+            nodes.Add(n with { Id = Id(n.Id), ParentId = n.ParentId is null ? null : Id(n.ParentId), Location = Move(n.Location, n.Id) });
+        }
+        foreach (var e in graph.Edges)
+        {
+            if (e.Evidence?.SourceId != file.SourceId) { edges.Add(e); continue; }
+            var source = Id(e.SourceNodeId);
+            var target = Id(e.TargetNodeId);
+            var id = e.Producer == "markdown-symbol-resolver" ? MarkdownSymbolResolver.LocalId(source, target, e.Kind)
+                : ids.GetValueOrDefault(e.Id);
+            if (id == null) return null;
+            edges.Add(e with { Id = id, SourceNodeId = source, TargetNodeId = target, Evidence = Move(e.Evidence, target) });
+        }
+        foreach (var field in saved.SearchText)
+        {
+            if (level == 0 && field.NodeId == last)
+            {
+                if (field.Body.Length == 0 || field.Body.Contains(value, StringComparison.Ordinal)) return null;
+                fields.Add(field with { Body = appended ? field.Body + "\n" + value : field.Body[..replaced] + value });
+            }
+            else fields.Add(ids.TryGetValue(field.NodeId, out var replacement) ? field with { NodeId = replacement } : field);
+        }
+        if (level > 0)
+        {
+            var tokenValue = (allocate?.Invoke() ?? Guid.NewGuid()).ToString("N");
+            var id = HarnessIdentity.SectionId(workspace, document, tokenValue);
+            var location = new HarnessLocation(file.SourceId, file.ContentHash, file.ContentHash, new(start, text.Length - start));
+            nodes.Add(new(id, HarnessNodeKind.Section, value, parent, location));
+            edges.Add(new(Local(file.ContentHash, "edge", sections.Count + 1), parent, id, null, null, null,
+                "contains", HarnessCertainty.Resolved, "sharpdeps-markdown/1", location));
+            fields.Add(new(id, value, "", value, "", file.RelativePath));
+            sections.Add(new("section-" + (sections.Count - 1).ToString(CultureInfo.InvariantCulture), tokenValue, headingKey, null));
+        }
+        if (EvidenceParts.SearchLength(fields) + saved.DeferredSearchLength > IndexSnapshotValidator.MaximumSearchTextUtf16)
+            return null;
+        var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code) &&
+            d.Code != "cli.semanticGraphReused" && d.Code != "cli.documentIdentityAmbiguous").ToList();
+        diagnostics.Add(new("cli.semanticGraphReused", 1));
+        var changedDocument = doc with
+        {
+            Sections = sections, ContentHash = file.ContentHash, TailStart = level == 0 ? bodyStart : text.Length,
+            BindingNames = null, BindingHash = null
+        };
+        prior = saved;
+        return saved with
+        {
+            Graph = graph with
+            {
+                Generation = checked(graph.Generation + 1), SnapshotId = snapshotId, Nodes = nodes, Edges = edges,
+                Diagnostics = diagnostics.OrderBy(d => d.Code,StringComparer.Ordinal).ToArray()
+            },
+            Documents = saved.Documents.Select(d => d == doc ? changedDocument : d).ToArray(),
+            Files = saved.Files.Select(f => f == old ? file : f).ToArray(), SearchText = fields
+        };
+
+        string Id(string id) => ids.GetValueOrDefault(id) ?? id;
+        static bool Plain(string value)
+        {
+            if (value.Length == 0 || !char.IsLetter(value[0]) || value[^1] == ' ') return false;
+            foreach (var ch in value.AsSpan(0, value.Length - (value[^1] is '.' or '。' ? 1 : 0)))
+                if (ch != ' ' && !char.IsLetterOrDigit(ch)) return false;
+            return true;
+        }
+
+        static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+        string Hash(int offset, int end) => Digest(text[offset..end]);
+        string? BodyHash(int end) => text.AsSpan(bodyStart, end - bodyStart).IsWhiteSpace() ? null : Hash(bodyStart, end);
+        string Local(string hash, string kind, int index) => LithoSharpMarkdownAdapter.OccurrenceId(document, doc.ScopeId,
+            file.SourceId, hash, hash, doc.ParserVersion, doc.OptionsHash, kind, index.ToString(CultureInfo.InvariantCulture));
+
+        void Rebind(string kind, int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var index = level != 0 && kind == "edge" && i > sections.Count ? i + 1 : i;
+                ids[Local(old.ContentHash, kind, i)] = Local(file.ContentHash, kind, index);
+            }
+        }
+
+        HarnessLocation Move(HarnessLocation location, string owner)
+        {
+            var span = location.RawSpan;
+            if (span is { } range && range.End == length)
+            {
+                if (owner == document || owner == "cli-file:" + file.SourceId) span = new(0, text.Length);
+                else if (sectionLevels.TryGetValue(owner, out var sectionLevel))
+                    span = new(range.Start, (level > 0 && sectionLevel >= level ? start : text.Length) - range.Start);
+            }
+            return location with
+            {
+                SourceVersion = location.SourceVersion == null ? null : file.ContentHash,
+                ContentHash = file.ContentHash, RawSpan = span
+            };
+        }
+    }
+}
