@@ -26,7 +26,7 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var reader = new SnapshotDecoder(input, token);
         var version = reader.ReadByte();
-        if (version is not (2 or 3 or 4)) throw new InvalidDataException();
+        if (version is not (2 or 3 or 4 or 5)) throw new InvalidDataException();
         if (reader.Read7BitEncodedInt() != 2)
             return Decode(bytes, token).Select(Header.From).ToArray();
         return [version >= 3 ? ReadHeader(reader, version) : LegacyHeader(reader, bytes)];
@@ -98,6 +98,7 @@ internal static class ProjectCache
                 w.Write7BitEncodedInt(t.Stats.BodiesScanned); w.Write7BitEncodedInt(t.Stats.UnresolvedOperations);
                 w.Write7BitEncodedInt(t.Stats.DynamicReferences); w.Write7BitEncodedInt(t.Stats.CandidateOnlySymbols);
             });
+            w.Text(op.Layout);
         }
 
         void Reference(ReferenceRecipe reference)
@@ -144,7 +145,7 @@ internal static class ProjectCache
         var restore = r.ReadBoolean() ? new CliPackageSource.RestorePaths(r.Required(), r.Required(), r.Text(), r.Text()) : null;
         var packages = r.RequiredItems(() => new PackageInput(r.Required(), r.Required(), r.Required(), Number()));
         var operations = r.ReadBoolean() ? new OperationPartition(r.Required(), r.RequiredItems(() =>
-            new OperationSlice(Number(), Number(), new(Number(), Number(), Number(), Number())))) : null;
+            new OperationSlice(Number(), Number(), new(Number(), Number(), Number(), Number()))), version >= 5 ? r.Text() : null) : null;
         return new(recipe, api, generated, restore, packages, operations);
     }
 
@@ -158,7 +159,7 @@ internal static class ProjectCache
     {
         output.SetLength(0);
         using var w = new SnapshotEncoder(output);
-        w.Write((byte)4);
+        w.Write((byte)5);
         w.Items(projects, project =>
         {
             WriteHeader(w, project);
@@ -236,7 +237,7 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var r = new SnapshotDecoder(input, token);
         var version = r.ReadByte();
-        if (version is not (2 or 3 or 4)) throw new InvalidDataException();
+        if (version is not (2 or 3 or 4 or 5)) throw new InvalidDataException();
         var projects = r.RequiredItems(() =>
         {
             var header = version >= 3 ? ReadHeader(r, version) : LegacyHeader(r, bytes);

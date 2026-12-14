@@ -15,12 +15,16 @@ public sealed partial class IncrementalSyncTests
         var file = Path.Combine(fixture.Root, "App/App.cs");
         const string source = "partial class App { static int Pick(int value) => System.Math.Max(value, 1); }";
         File.WriteAllText(file, source);
-        File.WriteAllText(Path.Combine(fixture.Root, "App/Caller.cs"), """
+        var other = Path.Combine(fixture.Root, "App/Caller.cs");
+        File.WriteAllText(other, """
             using System.Linq;
+            using Microsoft.AspNetCore.SignalR;
+            namespace Microsoft.AspNetCore.SignalR { interface IHubContext<T> { } }
             partial class App
             {
                 int Read(short s, int[] values) => Pick(s) + values.First();
                 int Invoke(dynamic other) => other.Read();
+                object Hub() => typeof(IHubContext<App>);
             }
             """);
         await fixture.Restore(token);
@@ -28,12 +32,14 @@ public sealed partial class IncrementalSyncTests
         using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
         (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
 
-        await Verify(source.Replace("Max", "Min"), true);
-        await Verify(source.Replace("}", "static int Pick(short value) => value; }"), false);
+        await Verify(file, source.Replace("Max", "Min"), true, true);
+        await Verify(other, File.ReadAllText(other).Replace("First", "Last"), true, false);
+        await Verify(other, File.ReadAllText(other).Replace("IHubContext<App>", "IHubContext<int>"), true, false);
+        await Verify(file, source.Replace("}", "static int Pick(short value) => value; }"), false, false);
 
-        async Task Verify(string text, bool reused)
+        async Task Verify(string edited, string text, bool operations, bool declarations)
         {
-            File.WriteAllText(file, text);
+            File.WriteAllText(edited, text);
             using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
             var previous = reader.Snapshot(token);
             var metrics = Path.Combine(fixture.Root, ".sharpdeps", Guid.NewGuid().ToString("N"));
@@ -45,8 +51,11 @@ public sealed partial class IncrementalSyncTests
             }
             var counts = File.ReadLines(Assert.Single(Directory.GetFiles(metrics, "*.jsonl")))
                 .Select(line => JsonElement.Parse(line).GetProperty("payload"))
-                .Where(p => p.TryGetProperty("name", out var name) && name.GetString() == "operations.trees-reused");
-            Assert.Equal(reused, counts.Any(c => c.GetProperty("value").GetInt32() > 0));
+                .ToArray();
+            bool Reused(string name) => counts.Any(p => p.TryGetProperty("name", out var key)
+                && key.GetString() == name && p.GetProperty("value").GetInt64() > 0);
+            Assert.Equal(operations, Reused("operations.trees-reused"));
+            Assert.Equal(declarations, Reused("declarations.projects-reused"));
             delta.Publish(writer, token);
             using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
             var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false },

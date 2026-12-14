@@ -36,10 +36,11 @@ public sealed record OperationCollectionResult(
 {
     internal OperationPartition? Partition { get; init; }
     internal int ReusedTrees { get; init; }
+    internal CollectedEvidence[]? ReusedDeclarations { get; init; }
 }
 
 internal sealed record OperationSlice(int Primary, int Additional, OperationCollectionStats Stats);
-internal sealed record OperationPartition(string Declarations, OperationSlice[] Trees);
+internal sealed record OperationPartition(string Declarations, OperationSlice[] Trees, string? Layout = null);
 
 public sealed class OperationDependencyCollector
 {
@@ -98,8 +99,10 @@ public sealed class OperationDependencyCollector
             documents[i] = document;
         }
 
+        string? layout = null;
         var shape = _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true
-            ? DeclarationHash(trees, documents, token) : null;
+            ? DeclarationHash(trees, documents, token, out layout) : null;
+        CollectedEvidence[]? declarations = null;
         var parts = new OperationCollectionResult[trees.Length];
         var retained = 0;
         if (shape != null && prior?.Declarations == shape && prior.Trees.Length == trees.Length &&
@@ -108,6 +111,18 @@ public sealed class OperationDependencyCollector
             var extra = saved.Length - prior.Trees.Sum(s => s.Additional);
             var first = extra - prior.Trees.Sum(s => s.Primary);
             if (first < 0) throw new InvalidDataException();
+            if (layout != null && layout == prior.Layout)
+            {
+                declarations = saved[..first];
+                var current = documents.ToDictionary(d => d.Id, d => d.ContentHash);
+                for (var i = 0; i < declarations.Length; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var row = declarations[i];
+                    if (current.TryGetValue(row.Evidence.DocumentId, out var hash) && hash != row.Evidence.SourceContentHash)
+                        declarations[i] = row with { Evidence = row.Evidence with { SourceContentHash = hash } };
+                }
+            }
             for (var i = 0; i < trees.Length; i++)
             {
                 var slice = prior.Trees[i];
@@ -138,11 +153,12 @@ public sealed class OperationDependencyCollector
             Parallel.ForEach(Partitioner.Create(pending, EnumerablePartitionerOptions.NoBuffering), parallel, CollectTree);
         }
         var partition = shape == null ? null : new OperationPartition(shape, parts.Select(p => new OperationSlice(
-            p.Evidence.Count, (p.HarnessEvidence?.Count ?? p.Evidence.Count) - p.Evidence.Count, p.Stats)).ToArray());
+            p.Evidence.Count, (p.HarnessEvidence?.Count ?? p.Evidence.Count) - p.Evidence.Count, p.Stats)).ToArray(), layout);
         var stats = new OperationCollectionStats(parts.Sum(p => p.Stats.BodiesScanned), parts.Sum(p => p.Stats.UnresolvedOperations),
             parts.Sum(p => p.Stats.DynamicReferences), parts.Sum(p => p.Stats.CandidateOnlySymbols));
         var legacy = parts.SelectMany(p => p.Evidence).ToArray();
-        var result = new OperationCollectionResult(legacy, stats) { Partition = partition, ReusedTrees = retained };
+        var result = new OperationCollectionResult(legacy, stats)
+            { Partition = partition, ReusedTrees = retained, ReusedDeclarations = declarations };
         if (parts.All(p => p.HarnessEvidence is null)) return result;
 
         var output = new List<CollectedEvidence>(legacy.Length);
@@ -167,8 +183,11 @@ public sealed class OperationDependencyCollector
         return result with { HarnessEvidence = output.AsReadOnly() };
     }
 
-    private string? DeclarationHash(SyntaxTree[] trees, SourceDocument[] documents, CancellationToken token)
+    private string? DeclarationHash(SyntaxTree[] trees, SourceDocument[] documents, CancellationToken token, out string? layout)
     {
+        layout = null;
+        using var positions = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<int> location = stackalloc int[3];
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Append(_profileHash);
         for (var i = 0; i < trees.Length; i++)
@@ -191,10 +210,24 @@ public sealed class OperationDependencyCollector
                 if (body == null || body.ContainsDirectives) continue;
                 Append(text.AsSpan(start, body.SpanStart - start));
                 start = body.Span.End;
+                var content = text.AsSpan(body.SpanStart, body.Span.Length);
+                var generic = content.Contains('<');
+                location.Clear();
+                if (generic || text.AsSpan(start).IndexOfAnyExcept(" \t\r\n};") >= 0)
+                {
+                    var end = trees[i].GetLineSpan(body.Span, token).EndLinePosition;
+                    location[0] = start;
+                    location[1] = end.Line;
+                    location[2] = end.Character;
+                }
+                positions.AppendData(MemoryMarshal.AsBytes(location));
+                positions.AppendData(BitConverter.GetBytes(generic ? content.Length : 0));
+                if (generic) positions.AppendData(MemoryMarshal.AsBytes(content));
             }
             Append(text.AsSpan(start));
             digest.AppendData(BitConverter.GetBytes(-1));
         }
+        layout = Convert.ToHexString(positions.GetHashAndReset());
         return Convert.ToHexString(digest.GetHashAndReset());
 
         void Append(ReadOnlySpan<char> part)

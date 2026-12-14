@@ -755,33 +755,42 @@ public static partial class CliIndexer
                 ErrorFreeVariants = variants.Where(v => v.ErrorDiagnosticCount == 0).Select(v => v.VariantKey).ToHashSet(StringComparer.Ordinal),
                 IndexedVariants = variants.Select(v => v.VariantKey).ToHashSet(StringComparer.Ordinal)
             };
-            var savedOperations = syncMode == "tier1a-local" && inputs.Length == 1
+            var localSourceEdit = syncMode == "tier1a-local" && plan != null &&
+                plan.Changed.All(path => manifest.TryGetValue(path, out var current) && current.File.Kind == "source");
+            var savedOperations = localSourceEdit && inputs.Length == 1
                 ? cached[inputs[0].VariantId].Extraction : null;
             var priorHashes = savedOperations?.Operations == null ? null :
                 previous!.Files.Where(f => !f.Deleted).ToDictionary(f => f.SourceId, f => f.ContentHash);
             await Parallel.ForEachAsync(work, token, (input, cancellation) =>
             {
                 using var collectorMetrics = PhaseMetrics.Measure("collector.declaration-operation");
-                var declaration = new DeclarationDependencyCollector(resolver, documents, symbols, loaded.Report.Profile.ProfileHash);
                 var operation = new OperationDependencyCollector(resolver, documents, symbols, loaded.Report.Profile.ProfileHash);
                 OperationCollectionResult collected;
                 using (PhaseMetrics.Measure("collector.operation"))
                     collected = operation.CollectProject(input, token, savedOperations?.Operations,
                         savedOperations?.Evidence, priorHashes);
                 PhaseMetrics.Count("operations.trees-reused", collected.ReusedTrees);
-                DeclarationCollectionResult declared;
-                using (PhaseMetrics.Measure("collector.declaration"))
-                    declared = declaration.CollectWithHarness([input], token);
-                var ownEvidence = (declared.HarnessEvidence ?? declared.Evidence)
-                    .Concat(collected.HarnessEvidence ?? collected.Evidence).ToArray();
+                IReadOnlyList<CollectedEvidence> declarations;
+                if (collected.ReusedDeclarations is { } saved)
+                {
+                    PhaseMetrics.Count("declarations.projects-reused", 1);
+                    declarations = saved;
+                }
+                else
+                {
+                    using var timing = PhaseMetrics.Measure("collector.declaration");
+                    var collector = new DeclarationDependencyCollector(resolver, documents, symbols, loaded.Report.Profile.ProfileHash);
+                    var declared = collector.CollectWithHarness([input], token);
+                    declarations = declared.HarnessEvidence ?? declared.Evidence;
+                }
+                var ownEvidence = declarations.Concat(collected.HarnessEvidence ?? collected.Evidence).ToArray();
                 extractions[input.VariantId] = new(symbolParts[input.VariantId], ownEvidence, collected.Stats, collected.Partition);
                 return ValueTask.CompletedTask;
             });
             if (reused.Count > 0)
                 afterPartialExtraction?.Invoke(inputs.Length, reused.Count);
             var projectMap = coldLoad?.Solution?.Projects.Where(p => p.Language == LanguageNames.CSharp).ToDictionary(p => SemanticLoader.VariantKeyFor(p, loadOptions));
-            var canRefresh = syncMode == "tier1a-local" && previous?.SourceLayouts != null && plan != null &&
-                plan.Changed.All(path => manifest.TryGetValue(path, out var current) && current.File.Kind == "source");
+            var canRefresh = localSourceEdit && previous?.SourceLayouts != null;
             CollectedEvidence[] evidence = [];
             if (coldLoad is not null && !canRefresh)
             {
