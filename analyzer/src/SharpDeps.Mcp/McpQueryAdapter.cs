@@ -45,6 +45,11 @@ public sealed partial class McpQueryAdapter(
         }
     }
 
+    internal bool Idle
+    {
+        get { lock (pending) return pending.Values.All(job => job.IsCompleted); }
+    }
+
     public async ValueTask DisposeAsync()
     {
         await stop.CancelAsync();

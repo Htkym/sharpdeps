@@ -31,22 +31,18 @@ internal sealed partial class CliArguments
 
 public static partial class CliApplication
 {
-    internal static async Task<int> McpAsync(string[] args, TextWriter error, CancellationToken token)
+    internal static async Task<int> McpAsync(string[] args, TextWriter error, CancellationToken token,
+        string? expectedIndex = null, bool modern = false)
     {
         try
         {
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
-            var session = new Lazy<McpSession>(() => Start(host, workspace));
-            try
-            {
-                await using var adapter = new McpQueryAdapter((tool, input, ct) => session.Value.Execute(tool, input, ct));
-                return await McpHost.RunAsync(adapter, token);
-            }
-            finally
-            {
-                if (session.IsValueCreated) session.Value.Index.Dispose();
-            }
+            if (expectedIndex == null)
+                return await McpHost.RunAsync(null, token, mode => QueryProcess(host, workspace, mode));
+            if (!CliPaths.SamePath(workspace.IndexPath, expectedIndex) || workspace.WorktreeReadonly == host.Has("index"))
+                throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
+            return await RunQueriesAsync(host, workspace, modern, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return 130; }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -57,13 +53,30 @@ public static partial class CliApplication
         }
     }
 
-    private sealed record McpSession(IDisposable Index,
-        Func<string, JsonElement, CancellationToken, Task<(string Text, bool Error)>> Execute);
-
-    private static McpSession Start(CliArguments host, CliWorkspace workspace)
+    private static async Task<int> RunQueriesAsync(CliArguments host, CliWorkspace workspace, bool modern, CancellationToken token)
     {
-        var session = new IndexToolSession(workspace.IndexPath);
-        return new(session, (tool, input, ct) => CallAsync(host, workspace, tool, input, ct, session));
+        using var session = new IndexToolSession(workspace.IndexPath);
+        await using var adapter = new McpQueryAdapter((tool, input, ct) => CallAsync(host, workspace, tool, input, ct, session));
+        return await McpHost.RunAsync(adapter, token, null, workerMode: modern);
+    }
+
+    private static ProcessStartInfo QueryProcess(CliArguments host, CliWorkspace workspace, bool modern)
+    {
+        var start = CreateChild(workspace);
+        start.ArgumentList.Add("--mcp-query-helper");
+        start.ArgumentList.Add(workspace.IndexPath);
+        start.ArgumentList.Add(modern ? "modern" : "legacy");
+        start.ArgumentList.Add("mcp");
+        start.ArgumentList.Add("--root");
+        start.ArgumentList.Add(workspace.Root);
+        if (!workspace.WorktreeReadonly)
+        {
+            start.ArgumentList.Add("--index");
+            start.ArgumentList.Add(workspace.IndexPath);
+        }
+        if (host.Has("trusted")) start.ArgumentList.Add("--trusted");
+        if (host.Has("allow-mutations")) start.ArgumentList.Add("--allow-mutations");
+        return start;
     }
 
     internal static async Task<(string Text, bool Error)> CallAsync(CliArguments host, CliWorkspace workspace,
@@ -112,7 +125,7 @@ public static partial class CliApplication
             : session.Query(workspace.Root, tool, request, options.Has("json"), token);
     }
 
-    private static async Task<(string, bool)> SyncChildAsync(CliWorkspace workspace, bool full, CancellationToken token)
+    private static ProcessStartInfo CreateChild(CliWorkspace workspace)
     {
         var start = new ProcessStartInfo(Environment.ProcessPath ?? throw new CliFailure("SYNC_START_FAILED", 6))
         {
@@ -121,6 +134,12 @@ public static partial class CliApplication
         };
         if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, Path.GetFileName(typeof(CliApplication).Assembly.Location)));
+        return start;
+    }
+
+    private static async Task<(string, bool)> SyncChildAsync(CliWorkspace workspace, bool full, CancellationToken token)
+    {
+        var start = CreateChild(workspace);
         foreach (var argument in new[] { "sync", "--root", workspace.Root, "--index", workspace.IndexPath, "--trusted", "--quiet" })
             start.ArgumentList.Add(argument);
         if (full) start.ArgumentList.Add("--full");

@@ -125,10 +125,16 @@ async function verify(executable, scratch) {
     fs.writeFileSync(path.join(root, 'guide.md'), '# 保存方法\n\n[Missing](absent.md)\n');
     const docs = text(await request('tools/call', { name: 'check_docs', arguments: {} }));
     assert.match(docs, /broken_link/);
-    const status = text(
-      await request('tools/call', { name: 'sync', arguments: { checkOnly: true } })
-    );
-    assert.match(status, /^fresh/);
+    const frame = JSON.stringify({
+      jsonrpc: '2.0',
+      id: ++id,
+      method: 'tools/call',
+      params: { name: 'sync', arguments: { checkOnly: true } }
+    });
+    child.stdin.write(frame.padEnd(64 * 1024) + '\n');
+    const status = await receive();
+    assert.equal(status.id, id);
+    assert.match(text(status.result), /^fresh/);
     return { initializeMs, toolsListMs, schemaBytes, cold, syncResult, concurrentReads: 20 };
   } finally {
     child.stdin.end();

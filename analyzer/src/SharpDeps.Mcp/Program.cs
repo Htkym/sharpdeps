@@ -1,6 +1,7 @@
 namespace SharpDeps.Mcp;
 
 using System.Buffers;
+using System.Diagnostics;
 using System.Reflection;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -24,25 +25,48 @@ public sealed class McpHost
     private readonly Stream output;
     private bool modernSession;
 
+    private Func<bool, ProcessStartInfo>? Launch { get; init; }
+    private bool? WorkerMode { get; init; }
+
     internal McpHost(Stream output) => this.output = output;
 
-    public static async Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token)
+    public static Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token)
+        => RunAsync(adapter, token, null);
+
+    internal static async Task<int> RunAsync(McpQueryAdapter? adapter, CancellationToken token,
+        Func<bool, ProcessStartInfo>? launch, bool? workerMode = null)
     {
         using var input = new BoundedMcpInput(Console.OpenStandardInput());
         using var output = Console.OpenStandardOutput();
-        await new McpHost(output).ServeAsync(input, adapter, token);
+        await new McpHost(output) { Launch = launch, WorkerMode = workerMode }.ServeAsync(input, adapter, token);
         return 0;
     }
 
-    internal async Task ServeAsync(Stream input, McpQueryAdapter adapter, CancellationToken token)
+    internal async Task ServeAsync(Stream input, McpQueryAdapter? adapter, CancellationToken token)
     {
         using var reader = new StreamReader(input, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
         using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
         var calls = new Dictionary<string,(Task Task,CancellationTokenSource Cancellation)>();
         try
         {
-            while (await reader.ReadLineAsync(session.Token).AsTask().WaitAsync(session.Token) is { } line)
+            var count = 0L;
+            modernSession = WorkerMode == true;
+            while (true)
             {
+                var next = reader.ReadLineAsync(session.Token).AsTask();
+                while (WorkerMode.HasValue && count > 0 && !next.IsCompleted)
+                {
+                    try { await next.WaitAsync(TimeSpan.FromSeconds(8), session.Token); }
+                    catch (TimeoutException)
+                    {
+                        if (!adapter!.Idle || calls.Values.Any(call => !call.Task.IsCompleted)) continue;
+                        var mode = modernSession ? "modern " : "legacy ";
+                        await Console.Error.WriteLineAsync(mode + count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        break;
+                    }
+                }
+                if (await next.WaitAsync(session.Token) is not { } line) break;
+                count++;
                 JsonElement request;
                 try
                 {
@@ -103,6 +127,11 @@ public sealed class McpHost
                 modernSession = modern;
                 if (method == "tools/call")
                 {
+                    if (Launch != null)
+                    {
+                        await McpRelay.RunAsync(Launch, modern, line, reader, output, session.Token);
+                        return;
+                    }
                     await StartCall(args, id, key, modern);
                 }
                 else if (method == "tools/list")
@@ -175,7 +204,7 @@ public sealed class McpHost
             {
                 try
                 {
-                    var result = await adapter.CallAsync(name,arguments,cancellation.Token);
+                    var result = await adapter!.CallAsync(name,arguments,cancellation.Token);
                     Reply(id,modern,w =>
                     {
                         w.WriteStartArray("content");

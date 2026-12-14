@@ -1,7 +1,11 @@
 using SharpDeps.Cli;
 
+if (args is ["mcp", ..] && OperatingSystem.IsLinux())
+    AppContext.SetSwitch("System.Globalization.Invariant", true);
 using var cancellation = new CancellationTokenSource();
 Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = true; cancellation.Cancel(); };
+if (args is ["--mcp-query-helper", var expected, "modern" or "legacy", "mcp", ..])
+    return await CliApplication.McpAsync(args[3..], Console.Error, cancellation.Token, expected, args[2] == "modern");
 if (args is ["mcp", ..])
     return await CliApplication.McpAsync(args, Console.Error, cancellation.Token);
 if (args is ["--vscode-mutation-helper", ..])

@@ -28,6 +28,8 @@ Start your client in the workspace and add this stdio entry.
 
 Use `locate` for a concept or route. Ask `inspect` about an interface to see its `impl_bridge`. Pass `{"symbol":"OrderStore","to":"SharedLog"}` to `relations` for a shortest path. To allow source reads and Markdown refreshes, append `--trusted` to the server arguments. To allow builds, also append `--allow-mutations`.
 
+The first tool call starts a local query process. After eight seconds of inactivity, SharpDeps releases the process and its caches while keeping the MCP connection open. The next request can take longer while the index reopens. If the process exits unexpectedly, reconnect and check the index epoch before repeating a sync.
+
 Schema 5 requires a new index. To keep an earlier database, use `--index .sharpdeps/v5.sqlite` for both sync and queries. See the [CLI and MCP guide](../README.md).
 
 ## Keep the index current

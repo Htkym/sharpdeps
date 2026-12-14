@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <InternalsVisibleTo Include="SharpDeps.Cli" />
     <InternalsVisibleTo Include="SharpDeps.Mcp.Tests" />
   </ItemGroup>
 </Project>
