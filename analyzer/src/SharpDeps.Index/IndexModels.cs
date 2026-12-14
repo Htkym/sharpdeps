@@ -11,7 +11,25 @@ public sealed record IndexFile(string SourceId, string RelativePath, string Kind
     public long MtimeNs { get; init; }
 }
 public sealed record IndexProject(string Name, string Path, string Tfm, byte[] CsprojHash, byte[] AssetsHash,
-    byte[] ApiHash, byte[] BuildCache);
+    byte[] ApiHash, byte[] BuildCache)
+{
+    private readonly byte[] bytes = BuildCache;
+    private readonly int? expandedLength;
+
+    public byte[] BuildCache
+    {
+        get => expandedLength is { } length ? IndexDatabase.Expand(bytes, length) : bytes;
+        init { bytes = value; expandedLength = null; }
+    }
+
+    internal IndexProject(string name, string path, string tfm, byte[] csprojHash, byte[] assetsHash, byte[] apiHash,
+        ReadOnlySpan<byte> cache) : this(name, path, tfm, csprojHash, assetsHash, apiHash, IndexDatabase.CompressCache(cache))
+        => expandedLength = cache.Length;
+
+    internal int CacheLength => expandedLength ?? bytes.Length;
+    internal byte[] EncodeCache() => expandedLength.HasValue ? bytes : IndexDatabase.CompressCache(bytes);
+}
+
 public sealed record DeltaPatch(IndexSnapshot Snapshot, IReadOnlyList<string> ChangedPaths)
 {
     internal IndexSnapshot? Previous { get; init; }

@@ -16,6 +16,22 @@ public sealed class IndexStoreTests
     private const string HttpGetCode = "namespace App; partial class Service { partial void Before(); [HttpGet(\" /café/{id} \"), HttpGet(\"\"), HttpGet] partial void Before() { } }\n";
 
     [Fact]
+    public void StagedRecipesSurviveBufferReuseAndReplacementBeforePublication()
+    {
+        using var fixture = new StoreFixture();
+        var buffer = "first recipe"u8.ToArray();
+        var first = new IndexProject("A", "A.csproj", "net11.0", [], [], new byte[32], buffer.AsSpan());
+        "next"u8.CopyTo(buffer);
+        var second = first with { Name = "B", Path = "B.csproj", BuildCache = buffer[..4] };
+        var snapshot = fixture.Snapshot(1, "Before") with { Projects = [first, second] };
+        using (var writer = fixture.Writer()) writer.Commit(IndexStage.Create(snapshot));
+        using var reader = fixture.Reader();
+        var projects = reader.Snapshot().Projects;
+        Assert.Equal("first recipe"u8.ToArray(), projects[0].BuildCache);
+        Assert.Equal("next"u8.ToArray(), projects[1].BuildCache);
+    }
+
+    [Fact]
     public void HttpGetDeclarationRoundTripsThroughSqliteWithLiteralProvenanceAndLegacyNull()
     {
         using var fixture = new StoreFixture(code: HttpGetCode);

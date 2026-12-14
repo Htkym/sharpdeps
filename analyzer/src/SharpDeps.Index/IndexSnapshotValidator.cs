@@ -190,7 +190,7 @@ public static class IndexSnapshotValidator
         foreach (var project in snapshot.Projects)
         {
             ValidateRelativePath(project.Path);
-            recipeBytes += project.BuildCache.LongLength;
+            recipeBytes += project.CacheLength;
             Require(project.ApiHash.Length == 32, "Invalid API fingerprint.");
             Require(recipeBytes <= MaximumInputTotalBytes, "Compiler recipes exceed the snapshot budget.");
         }

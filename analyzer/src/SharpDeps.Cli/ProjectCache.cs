@@ -130,6 +130,12 @@ internal static class ProjectCache
     internal static byte[] Encode(Cached[] projects)
     {
         using var output = new MemoryStream();
+        return Encode(projects, output).ToArray();
+    }
+
+    internal static ReadOnlySpan<byte> Encode(Cached[] projects, MemoryStream output)
+    {
+        output.SetLength(0);
         using var w = new SnapshotEncoder(output);
         w.Write((byte)3);
         w.Items(projects, project =>
@@ -161,7 +167,7 @@ internal static class ProjectCache
             w.Write(stats.BodiesScanned); w.Write(stats.UnresolvedOperations);
             w.Write(stats.DynamicReferences); w.Write(stats.CandidateOnlySymbols);
         });
-        return output.ToArray();
+        return output.GetBuffer().AsSpan(0, (int)output.Length);
 
         void Declaration(SymbolDeclarationLocation x)
         {

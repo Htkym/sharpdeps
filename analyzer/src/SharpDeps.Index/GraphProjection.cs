@@ -69,7 +69,7 @@ internal static class GraphProjection
         {
             var project = snapshot.Projects[i];
             if (!stableProjects || !ReferenceEquals(project, priorProjects![i]))
-                compressed[i] = IndexDatabase.CompressCache(project.BuildCache);
+                compressed[i] = project.EncodeCache();
         });
         var projectIds = new Dictionary<string,int>();
         foreach (var project in snapshot.Projects)

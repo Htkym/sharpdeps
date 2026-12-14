@@ -73,7 +73,16 @@ internal static class CliProjectReuse
         IReadOnlyList<IndexProject>? previous, IReadOnlySet<string> reused)
     {
         var saved = previous?.ToDictionary(p => p.Path, StringComparer.Ordinal);
-        return projects.GroupBy(c => c.Recipe.Variant.ProjectPath).AsParallel().AsOrdered().Select(group =>
+        var groups = projects.GroupBy(c => c.Recipe.Variant.ProjectPath).ToArray();
+        var result = new IndexProject[groups.Length];
+        Parallel.For(0, groups.Length, static () => new MemoryStream(), (i, _, buffer) =>
+        {
+            result[i] = Encode(groups[i], buffer);
+            return buffer;
+        }, static buffer => buffer.Dispose());
+        return result;
+
+        IndexProject Encode(IGrouping<string, Cached> group, MemoryStream buffer)
         {
             var relative = Path.GetRelativePath(root, group.Key).Replace('\\', '/');
             if (saved != null && group.All(c => !c.Rebound && reused.Contains(c.Recipe.Variant.VariantKey)) &&
@@ -84,9 +93,15 @@ internal static class CliProjectReuse
             return new IndexProject(Path.GetFileNameWithoutExtension(group.Key),
                 relative,
                 string.Join(";", variants.Select(v => v.Recipe.Variant.TargetFramework)),
-                SHA256.HashData(File.ReadAllBytes(group.Key)), File.Exists(assets) ? SHA256.HashData(File.ReadAllBytes(assets)) : [],
-                api, ProjectCache.Encode(variants));
-        }).ToArray();
+                FileHash(group.Key), File.Exists(assets) ? FileHash(assets) : [],
+                api, ProjectCache.Encode(variants, buffer));
+        }
+
+        static byte[] FileHash(string path)
+        {
+            using var input = File.OpenRead(path);
+            return SHA256.HashData(input);
+        }
     }
 
     internal static Symbols CaptureSymbols(SymbolIndex symbols) => new(

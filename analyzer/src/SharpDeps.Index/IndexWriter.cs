@@ -193,7 +193,7 @@ public sealed partial class IndexWriter : IDisposable
                         var project = snapshot.Projects[i];
                         if (ReferenceEquals(previous!.Projects[i], project)) continue;
                         Execute("UPDATE projects SET api_hash=$api,build_cache_blob=$cache WHERE path=$path",
-                            ("$api",project.ApiHash), ("$cache",IndexDatabase.CompressCache(project.BuildCache)), ("$path",project.Path));
+                            ("$api",project.ApiHash), ("$cache",project.EncodeCache()), ("$path",project.Path));
                     }
                 }
 
