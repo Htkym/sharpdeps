@@ -11,11 +11,16 @@ internal static class SymbolOutlineExtractor
         if (!declarations.Any(d => d.EndLine - d.StartLine >= 80)) return null;
         var lines = new StringBuilder();
         var remaining = 1500;
-        foreach (var member in type.GetMembers())
+        var members = type.GetMembers()
+            .Where(m => !m.IsImplicitlyDeclared && m is not IMethodSymbol { AssociatedSymbol: not null })
+            .Select(m => (Member: m, Syntax: Declaration(m)));
+        if (type.DeclaringSyntaxReferences.Length > 1)
+            members = members.OrderBy(m => m.Syntax?.SyntaxTree.FilePath, StringComparer.Ordinal)
+                .ThenBy(m => m.Syntax?.Span.Start);
+        foreach (var (member, syntax) in members)
         {
             token.ThrowIfCancellationRequested();
-            if (member.IsImplicitlyDeclared || member is IMethodSymbol { AssociatedSymbol: not null }
-                || member.DeclaringSyntaxReferences.FirstOrDefault() is not { } syntax) continue;
+            if (syntax is null) continue;
             var attribute = member is IPropertySymbol ? member.GetAttributes().Select(a => a.AttributeClass?.Name)
                 .FirstOrDefault(name => name is "InjectAttribute" or "ParameterAttribute") : null;
             if (attribute is null && member.DeclaredAccessibility == Accessibility.Private
@@ -29,5 +34,12 @@ internal static class SymbolOutlineExtractor
             lines.Append(line);
         }
         return lines.Length == 0 ? null : lines.ToString();
+
+        static SyntaxReference? Declaration(ISymbol symbol)
+        {
+            var parts = symbol.DeclaringSyntaxReferences;
+            return parts.Length <= 1 ? parts.FirstOrDefault() : parts
+                .OrderBy(part => part.SyntaxTree.FilePath, StringComparer.Ordinal).ThenBy(part => part.Span.Start).First();
+        }
     }
 }

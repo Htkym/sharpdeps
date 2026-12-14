@@ -652,6 +652,28 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(outline!), 1, 1500);
     }
 
+    [Fact]
+    public void PartialTypeOutlineKeepsTheSameMembersWhenGeneratedFilesArriveInReverseOrder()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var a = CSharpSyntaxTree.ParseText("partial class Context {\n" +
+            string.Join("\n", Enumerable.Range(0, 100).Select(i => $"public int Property{i} {{ get; }}")) +
+            "\n}", path: "A.g.cs", cancellationToken: token);
+        var b = CSharpSyntaxTree.ParseText("partial class Context { public int Last { get; } }", path: "B.g.cs", cancellationToken: token);
+        var outline = Outline(a, b);
+        Assert.Contains("Property0", outline);
+        Assert.DoesNotContain("Last", outline);
+        Assert.Equal(outline, Outline(b, a));
+
+        string? Outline(params SyntaxTree[] trees)
+        {
+            var compilation = CSharpCompilation.Create("App", trees, [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+            var declarations = trees.Select(t => new SymbolDeclarationLocation(t.FilePath, t.FilePath, 0, t.Length,
+                0, 0, t.GetText(token).Lines.Count - 1, 1)).ToArray();
+            return SymbolOutlineExtractor.Extract(compilation.GetTypeByMetadataName("Context")!, declarations, token);
+        }
+    }
+
     private sealed record Sample(SymbolIndex Index, IReadOnlyList<CollectedEvidence> Evidence,
         OperationCollectionStats Stats, IReadOnlyList<HarnessProjectVariant> Projects);
 
