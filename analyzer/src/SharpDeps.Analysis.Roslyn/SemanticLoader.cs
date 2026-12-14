@@ -141,14 +141,15 @@ public static class SemanticLoader
             using var openMetrics = PhaseMetrics.Measure("semantic.msbuild-open");
             using var progress = SemanticLoadMetrics.TryCreate();
             var loading = SemanticEnvironment.SupportsThreadedBuild && options.SelectedProjectPaths is not { Count: > 0 }
-                ? Task.Run(() => DesignTimeSolution.TryOpen(owner, properties, targetPath, progress, cancellationToken, prepared), cancellationToken)
+                ? Task.Run(() => DesignTimeSolution.TryBuild(properties, targetPath, progress, cancellationToken, prepared), cancellationToken)
                 : null;
-            Solution? inProcess = null;
+            DesignTimeSolution.Command[]? commands = null;
             try { workspace = owner.Value; }
             finally
             {
-                if (loading is not null) inProcess = await loading;
+                if (loading is not null) commands = await loading;
             }
+            var inProcess = commands is null ? null : DesignTimeSolution.TryOpen(commands, workspace, cancellationToken);
             solution = inProcess ?? await OpenAsync(workspace, targetPath, options.SelectedProjectPaths, progress, cancellationToken);
         }
         catch (Exception error) when (error is not OperationCanceledException)

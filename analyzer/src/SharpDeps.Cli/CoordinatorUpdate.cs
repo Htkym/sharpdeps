@@ -264,8 +264,7 @@ internal sealed record CliSdkSelection(string SdkPath, string Version, string In
     internal void VerifyRegistered(string directory)
     {
         if (!SemanticEnvironment.TryRegister(directory, out _)) throw new CliFailure("CLI_SDK_UNAVAILABLE", 4);
-        var actual = SemanticEnvironment.Describe(directory);
-        if (!CliPaths.SamePath(actual.MsBuildPath, SdkPath) || actual.SdkVersion != Version)
+        if (!CliPaths.SamePath(SemanticEnvironment.RegisteredSdkPath, SdkPath) || SemanticEnvironment.RegisteredSdkVersion != Version)
             throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6);
     }
 }

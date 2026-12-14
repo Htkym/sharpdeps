@@ -109,8 +109,14 @@ internal static class DesignTimeSolution
         finally { collection?.Dispose(); }
     }
 
-    internal static Solution? TryOpen(Lazy<MSBuildWorkspace> workspace,
-        IReadOnlyDictionary<string, string> properties, string path,
+    internal sealed record Command(string Project, string Target, string? ReferenceOutput, string RootNamespace,
+        string[] Arguments, int[] References)
+    {
+        internal string Directory => Path.GetDirectoryName(Project)!;
+        internal string Name => Path.GetFileNameWithoutExtension(Project);
+    }
+
+    internal static Command[]? TryBuild(IReadOnlyDictionary<string, string> properties, string path,
         SemanticLoadMetrics? progress, CancellationToken token, Evaluation? prepared = null)
     {
         try
@@ -127,8 +133,7 @@ internal static class DesignTimeSolution
                 CancellationToken = token,
                 MaxDegreeOfParallelism = Math.Min(projects.Length, Environment.ProcessorCount)
             };
-            var infos = new ProjectInfo[projects.Length];
-            var references = new int[projects.Length][];
+            var commands = new Command[projects.Length];
             var logger = new BuildDiagnostics();
             using var manager = new BuildManager();
             manager.BeginBuild(new BuildParameters(evaluation.Collection)
@@ -155,18 +160,35 @@ internal static class DesignTimeSolution
                     var links = project.GetItems("ProjectReference");
                     if (links.Any(r => !SimpleReference(r)))
                         throw new InvalidDataException();
-                    references[i] = links.Select(r => evaluation.Indices[r.GetMetadataValue("FullPath")]).Distinct().ToArray();
-                    infos[i] = CreateInfo(project, workspace.Value);
+                    var references = links.Select(r => evaluation.Indices[r.GetMetadataValue("FullPath")]).Distinct().ToArray();
+                    commands[i] = Capture(project, references);
                     progress?.Report(ProjectLoadOperation.Resolve, Stopwatch.GetElapsedTime(start));
                 });
             }
             finally { manager.EndBuild(); }
             if (logger.Reported) return null;
 
-            var solution = workspace.Value.CurrentSolution;
+            return commands;
+        }
+        catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
+        {
+            token.ThrowIfCancellationRequested();
+            PhaseMetrics.Decision("semantic.design-time", "workspace");
+            return null;
+        }
+    }
+
+    internal static Solution? TryOpen(Command[] commands, MSBuildWorkspace workspace, CancellationToken token)
+    {
+        try
+        {
+            var infos = new ProjectInfo[commands.Length];
+            Parallel.For(0, commands.Length, new ParallelOptions { CancellationToken = token },
+                i => infos[i] = CreateInfo(commands[i], workspace));
+            var solution = workspace.CurrentSolution;
             foreach (var info in infos) solution = solution.AddProject(info);
             for (var i = 0; i < infos.Length; i++)
-                solution = solution.WithProjectReferences(infos[i].Id, references[i].Select(index => new ProjectReference(infos[index].Id)));
+                solution = solution.WithProjectReferences(infos[i].Id, commands[i].References.Select(index => new ProjectReference(infos[index].Id)));
             PhaseMetrics.Decision("semantic.design-time", "in-process");
             return solution;
         }
@@ -183,7 +205,7 @@ internal static class DesignTimeSolution
             && !link.GetMetadataValue("ReferenceOutputAssembly").Equals("false", StringComparison.OrdinalIgnoreCase)
             && !link.GetMetadataValue("EmbedInteropTypes").Equals("true", StringComparison.OrdinalIgnoreCase);
 
-    private static ProjectInfo CreateInfo(ProjectInstance project, Workspace workspace)
+    private static Command Capture(ProjectInstance project, int[] references)
     {
         var outputs = project.GetItems("ReferencePathWithRefAssemblies")
             .Where(item => item.GetMetadataValue("ReferenceSourceTarget") == "ProjectReference")
@@ -193,20 +215,27 @@ internal static class DesignTimeSolution
             .Where(a => !a.StartsWith("/reference:", StringComparison.OrdinalIgnoreCase)
                 || !outputs.Contains(a["/reference:".Length..].Trim('"'))).ToArray();
         if (arguments.Length == 0) throw new InvalidDataException();
-        var info = CommandLineProject.CreateProjectInfo(Path.GetFileNameWithoutExtension(project.FullPath),
-            LanguageNames.CSharp, arguments, project.Directory, workspace);
+        return new(project.FullPath, project.GetPropertyValue("TargetPath"),
+            project.GetPropertyValue("TargetRefPath") is { Length: > 0 } output ? output : null,
+            project.GetPropertyValue("RootNamespace"), arguments, references);
+    }
+
+    private static ProjectInfo CreateInfo(Command command, Workspace workspace)
+    {
+        var info = CommandLineProject.CreateProjectInfo(command.Name,
+            LanguageNames.CSharp, command.Arguments, command.Directory, workspace);
         var seen = new HashSet<string>(PathComparer);
         if (info.Documents.Concat(info.AdditionalDocuments).Concat(info.AnalyzerConfigDocuments)
             .Any(d => d.FilePath is null || !seen.Add(d.FilePath)))
             throw new InvalidDataException();
         if (info.ParseOptions!.DocumentationMode == DocumentationMode.None)
             info = info.WithParseOptions(info.ParseOptions.WithDocumentationMode(DocumentationMode.Parse));
-        return info.WithFilePath(project.FullPath)
-            .WithCompilationOptions(info.CompilationOptions!.WithSourceReferenceResolver(new SourceFileResolver([], project.Directory))
+        return info.WithFilePath(command.Project)
+            .WithCompilationOptions(info.CompilationOptions!.WithSourceReferenceResolver(new SourceFileResolver([], command.Directory))
                 .WithAssemblyIdentityComparer(DesktopAssemblyIdentityComparer.Default))
-            .WithDefaultNamespace(project.GetPropertyValue("RootNamespace"))
-            .WithOutputFilePath(project.GetPropertyValue("TargetPath"))
-            .WithOutputRefFilePath(project.GetPropertyValue("TargetRefPath") is { Length: > 0 } output ? output : null);
+            .WithDefaultNamespace(command.RootNamespace)
+            .WithOutputFilePath(command.Target)
+            .WithOutputRefFilePath(command.ReferenceOutput);
     }
 
     private sealed class BuildDiagnostics : ILogger

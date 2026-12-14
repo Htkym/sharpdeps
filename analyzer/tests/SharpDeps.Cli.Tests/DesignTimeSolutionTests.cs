@@ -16,7 +16,9 @@ public sealed partial class IncrementalSyncTests
         Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
         Assert.SkipUnless(SemanticEnvironment.SupportsThreadedBuild, "The registered SDK does not support threaded builds.");
         using var candidate = MSBuildWorkspace.Create();
-        var actual = DesignTimeSolution.TryOpen(new(() => candidate), candidate.Properties, fixture.Options.Target, null, token);
+        var commands = DesignTimeSolution.TryBuild(candidate.Properties, fixture.Options.Target, null, token);
+        Assert.NotNull(commands);
+        var actual = DesignTimeSolution.TryOpen(commands, candidate, token);
         Assert.NotNull(actual);
         var options = new SemanticLoadOptions(fixture.Options.Target);
         var result = await SemanticLoader.EvaluateAsync(actual, options, [], token);
@@ -55,7 +57,7 @@ public sealed partial class IncrementalSyncTests
             </Project>
             """, StringComparison.Ordinal));
         using var candidate = MSBuildWorkspace.Create();
-        Assert.Null(DesignTimeSolution.TryOpen(new(() => candidate), candidate.Properties, project, null, token));
+        Assert.Null(DesignTimeSolution.TryBuild(candidate.Properties, project, null, token));
         var result = await SemanticLoader.LoadAsync(new SemanticLoadOptions(project), token);
         Assert.Single(result.Compilations);
         Assert.Equal(["run"], File.ReadAllLines(marker));
