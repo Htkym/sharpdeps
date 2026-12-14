@@ -116,7 +116,7 @@ internal static class DesignTimeSolution
         internal string Name => Path.GetFileNameWithoutExtension(Project);
     }
 
-    internal static Command[]? TryBuild(IReadOnlyDictionary<string, string> properties, string path,
+    internal static async Task<Command[]?> TryBuildAsync(IReadOnlyDictionary<string, string> properties, string path,
         SemanticLoadMetrics? progress, CancellationToken token, Evaluation? prepared = null)
     {
         try
@@ -128,18 +128,13 @@ internal static class DesignTimeSolution
             if (progress is not null)
                 foreach (var elapsed in evaluation.Durations) progress.Report(ProjectLoadOperation.Evaluate, elapsed);
             var projects = evaluation.Projects;
-            var parallel = new ParallelOptions
-            {
-                CancellationToken = token,
-                MaxDegreeOfParallelism = Math.Min(projects.Length, Environment.ProcessorCount)
-            };
             var commands = new Command[projects.Length];
             var logger = new BuildDiagnostics();
             using var manager = new BuildManager();
             manager.BeginBuild(new BuildParameters(evaluation.Collection)
             {
                 OnlyLogCriticalEvents = true,
-                MaxNodeCount = parallel.MaxDegreeOfParallelism,
+                MaxNodeCount = Math.Min(projects.Length, Environment.ProcessorCount),
                 MultiThreaded = true,
                 EnableNodeReuse = false,
                 Loggers = [logger]
@@ -147,14 +142,20 @@ internal static class DesignTimeSolution
             try
             {
                 using var registration = token.Register(manager.CancelAllSubmissions);
-                Parallel.For(0, projects.Length, parallel, i =>
+                await Task.WhenAll(Enumerable.Range(0, projects.Length).Select(Submit)).ConfigureAwait(false);
+
+                async Task Submit(int i)
                 {
+                    token.ThrowIfCancellationRequested();
                     var start = Stopwatch.GetTimestamp();
-                    var result = manager.BuildRequest(new BuildRequestData(projects[i], ["Compile", "CoreCompile"], null,
+                    var pending = manager.PendBuildRequest(new BuildRequestData(projects[i], ["Compile", "CoreCompile"], null,
                         BuildRequestDataFlags.ProvideProjectStateAfterBuild));
+                    var ready = new TaskCompletionSource<BuildResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    pending.ExecuteAsync(done => ready.SetResult(done.BuildResult), null);
+                    var result = await ready.Task.ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     progress?.Report(ProjectLoadOperation.Build, Stopwatch.GetElapsedTime(start));
-                    if (result.OverallResult != BuildResultCode.Success || result.ProjectStateAfterBuild is not { } project)
+                    if (result?.OverallResult != BuildResultCode.Success || result.ProjectStateAfterBuild is not { } project)
                         throw new InvalidDataException();
                     start = Stopwatch.GetTimestamp();
                     var links = project.GetItems("ProjectReference");
@@ -163,7 +164,7 @@ internal static class DesignTimeSolution
                     var references = links.Select(r => evaluation.Indices[r.GetMetadataValue("FullPath")]).Distinct().ToArray();
                     commands[i] = Capture(project, references);
                     progress?.Report(ProjectLoadOperation.Resolve, Stopwatch.GetElapsedTime(start));
-                });
+                }
             }
             finally { manager.EndBuild(); }
             if (logger.Reported) return null;

@@ -144,7 +144,7 @@ public static class SemanticLoader
             using (PhaseMetrics.Measure("semantic.msbuild-open"))
             {
                 var loading = SemanticEnvironment.SupportsThreadedBuild && options.SelectedProjectPaths is not { Count: > 0 }
-                    ? Task.Run(() => DesignTimeSolution.TryBuild(properties, targetPath, progress, cancellationToken, prepared), cancellationToken)
+                    ? Task.Run(() => DesignTimeSolution.TryBuildAsync(properties, targetPath, progress, cancellationToken, prepared), cancellationToken)
                     : null;
                 try
                 {
