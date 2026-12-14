@@ -7,6 +7,47 @@ using Xunit;
 public sealed partial class IncrementalSyncTests
 {
     [Fact]
+    public async Task SameWidthEditRefreshesValidationInterceptorLocations()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        var app = Path.Combine(fixture.Root, "App", "App.cs");
+        var project = Path.ChangeExtension(app, ".csproj");
+        File.WriteAllText(project, File.ReadAllText(project).Replace("</ItemGroup>",
+            """<FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup>"""));
+        const string source = """
+            using Microsoft.Extensions.DependencyInjection;
+            [Microsoft.Extensions.Validation.ValidatableType]
+            public sealed class Model
+            {
+                [System.ComponentModel.DataAnnotations.Required] public string Title { get; set; }
+            }
+            public static class App
+            {
+                public static string Label() => "Original";
+                public static void Setup(IServiceCollection services) => services.AddValidation();
+            }
+            """;
+        File.WriteAllText(app, source);
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var initial = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        initial.Publish(writer, token);
+        File.WriteAllText(app, source.Replace("Original", "Modified"));
+        using var executor = new CoordinatorExecutor(writer);
+        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        try { delta.Publish(writer, token); }
+        finally { delta.DiscardPreparedState?.Invoke(); }
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false }, initial.Snapshot, token);
+        static string Interceptor(IndexSnapshot snapshot)
+            => snapshot.StoredGeneratedBodies.Single(b => b.Body.Contains("InterceptsLocation")).Body;
+        Assert.NotEqual(Interceptor(initial.Snapshot), Interceptor(cold.Snapshot));
+        Assert.Equal(Interceptor(cold.Snapshot), Interceptor(reader.Snapshot(token)));
+    }
+
+    [Fact]
     public async Task RepeatedTextEditsReuseAnalysisUntilAnExpressionChanges()
     {
         using var fixture = new Fixture();

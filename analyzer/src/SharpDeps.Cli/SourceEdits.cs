@@ -17,6 +17,11 @@ public static partial class CliIndexer
     private sealed record PackageCheck(string ProjectPath, string Framework,
         CliPackageSource.RestorePaths? RestorePaths, CliProjectReuse.PackageInput[] Packages);
 
+    private static bool CanReuseSourceEdits(CliProjectReuse.Cached build)
+        => build.Recipe is { SupportsLiteralReuse: true, Variant.ErrorDiagnosticCount: 0 } &&
+            build.Generated.Length == build.Recipe.Variant.GeneratedDocumentCount &&
+            build.Generated.All(g => g.GeneratorIdentity is ProjectBuildRecipe.RegexIdentity or ProjectBuildRecipe.RazorIdentity);
+
     private static SourceEdits CollectEditProofs(List<CliProjectReuse.Cached> builds,
         IReadOnlyDictionary<string, Compilation> compilations, Dictionary<string, InputText> manifest,
         IndexSnapshot? previous, IReadOnlySet<string> reused, string profile, Guid workspace, CancellationToken token)
@@ -32,10 +37,9 @@ public static partial class CliIndexer
         foreach (var build in builds)
         {
             var recipe = build.Recipe;
-            if (!recipe.SupportsLiteralReuse || recipe.Variant.ErrorDiagnosticCount != 0) continue;
+            if (!CanReuseSourceEdits(build)) continue;
             var key = recipe.Variant.VariantKey;
             if (build.Extraction.Operations is { StringMethods: { Length: > 0 } methods } op &&
-                build.Generated.All(g => g.GeneratorIdentity is ProjectBuildRecipe.RegexIdentity or ProjectBuildRecipe.RazorIdentity) &&
                 projects.TryGetValue(recipe.Variant.ProjectPath, out var project))
             {
                 foreach (var method in methods)

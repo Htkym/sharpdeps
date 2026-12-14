@@ -43,11 +43,9 @@ public static partial class CliIndexer
             if (previous.DeferredNodeCount == null || previous.SourceLayouts?.ContainsKey(old.SourceId) != true ||
                 previous.Projects is not [var project]) return null;
             var tree = owner.Tree;
-            if (ProjectCache.Decode(project.BuildCache, token) is not [var cached] ||
-                cached.Recipe is not { SupportsLiteralReuse: true, Variant.ErrorDiagnosticCount: 0 } recipe ||
-                !PathComparer.Equals(recipe.Variant.ProjectPath, InsideRoot(options.Root, project.Path)) ||
-                cached.Generated.Length != recipe.Variant.GeneratedDocumentCount ||
-                cached.Generated.Any(g => g.GeneratorIdentity is not (ProjectBuildRecipe.RegexIdentity or ProjectBuildRecipe.RazorIdentity)) ||
+            if (ProjectCache.Decode(project.BuildCache, token) is not [var cached] || !CanReuseSourceEdits(cached)) return null;
+            var recipe = cached.Recipe;
+            if (!PathComparer.Equals(recipe.Variant.ProjectPath, InsideRoot(options.Root, project.Path)) ||
                 cached.Extraction.Operations is not { StringMethods: { Length: > 0 } methods } op ||
                 (uint)tree >= (uint)op.Trees.Length || tree >= recipe.Sources.Length || !PathComparer.Equals(recipe.Sources[tree], absolute) ||
                 op.Trees[tree].Calls is not { } sites) return null;
