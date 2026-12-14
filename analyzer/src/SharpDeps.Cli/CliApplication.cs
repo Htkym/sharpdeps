@@ -310,13 +310,19 @@ public static partial class CliApplication
         // Validate target and budgets before creating workspace state or taking ownership.
         var watchUpdate = CoordinatorUpdate.Parse(options, root, indexPath, Guid.Empty);
         var state = CliWorkspaceState.Open(root, create: !File.Exists(indexPath));
+        if (OperatingSystem.IsWindows() && System.Reflection.Assembly.GetEntryAssembly() == typeof(CliApplication).Assembly)
+        {
+            var selection = watchUpdate with { Options = watchUpdate.Options with { WorkspaceUuid = state.WorkspaceUuid } };
+            var host = await WatchWindowsAsync(selection, options.Has("quiet") ? TextWriter.Null : stderr, token);
+            return await Reply(stdout, options, new { coordinatorState = "stopped", ownerInstance = host });
+        }
         using var writer = IndexWriter.Open(root, indexPath, state.WorkspaceUuid, isTrusted: true);
         Guid instance;
         await using (var owner = new CliCoordinator(writer))
         {
             instance = owner.Owner.Instance;
             owner.StartWatch(watchUpdate with { Options = watchUpdate.Options with { WorkspaceUuid = state.WorkspaceUuid } },
-                    TimeSpan.FromSeconds(30));
+                    WatchResync);
             if (!options.Has("quiet")) await stderr.WriteLineAsync("sharpdeps: watching workspace changes");
             var ownerStopped = owner.Stopped;
             var stopped = await Task.WhenAny(Task.Delay(Timeout.InfiniteTimeSpan, token), ownerStopped);

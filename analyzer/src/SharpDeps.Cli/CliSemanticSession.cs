@@ -9,7 +9,7 @@ internal sealed class CliSemanticSession : IDisposable
     private long generation;
     private Timer? expiry;
     private long lastUse;
-    private static readonly TimeSpan Idle = TimeSpan.FromMinutes(10);
+    internal static readonly TimeSpan Idle = TimeSpan.FromMinutes(10);
 
     internal ProjectBuildRecipeCache Acquire(long expected)
     {
@@ -34,8 +34,12 @@ internal sealed class CliSemanticSession : IDisposable
             expiry ??= new(_ =>
             {
                 lock (gate)
-                    if (lastUse != 0 && Environment.TickCount64 - lastUse >= Idle.TotalMilliseconds)
-                        Clear();
+                {
+                    if (lastUse == 0) return;
+                    var remaining = Idle - TimeSpan.FromMilliseconds(Environment.TickCount64 - lastUse);
+                    if (remaining <= TimeSpan.Zero) Clear();
+                    else expiry?.Change(remaining, Timeout.InfiniteTimeSpan);
+                }
             });
             expiry.Change(Idle, Timeout.InfiniteTimeSpan);
         }

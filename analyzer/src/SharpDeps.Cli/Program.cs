@@ -4,6 +4,8 @@ if (args is ["mcp", ..] && OperatingSystem.IsLinux())
     AppContext.SetSwitch("System.Globalization.Invariant", true);
 using var cancellation = new CancellationTokenSource();
 Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = true; cancellation.Cancel(); };
+if (OperatingSystem.IsWindows() && args is ["--watch-helper", "watch", ..])
+    return await CliApplication.WatchWorkerAsync(args[1..], cancellation.Token);
 if (args is ["--mcp-query-helper", var expected, "modern" or "legacy", "mcp", ..])
     return await CliApplication.McpAsync(args[3..], Console.Error, cancellation.Token, expected, args[2] == "modern");
 if (args is ["mcp", ..])

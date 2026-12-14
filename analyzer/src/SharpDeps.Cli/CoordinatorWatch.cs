@@ -21,17 +21,18 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
 
     private void Changed(object sender, FileSystemEventArgs change)
     {
-        if (change.ChangeType == WatcherChangeTypes.Changed && !CliIndexer.IsInput(change.FullPath))
-            return;
-        if (CliIndexer.IsWatchExcluded(selection.Options.Root, change.FullPath, selection.Options.IndexPath)
-            && (change is not RenamedEventArgs rename
-                || CliIndexer.IsWatchExcluded(selection.Options.Root, rename.OldFullPath, selection.Options.IndexPath))) return;
+        if (!Relevant(selection.Options, change)) return;
         if (IsSource(change.FullPath) || change is RenamedEventArgs moved && IsSource(moved.OldFullPath))
             Interlocked.Exchange(ref sourceChanged, 1);
         Invalidate();
 
         static bool IsSource(string path) => CliIndexer.IsInput(path) && !CliIndexer.IsMarkdown(path);
     }
+
+    internal static bool Relevant(CliIndexOptions options, FileSystemEventArgs change)
+        => (change.ChangeType != WatcherChangeTypes.Changed || CliIndexer.IsInput(change.FullPath)) &&
+            (!CliIndexer.IsWatchExcluded(options.Root, change.FullPath, options.IndexPath) ||
+             change is RenamedEventArgs rename && !CliIndexer.IsWatchExcluded(options.Root, rename.OldFullPath, options.IndexPath));
 
     private void Failed(object sender, ErrorEventArgs error)
     {
@@ -115,6 +116,8 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                             if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = 250;
                         } while (await wake.WaitAsync(TimeSpan.FromMilliseconds(delay), stopped.Token));
                     }
+                    var retiring = owner.Window is { Expired: true };
+                    if (retiring) owner.Window!.Wake.Reset();
                     var captured = Volatile.Read(ref revision);
                     var update = selection with { Full = false, Options = selection.Options with { AllowSemanticReuse = true } };
                     CoordinatorReply reply;
@@ -131,6 +134,12 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                     {
                         metrics?.Fail(code == "CANCELLED");
                         owner.WatchFailed(this, code);
+                    }
+                    else if (retiring && reply.Result?.UpdateMode == "noop" && owner.Window!.Expired)
+                    {
+                        metrics?.Complete();
+                        owner.Window.Retire.TrySetResult();
+                        return;
                     }
                     else
                         succeeded = true;
@@ -149,8 +158,9 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
 
                 try
                 {
+                    var delay = succeeded && owner.Window is { } window ? window.Next(resyncPeriod) : resyncPeriod;
                     using (PhaseMetrics.Measure("watch.idle-wait"))
-                        periodic = !await wake.WaitAsync(resyncPeriod, stopped.Token);
+                        periodic = !await wake.WaitAsync(delay, stopped.Token);
                     PhaseMetrics.Decision("watch.wakeup", periodic ? "periodic-resync" : "notification");
                     if (succeeded)
                         metrics?.Complete();

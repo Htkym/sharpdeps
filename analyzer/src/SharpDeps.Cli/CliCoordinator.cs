@@ -33,6 +33,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
     private bool disposed;
     private CoordinatorWatch? watch;
     private string? watchError;
+    internal WatchWindow? Window { get; }
     internal CoordinatorOwner Owner { get; }
     internal Task Stopped => Task.WhenAll(listener, runner);
     // A test observer controls admission interleavings while exercising the actual IPC and writer.
@@ -53,14 +54,17 @@ internal sealed class CliCoordinator : IAsyncDisposable
     }
 
     internal CliCoordinator(IndexWriter writer,
-        Func<CoordinatorUpdate, CancellationToken, Task<CliIndexBuild>>? build = null)
+        Func<CoordinatorUpdate, CancellationToken, Task<CliIndexBuild>>? build = null,
+        WatchWindow? window = null)
     {
         this.writer = writer;
         executor = build is null ? new CoordinatorExecutor(writer) : null;
         this.build = build ?? executor!.BuildAsync;
         using var process = Process.GetCurrentProcess();
         var instance = Guid.NewGuid();
-        Owner = new(CoordinatorProtocol.Version, instance, writer.WorkspaceUuid, writer.CanonicalRoot,
+        Window = window;
+        desiredRevision = committedRevision = window?.Revision ?? 0;
+        Owner = window?.Owner ?? new(CoordinatorProtocol.Version, instance, writer.WorkspaceUuid, writer.CanonicalRoot,
             writer.IndexPath, "sharpdeps-" + instance.ToString("N"), process.Id, process.StartTime.ToUniversalTime().ToString("o"));
         // Prepare the actual listener before publishing its endpoint. Ownership still comes only from writer.
         var first = NewPipe();
@@ -223,6 +227,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         }
                         var result = built?.Result() ?? batch.Update.Noop!;
                         metrics?.Complete();
+                        if (result.UpdateMode != "noop") Window?.Used();
                         committed = result;
                         verifyQueryInputs = built?.VerifyQueryInputs;
                         committedRevision = captured;

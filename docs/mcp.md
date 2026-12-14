@@ -36,6 +36,8 @@ Schema 5 requires a new index. To keep an earlier database, use `--index .sharpd
 
 Repeat the same `sync` command after edits. Use `--full` for a clean analysis. Check indexed files with `sync --check-only` or `status`. Use `watch --trusted` for repeated edits. CLI queries print compact text by default. Append `--json` for machine-readable output.
 
+On Windows, `watch` reserves the index until the command stops. After ten minutes without an update, the analysis process exits. File changes and coordinator requests wake it, and a check every 30 seconds catches missed notifications. The first edit after a long pause can take longer while the compiler reloads.
+
 When you omit `--root`, SharpDeps searches parent directories for an index, Git checkout or solution. In a linked Git worktree without an index, queries use the main checkout in `worktree-readonly` mode. Run `sharpdeps sync --trusted --local-index` to create a separate index.
 
 ## Query tools

@@ -669,6 +669,35 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void WindowsWatchKeepsOneWriterAcrossIdleAndWorkerShutdown()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows file sharing enforces the watch reservation.");
+        using var fixture = new StoreFixture();
+        var key = Guid.NewGuid();
+        IndexWriter Open(Guid ticket, bool worker)
+            => IndexWriter.OpenWatch(fixture.Root, fixture.IndexPath, fixture.Workspace, ticket, worker);
+
+        using var owner = Open(key, false);
+        AssertCode("INDEX_BUSY", () => { using var duplicate = Open(Guid.NewGuid(), false); });
+        AssertCode("INDEX_BUSY", () => { using var invalid = Open(Guid.NewGuid(), true); });
+        using (var worker = Open(key, true))
+        {
+            AssertCode("INDEX_BUSY", () => { using var duplicate = Open(key, true); });
+            worker.WriteFull(fixture.Snapshot(1, "Before"));
+        }
+        AssertCode("INDEX_BUSY", () => { using var competing = fixture.Writer(); });
+        using (var resumed = Open(key, true))
+        {
+            owner.Dispose();
+            AssertCode("INDEX_BUSY", () => { using var competing = fixture.Writer(); });
+            resumed.WriteFull(fixture.Snapshot(2, "After"));
+        }
+        using var recovered = fixture.Writer();
+        using var reader = fixture.Reader();
+        Assert.Equal(2, reader.Generation);
+    }
+
+    [Fact]
     public async Task WriterLockIsExclusiveAcrossProcessesAndReleasedWhenItsOwnerIsTerminated()
     {
         using var fixture = new StoreFixture { WaitForCleanupSharingRelease = true };

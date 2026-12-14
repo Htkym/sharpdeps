@@ -35,7 +35,15 @@ public sealed partial class IndexWriter : IDisposable
     internal static IndexWriter OpenForMarkdown(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted)
         => OpenCore(canonicalRoot, indexPath, workspaceUuid, isTrusted, true);
 
-    private static IndexWriter OpenCore(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted, bool defer)
+    internal static IndexWriter OpenWatch(string root, string indexPath, Guid workspaceUuid, Guid key, bool worker)
+    {
+        if (!OperatingSystem.IsWindows() || key == Guid.Empty) throw new InvalidOperationException();
+        var proof = System.Security.Cryptography.SHA256.HashData(key.ToByteArray());
+        return OpenCore(root, indexPath, workspaceUuid, true, !worker, proof, worker);
+    }
+
+    private static IndexWriter OpenCore(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted, bool defer,
+        byte[]? proof = null, bool worker = false)
     {
         RequireTrust(isTrusted);
         var workspace=HarnessIdentity.WorkspaceId(workspaceUuid);
@@ -46,26 +54,44 @@ public sealed partial class IndexWriter : IDisposable
         { Directory.CreateDirectory(directory); if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(directory,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute); }
         IndexPaths.RejectLinks(path + ".writer.lock");
         FileStream lease;
-        try { lease=new FileStream(path+".writer.lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None); }
+        try
+        {
+            var file = path + ".writer.lock";
+            lease = proof == null ? new(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
+                : worker ? new(file, FileMode.Open, FileAccess.Read, FileShare.Write)
+                : new(file, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
+        }
         catch (IOException error) { throw new IndexStoreException("INDEX_BUSY", "Another storage owner holds this index lease.",error); }
         try
         {
             using var process=Process.GetCurrentProcess();
             var existing=File.Exists(path);
             var schemaVersion=existing ? IndexDatabase.InspectHeader(path) : IndexDatabase.CurrentSchemaVersion;
-            lease.SetLength(0);
-            using (var json = new Utf8JsonWriter(lease))
+            if (worker)
             {
-                json.WriteStartObject();
-                json.WriteNumber("processId", Environment.ProcessId);
-                json.WriteString("processStartUtc", process.StartTime.ToUniversalTime().ToString("o"));
-                json.WriteString("canonicalRoot", root);
-                json.WriteString("indexPath", path);
-                json.WriteNumber("schemaVersion", schemaVersion);
-                json.WriteEndObject();
+                if (lease.Length is < 2 or > 8192) throw new IndexStoreException("INDEX_BUSY", "Invalid reservation.");
+                using var record = JsonDocument.Parse(lease);
+                if (!record.RootElement.TryGetProperty("watch", out var claim) ||
+                    !claim.GetBytesFromBase64().AsSpan().SequenceEqual(proof))
+                    throw new IndexStoreException("INDEX_BUSY", "Watch ownership changed.");
             }
-            lease.Flush();
-            var connection = defer && existing ? null : Connect(path, workspace, existing, schemaVersion);
+            else
+            {
+                lease.SetLength(0);
+                using (var json = new Utf8JsonWriter(lease))
+                {
+                    json.WriteStartObject();
+                    json.WriteNumber("processId", Environment.ProcessId);
+                    json.WriteString("processStartUtc", process.StartTime.ToUniversalTime().ToString("o"));
+                    json.WriteString("canonicalRoot", root);
+                    json.WriteString("indexPath", path);
+                    json.WriteNumber("schemaVersion", schemaVersion);
+                    if (proof != null) json.WriteBase64String("watch", proof);
+                    json.WriteEndObject();
+                }
+                lease.Flush();
+            }
+            var connection = defer && (existing || proof != null && !worker) ? null : Connect(path, workspace, existing, schemaVersion);
             return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion) { Created = !existing };
         }
         catch { lease.Dispose();throw; }
