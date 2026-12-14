@@ -55,12 +55,12 @@ internal sealed class CsrGraphCache
             using var count = reader.Command("SELECT COUNT(*) FROM edges");
             var length = (long)count.ExecuteScalar()!;
             if (length > MaximumEdges) throw Invalid();
-            return Pack((int)length, ReadEdges());
+            return PackOrdered((int)length, ReadEdges());
         }
 
         IEnumerable<Edge> ReadEdges()
         {
-            using var command = reader.Command("SELECT src_sid,dst_sid,kind_id,hit_count,certainty FROM edges");
+            using var command = reader.Command("SELECT src_sid,dst_sid,kind_id,hit_count,certainty FROM edges ORDER BY src_sid,dst_sid,kind_id");
             using var rows = command.ExecuteReader();
             while (rows.Read())
             {
@@ -73,7 +73,7 @@ internal sealed class CsrGraphCache
     private const int MaximumEdges = IndexSnapshotValidator.MaximumCollectionItems * 2;
     private static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid graph reference.");
 
-    internal static byte[] Pack(int length, IEnumerable<Edge> input)
+    internal static byte[] PackOrdered(int length, IEnumerable<Edge> input)
     {
         if (length > MaximumEdges) throw Invalid();
         var data = new byte[sizeof(int) + sizeof(ulong) * length];
@@ -81,7 +81,7 @@ internal sealed class CsrGraphCache
         var edges = MemoryMarshal.Cast<byte,ulong>(data.AsSpan(sizeof(int)));
         List<int>? large = null;
         var index = 0;
-        foreach (var edge in input.OrderBy(e => e.Source).ThenBy(e => e.Target).ThenBy(e => e.Kind))
+        foreach (var edge in input)
         {
             edges[index++] = Encode(edge, ref large);
         }
@@ -156,9 +156,7 @@ internal sealed class CsrGraphCache
         return result;
     }
 
-    internal CsrGraphCache(Edge[] input) : this(Pack(input.Length, input), default) { }
-
-    private CsrGraphCache(byte[] data, CancellationToken token)
+    internal CsrGraphCache(byte[] data, CancellationToken token)
     {
         this.data = data;
         if (data.Length < sizeof(int) || data.Length % sizeof(int) != 0) throw Invalid();

@@ -556,14 +556,17 @@ public sealed class IndexStoreTests
             var children = input.Take(input[0] % 12).Select((n, i) => new CsrGraphCache.Edge(n % 12 + 1, i + 13, 20)).ToArray();
             var edges = input.Skip(12).Select(n => new CsrGraphCache.Edge(n / 12 + 1, n % 12 + 1, 4,
                 n % 2 == 0 ? n + 1 : n + 4096, n % 2 + 1)).ToArray();
-            var saved = CsrGraphCache.Pack(edges.Length, edges);
-            var changes = CsrGraphCache.Pack(0, []);
+            var saved = Pack(edges);
+            var changes = Pack([]);
             foreach (var child in children)
                 changes = CsrGraphCache.InsertChild(changes, child.Source, child.Target);
             var updated = CsrGraphCache.MergeChildren(saved, changes);
-            Assert.Equal(CsrGraphCache.Pack(edges.Length + children.Length, [.. edges, .. children]), updated);
+            Assert.Equal(Pack([.. edges, .. children]), updated);
         }, iter: 100);
     }
+
+    private static byte[] Pack(CsrGraphCache.Edge[] edges) => CsrGraphCache.PackOrdered(edges.Length,
+        edges.OrderBy(e => e.Source).ThenBy(e => e.Target).ThenBy(e => e.Kind));
 
     [Fact(DisplayName = "Bidirectional shortest paths agree with directed breadth-first distances")]
     public void DirectedDistances()
@@ -572,7 +575,7 @@ public sealed class IndexStoreTests
         Gen.Int[0,143].Array[26].Sample(input =>
         {
             var edges = input.Select(n => new CsrGraphCache.Edge(n/12+1,n%12+1,4)).ToArray();
-            var graph = new CsrGraphCache(edges);
+            var graph = new CsrGraphCache(Pack(edges), token);
             var queue = new Queue<int>();
             var distance = new Dictionary<int,int> { [1] = 0 };
             queue.Enqueue(1);

@@ -146,10 +146,27 @@ internal static class GraphProjection
                 return null;
             }
             var owners = declarations[node.Id];
-            var locations = owners.SelectMany(o => o.Declarations ?? (o.Location == null ? [] : [o.Location]))
-                .Append(node.Location).Select(Locate).OfType<Position>().DistinctBy(p => (p.Source,p.First))
-                .OrderBy(p => Role(p)).ToArray();
-            if (locations.Length == 0) return null;
+            Position? first = null;
+            List<Position>? partials = null;
+            foreach (var owner in owners)
+            {
+                if (owner.Declarations is { } parts)
+                    foreach (var part in parts) Add(part);
+                else Add(owner.Location);
+            }
+            Add(node.Location);
+            if (first == null) return null;
+            Position[] locations = partials == null ? [first]
+                : partials.DistinctBy(p => (p.Source, p.First)).OrderBy(Role).ToArray();
+
+            void Add(HarnessLocation? location)
+            {
+                if (Locate(location) is not { } pos) return;
+                if (first == null) first = pos;
+                else if (first.Source != pos.Source || first.First != pos.First)
+                    (partials ??= [first]).Add(pos);
+            }
+
             var primary = locations[0];
             var metadata = search.GetValueOrDefault(node.Id);
             var fullName = node.Kind == HarnessNodeKind.Member && node.ParentId is {} parent
@@ -371,12 +388,16 @@ internal static class GraphProjection
                 insert("DELETE FROM edges WHERE src_sid=$src AND dst_sid=$dst AND kind_id=$kind",
                     ("$src",key.Source), ("$dst",key.Target), ("$kind",key.Kind));
         }
+        var ordered = edges.ToArray();
         using (PhaseMetrics.Measure("projection.relations"))
-        foreach (var (key,value) in edges.OrderBy(pair => pair.Key))
-            if (!retained.Contains(key))
-                insert("INSERT OR REPLACE INTO edges VALUES($src,$dst,$kind,$file,$line,$hits,$certainty)",
-                    ("$src",key.Source), ("$dst",key.Target), ("$kind",key.Kind), ("$file",value.File), ("$line",value.Line),
-                    ("$hits",value.Hits), ("$certainty",value.Certainty));
+        {
+            Array.Sort(ordered, static (left, right) => left.Key.CompareTo(right.Key));
+            foreach (var (key,value) in ordered)
+                if (!retained.Contains(key))
+                    insert("INSERT OR REPLACE INTO edges VALUES($src,$dst,$kind,$file,$line,$hits,$certainty)",
+                        ("$src",key.Source), ("$dst",key.Target), ("$kind",key.Kind), ("$file",value.File), ("$line",value.Line),
+                        ("$hits",value.Hits), ("$certainty",value.Certainty));
+        }
         if (markdownOnly) return;
         using var adjacency = PhaseMetrics.Measure("projection.adjacency");
         if (edges.Count >= 1024)
@@ -388,7 +409,7 @@ internal static class GraphProjection
                 CREATE TRIGGER IF NOT EXISTS csr_children_update AFTER UPDATE ON edges BEGIN DELETE FROM meta WHERE key='csr_children'; END;
                 CREATE TRIGGER IF NOT EXISTS csr_children_delete AFTER DELETE ON edges BEGIN DELETE FROM meta WHERE key='csr_children'; END;
                 """);
-            var packed = CsrGraphCache.Pack(edges.Count, edges.Select(pair => new CsrGraphCache.Edge(
+            var packed = CsrGraphCache.PackOrdered(ordered.Length, ordered.Select(pair => new CsrGraphCache.Edge(
                 pair.Key.Source, pair.Key.Target, pair.Key.Kind, pair.Value.Hits, pair.Value.Certainty)));
             insert("INSERT OR REPLACE INTO meta VALUES('csr_rows',$data),('csr_children',x'00000000')", ("$data",packed));
         }
