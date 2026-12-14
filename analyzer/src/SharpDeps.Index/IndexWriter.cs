@@ -19,6 +19,8 @@ public sealed partial class IndexWriter : IDisposable
     private readonly object gate = new();
     private bool disposed;
     private bool published;
+    private bool Created { get; init; }
+    internal bool CanReadSnapshot => !Created || published;
     private IndexWriter(string root, string path, Guid workspace, FileStream lease, SqliteConnection? connection, int schemaVersion)
     { CanonicalRoot=root;IndexPath=path;WorkspaceUuid=workspace;this.lease=lease;opened=connection;this.schemaVersion=schemaVersion; }
     public string CanonicalRoot { get; }
@@ -64,7 +66,7 @@ public sealed partial class IndexWriter : IDisposable
             }
             lease.Flush();
             var connection = defer && existing ? null : Connect(path, workspace, existing, schemaVersion);
-            return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion);
+            return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion) { Created = !existing };
         }
         catch { lease.Dispose();throw; }
     }

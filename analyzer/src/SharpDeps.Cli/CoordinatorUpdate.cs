@@ -125,29 +125,32 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
                 DiscardPreparedState = () => { }
             };
         IndexSnapshot? previous = null;
-        try
+        if (writer.CanReadSnapshot)
         {
-            using var reader = IndexReader.Open(writer.IndexPath, writer.WorkspaceUuid, token);
-            if (!full && options.AllowSemanticReuse && options.Plan is { MarkdownOnly: true } plan
-                && plan.Generation == reader.Generation)
-                return await BuildCandidateAsync(options, null, null, directory, token, reader);
-            if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } sourcePlan
-                && sourcePlan.Generation == reader.Generation
-                && await CliIndexer.TryReuseSourceAsync(options, reader, sourcePlan, token) is { } reused)
+            try
             {
-                semanticSession.Clear();
-                return reused;
+                using var reader = IndexReader.Open(writer.IndexPath, writer.WorkspaceUuid, token);
+                if (!full && options.AllowSemanticReuse && options.Plan is { MarkdownOnly: true } plan
+                    && plan.Generation == reader.Generation)
+                    return await BuildCandidateAsync(options, null, null, directory, token, reader);
+                if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } sourcePlan
+                    && sourcePlan.Generation == reader.Generation
+                    && await CliIndexer.TryReuseSourceAsync(options, reader, sourcePlan, token) is { } reused)
+                {
+                    semanticSession.Clear();
+                    return reused;
+                }
+                previous = !full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } codePlan
+                    && codePlan.Generation == reader.Generation ? reader.ForCodeUpdate(token) : reader.ForUpdate(false, token);
+                if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false } edit &&
+                    edit.Generation == reader.Generation && await CliIndexer.TryInsertMemberAsync(options, edit, previous, token) is { } added)
+                {
+                    semanticSession.Clear();
+                    return added;
+                }
             }
-            previous = !full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } codePlan
-                && codePlan.Generation == reader.Generation ? reader.ForCodeUpdate(token) : reader.ForUpdate(false, token);
-            if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false } edit &&
-                edit.Generation == reader.Generation && await CliIndexer.TryInsertMemberAsync(options, edit, previous, token) is { } added)
-            {
-                semanticSession.Clear();
-                return added;
-            }
+            catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { }
         }
-        catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { }
         if (full)
             options = options with { AllowSemanticReuse = false, Plan = null };
         else if (previous is not null && options.Plan?.Generation != previous.Graph.Generation)
