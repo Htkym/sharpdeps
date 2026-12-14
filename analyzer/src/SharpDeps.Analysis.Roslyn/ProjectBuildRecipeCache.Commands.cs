@@ -27,6 +27,7 @@ internal sealed partial class ProjectBuildRecipeCache
                 recipes[i] = inputs[i].Recipe with { ProjectReferences = links };
             }
             invocations = inputs.ToDictionary(input => input.Recipe.Variant.VariantKey, StringComparer.Ordinal);
+            await FinishPreparation();
             var batch = await CompileAsync(recipes, options, token);
             var captured = recipes.ToDictionary(r => r.Variant.VariantKey, r =>
                 r with { SupportsLiteralReuse = states[r.Variant.VariantKey].SupportsLiteralReuse }, StringComparer.Ordinal);

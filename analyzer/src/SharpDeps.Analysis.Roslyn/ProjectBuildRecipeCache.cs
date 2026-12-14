@@ -485,6 +485,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         var shared = SharedRazorLoader(analyzersToRun);
         GeneratorLoader LoaderFor(string path)
         {
+            if (sdkAnalyzers?.Contains(path) == true) return sdkLoader!;
             if (shared is not null && (path == shared.Compiler || path == shared.Utilities))
                 return shared.Loader;
             return loaders.GetOrAdd(Path.GetDirectoryName(path)!,
@@ -667,7 +668,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => For(textFile.Path);
         private AnalyzerConfigOptions For(string path) => new Options(configs.GetOptionsForSourcePath(path).AnalyzerOptions);
 
-        private sealed class Options(ImmutableDictionary<string, string> values) : AnalyzerConfigOptions
+        internal sealed class Options(ImmutableDictionary<string, string> values) : AnalyzerConfigOptions
         {
             public override IEnumerable<string> Keys => values.Keys;
             public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value) => values.TryGetValue(key, out value);
@@ -676,6 +677,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
 
     public void Dispose()
     {
+        preparation?.GetAwaiter().GetResult();
         foreach (var loader in loaders.Values)
             if (loader.IsValueCreated) loader.Value.Unload();
     }

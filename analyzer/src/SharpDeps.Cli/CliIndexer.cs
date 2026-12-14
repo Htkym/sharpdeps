@@ -368,6 +368,7 @@ public static partial class CliIndexer
             }
             using var compiler = warmed is null && !scoped && options.TargetFramework is null && SemanticEnvironment.SupportsThreadedBuild
                 ? new ProjectBuildRecipeCache() : null;
+            compiler?.PrepareSdk(token);
             var gitWorkspace = warmed == null && IsGitWorkspace(root);
             using var prepared = warmed is null && !gitWorkspace && !scoped
                 ? CliOutputDirectories.TryPrepare(root, semanticTarget, options, token) : null;
