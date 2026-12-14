@@ -609,8 +609,15 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
     private static SourceText Read(string path, SourceHashAlgorithm algorithm, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        using var input = File.OpenRead(path);
-        return SourceText.From(input, checksumAlgorithm: algorithm);
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
+        var length = input.Length;
+        if (length > 32 * 1024) return SourceText.From(input, checksumAlgorithm: algorithm);
+        var buffer = new byte[(int)length];
+        input.ReadExactly(buffer);
+        if (input.Length != length) throw new IOException("Compiler input changed while reading.");
+        if (buffer is [0 or 0xFE or 0xFF, ..])
+            return SourceText.From(new MemoryStream(buffer), checksumAlgorithm: algorithm);
+        return SourceText.From(buffer, buffer.Length, checksumAlgorithm: algorithm);
     }
 
     private sealed class ProjectState(CSharpCompilation compilation, GeneratorDriver driver, AdditionalText[] additional,
