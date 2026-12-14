@@ -12,6 +12,16 @@ public sealed partial class IncrementalSyncTests
     {
         using var fixture = new Fixture();
         var token = TestContext.Current.CancellationToken;
+        var library = Path.Combine(fixture.Root, "Library", "Library.csproj");
+        File.WriteAllText(Path.Combine(fixture.Root, "Shared.cs"), "public record Shared(int Id);");
+        File.WriteAllText(Path.Combine(fixture.Root, "rules.txt"), "checks");
+        File.WriteAllText(library, File.ReadAllText(library).Replace("</Project>", """
+            <ItemGroup>
+              <Compile Include="../Shared.cs"/>
+              <AdditionalFiles Include="../rules.txt"/>
+            </ItemGroup>
+            </Project>
+            """, StringComparison.Ordinal));
         await fixture.Restore(token);
         Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
         Assert.SkipUnless(SemanticEnvironment.SupportsThreadedBuild, "The registered SDK does not support threaded builds.");
@@ -23,6 +33,12 @@ public sealed partial class IncrementalSyncTests
         var options = new SemanticLoadOptions(fixture.Options.Target);
         var result = await SemanticLoader.EvaluateAsync(actual, options, [], token);
         Assert.NotEmpty(result.GeneratedDocuments);
+        using var compiler = new ProjectBuildRecipeCache();
+        using var direct = await compiler.TryLoadAsync(commands, options, token);
+        Assert.NotNull(direct);
+        Assert.NotNull(direct.Recipes);
+        Assert.Equal(result.GeneratedDocuments.OrderBy(d => d.FilePath),
+            direct.Result.GeneratedDocuments.OrderBy(d => d.FilePath));
         using var reference = MSBuildWorkspace.Create();
         var expected = await reference.OpenSolutionAsync(fixture.Options.Target, cancellationToken: token);
         Assert.Equal(expected.ProjectIds.Count, actual.ProjectIds.Count);
@@ -32,12 +48,48 @@ public sealed partial class IncrementalSyncTests
             Assert.Equal(project.ProjectReferences.Select(r => expected.GetProject(r.ProjectId)!.FilePath),
                 loaded.ProjectReferences.Select(r => actual.GetProject(r.ProjectId)!.FilePath));
             var before = await project.GetCompilationAsync(token);
-            var after = result.Compilations[SemanticLoader.VariantKeyFor(loaded, options)];
+            var key = SemanticLoader.VariantKeyFor(loaded, options);
             Assert.NotNull(before);
-            Assert.DoesNotContain(after.GetDiagnostics(token), d => d.Severity == DiagnosticSeverity.Error);
-            Assert.Equal(before.SyntaxTrees.Select(t => (t.FilePath, t.GetText(token).ToString())),
-                after.SyntaxTrees.Select(t => (t.FilePath, t.GetText(token).ToString())));
+            var variant = result.Report.Variants.Single(v => v.VariantKey == key);
+            var recipe = ProjectBuildRecipe.Capture(loaded, variant, options);
+            Assert.Equal(recipe.Sources, direct.Recipes[key].Sources);
+            Assert.Equal(recipe.Additional, direct.Recipes[key].Additional);
+            Assert.Equal(recipe.Analyzers, direct.Recipes[key].Analyzers);
+            Assert.Equal(recipe.SupportsLiteralReuse, direct.Recipes[key].SupportsLiteralReuse);
+            Assert.Equal(result.DefiningVariantByAssembly[key], direct.Result.DefiningVariantByAssembly[key]);
+            foreach (var after in new[] { result.Compilations[key], direct.Result.Compilations[key] })
+            {
+                Assert.DoesNotContain(after.GetDiagnostics(token), d => d.Severity == DiagnosticSeverity.Error);
+                Assert.Equal(before.SyntaxTrees.Select(t => (t.FilePath, t.GetText(token).ToString())),
+                    after.SyntaxTrees.Select(t => (t.FilePath, t.GetText(token).ToString())));
+            }
         }
+    }
+
+    [Fact]
+    public async Task FreshAndCachedCompilationsRespectDiagnosticSeverity()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var project = Path.Combine(fixture.Root, "App", "App.csproj");
+        File.WriteAllText(project, File.ReadAllText(project).Replace("</PropertyGroup>",
+            "<WarningsAsErrors>CS0219</WarningsAsErrors></PropertyGroup>", StringComparison.Ordinal));
+        File.WriteAllText(Path.Combine(fixture.Root, ".editorconfig"), """
+            root = true
+
+            [*.cs]
+            dotnet_diagnostic.CS0168.severity = error
+            """);
+        var source = Path.Combine(fixture.Root, "App", "Checks.cs");
+        File.WriteAllText(source, "class Checks { void Run() { int unset; int assigned = 1; } }");
+        await fixture.Restore(token);
+        var full = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, token);
+        Assert.Contains(full.Snapshot.Graph.Diagnostics ?? [], d => d is { Code: "cli.compilerErrors", Count: 2 });
+
+        File.WriteAllText(source, "class Checks { void Run() { int assigned = 2; } }");
+        var edited = await CliIndexer.BuildForPublicationAsync(fixture.Options, full.Snapshot, token);
+        Assert.Equal("tier1a-local", edited.SyncMode);
+        Assert.Contains(edited.Snapshot.Graph.Diagnostics ?? [], d => d is { Code: "cli.compilerErrors", Count: 1 });
     }
 
     [Fact]

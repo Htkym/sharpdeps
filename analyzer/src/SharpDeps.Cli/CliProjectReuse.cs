@@ -36,7 +36,7 @@ internal static class CliProjectReuse
             var path = CliPaths.InRoot(root, project.Path);
             foreach (var variant in variants)
             {
-                if (variant is not { ApiHash.Length: 32, Recipe.Variant: { } info, Generated: not null, Packages: not null }
+                if (variant is not { ApiHash.Length: 32, Recipe.Variant: { } info, Recipe.Settings: not null, Generated: not null, Packages: not null }
                     || !CliPaths.SamePath(info.ProjectPath, path) || string.IsNullOrEmpty(info.VariantKey))
                     throw new InvalidDataException("Invalid project recipe.");
                 saved.Add(variant);

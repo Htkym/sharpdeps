@@ -81,7 +81,18 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
                 if (step == 1)
                     Assert.Equal(1, Count(incremental, "cli.semanticGraphReused"));
                 else if (step == 2)
-                    Assert.Equal(1, Count(incremental, "cli.projectCollectorsReused"));
+                {
+                    Assert.Equal(1, Count(incremental, "cli.projectCollectorsExtracted"));
+                    Assert.Equal(2, Count(incremental, "cli.projectCollectorsReused"));
+                    var graph = incremental.Snapshot.Graph;
+                    foreach (var name in new[] { "A", "B", "C" })
+                    {
+                        var project = Assert.Single(graph.Nodes, node => node.Kind == HarnessNodeKind.Project && node.Name == name);
+                        var variant = Assert.Single(graph.Variants, entry => entry.ProjectId == project.Id);
+                        var prefix = name == "A" ? "cli.projectExtracted." : "cli.projectReused.";
+                        Assert.Equal(1, Count(incremental, prefix + variant.Id));
+                    }
+                }
                 else
                     AssertFull(incremental);
                 if (step >= 2)

@@ -26,10 +26,10 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var reader = new SnapshotDecoder(input, token);
         var version = reader.ReadByte();
-        if (version is not (2 or 3)) throw new InvalidDataException();
+        if (version is not (2 or 3 or 4)) throw new InvalidDataException();
         if (reader.Read7BitEncodedInt() != 2)
             return Decode(bytes, token).Select(Header.From).ToArray();
-        return [version == 3 ? ReadHeader(reader) : LegacyHeader(reader, bytes)];
+        return [version >= 3 ? ReadHeader(reader, version) : LegacyHeader(reader, bytes)];
     }
 
     private static Header LegacyHeader(SnapshotDecoder reader, byte[] bytes)
@@ -63,6 +63,15 @@ internal static class ProjectCache
         w.Text(recipe.GeneratorBaseDirectory); w.Text(recipe.RazorDeclarations);
         w.Write7BitEncodedInt(recipe.BindingFilter?.Length ?? 0);
         if (recipe.BindingFilter != null) w.Write(recipe.BindingFilter);
+        if (w.Present(recipe.Settings))
+        {
+            var settings = recipe.Settings!;
+            w.Write7BitEncodedInt(settings.WarningLevel);
+            w.Write7BitEncodedInt((int)settings.General);
+            w.Write(settings.ReportSuppressed);
+            w.Items(settings.Diagnostics, item => { w.Text(item.Key); w.Write7BitEncodedInt((int)item.Value); });
+            w.Items(settings.Features, item => { w.Text(item.Key); w.Text(item.Value); });
+        }
         if (project.ApiHash.Length != 32) throw new InvalidDataException();
         w.Write(project.ApiHash);
         w.Items(project.Generated, g =>
@@ -97,9 +106,14 @@ internal static class ProjectCache
         }
     }
 
-    private static Header ReadHeader(SnapshotDecoder r)
+    private static Header ReadHeader(SnapshotDecoder r, byte version)
     {
         int Number() => r.Read7BitEncodedInt();
+        ReportDiagnostic Severity()
+        {
+            var value = (ReportDiagnostic)Number();
+            return Enum.IsDefined(value) ? value : throw new InvalidDataException();
+        }
         string[] Strings() => r.RequiredItems(r.Required);
         ReferenceRecipe Reference() => new(r.Required(), Strings(), r.ReadBoolean());
         var variant = new ProjectVariantInfo(r.Required(), r.Required(), r.Text(), r.Required(), r.Required(), r.Required(),
@@ -117,6 +131,13 @@ internal static class ProjectCache
                 0 => null, >= 64 and <= 16384 and var size => r.ReadBytes(size), _ => throw new InvalidDataException()
             }
         };
+        if (version >= 4 && r.ReadBoolean())
+        {
+            var settings = new CompilerSettings(Number(), Severity(), r.ReadBoolean(),
+                r.RequiredItems(() => KeyValuePair.Create(r.Required(), Severity())),
+                r.RequiredItems(() => KeyValuePair.Create(r.Required(), r.Required())));
+            recipe = recipe with { Settings = settings };
+        }
         var api = r.ReadBytes(32);
         var generated = r.RequiredItems(() => new GeneratedSourceDocumentInfo(r.Required(), r.Required(), r.Required(),
             r.Text(), r.Required(), r.ReadInt64(), r.Text(), r.ReadBoolean(), r.Required()));
@@ -137,7 +158,7 @@ internal static class ProjectCache
     {
         output.SetLength(0);
         using var w = new SnapshotEncoder(output);
-        w.Write((byte)3);
+        w.Write((byte)4);
         w.Items(projects, project =>
         {
             WriteHeader(w, project);
@@ -215,10 +236,10 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var r = new SnapshotDecoder(input, token);
         var version = r.ReadByte();
-        if (version is not (2 or 3)) throw new InvalidDataException();
+        if (version is not (2 or 3 or 4)) throw new InvalidDataException();
         var projects = r.RequiredItems(() =>
         {
-            var header = version == 3 ? ReadHeader(r) : LegacyHeader(r, bytes);
+            var header = version >= 3 ? ReadHeader(r, version) : LegacyHeader(r, bytes);
             var namespaces = r.RequiredItems(() => new IndexedNamespace(r.Required(), r.Required(), r.Required(), N(), r.Text()));
             var types = r.RequiredItems(() => new IndexedType(r.Required(), r.Required(), r.Text(), r.Text(),
                 r.Required(), r.Required(), r.Text(), r.Required(), r.Required(), r.ReadBoolean(), r.ReadBoolean(),

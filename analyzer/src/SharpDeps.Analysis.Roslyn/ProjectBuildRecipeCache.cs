@@ -17,6 +17,16 @@ using SharpDeps.Analysis.Roslyn.Symbols;
 
 internal sealed record ReferenceRecipe(string Path, string[] Aliases, bool EmbedInteropTypes);
 
+internal sealed record CompilerSettings(
+    int WarningLevel, ReportDiagnostic General, bool ReportSuppressed,
+    KeyValuePair<string, ReportDiagnostic>[] Diagnostics, KeyValuePair<string, string>[] Features)
+{
+    internal static CompilerSettings Capture(CSharpParseOptions parse, CSharpCompilationOptions compile)
+        => new(compile.WarningLevel, compile.GeneralDiagnosticOption, compile.ReportSuppressedDiagnostics,
+            compile.SpecificDiagnosticOptions.OrderBy(item => item.Key, StringComparer.Ordinal).ToArray(),
+            parse.Features.OrderBy(item => item.Key, StringComparer.Ordinal).ToArray());
+}
+
 internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string AssemblyName, string? Output,
     LanguageVersion LanguageVersion, DocumentationMode DocumentationMode, string[] Defines,
     OutputKind OutputKind, NullableContextOptions Nullable, bool Unsafe, bool Checked, OptimizationLevel Optimization,
@@ -29,6 +39,7 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
     public string? GeneratorBaseDirectory { get; init; }
     public string? RazorDeclarations { get; init; }
     public byte[]? BindingFilter { get; init; }
+    public CompilerSettings? Settings { get; init; }
 
     internal ProjectBuildRecipe WithSyntaxInputs(Compilation compilation,
         IReadOnlyCollection<GeneratedSourceDocumentInfo> generated, CancellationToken token)
@@ -158,6 +169,7 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
                 project.Solution.GetProject(r.ProjectId)!, options), r.Aliases.ToArray(), r.EmbedInteropTypes)).ToArray())
         {
             SupportsLiteralReuse = ProjectBuildRecipeCache.SupportsLiteralReuse(project),
+            Settings = CompilerSettings.Capture(parse, compile),
             GeneratorBaseDirectory = project.CompilationOutputInfo.GeneratedFilesOutputDirectory
                 ?? Path.GetDirectoryName(project.CompilationOutputInfo.AssemblyPath)
         };
@@ -168,20 +180,23 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
         .Append(Path.Combine(Path.GetDirectoryName(Variant.ProjectPath)!, "obj", "project.assets.json"));
 }
 
-internal sealed class ProjectBuildRecipeCache : IDisposable
+internal sealed partial class ProjectBuildRecipeCache : IDisposable
 {
     private readonly ConcurrentDictionary<string, Lazy<GeneratorLoader>> loaders = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, PortableExecutableReference> metadata = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ProjectState> states = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Compilation> references = new(StringComparer.Ordinal);
 
-    internal async Task<(SemanticLoadResult Loaded, bool Cascade, Dictionary<string,byte[]> ApiHashes)> CompileAsync(ProjectBuildRecipe[] recipes,
-        IReadOnlySet<string> paths, IReadOnlyDictionary<string, byte[]> previousApi, SemanticLoadOptions options,
-        CancellationToken token, Func<string, GeneratedSourceDocumentInfo[]> savedGenerated,
-        Func<IReadOnlySet<string>, Task<string[]>> evidenceOwners, Func<string, Task<HashSet<string>>> memberNames)
+    internal sealed record Changes(IReadOnlySet<string> Paths, IReadOnlyDictionary<string, byte[]> PreviousApi,
+        Func<string, GeneratedSourceDocumentInfo[]> SavedGenerated, Func<IReadOnlySet<string>, Task<string[]>> EvidenceOwners,
+        Func<string, Task<HashSet<string>>> MemberNames);
+
+    internal async Task<(SemanticLoadResult Loaded, bool Cascade, Dictionary<string, byte[]> ApiHashes)> CompileAsync(
+        ProjectBuildRecipe[] recipes, SemanticLoadOptions options, CancellationToken token, Changes? changes = null)
     {
+        var paths = changes?.Paths ?? new HashSet<string>();
         var graph = recipes.ToDictionary(recipe => recipe.Variant.VariantKey, StringComparer.Ordinal);
-        var direct = recipes.Where(r => r.Sources.Concat(r.Additional).Any(paths.Contains))
+        var direct = recipes.Where(r => changes is null || r.Sources.Concat(r.Additional).Any(paths.Contains))
             .Select(r => r.Variant.VariantKey).ToHashSet(StringComparer.Ordinal);
         if (paths.Any(path => !recipes.Any(r => r.Sources.Contains(path) || r.Additional.Contains(path))))
             throw new InvalidDataException("A changed source is outside the compiler recipe.");
@@ -203,30 +218,36 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
         var limitations = new ConcurrentBag<ProbeLimitation>();
         var verifyGenerated = new HashSet<string>(StringComparer.Ordinal);
         await Compile(direct);
-        var hashes = direct.ToDictionary(key => key, key => PublicApiHashBuilder.Compute(built[key], token), StringComparer.Ordinal);
-        var changed = direct.Where(key => !hashes[key].AsSpan()
-            .SequenceEqual(previousApi[key])).ToHashSet(StringComparer.Ordinal);
-        var cascade = graph.Keys.Where(id => dependencies[id].Overlaps(changed)).ToHashSet(StringComparer.Ordinal);
-        if (changed.Count == 1 && direct.Count == 1 && cascade.Count > 0)
+        Dictionary<string, byte[]> hashes = new(StringComparer.Ordinal);
+        var cascadeRequired = false;
+        if (changes is not null)
         {
-            var key = changed.Single();
-            if (graph[key].Variant.ErrorDiagnosticCount == 0 && variants[key].ErrorDiagnosticCount == 0 &&
-                PublicApiHashBuilder.NewStaticProperties(built[key], previousApi[key], await memberNames(key), token) is { } names)
+            hashes = direct.ToDictionary(key => key, key => PublicApiHashBuilder.Compute(built[key], token), StringComparer.Ordinal);
+            var changed = direct.Where(key => !hashes[key].AsSpan()
+                .SequenceEqual(changes.PreviousApi[key])).ToHashSet(StringComparer.Ordinal);
+            cascadeRequired = changed.Count != 0;
+            var cascade = graph.Keys.Where(id => dependencies[id].Overlaps(changed)).ToHashSet(StringComparer.Ordinal);
+            if (changed.Count == 1 && direct.Count == 1 && cascade.Count > 0)
             {
-                var impacts = cascade.AsParallel().WithCancellation(token)
-                    .ToDictionary(id => id, id => Impact(graph[id], names, savedGenerated(id), token));
-                var required = impacts.Where(p => p.Value != ApiImpact.None).Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
-                cascade.RemoveWhere(id => !required.Contains(id) && !dependencies[id].Overlaps(required));
-                verifyGenerated.UnionWith(cascade.Where(id => impacts[id] != ApiImpact.Binding));
-                verifyGenerated.ExceptWith(await evidenceOwners(direct));
+                var key = changed.Single();
+                if (graph[key].Variant.ErrorDiagnosticCount == 0 && variants[key].ErrorDiagnosticCount == 0 &&
+                    PublicApiHashBuilder.NewStaticProperties(built[key], changes.PreviousApi[key], await changes.MemberNames(key), token) is { } names)
+                {
+                    var impacts = cascade.AsParallel().WithCancellation(token)
+                        .ToDictionary(id => id, id => Impact(graph[id], names, changes.SavedGenerated(id), token));
+                    var required = impacts.Where(p => p.Value != ApiImpact.None).Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
+                    cascade.RemoveWhere(id => !required.Contains(id) && !dependencies[id].Overlaps(required));
+                    verifyGenerated.UnionWith(cascade.Where(id => impacts[id] != ApiImpact.Binding));
+                    verifyGenerated.ExceptWith(await changes.EvidenceOwners(direct));
+                }
             }
+            var refreshed = direct.Concat(cascade).ToHashSet(StringComparer.Ordinal);
+            var owners = await changes.EvidenceOwners(refreshed);
+            if (owners.Any(id => !affected.Contains(id))) throw new InvalidDataException("Evidence outside the dependency graph.");
+            cascade.UnionWith(owners);
+            affected.IntersectWith(direct.Concat(cascade));
+            if (cascade.Count != 0) await Compile(cascade);
         }
-        var refreshed = direct.Concat(cascade).ToHashSet(StringComparer.Ordinal);
-        var owners = await evidenceOwners(refreshed);
-        if (owners.Any(id => !affected.Contains(id))) throw new InvalidDataException("Evidence outside the dependency graph.");
-        cascade.UnionWith(owners);
-        affected.IntersectWith(direct.Concat(cascade));
-        if (cascade.Count != 0) await Compile(cascade);
         var profile = SemanticLoader.BuildProfile(recipes.OrderBy(r => r.Variant.ProjectName, StringComparer.Ordinal)
             .Select(r => new SemanticVariantInfo(r.Variant.ProjectName, r.Variant.ProjectPath, r.Variant.TargetFramework)).ToArray(), options);
         var report = new SemanticProbeReport("semantic-probe-1", DateTimeOffset.UtcNow.ToString("O"),
@@ -234,7 +255,8 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
             variants.Values.OrderBy(v => v.ProjectName, StringComparer.Ordinal).ToArray(), [], [], limitations.ToArray(),
             new(variants.Count, variants.Count, variants.Count, 0, 0, 0));
         var extracted = variants.Keys.ToDictionary(id => id, id => built[id], StringComparer.Ordinal);
-        return (new(report, extracted, assemblies, generated.ToArray()), changed.Count != 0, hashes);
+        var documents = generated.OrderBy(document => document.FilePath, StringComparer.Ordinal).ToArray();
+        return (new(report, extracted, assemblies, documents), cascadeRequired, hashes);
 
         async Task Compile(IEnumerable<string> selected)
         {
@@ -254,23 +276,25 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
                     if (!affected.Contains(id))
                     {
                         compilation = references.GetOrAdd(id, _ =>
-                            FromSaved(recipe, refs, savedGenerated, cancellation));
+                            FromSaved(recipe, refs, changes!.SavedGenerated, cancellation));
                     }
                     else
                     {
                         if (!states.TryGetValue(id, out state) || state.Retained.Length != 0)
-                            states[id] = state = Create(recipe, paths, dependencies[id].Overlaps(direct) ? null : savedGenerated, cancellation);
+                            states[id] = state = Create(recipe, paths, dependencies[id].Overlaps(direct) ? null : changes?.SavedGenerated, cancellation);
                         compilation = state.Compile(paths, refs, cancellation);
                     }
                     directCompilations[id] = compilation;
                     var indirect = dependencies[id].Except(recipe.ProjectReferences.Select(r => r.Path)).ToArray();
                     if (indirect.Length != 0)
                         compilation = compilation.AddReferences(indirect.Select(key => built[key].ToMetadataReference()));
+                    if (changes is null)
+                        compilation = SemanticLoader.WithSemanticModelCache(compilation);
                     built[id] = compilation;
                     if (state is null) return ValueTask.CompletedTask;
                     var outputs = state.Driver.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray();
                     if (verifyGenerated.Contains(id) && !dependencies[id].Any(d => !direct.Contains(d) && variants.ContainsKey(d))
-                        && state.Retained.Length == 0 && OutputsMatch(outputs, savedGenerated(id)))
+                        && state.Retained.Length == 0 && OutputsMatch(outputs, changes!.SavedGenerated(id)))
                         return ValueTask.CompletedTask;
                     var errors = compilation.GetDiagnostics(cancellation).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
                     if (errors.Length > 0)
@@ -286,6 +310,7 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
                     variants[id] = recipe.Variant with
                     {
                         GeneratedDocumentCount = outputs.Length + state.Retained.Length,
+                        AddedTransitiveReferences = indirect.Length,
                         ErrorDiagnosticCount = errors.Length,
                         FirstCompilerErrorCode = errors.FirstOrDefault()?.Id
                     };
@@ -397,10 +422,15 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
 
     private CSharpCompilation CreateCompilation(ProjectBuildRecipe recipe, CancellationToken token, out CSharpParseOptions parseOptions)
     {
-        var parse = parseOptions = new CSharpParseOptions(recipe.LanguageVersion, recipe.DocumentationMode, preprocessorSymbols: recipe.Defines);
-        var options = new CSharpCompilationOptions(recipe.OutputKind, mainTypeName: recipe.Main, usings: recipe.Usings,
+        var invocation = invocations?[recipe.Variant.VariantKey];
+        var settings = recipe.Settings;
+        var parse = parseOptions = invocation?.Parse ?? new CSharpParseOptions(
+            recipe.LanguageVersion, recipe.DocumentationMode, preprocessorSymbols: recipe.Defines).WithFeatures(settings?.Features);
+        var options = invocation?.Options ?? new CSharpCompilationOptions(recipe.OutputKind, mainTypeName: recipe.Main, usings: recipe.Usings,
             optimizationLevel: recipe.Optimization, checkOverflow: recipe.Checked, allowUnsafe: recipe.Unsafe,
-            platform: recipe.Platform, nullableContextOptions: recipe.Nullable);
+            platform: recipe.Platform, nullableContextOptions: recipe.Nullable,
+            warningLevel: settings?.WarningLevel ?? 4, generalDiagnosticOption: settings?.General ?? ReportDiagnostic.Default,
+            specificDiagnosticOptions: settings?.Diagnostics, reportSuppressedDiagnostics: settings?.ReportSuppressed ?? false);
         var metadataReferences = recipe.References.Select(r => metadata.GetOrAdd(r.Path, static path => MetadataReference.CreateFromFile(path))
             .WithAliases(r.Aliases).WithEmbedInteropTypes(r.EmbedInteropTypes));
         SyntaxTree Parse(string path) => CSharpSyntaxTree.ParseText(Read(path, recipe.ChecksumAlgorithm, token), parse, path, token);
@@ -442,6 +472,7 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
             LoaderFor(path).AddDependencyLocation(path);
         var analyzers = analyzersToRun.Select(path => new AnalyzerFileReference(path, LoaderFor(path)));
         var generators = new List<ISourceGenerator>();
+        var supportsLiteralReuse = invocations is not null;
         foreach (var analyzer in analyzers)
         {
             analyzer.AnalyzerLoadFailed += (_, failure) =>
@@ -449,13 +480,19 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
                 if (failure.ErrorCode != AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers)
                     throw new InvalidDataException("Unable to load a cached generator.", failure.Exception);
             };
-            generators.AddRange(analyzer.GetGenerators(LanguageNames.CSharp));
+            var loaded = analyzer.GetGenerators(LanguageNames.CSharp);
+            supportsLiteralReuse = supportsLiteralReuse && loaded.All(g => KnownGenerator(g, analyzer.FullPath));
+            generators.AddRange(loaded);
         }
         var configs = AnalyzerConfigSet.Create(recipe.Configs.Select(path => AnalyzerConfig.Parse(Read(path, recipe.ChecksumAlgorithm, token), path)).ToImmutableArray());
+        compilation = compilation.WithOptions(compilation.Options.WithSyntaxTreeOptionsProvider(new DiagnosticOptions(configs, recipe.Sources)));
         var additional = recipe.Additional.Select(path => (AdditionalText)new Input(path, Read(path, recipe.ChecksumAlgorithm, token))).ToArray();
         var driver = CSharpGeneratorDriver.Create(generators, additional, parse, new Configs(configs),
             new GeneratorDriverOptions(IncrementalGeneratorOutputKind.None, false, recipe.GeneratorBaseDirectory));
-        return new(compilation, driver, additional, retained, recipe.ChecksumAlgorithm);
+        return new(compilation, driver, additional, retained, recipe.ChecksumAlgorithm)
+        {
+            SupportsLiteralReuse = supportsLiteralReuse
+        };
     }
 
     private static bool HasGeneratorInputs(CSharpCompilation compilation, CancellationToken token)
@@ -486,14 +523,18 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
             file.AnalyzerLoadFailed += Check;
             try
             {
-                if (!file.GetGenerators(LanguageNames.CSharp).All(g => KnownSdkGenerator(g) ||
-                    g.GetGeneratorType().FullName == "Microsoft.NET.Sdk.Razor.SourceGenerators.RazorSourceGenerator"
-                    && SdkRazorCompiler([file.FullPath]) == file.FullPath) || failed) return false;
+                if (!file.GetGenerators(LanguageNames.CSharp).All(g => KnownGenerator(g, file.FullPath)) || failed)
+                    return false;
             }
             finally { file.AnalyzerLoadFailed -= Check; }
         }
         return true;
     }
+
+    private static bool KnownGenerator(ISourceGenerator generator, string path)
+        => KnownSdkGenerator(generator) ||
+            generator.GetGeneratorType().FullName == "Microsoft.NET.Sdk.Razor.SourceGenerators.RazorSourceGenerator"
+            && SdkRazorCompiler([path]) == path;
 
     private static bool KnownSdkGenerator(ISourceGenerator generator)
     {
@@ -540,6 +581,7 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
         GeneratedSourceDocumentInfo[] retained, SourceHashAlgorithm algorithm)
     {
         internal GeneratedSourceDocumentInfo[] Retained => retained;
+        internal bool SupportsLiteralReuse { get; init; }
         private bool initial = true;
         internal GeneratorDriver Driver { get; private set; } = driver;
 
@@ -571,6 +613,29 @@ internal sealed class ProjectBuildRecipeCache : IDisposable
     {
         public override string Path => path;
         public override SourceText GetText(CancellationToken cancellationToken = default) => text;
+    }
+
+    private sealed class DiagnosticOptions(AnalyzerConfigSet configs, string[] sources) : SyntaxTreeOptionsProvider
+    {
+        private readonly Dictionary<string, AnalyzerConfigOptionsResult> files = sources.ToDictionary(
+            path => path, configs.GetOptionsForSourcePath, StringComparer.Ordinal);
+
+        public override GeneratedKind IsGenerated(SyntaxTree tree, CancellationToken cancellationToken)
+            => files.TryGetValue(tree.FilePath, out var options) &&
+                options.AnalyzerOptions.TryGetValue("generated_code", out var value) && bool.TryParse(value, out var generated)
+                    ? generated ? GeneratedKind.MarkedGenerated : GeneratedKind.NotGenerated
+                    : GeneratedKind.Unknown;
+
+        public override bool TryGetDiagnosticValue(SyntaxTree tree, string diagnosticId, CancellationToken cancellationToken,
+            out ReportDiagnostic severity)
+        {
+            severity = ReportDiagnostic.Default;
+            return files.TryGetValue(tree.FilePath, out var options) && options.TreeOptions.TryGetValue(diagnosticId, out severity);
+        }
+
+        public override bool TryGetGlobalDiagnosticValue(string diagnosticId, CancellationToken cancellationToken,
+            out ReportDiagnostic severity)
+            => configs.GlobalConfigOptions.TreeOptions.TryGetValue(diagnosticId, out severity);
     }
 
     private sealed class Configs(AnalyzerConfigSet configs) : AnalyzerConfigOptionsProvider

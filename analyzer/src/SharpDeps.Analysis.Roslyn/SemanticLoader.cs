@@ -56,7 +56,7 @@ public sealed record SemanticLoadResult(
 public static class SemanticLoader
 {
     /// <summary>Document paths are evidence, but a report must stay small.</summary>
-    private const int MaxDocumentPaths = 100;
+    internal const int MaxDocumentPaths = 100;
 
     /// <summary>
     /// Generated content is retained with the analysis result; one document above this
@@ -89,7 +89,8 @@ public static class SemanticLoader
 
     internal static async Task<SemanticColdLoad> LoadCandidateAsync(
         SemanticLoadOptions options,
-        CancellationToken cancellationToken = default, DesignTimeSolution.Evaluation? prepared = null)
+        CancellationToken cancellationToken = default, DesignTimeSolution.Evaluation? prepared = null,
+        ProjectBuildRecipeCache? compiler = null)
     {
         using var loadMetrics = PhaseMetrics.Measure("semantic.load");
         if (!Microsoft.Build.Locator.MSBuildLocator.IsRegistered)
@@ -138,19 +139,35 @@ public static class SemanticLoader
         Solution solution;
         try
         {
-            using var openMetrics = PhaseMetrics.Measure("semantic.msbuild-open");
             using var progress = SemanticLoadMetrics.TryCreate();
-            var loading = SemanticEnvironment.SupportsThreadedBuild && options.SelectedProjectPaths is not { Count: > 0 }
-                ? Task.Run(() => DesignTimeSolution.TryBuild(properties, targetPath, progress, cancellationToken, prepared), cancellationToken)
-                : null;
             DesignTimeSolution.Command[]? commands = null;
-            try { workspace = owner.Value; }
-            finally
+            using (PhaseMetrics.Measure("semantic.msbuild-open"))
             {
-                if (loading is not null) commands = await loading;
+                var loading = SemanticEnvironment.SupportsThreadedBuild && options.SelectedProjectPaths is not { Count: > 0 }
+                    ? Task.Run(() => DesignTimeSolution.TryBuild(properties, targetPath, progress, cancellationToken, prepared), cancellationToken)
+                    : null;
+                try
+                {
+                    if (loading is null || compiler is null || options.ProjectVariants is { Count: > 0 })
+                        workspace = owner.Value;
+                }
+                finally
+                {
+                    if (loading is not null) commands = await loading;
+                }
             }
-            var inProcess = commands is null ? null : DesignTimeSolution.TryOpen(commands, workspace, cancellationToken);
-            solution = inProcess ?? await OpenAsync(workspace, targetPath, options.SelectedProjectPaths, progress, cancellationToken);
+            if (workspace is null && commands is not null && compiler is not null)
+            {
+                using var compileMetrics = PhaseMetrics.Measure("semantic.compiler");
+                if (await compiler.TryLoadAsync(commands, options, cancellationToken) is { } direct)
+                    return direct;
+            }
+            using (PhaseMetrics.Measure("semantic.workspace-open"))
+            {
+                workspace ??= owner.Value;
+                var inProcess = commands is null ? null : DesignTimeSolution.TryOpen(commands, workspace, cancellationToken);
+                solution = inProcess ?? await OpenAsync(workspace, targetPath, options.SelectedProjectPaths, progress, cancellationToken);
+            }
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -371,7 +388,7 @@ public static class SemanticLoader
                     CompilationObtained: compilationObtained,
                     ErrorDiagnosticCount: errorDiagnostics,
                     FailureReason: null,
-                    Kind: ReadProjectKind(project, limitations)) { FirstCompilerErrorCode = firstCompilerErrorCode });
+                    Kind: ReadProjectKind(project.FilePath, project.Name, project.CompilationOptions?.OutputKind, limitations)) { FirstCompilerErrorCode = firstCompilerErrorCode });
 
             foreach (var reference in project.ProjectReferences)
             {
@@ -626,31 +643,26 @@ public static class SemanticLoader
         return segments[offset - 2] + "/" + segments[offset - 1];
     }
 
-    /// <summary>
-    /// Builds one compilation per project variant, adding the transitively referenced
-    /// projects as compilation references. Nothing is written to the project files:
-    /// the additions are in-memory only.
-    /// </summary>
-    private static string ReadProjectKind(Project project, List<ProbeLimitation> limitations)
+    internal static string ReadProjectKind(string? path, string name, OutputKind? output, List<ProbeLimitation> limitations)
     {
-        if (project.FilePath is null) return "unknown";
+        if (path is null) return "unknown";
         try
         {
-            var root = XDocument.Load(project.FilePath).Root;
+            var root = XDocument.Load(path).Root;
             if (root is null) return "unknown";
-            var outputType = project.CompilationOptions?.OutputKind switch
+            var outputType = output switch
             {
                 OutputKind.ConsoleApplication => "Exe",
                 OutputKind.WindowsApplication => "WinExe",
                 _ => null
             };
             return ProjectKindDetection.FromProjectXml(
-                Path.GetFileNameWithoutExtension(project.FilePath), root, outputType);
+                Path.GetFileNameWithoutExtension(path), root, outputType);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Xml.XmlException)
         {
             limitations.Add(new ProbeLimitation("semantic.projectKindUnavailable",
-                $"Project kind could not be read for '{project.Name}': {error.Message}", 1));
+                $"Project kind could not be read for '{name}': {error.Message}", 1));
             return "unknown";
         }
     }
@@ -738,8 +750,7 @@ public static class SemanticLoader
             await Task.Run(() =>
             {
                 using var metrics = PhaseMetrics.Measure("semantic.diagnostics");
-                compilation = compilation.WithAnalyzers([], new CompilationWithAnalyzersOptions(
-                    new AnalyzerOptions([]), null, compilation.Options.ConcurrentBuild, false, compilation.Options.ReportSuppressedDiagnostics)).Compilation;
+                compilation = WithSemanticModelCache(compilation);
                 result[key] = compilation;
                 errors[key] = compilation.GetDiagnostics(cancellationToken)
                     .Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
@@ -747,7 +758,10 @@ public static class SemanticLoader
         }
     }
 
-    /// <summary>Breadth-first closure of the referenced projects, excluding the roots.</summary>
+    internal static Compilation WithSemanticModelCache(Compilation compilation)
+        => compilation.WithAnalyzers([], new CompilationWithAnalyzersOptions(
+            new AnalyzerOptions([]), null, compilation.Options.ConcurrentBuild, false, compilation.Options.ReportSuppressedDiagnostics)).Compilation;
+
     private static IEnumerable<ProjectId> TransitiveClosure(Solution solution, IReadOnlySet<ProjectId> roots)
     {
         var queue = new Queue<ProjectId>(roots);
@@ -978,7 +992,7 @@ public static class SemanticLoader
         return true;
     }
 
-    private static string? TargetFrameworkFromPath(string? outputFilePath)
+    internal static string? TargetFrameworkFromPath(string? outputFilePath)
     {
         if (string.IsNullOrWhiteSpace(outputFilePath))
         {

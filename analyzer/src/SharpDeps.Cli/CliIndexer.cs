@@ -326,9 +326,10 @@ public static partial class CliIndexer
                         TryReuseRazorMarkup(previous, await Capture(InsideRoot(root, path), "razor"), await extraction,
                             savedGeneratedBodies.Value))
                         changed.Clear();
-                    var compilation = cache.CompileAsync(headers.Values.Select(c => c.Recipe).ToArray(), changed,
-                        headers.ToDictionary(entry => entry.Key, entry => entry.Value.ApiHash), loadOptions, token, SavedGenerated, EvidenceOwners,
+                    var changes = new ProjectBuildRecipeCache.Changes(changed,
+                        headers.ToDictionary(entry => entry.Key, entry => entry.Value.ApiHash), SavedGenerated, EvidenceOwners,
                         async key => (await extraction)[key].Extraction.Symbols.Members.Select(m => m.Name).ToHashSet(StringComparer.Ordinal));
+                    var compilation = cache.CompileAsync(headers.Values.Select(c => c.Recipe).ToArray(), loadOptions, token, changes);
                     await Task.WhenAll(extraction, compilation);
                     cached = await extraction;
                     var compiled = await compilation;
@@ -365,6 +366,8 @@ public static partial class CliIndexer
                 if (!SemanticEnvironment.TryRegister(Path.GetDirectoryName(semanticTarget)!, out var registrationFailure))
                     throw new CliIndexException("CLI_TARGET_SDK_UNAVAILABLE", registrationFailure ?? "No target MSBuild SDK is available.");
             }
+            using var compiler = warmed is null && !scoped && options.TargetFramework is null && SemanticEnvironment.SupportsThreadedBuild
+                ? new ProjectBuildRecipeCache() : null;
             var gitWorkspace = warmed == null && IsGitWorkspace(root);
             using var prepared = warmed is null && !gitWorkspace && !scoped
                 ? CliOutputDirectories.TryPrepare(root, semanticTarget, options, token) : null;
@@ -414,7 +417,7 @@ public static partial class CliIndexer
             foreach (var path in selectedPaths)
                 await Capture(path, "configuration");
             enterStage("semantic-load");
-            var loading = warmed is null ? SemanticLoader.LoadCandidateAsync(loadOptions, token, prepared) : null;
+            var loading = warmed is null ? SemanticLoader.LoadCandidateAsync(loadOptions, token, prepared, compiler) : null;
             if (loading is not null)
             {
                 try
@@ -764,7 +767,7 @@ public static partial class CliIndexer
             var canRefresh = syncMode == "tier1a-local" && previous?.SourceLayouts != null && plan != null &&
                 plan.Changed.All(path => manifest.TryGetValue(path, out var current) && current.File.Kind == "source");
             CollectedEvidence[] evidence = [];
-            if (projectMap is not null && !canRefresh)
+            if (coldLoad is not null && !canRefresh)
             {
                 var projection = Task.Run(ProjectGraph, token);
                 var verification = packageBatches.Count == 0 ? Task.CompletedTask : Task.Run(VerifyPackages, token);
@@ -793,14 +796,15 @@ public static partial class CliIndexer
 
             async Task SaveRecipes()
             {
-                if (projectMap is null && cached.Count == 0) return;
+                if (projectMap is null && coldLoad?.Recipes is null && cached.Count == 0) return;
                 using var metrics = PhaseMetrics.Measure("collector.recipes");
                 var built = new ConcurrentDictionary<string, CliProjectReuse.Cached>(StringComparer.Ordinal);
                 await Parallel.ForEachAsync(work, token, (input, cancellation) =>
                 {
                     var key = input.VariantId;
                     var variant = variants.First(v => v.VariantKey == key);
-                    var recipe = projectMap is null ? cached[key].Recipe with { Variant = variant }
+                    var recipe = projectMap is null
+                        ? (coldLoad?.Recipes?[key] ?? cached[key].Recipe) with { Variant = variant }
                         : ProjectBuildRecipe.Capture(projectMap[key], variant, loadOptions);
                     recipe = recipe.WithSyntaxInputs(input.Compilation, generatedByVariant.GetValueOrDefault(key) ?? [], cancellation);
                     var apiHash = apiHashes?.GetValueOrDefault(key) ?? PublicApiHashBuilder.Compute(input.Compilation, cancellation);
