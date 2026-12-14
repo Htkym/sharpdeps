@@ -24,6 +24,7 @@ public sealed record CliIndexOptions(string Root, string Target, string IndexPat
     string? TargetFramework = null, int TimeoutSeconds = CliIndexOptions.DefaultTimeoutSeconds, bool AllowSemanticReuse = false)
 {
     internal SyncPlan? Plan { get; init; }
+    internal bool RecheckContentHashes { get; init; }
     internal string? MetricsDirectory { get; init; }
     internal string? FilterSdkDirectory { get; init; }
     internal const int DefaultTimeoutSeconds = 1800;
@@ -38,7 +39,8 @@ public sealed record CliIndexBuild(IndexSnapshot Snapshot, Action VerifySelectio
     internal string SyncMode { get; init; } = "tier2-full";
     internal string[] ChangedPaths { get; init; } = [];
     internal string? AppendedText { get; init; }
-    internal void Publish(IndexWriter writer, CancellationToken token, Action? guard = null)
+    internal void Publish(IndexWriter writer, CancellationToken token, Action? guard = null,
+        IndexWriter.MarkdownInputCheck? pending = null)
     {
         void Verify()
         {
@@ -49,7 +51,7 @@ public sealed record CliIndexBuild(IndexSnapshot Snapshot, Action VerifySelectio
         if (SyncMode == "noop")
             Verify();
         else if (AppendedText != null)
-            writer.PublishAppend(PreviousSnapshot!, Snapshot, ChangedPaths[0], AppendedText, token, Verify);
+            writer.PublishAppend(PreviousSnapshot!, Snapshot, ChangedPaths[0], AppendedText, token, Verify, pending);
         else if (SyncMode == "tier2-full")
             writer.WriteFull(Snapshot, token, Verify);
         else

@@ -54,7 +54,11 @@ public static partial class CliIndexer
         {
             if (IncrementalSyncPlanner.Timestamp(path) != file.MtimeNs || new FileInfo(path).Length != file.ByteLength)
                 throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
-            VerifyMembership(options, plan, previous.ExternalInputs, token);
+            var confirmed = plan.Confirmation?.GetAwaiter().GetResult() ?? plan;
+            if (confirmed is not { MarkdownOnly: true, Changed: [var name] } || name != relative ||
+                !confirmed.Inputs.Contains(path, StringComparer.Ordinal))
+                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+            VerifyMembership(options, confirmed, previous.ExternalInputs, token);
         })
         {
             SyncMode = "markdown-delta", PreviousSnapshot = saved, ChangedPaths = [relative], AppendedText = text

@@ -129,6 +129,7 @@ public static partial class CliApplication
                 }, operation.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 try { update = IncrementalSyncPlanner.Plan(update, operation.Token, identity); }
                 finally { identity.GetAwaiter().GetResult(); }
+                preparation = update.Options.Plan?.Confirmation;
                 if (update.Noop is { } noop) return await SyncReply(stdout, options, noop, mutation);
             }
             else update = update with
@@ -139,7 +140,7 @@ public static partial class CliApplication
             if (update.Options.Plan is { MarkdownOnly: true } plan &&
                 CliIndexer.PrepareAppendAsync(update.Options, operation.Token) is { } pending)
             {
-                preparation = pending;
+                preparation = preparation == null ? pending : Task.WhenAll(preparation, pending);
                 update = update with { Options = update.Options with { Plan = plan with { PreparedDocument = pending } } };
             }
             return await PublishSyncAsync(options, update, stdout, stderr, operation.Token, mutation);
@@ -215,15 +216,19 @@ public static partial class CliApplication
         using var metrics = PhaseMetrics.TryStart(options.MetricsDirectory, "index.update", options.Root);
         try
         {
+            var plan = options.Plan!;
+            using var pending = plan is { Confirmation: not null, Previous: { } saved, Changed: [var path] }
+                ? new IndexWriter.MarkdownInputCheck(writer, saved.Files, path, token) : null;
             if (CliIndexer.TryBuildAppend(options, writer, token) is { } build)
             {
-                build.Publish(writer, token);
+                build.Publish(writer, token, pending: pending);
                 metrics?.Complete();
                 return build.Result();
             }
             PhaseMetrics.Count("markdown.fallback", 1);
             metrics?.Complete();
-            update = update with { Options = options with { Plan = options.Plan! with { Previous = null } } };
+            plan = plan.Confirmation?.GetAwaiter().GetResult() ?? plan;
+            update = update with { Options = options with { Plan = plan with { Previous = null } } };
             return null;
         }
         catch (Exception error) when (error is IndexStoreException { Code: "SOURCE_CHANGED_SINCE_STAGING" } or
@@ -231,7 +236,7 @@ public static partial class CliApplication
         {
             metrics?.Fail(false);
             token.ThrowIfCancellationRequested();
-            update = update with { Options = options with { Plan = null } };
+            update = update.RecheckInputs();
             return null;
         }
         catch (Exception error)

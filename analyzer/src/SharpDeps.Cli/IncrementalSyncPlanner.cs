@@ -6,6 +6,7 @@ using SharpDeps.Index;
 internal sealed record SyncPlan(long Generation, string[] Inputs, string[] Changed, bool Rebuild, string? TrackedKey = null)
 {
     internal SyncInputs? Previous { get; init; }
+    internal Task<SyncPlan>? Confirmation { get; init; }
     internal Task<CliIndexer.PreparedAppend?>? PreparedDocument { get; init; }
     internal IReadOnlyDictionary<string, long>? DirectoryTimes { get; init; }
     internal bool DocumentsOnly { get; init; }
@@ -66,12 +67,17 @@ internal static class IncrementalSyncPlanner
                 var info = CliPaths.Input(selection.Root, file.RelativePath, directories);
                 if (!info.Exists || info.Length == file.ByteLength) continue;
                 checking = Task.Run(() => Inspect(selection, saved), token);
+                if (selection.MetricsDirectory == null && selection.TimeoutSeconds != 0 &&
+                    saved.TrackedKey != null && saved.Files.Count >= 128)
+                    plan = new(saved.Generation, [info.FullName], [file.RelativePath], false, saved.TrackedKey)
+                        { Confirmation = checking };
                 return file.RelativePath;
             }
             return null;
         }
         SyncPlan Inspect(CliIndexOptions options, SyncInputs saved) => Scan(options, saved.Files, saved.Generation,
             saved.OptionsHash, saved.ExternalInputs, token, discovery, saved.TrackedKey);
+        var transferred = false;
         try
         {
             SyncInputs reader;
@@ -83,18 +89,26 @@ internal static class IncrementalSyncPlanner
             {
                 return update with { Options = ResolveWorkspace() };
             }
-            finally { if (checking != null) plan = checking.GetAwaiter().GetResult(); }
             var options = ResolveWorkspace();
-            plan ??= Inspect(options, reader);
-            return update with
+            plan ??= checking?.GetAwaiter().GetResult() ?? Inspect(options, reader);
+            var result = update with
             {
                 Options = options with { Plan = plan with { Previous = reader } },
                 Noop = !plan.Rebuild && plan.Changed.Length == 0
                     ? new(reader.WorkspaceId, reader.SnapshotId, reader.Generation, reader.Coverage.ToString(),
                         "noop", reader.Files.Count, reader.NodeCount, reader.EdgeCount) : null
             };
+            transferred = plan.Confirmation != null;
+            return result;
         }
-        finally { discovery.GetAwaiter().GetResult(); }
+        finally
+        {
+            if (!transferred)
+            {
+                try { checking?.GetAwaiter().GetResult(); }
+                finally { discovery.GetAwaiter().GetResult(); }
+            }
+        }
 
         CliIndexOptions ResolveWorkspace() => identity == null ? update.Options
             : update.Options with { WorkspaceUuid = identity.GetAwaiter().GetResult() };
@@ -183,16 +197,16 @@ internal static class IncrementalSyncPlanner
                 var file = previous[i];
                 var info = stats[i] = inventory.Entries?.GetValueOrDefault(file.RelativePath) ??
                     CliPaths.Input(root, file.RelativePath, directories);
-                if (!Matches(file, info))
+                if (!Matches(file, info, options.RecheckContentHashes))
                     lock (changed) changed.Add(file.RelativePath);
             }
         }
     }
 
-    private static bool Matches(IndexFile file, FileInfo info)
+    private static bool Matches(IndexFile file, FileInfo info, bool recheckContent = false)
     {
         if (!info.Exists || file.ByteLength != info.Length) return false;
-        if (file.MtimeNs == (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100) return true;
+        if (!recheckContent && file.MtimeNs == (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100) return true;
         CliPaths.RejectLinks(info.FullName);
         using var stream = info.OpenRead();
         return Convert.ToHexString(SHA256.HashData(stream)).Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase);

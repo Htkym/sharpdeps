@@ -93,6 +93,49 @@ public sealed class CliMarkdownInputTests
                 .Confirm(fixture.Root, key, token);
     }
 
+    [Fact]
+    public async Task MarkdownAppendDoesNotHideAMethodEditWithUnchangedFileStats()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var code = Path.Combine(fixture.Root, "Example.cs");
+        File.WriteAllText(code, "public class Example { public int Read() => 1; }");
+        File.WriteAllText(fixture.MarkdownPath, "# Guide\n\nExisting text.\n");
+        var other = Enumerable.Range(0, 128).Select(i => $"Part{i}.cs").ToArray();
+        foreach (var file in other)
+            File.WriteAllText(Path.Combine(fixture.Root, file), $"class {Path.GetFileNameWithoutExtension(file)} {{ }}");
+        await fixture.Restore(token);
+        await RunGit(fixture.Root, "init");
+        await RunGit(fixture.Root, ["update-index", "--add", "--info-only", "--",
+            .. Directory.GetFiles(fixture.Root).Select(file => Path.GetFileName(file)!)]);
+        Assert.Equal("tier2-full", await Sync());
+        File.AppendAllText(fixture.MarkdownPath, "\n## Reading\n");
+        Assert.Equal("markdown-delta", await Sync());
+
+        var timestamp = File.GetLastWriteTimeUtc(code);
+        File.WriteAllText(code, "public class Example { public int Read() => 2; }");
+        File.SetLastWriteTimeUtc(code, timestamp);
+        File.AppendAllText(fixture.MarkdownPath, "\n## Writing\n");
+        await Sync();
+        using var saved = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, token);
+        var snapshot = saved.Snapshot(token);
+        Assert.Equal(3, saved.Generation);
+        foreach (var path in new[] { code, fixture.MarkdownPath })
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))),
+                snapshot.Files.Single(f => f.RelativePath == Path.GetFileName(path)).ContentHash);
+
+        async Task<string?> Sync()
+        {
+            var output = new StringWriter();
+            var error = new StringWriter();
+            var exit = await CliApplication.RunAsync(["sync", "--root", fixture.Root, "--target",
+                fixture.Options.Target, "--trusted", "--json"], output, error, token);
+            Assert.True(exit == 0, output.ToString() + error);
+            using var result = JsonDocument.Parse(output.ToString());
+            return result.RootElement.GetProperty("syncMode").GetString();
+        }
+    }
+
     private static async Task RunGit(string cwd, params string[] args)
     {
         var start = new ProcessStartInfo("git")

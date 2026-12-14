@@ -12,6 +12,9 @@ internal sealed record CoordinatorUpdate(CliIndexOptions Options, bool Full)
 {
     internal CoordinatorResult? Noop { get; init; }
 
+    internal CoordinatorUpdate RecheckInputs()
+        => this with { Options = Options with { Plan = null, RecheckContentHashes = true }, Noop = null };
+
     private static string Discover(string root)
     {
         foreach (var pattern in new[] { "*.slnx", "*.sln", "*.csproj" })

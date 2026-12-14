@@ -234,12 +234,14 @@ internal sealed class CliCoordinator : IAsyncDisposable
                                 && ReferenceEquals(queued.VerifyWatchInputs, batch.VerifyWatchInputs));
                             if (matching is null)
                             {
-                                batch.Update = batch.Update with { Options = batch.Update.Options with { Plan = null } };
+                                batch.Update = batch.Update.RecheckInputs();
                                 pending.Add(batch);
                                 desiredRevision = checked(desiredRevision + 1);
                             }
                             else
                             {
+                                if (code == "SOURCE_CHANGED_SINCE_STAGING")
+                                    matching.Update = matching.Update.RecheckInputs();
                                 matching.Waiters.AddRange(batch.Waiters);
                                 matching.Attempts = Math.Max(matching.Attempts, batch.Attempts);
                             }

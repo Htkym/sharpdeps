@@ -174,6 +174,8 @@ internal sealed class MarkdownTransaction : IDisposable
     internal static IndexSnapshot? Read(sqlite3 connection, SyncInputs previous, string relative, HashSet<string> names, CancellationToken token)
     {
         using var db = new MarkdownTransaction(connection, false, token);
+        var hashing = previous.DocumentState is null && previous.Files.Count >= 128
+            ? Task.Run(() => IndexStage.ComputeManifestHash(previous.Files), token) : null;
         try
         {
             if (db.Value("SELECT value FROM meta WHERE key='markdown_validated'") is not byte[] { Length: 64 } proof ||
@@ -224,7 +226,8 @@ internal sealed class MarkdownTransaction : IDisposable
                 OmittedCodeNodes = previous.NodeCount - nodes.Count, DeferredCodeEdges = edges + (rest?.Edges ?? 0),
                 DeferredSearchLength = search + (rest?.Search ?? 0)
             };
-            if (IndexStage.ComputeManifestHash(snapshot.Files) != (string)db.Meta("manifest")) throw Invalid();
+            var manifest = hashing?.GetAwaiter().GetResult() ?? IndexStage.ComputeManifestHash(snapshot.Files);
+            if (manifest != (string)db.Meta("manifest")) throw Invalid();
             return WithVersion(snapshot);
 
             IndexSnapshot WithVersion(IndexSnapshot state) => state.Partition is { } partition
@@ -235,6 +238,7 @@ internal sealed class MarkdownTransaction : IDisposable
         {
             throw Invalid();
         }
+        finally { hashing?.GetAwaiter().GetResult(); }
     }
 
     private JsonDocument Map(string key) => JsonDocument.Parse(IndexDatabase.Expand((byte[])Meta(key)));
@@ -263,7 +267,7 @@ internal sealed class MarkdownTransaction : IDisposable
     }
 
     internal static void Publish(sqlite3 connection, IndexWriter writer, IndexSnapshot previous, IndexSnapshot current,
-        string relative, string text, CancellationToken token, Action verify)
+        string relative, string text, CancellationToken token, Action verify, IndexWriter.MarkdownInputCheck? pending)
     {
         var file = current.Files.Single(f => f.RelativePath == relative);
         var graph = current.Graph;
@@ -278,12 +282,10 @@ internal sealed class MarkdownTransaction : IDisposable
             current.SearchText.Count > IndexSnapshotValidator.MaximumCollectionItems ||
             current.SearchText.Any(t => t.Body.Length > IndexSnapshotValidator.MaximumSearchFieldUtf16))
             throw Invalid();
-        var disk = new List<IndexFile>(current.Files.Count);
         for (var i = 0; i < current.Files.Count; i++)
         {
             var input = current.Files[i];
             if (input.RelativePath != relative && !ReferenceEquals(input, previous.Files[i])) throw Invalid();
-            if (input.RelativePath != relative && input.Kind is not (IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource)) disk.Add(input);
         }
         using var db = new MarkdownTransaction(connection, true, token);
         if (db.Meta("workspace_id") as string != graph.WorkspaceId ||
@@ -300,8 +302,8 @@ internal sealed class MarkdownTransaction : IDisposable
                 throw Invalid();
             partition.Verify(previous.Documents, key => (byte[])db.Meta(key), (long)db.Value("PRAGMA data_version")!, token);
         }
-        writer.BeforePublish?.Invoke();
-        var validation = Task.Run(() => IndexPaths.VerifyInputs(writer.CanonicalRoot, disk, token), token);
+        using var lateCheck = pending == null ? new IndexWriter.MarkdownInputCheck(writer, previous.Files, relative, token) : null;
+        var validation = (pending ?? lateCheck!).ValidationFor(writer, previous.Files, relative);
         var evidence = Task.Run(() => EvidenceParts.Encode(current, new Dictionary<string, int[]>(),
             new Dictionary<string, byte[]>(), token), token);
         var manifest = Task.Run(() => (Hash: IndexStage.ComputeManifestHash(current.Files),
@@ -408,6 +410,33 @@ public sealed partial class IndexWriter
 {
     private sqlite3? markdownConnection;
 
+    internal sealed class MarkdownInputCheck(IndexWriter owner, IReadOnlyList<IndexFile> sources, string excluded, CancellationToken token) : IDisposable
+    {
+        private readonly Task verification = Start(owner, sources, excluded, token);
+
+        private static Task Start(IndexWriter writer, IReadOnlyList<IndexFile> files, string path, CancellationToken token)
+        {
+            writer.MarkdownConnection(token);
+            writer.BeforePublish?.Invoke();
+            return Task.Run(() => IndexPaths.VerifyInputs(writer.CanonicalRoot, files.Where(file =>
+                file.RelativePath != path && file.Kind is not (IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource)).ToArray(), token), token);
+        }
+
+        internal Task ValidationFor(IndexWriter writer, IReadOnlyList<IndexFile> files, string path)
+        {
+            if (owner != writer || sources != files || excluded != path)
+                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Input verification belongs to another snapshot.");
+            return verification;
+        }
+
+        public void Dispose()
+        {
+            if (verification.IsCompletedSuccessfully) return;
+            try { verification.GetAwaiter().GetResult(); }
+            catch (Exception error) when (error is OperationCanceledException or IndexStoreException) { }
+        }
+    }
+
     private sqlite3 MarkdownConnection(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -428,7 +457,7 @@ public sealed partial class IndexWriter
     }
 
     internal void PublishAppend(IndexSnapshot previous, IndexSnapshot current, string relative, string text,
-        CancellationToken token, Action verify)
+        CancellationToken token, Action verify, MarkdownInputCheck? pending)
     {
         if (!Monitor.TryEnter(gate)) throw new IndexStoreException("INDEX_BUSY", "This writer already has an operation in progress.");
         try
@@ -436,7 +465,7 @@ public sealed partial class IndexWriter
             ObjectDisposedException.ThrowIf(disposed, this);
             if (current.Graph.WorkspaceId != SharpDeps.Analysis.Core.Identity.HarnessIdentity.WorkspaceId(WorkspaceUuid))
                 throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "Staging belongs to a different workspace.");
-            MarkdownTransaction.Publish(MarkdownConnection(token), this, previous, current, relative, text, token, verify);
+            MarkdownTransaction.Publish(MarkdownConnection(token), this, previous, current, relative, text, token, verify, pending);
             published = true;
         }
         finally { Monitor.Exit(gate); }
