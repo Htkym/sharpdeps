@@ -391,7 +391,13 @@ public static partial class CliIndexer
         {
             if (level == 0 && field.NodeId == last)
             {
-                if (field.Body.Length == 0 || field.Body.Contains(value, StringComparison.Ordinal)) return null;
+                if (field.Body.Length == 0)
+                {
+                    if (!appended || doc.Sections[^1].BodyHash != null) return null;
+                    fields.Add(field with { Body = value });
+                    continue;
+                }
+                if (field.Body.Contains(value, StringComparison.Ordinal)) return null;
                 fields.Add(field with { Body = edit != null ? field.Body[..edit.Offset] + value + field.Body[(edit.Offset + edit.Length)..]
                     : appended ? field.Body + "\n" + value : field.Body[..replaced] + value });
             }

@@ -291,7 +291,8 @@ public sealed partial class IncrementalSyncTests
         var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
         full.Publish(writer, token);
         using var executor = new CoordinatorExecutor(writer);
-        foreach (var (file, text) in new[] { (guide, "HarvestNotes"), (other, "## VineyardPlans"), (guide, "## GardenPlans") })
+        foreach (var (file, text) in new[] { (guide, "HarvestNotes"), (other, "## VineyardPlans"),
+            (guide, "## GardenPlans"), (guide, "PlantingSchedule.") })
         {
             File.AppendAllText(file, $"\n{text}\n");
             var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
@@ -308,6 +309,7 @@ public sealed partial class IncrementalSyncTests
         var actual = reader.Snapshot(token);
         Assert.NotEmpty(reader.Search("HarvestNotes", token: token));
         Assert.NotEmpty(reader.Search("VineyardPlans", token: token));
+        Assert.Equal("PlantingSchedule.", actual.SearchText.Single(f => f.Heading == "GardenPlans").Body);
         Assert.Equal(full.Snapshot.Graph.Edges.Count + 2, actual.Graph.Edges.Count);
         Assert.Equal(3, actual.Documents.Single(d => d.RelativePath == "Other.md").Sections.Count);
         Assert.Equal(3, actual.Documents.Single(d => d.RelativePath == "Guide.md").Sections.Count);
