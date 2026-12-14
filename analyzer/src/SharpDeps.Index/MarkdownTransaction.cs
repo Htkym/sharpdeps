@@ -409,7 +409,7 @@ internal sealed class MarkdownTransaction : IDisposable
             if (ids.TryGetProperty(node.Id, out var id))
             {
                 sid = id.GetInt32();
-                if (span.End <= oldFile.Utf16Length && span.End != text.Length) continue;
+                if (span.End <= oldFile.Utf16Length && span.End != text.Length && prior[node.Id] == field) continue;
                 Value("UPDATE symbols SET end_line=? WHERE sid=? AND file_id=? AND start_line=?", end, sid, fileId, start);
                 if (raw.sqlite3_changes(db) != 1) throw Invalid();
                 if (prior[node.Id] == field) continue;

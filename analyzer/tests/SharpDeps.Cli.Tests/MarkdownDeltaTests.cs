@@ -50,6 +50,49 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task ParagraphReplacementsKeepLaterLinksAndSymbolLocations()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        var path = Path.Combine(fixture.Root, "Guide.md");
+        var markdown = "# Guide\r\n\r\n旧版の手順。\r\n\r\n保存の説明。\r\n\r\n[Details](Other.md)\r\n\r\n## Details\r\n\r\n`Library.Read`\r\n";
+        File.WriteAllText(path, markdown);
+        File.WriteAllText(Path.Combine(fixture.Root, "Other.md"), "# Other\n");
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        foreach (var (oldText, replacement) in new[] { ("旧版の手順", "新版の手順"), ("新版の手順", "新しく追加した手順"), ("保存の説明", "保存方法") })
+        {
+            markdown = markdown.Replace(oldText, replacement);
+            File.WriteAllText(path, markdown);
+            var build = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+            try
+            {
+                Assert.Equal(0, build.MarkdownPrepareCalls);
+                build.Publish(writer, token);
+                build.AdoptCommittedState!();
+            }
+            finally { build.DiscardPreparedState!(); }
+        }
+        using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var saved = actual.Snapshot(token);
+        var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
+        var cold = await CliIndexer.BuildForPublicationAsync(oracle, full.Snapshot, token);
+        using var independent = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
+        independent.WriteFull(cold.Snapshot, token, cold.VerifySelection);
+        using var expected = IndexReader.Open(oracle.IndexPath, options.WorkspaceUuid, token);
+        Assert.Empty(actual.Search("旧版", token: token));
+        Assert.NotEmpty(actual.Search("保存方法", token: token));
+        Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));
+        var differences = FullBuildOracle.Differences(new(expected.Snapshot(token), [], [], Environment.ProcessId),
+            new(saved, [], [], Environment.ProcessId));
+        Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(20)));
+    }
+
+    [Fact]
     public async Task ReplacingTheLastRepeatedParagraphKeepsTheFirstSearchHit()
     {
         using var fixture = new Fixture();

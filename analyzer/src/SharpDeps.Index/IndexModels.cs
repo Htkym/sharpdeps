@@ -37,12 +37,15 @@ public sealed record DeltaPatch(IndexSnapshot Snapshot, IReadOnlyList<string> Ch
 public sealed record IndexReuseSymbol(string NodeId, string FullName, string ShortName,
     string? DocumentationId, string? Project, string? Namespace, string? VariantId, string? SourceId);
 public sealed record IndexSectionIdentity(string LocalKey, string Token, string? HeadingKey, string? BodyHash);
+internal sealed record ParagraphProof(int Section, int Start, int Length, int Offset, int BodyStart, int BodyEnd);
+
 public sealed record IndexDocumentIdentity(Guid DocumentUuid, string RelativePath, string? ExplicitId,
     string ContentHash, string ScopeId, string ParserVersion, string ContractVersion, string ProfileId,
     string OptionsHash, IReadOnlyList<IndexSectionIdentity> Sections)
 {
     internal int? TailStart { get; init; }
     internal int? MentionCount { get; init; }
+    internal ParagraphProof[]? Paragraphs { get; init; }
     internal string[]? BindingNames { get; init; }
     internal string? BindingHash { get; init; }
     public string[] Diagnostics { get; init; } = [];

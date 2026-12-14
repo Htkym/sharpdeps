@@ -65,7 +65,7 @@ internal static class IncrementalSyncPlanner
                     return plan is { MarkdownOnly: true, Changed: [var relative] } ? relative : null;
                 }
                 var info = CliPaths.Input(selection.Root, file.RelativePath, directories);
-                if (!info.Exists || info.Length == file.ByteLength) continue;
+                if (!info.Exists || Matches(file, info)) continue;
                 checking = Task.Run(() => Inspect(selection, saved), token);
                 if (selection.MetricsDirectory == null && selection.TimeoutSeconds != 0 &&
                     saved.TrackedKey != null && saved.Files.Count >= 128)

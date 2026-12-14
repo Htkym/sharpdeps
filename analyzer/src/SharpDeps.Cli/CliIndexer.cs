@@ -1100,11 +1100,15 @@ public static partial class CliIndexer
                 SectionTokens = sections.SectionTokens,
                 SectionIdentityTextHash = sections.TextHash
             }, prepared, true, token);
+            var tail = TailStart(input.Text, prepared);
             var identity = new IndexDocumentIdentity(uuid, input.File.RelativePath, null, input.File.ContentHash,
                 scope, sections.Snapshot.ParserVersion, sections.Snapshot.ContractVersion, sections.Snapshot.ProfileId,
                 sections.Snapshot.OptionsHash, sections.Snapshot.Sections.Select(s =>
                     new IndexSectionIdentity(s.LocalKey, s.Token, s.HeadingKey, s.BodyHash)).ToArray())
-                { TailStart = TailStart(input.Text, prepared) };
+            {
+                TailStart = tail,
+                Paragraphs = tail == null ? null : CaptureParagraphs(input.Text, prepared, projection)
+            };
             return (identity, projection, prepared);
         }
 

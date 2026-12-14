@@ -77,7 +77,7 @@ internal sealed record DocumentPartition(int Selected, int Nodes, int Edges, lon
         var header = documents with
         {
             Graph = graph with { Nodes = [], Edges = [] }, SearchText = [],
-            Documents = documents.Documents.Select(d => d with { Sections = [], BindingNames = null, BindingHash = null }).ToArray()
+            Documents = documents.Documents.Select(d => d with { Sections = [], BindingNames = null, BindingHash = null, Paragraphs = null }).ToArray()
         };
         var data = SavedEvidence.Encode(header, token);
         var size = checked(32 * documents.Documents.Count);

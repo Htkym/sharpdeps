@@ -99,7 +99,7 @@ public static partial class CliIndexer
             {
                 keys = names;
                 return writer == null ? previous.DocumentState : writer.ReadAppend(previous, relative, names, token);
-            }, input, workspace, Guid.NewGuid().ToString("N"), null, token, out var saved);
+            }, input, workspace, Guid.NewGuid().ToString("N"), null, token, out var saved, checkParagraphs: true);
         return update == null || saved == null || keys == null ? null : new(file, text, saved, update, keys);
     }
 
@@ -167,6 +167,50 @@ public static partial class CliIndexer
         };
     }
 
+    private static bool Plain(ReadOnlySpan<char> value)
+    {
+        if (value.Length == 0 || !char.IsLetter(value[0]) || value[^1] == ' ') return false;
+        if (value[^1] is '.' or '。') value = value[..^1];
+        foreach (var ch in value)
+            if (ch != ' ' && !char.IsLetterOrDigit(ch)) return false;
+        return true;
+    }
+
+    private static ParagraphProof[]? CaptureParagraphs(string text, MarkdownPreparedInput prepared,
+        MarkdownGraphProjection projection)
+    {
+        var offsets = new Dictionary<(string Node, string Text), int>();
+        var lengths = new Dictionary<string, int>();
+        foreach (var field in projection.SearchFields)
+        {
+            if (field.Kind == "heading") continue;
+            var value = field.Content.Text ?? "";
+            var key = (field.NodeId, value);
+            var start = lengths.GetValueOrDefault(field.NodeId);
+            if (offsets.TryAdd(key, start)) lengths[field.NodeId] = start + value.Length + 1;
+            else offsets[key] = -1;
+        }
+        var candidates = prepared.SyntaxRoot!.Children.Where(node => node.Kind == MarkdownSyntaxKind.Paragraph &&
+            node.Children is [{ Kind: MarkdownSyntaxKind.Text }] && node.RawSpan != null)
+            .Select(node => node.RawSpan!.Value).ToHashSet();
+        var result = new List<ParagraphProof>();
+        foreach (var region in prepared.Facts.TextRegions)
+        {
+            if (region.Kind != "paragraph" || region.RawSpan is not { } span || !candidates.Contains(span) ||
+                region.Content.Text is not { } value || !Plain(value) || !text.AsSpan(span.Start, span.Length).SequenceEqual(value))
+                continue;
+            for (var i = 0; i < projection.Sections.Count; i++)
+            {
+                var section = projection.Sections[i];
+                if (section.Source.DirectBodySpan is not { } body || span.Start < body.Start || span.End > body.End) continue;
+                if (offsets.TryGetValue((section.NodeId, value), out var offset) && offset >= 0)
+                    result.Add(new(i, span.Start, span.Length, offset, body.Start, body.End));
+                break;
+            }
+        }
+        return result.Count == 0 ? null : result.ToArray();
+    }
+
     private static int? TailStart(string text, MarkdownPreparedInput input)
     {
         var facts = input.Facts;
@@ -178,7 +222,8 @@ public static partial class CliIndexer
     }
 
     private static IndexSnapshot? TryAppendMarkdown(IReadOnlyList<IndexFile> files,
-        Func<HashSet<string>, IndexSnapshot?> lookup, InputText input, Guid workspace, string snapshotId, Func<Guid>? allocate, CancellationToken token, out IndexSnapshot? prior)
+        Func<HashSet<string>, IndexSnapshot?> lookup, InputText input, Guid workspace, string snapshotId,
+        Func<Guid>? allocate, CancellationToken token, out IndexSnapshot? prior, bool checkParagraphs = false)
     {
         prior = null;
         var file = input.File;
@@ -191,13 +236,17 @@ public static partial class CliIndexer
         var lineEnd = text.Length - (text[^2] == '\r' ? 2 : 1);
         var appended = lineEnd > length && text[length - 1] == '\n' &&
             text[length] is '\r' or '\n' && Hash(0, length) == old.ContentHash;
-        var start = appended ? length : text.LastIndexOf('\n', lineEnd - 1) + 1;
+        var delta = text.Length - length;
+        var replacement = checkParagraphs && !appended ? FindParagraph() : null;
+        var edit = replacement?.Paragraph;
+        var start = edit?.Start ?? (appended ? length : text.LastIndexOf('\n', lineEnd - 1) + 1);
+        if (edit != null) lineEnd = edit.Start + edit.Length + delta;
         if (appended)
         {
             while (start < lineEnd && text[start] is '\r' or '\n') start++;
         }
-        else if (start < 2 || start >= length || length - start > 512 || lineEnd - start > 512 ||
-                 text[start - 2] != '\n' && (start < 3 || text[start - 2] != '\r' || text[start - 3] != '\n'))
+        else if (edit == null && (start < 2 || start >= length || length - start > 512 || lineEnd - start > 512 ||
+                 text[start - 2] != '\n' && (start < 3 || text[start - 2] != '\r' || text[start - 3] != '\n')))
             return null;
         if (start >= lineEnd) return null;
         var line = text[start..lineEnd];
@@ -207,6 +256,8 @@ public static partial class CliIndexer
         var value = line[(level == 0 ? 0 : level + 1)..];
         if (!Plain(value)) return null;
         var names = Words(value).Select(pair => pair.Word).ToHashSet(StringComparer.Ordinal);
+        if (replacement is { } replacedParagraph)
+            names.ExceptWith(Words(replacedParagraph.Original).Select(t => t.Word));
         var saved = lookup(names);
         if (saved == null || saved.OmittedCodeNodes == 0 || saved.Catalog.Count != 0 ||
             saved.Documents.SingleOrDefault(d => d.RelativePath == file.RelativePath) is not { TailStart: int bodyStart } doc ||
@@ -237,7 +288,18 @@ public static partial class CliIndexer
         var sections = doc.Sections.ToList();
         var affected = graph.Nodes.Where(n => n.Location?.SourceId == file.SourceId).ToArray();
         var replaced = 0;
-        if (appended)
+        if (edit != null)
+        {
+            if (doc.Paragraphs == null || !doc.Paragraphs.Contains(edit) ||
+                affected.Any(n => n.Kind is not (HarnessNodeKind.Section or HarnessNodeKind.Document or HarnessNodeKind.SourceFile)
+                    && n.Location?.RawSpan is { } range && range.Start < edit.Start + edit.Length && range.End > edit.Start))
+                return null;
+            var section = sections[edit.Section];
+            last = HarnessIdentity.SectionId(workspace, document, section.Token);
+            sections[edit.Section] = section with { BodyHash = Hash(edit.BodyStart, edit.BodyEnd + delta) };
+            if (bodyStart > edit.Start) bodyStart += delta;
+        }
+        else if (appended)
         {
             if (BodyHash(length) != sections[^1].BodyHash) return null;
         }
@@ -258,7 +320,8 @@ public static partial class CliIndexer
             var priorText = text[..start] + tail + eol;
             if (Digest(priorText) != old.ContentHash || Digest(priorText[bodyStart..]) != sections[^1].BodyHash) return null;
         }
-        sections[^1] = sections[^1] with { BodyHash = BodyHash(level > 0 ? start : text.Length) };
+        if (edit == null)
+            sections[^1] = sections[^1] with { BodyHash = BodyHash(level > 0 ? start : text.Length) };
         var links = affected.Count(n => n.Kind == HarnessNodeKind.LinkTarget);
         var edgeCount = graph.Edges.Count(e => e.Producer == "sharpdeps-markdown/1" && e.Evidence?.SourceId == file.SourceId);
         var ids = new Dictionary<string,string>(StringComparer.Ordinal);
@@ -300,9 +363,10 @@ public static partial class CliIndexer
             if (level == 0 && field.NodeId == last)
             {
                 if (field.Body.Length == 0 || field.Body.Contains(value, StringComparison.Ordinal)) return null;
-                fields.Add(field with { Body = appended ? field.Body + "\n" + value : field.Body[..replaced] + value });
+                fields.Add(field with { Body = edit != null ? field.Body[..edit.Offset] + value + field.Body[(edit.Offset + edit.Length)..]
+                    : appended ? field.Body + "\n" + value : field.Body[..replaced] + value });
             }
-            else fields.Add(ids.TryGetValue(field.NodeId, out var replacement) ? field with { NodeId = replacement } : field);
+            else fields.Add(ids.TryGetValue(field.NodeId, out var reboundId) ? field with { NodeId = reboundId } : field);
         }
         if (level > 0)
         {
@@ -323,6 +387,15 @@ public static partial class CliIndexer
         var changedDocument = doc with
         {
             Sections = sections, ContentHash = file.ContentHash, TailStart = level == 0 ? bodyStart : text.Length,
+            Paragraphs = edit == null ? doc.Paragraphs?.Where(p => p.Section + 1 < doc.Sections.Count).ToArray()
+                : doc.Paragraphs!.Select(p => p with
+                {
+                    Start = p.Start > edit.Start ? p.Start + delta : p.Start,
+                    Length = p == edit ? value.Length : p.Length,
+                    Offset = p.Section == edit.Section && p.Offset > edit.Offset ? p.Offset + delta : p.Offset,
+                    BodyStart = p.BodyStart > edit.Start ? p.BodyStart + delta : p.BodyStart,
+                    BodyEnd = p.BodyEnd > edit.Start ? p.BodyEnd + delta : p.BodyEnd
+                }).ToArray(),
             BindingNames = null, BindingHash = null
         };
         prior = saved;
@@ -337,15 +410,35 @@ public static partial class CliIndexer
             Files = saved.Files.Select(f => f == old ? file : f).ToArray(), SearchText = fields
         };
 
-        string Id(string id) => ids.GetValueOrDefault(id) ?? id;
-        static bool Plain(string value)
+        (ParagraphProof Paragraph, string Original)? FindParagraph()
         {
-            if (value.Length == 0 || !char.IsLetter(value[0]) || value[^1] == ' ') return false;
-            foreach (var ch in value.AsSpan(0, value.Length - (value[^1] is '.' or '。' ? 1 : 0)))
-                if (ch != ' ' && !char.IsLetterOrDigit(ch)) return false;
-            return true;
+            var snapshot = lookup([]);
+            if (snapshot?.MarkdownProof == null || snapshot.Documents.SingleOrDefault(d => d.RelativePath == file.RelativePath)
+                    is not { Paragraphs: { } paragraphs } original) return null;
+            var docId = HarnessIdentity.DocumentId(workspace, original.DocumentUuid);
+            var search = snapshot.SearchText.ToDictionary(t => t.NodeId);
+            foreach (var p in paragraphs)
+            {
+                token.ThrowIfCancellationRequested();
+                if (p.Section < 0 || p.Section >= original.Sections.Count || p.Length <= 0 || p.Length > length ||
+                    p.BodyStart < 0 || p.BodyStart > p.Start || p.BodyEnd < p.BodyStart ||
+                    p.BodyEnd > length || p.Start > p.BodyEnd - p.Length ||
+                    p.Offset < 0 || p.Length + delta <= 0) continue;
+                var current = text.AsSpan(p.Start, p.Length + delta);
+                if (!Plain(current)) continue;
+                var section = original.Sections[p.Section];
+                var key = HarnessIdentity.SectionId(workspace, docId, section.Token);
+                if (!search.TryGetValue(key, out var field) || p.Offset > field.Body.Length - p.Length) continue;
+                var oldValue = field.Body.Substring(p.Offset, p.Length);
+                if (current.SequenceEqual(oldValue) || !Plain(oldValue)) continue;
+                var priorText = text[..p.Start] + oldValue + text[(p.Start + p.Length + delta)..];
+                if (Digest(priorText) != old.ContentHash || Digest(priorText[p.BodyStart..p.BodyEnd]) != section.BodyHash) continue;
+                return (p, oldValue);
+            }
+            return null;
         }
 
+        string Id(string id) => ids.GetValueOrDefault(id) ?? id;
         static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
         string Hash(int offset, int end) => Digest(text[offset..end]);
         string? BodyHash(int end) => text.AsSpan(bodyStart, end - bodyStart).IsWhiteSpace() ? null : Hash(bodyStart, end);
@@ -365,7 +458,13 @@ public static partial class CliIndexer
         HarnessLocation Move(HarnessLocation location, string owner)
         {
             var span = location.RawSpan;
-            if (span is { } range && range.End == length)
+            if (edit != null && span is { } prior)
+            {
+                if (prior.Start >= edit.Start + edit.Length) span = new(prior.Start + delta, prior.Length);
+                else if (prior.Start <= edit.Start && prior.End >= edit.Start + edit.Length)
+                    span = new(prior.Start, prior.Length + delta);
+            }
+            else if (span is { } range && range.End == length)
             {
                 if (owner == document || owner == "cli-file:" + file.SourceId) span = new(0, text.Length);
                 else if (sectionLevels.TryGetValue(owner, out var sectionLevel))
