@@ -18,6 +18,9 @@ public sealed partial class IncrementalSyncTests
         File.WriteAllText(Path.Combine(fixture.Root, ".editorconfig"), """
             root = true
 
+            [Shared.cs]
+            generated_code = true
+
             [*.g.cs]
             generated_code = false
             dotnet_diagnostic.CS0168.severity = error
@@ -64,14 +67,14 @@ public sealed partial class IncrementalSyncTests
             Assert.Equal(recipe.Analyzers, direct.Recipes[key].Analyzers);
             Assert.Equal(recipe.SupportsLiteralReuse, direct.Recipes[key].SupportsLiteralReuse);
             Assert.Equal(result.DefiningVariantByAssembly[key], direct.Result.DefiningVariantByAssembly[key]);
-            foreach (var tree in before.SyntaxTrees.Where(t => t.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
+            foreach (var tree in before.SyntaxTrees)
             {
-                var generated = direct.Result.Compilations[key].SyntaxTrees.Single(t => t.FilePath == tree.FilePath);
+                var compiled = direct.Result.Compilations[key].SyntaxTrees.Single(t => t.FilePath == tree.FilePath);
                 var prior = before.Options.SyntaxTreeOptionsProvider!;
                 var current = direct.Result.Compilations[key].Options.SyntaxTreeOptionsProvider!;
-                Assert.Equal(prior.IsGenerated(tree, token), current.IsGenerated(generated, token));
+                Assert.Equal(prior.IsGenerated(tree, token), current.IsGenerated(compiled, token));
                 Assert.Equal(prior.TryGetDiagnosticValue(tree, "CS0168", token, out var expectedSeverity),
-                    current.TryGetDiagnosticValue(generated, "CS0168", token, out var actualSeverity));
+                    current.TryGetDiagnosticValue(compiled, "CS0168", token, out var actualSeverity));
                 Assert.Equal(expectedSeverity, actualSeverity);
             }
             foreach (var after in new[] { result.Compilations[key], direct.Result.Compilations[key] })

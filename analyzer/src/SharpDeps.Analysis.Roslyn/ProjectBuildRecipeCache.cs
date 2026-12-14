@@ -642,17 +642,24 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
 
     private sealed class DiagnosticOptions(AnalyzerConfigSet configs, string[] sources) : SyntaxTreeOptionsProvider
     {
-        private readonly Dictionary<string, AnalyzerConfigOptionsResult> files = sources.ToDictionary(
-            path => path, configs.GetOptionsForSourcePath, StringComparer.Ordinal);
+        private sealed class SourceOptions(AnalyzerConfigOptionsResult result)
+        {
+            internal GeneratedKind Generated { get; } = ReadGeneratedKind(result);
+            internal ImmutableDictionary<string, ReportDiagnostic> TreeOptions { get; } = result.TreeOptions;
+        }
+
+        private readonly Dictionary<string, SourceOptions> files = sources.ToDictionary(
+            path => path, path => new SourceOptions(configs.GetOptionsForSourcePath(path)), StringComparer.Ordinal);
 
         public override GeneratedKind IsGenerated(SyntaxTree tree, CancellationToken cancellationToken)
-        {
-            if (!files.TryGetValue(tree.FilePath, out var options))
-                options = configs.GetOptionsForSourcePath(tree.FilePath);
-            return options.AnalyzerOptions.TryGetValue("generated_code", out var value) && bool.TryParse(value, out var generated)
+            => files.TryGetValue(tree.FilePath, out var options)
+                ? options.Generated
+                : ReadGeneratedKind(configs.GetOptionsForSourcePath(tree.FilePath));
+
+        private static GeneratedKind ReadGeneratedKind(AnalyzerConfigOptionsResult options)
+            => options.AnalyzerOptions.TryGetValue("generated_code", out var value) && bool.TryParse(value, out var generated)
                 ? generated ? GeneratedKind.MarkedGenerated : GeneratedKind.NotGenerated
                 : GeneratedKind.Unknown;
-        }
 
         public override bool TryGetDiagnosticValue(SyntaxTree tree, string diagnosticId, CancellationToken cancellationToken,
             out ReportDiagnostic severity)
