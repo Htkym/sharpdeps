@@ -349,12 +349,12 @@ public sealed partial class IndexWriter : IDisposable
 
                 object? Scalar(string sql) => IndexDatabase.Scalar(connection, transaction, sql);
                 void Meta(string key, object value) => Execute("INSERT OR REPLACE INTO meta VALUES($key,$value)", ("$key",key), ("$value",value));
-                void Execute(string sql, params (string Name, object? Value)[] values)
+                void Execute(string sql, params ReadOnlySpan<(string Name, object? Value)> values)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (values.Length == 0 || sql.Contains(';'))
                     {
-                        IndexDatabase.Execute(connection, transaction, sql, values);
+                        IndexDatabase.Execute(connection, transaction, sql, values.ToArray());
                         return;
                     }
                     var handle = connection.Handle!;
@@ -362,9 +362,11 @@ public sealed partial class IndexWriter : IDisposable
                     {
                         SqliteException.ThrowExceptionForRC(raw.sqlite3_prepare_v2(handle, sql, out command), handle);
                         statements.Add(sql, command);
-                        if (raw.sqlite3_bind_parameter_count(command) != values.Length ||
-                            values.Where((pair, i) => raw.sqlite3_bind_parameter_index(command, pair.Name) != i + 1).Any())
-                            throw new InvalidDataException("Projection parameter order mismatch.");
+                        if (raw.sqlite3_bind_parameter_count(command) != values.Length)
+                            throw new InvalidDataException("Projection parameter count mismatch.");
+                        for (var i = 0; i < values.Length; i++)
+                            if (raw.sqlite3_bind_parameter_index(command, values[i].Name) != i + 1)
+                                throw new InvalidDataException("Projection parameter order mismatch.");
                     }
                     for (var i = 0; i < values.Length; i++)
                     {

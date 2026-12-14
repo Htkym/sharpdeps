@@ -8,7 +8,7 @@ using SharpDeps.Analysis.Core.Diagnostics;
 
 internal static class GraphProjection
 {
-    internal delegate void Insert(string sql, params (string Name, object? Value)[] values);
+    internal delegate void Insert(string sql, params ReadOnlySpan<(string Name, object? Value)> values);
     private sealed record Position(string Source, string Path, int Start, int Length, int First, int Last);
 
     private sealed record SymbolRow(HarnessNode Node, Position[] Locations, string Name, string FullName,
@@ -233,24 +233,6 @@ internal static class GraphProjection
             ("$names",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentNames))));
         insert("INSERT OR REPLACE INTO meta VALUES('markdown_targets',$targets)",
             ("$targets", MarkdownBindings.Targets(graph, nodes, ids)));
-        using (PhaseMetrics.Measure("projection.catalog"))
-        if (!markdownOnly || retainedNames != null)
-        {
-            var codeIds = ids.Where(pair => !documentIds.ContainsKey(pair.Key)).ToDictionary();
-            insert("INSERT OR REPLACE INTO exact_catalog VALUES(1,$blob)",
-                ("$blob",IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(codeNames))));
-            insert("INSERT OR REPLACE INTO meta VALUES('symbol_ids',$ids)",
-                ("$ids",MarkdownBindings.Pack(codeIds, out var ordinals)));
-            if (!markdownOnly && snapshot.OptionsHash != null)
-                MarkdownBindings.Write(snapshot, ids, nodes, ordinals, insert, token);
-            else insert("DELETE FROM meta WHERE key='markdown_bindings' OR key GLOB 'markdown_group_*'");
-        }
-        if (!markdownOnly)
-        {
-            insert("INSERT OR REPLACE INTO meta VALUES('code_terms_recoverable',$recoverable)", ("$recoverable",recoverable ? 1 : 0));
-            insert("DELETE FROM generated_bodies WHERE content_hash NOT IN (SELECT sha256 FROM files WHERE kind=4)");
-            insert("INSERT OR REPLACE INTO meta VALUES('public_types',$public)", ("$public",JsonSerializer.Serialize(publicTypes)));
-        }
         bool RemoveSymbol(string key, int sid, (string Title, string Body)? nextTerms = null)
         {
             var removed = removeTerms(key, sid, nextTerms);
@@ -273,61 +255,92 @@ internal static class GraphProjection
             }
         }
         var edges = new Dictionary<(int Source,int Target,int Kind),(int File,int Line,int Hits,int Certainty)>();
-        using (PhaseMetrics.Measure("projection.aggregate"))
-        foreach (var edge in graph.Edges)
+        var links = new List<(int Site, int Line, string Target, int Kind, int? File, int? Symbol, int Status)>();
+        var aggregation = !markdownOnly && graph.Edges.Count >= 1024 ? Task.Run(Aggregate, token) : null;
+        try
         {
-            token.ThrowIfCancellationRequested();
-            var hasTarget = ids.TryGetValue(edge.TargetNodeId, out var to);
-            if (!hasTarget && edge.Kind != "markdown-link" && edge.Origin != "ExplicitMetadata") continue;
-            string source;
-            int line;
-            if (edge.Evidence is { RawSpan: { } span } location && sourceLines.TryGetValue(location.SourceId, out var lines))
+            using (PhaseMetrics.Measure("projection.catalog"))
+            if (!markdownOnly || retainedNames != null)
             {
-                source = location.SourceId;
-                line = Line(lines, span.Start);
+                var codeIds = ids.Where(pair => !documentIds.ContainsKey(pair.Key)).ToDictionary();
+                insert("INSERT OR REPLACE INTO exact_catalog VALUES(1,$blob)",
+                    ("$blob",IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(codeNames))));
+                insert("INSERT OR REPLACE INTO meta VALUES('symbol_ids',$ids)",
+                    ("$ids",MarkdownBindings.Pack(codeIds, out var ordinals)));
+                if (!markdownOnly && snapshot.OptionsHash != null)
+                    MarkdownBindings.Write(snapshot, ids, nodes, ordinals, insert, token);
+                else insert("DELETE FROM meta WHERE key='markdown_bindings' OR key GLOB 'markdown_group_*'");
             }
-            else if (positions.TryGetValue(edge.SourceNodeId, out var pos))
+            if (!markdownOnly)
             {
-                source = pos.Source;
-                line = pos.First;
+                insert("INSERT OR REPLACE INTO meta VALUES('code_terms_recoverable',$recoverable)", ("$recoverable",recoverable ? 1 : 0));
+                insert("DELETE FROM generated_bodies WHERE content_hash NOT IN (SELECT sha256 FROM files WHERE kind=4)");
+                insert("INSERT OR REPLACE INTO meta VALUES('public_types',$public)", ("$public",JsonSerializer.Serialize(publicTypes)));
             }
-            else continue;
-            var site = fileIds[source];
-            if (edge.Origin == "ExplicitMetadata" && nodes[edge.TargetNodeId] is { Kind: HarnessNodeKind.SymbolMention } target)
+        }
+        finally { aggregation?.GetAwaiter().GetResult(); }
+        if (aggregation is null) Aggregate();
+        foreach (var (site, line, raw, kind, file, symbol, status) in links)
+            insert("INSERT INTO doc_links VALUES($site,$line,$raw,$kind,$file,$sid,$status)",
+                ("$site",site), ("$line",line), ("$raw",raw), ("$kind",kind), ("$file",file), ("$sid",symbol), ("$status",status));
+
+        void Aggregate()
+        {
+            using (PhaseMetrics.Measure("projection.aggregate"))
+            foreach (var edge in graph.Edges)
             {
-                var resolved = targets[target.Id].Select(e => ids.GetValueOrDefault(e.TargetNodeId)).FirstOrDefault(id => id > 0);
-                Link(target.Name, 2, null, resolved == 0 ? null : resolved, resolved == 0 ? 3 : 1);
+                token.ThrowIfCancellationRequested();
+                var hasTarget = ids.TryGetValue(edge.TargetNodeId, out var to);
+                if (!hasTarget && edge.Kind != "markdown-link" && edge.Origin != "ExplicitMetadata") continue;
+                string source;
+                int line;
+                if (edge.Evidence is { RawSpan: { } span } location && sourceLines.TryGetValue(location.SourceId, out var lines))
+                {
+                    source = location.SourceId;
+                    line = Line(lines, span.Start);
+                }
+                else if (positions.TryGetValue(edge.SourceNodeId, out var pos))
+                {
+                    source = pos.Source;
+                    line = pos.First;
+                }
+                else continue;
+                var site = fileIds[source];
+                if (edge.Origin == "ExplicitMetadata" && nodes[edge.TargetNodeId] is { Kind: HarnessNodeKind.SymbolMention } target)
+                {
+                    var resolved = targets[target.Id].Select(e => ids.GetValueOrDefault(e.TargetNodeId)).FirstOrDefault(id => id > 0);
+                    Link(target.Name, 2, null, resolved == 0 ? null : resolved, resolved == 0 ? 3 : 1);
+                }
+                if (edge.Kind == "markdown-link")
+                {
+                    int? resolved = null;
+                    var link = nodes[edge.TargetNodeId].Name;
+                    var issue = edge.Certainty == HarnessCertainty.Unresolved ? "unresolved-reference" : LinkIssue(files[source].RelativePath,link,out resolved);
+                    Link(link, 1, resolved, null, issue == null ? 1 : 2);
+                }
+                void Link(string raw, int kind, int? file, int? symbol, int status) =>
+                    links.Add((site, line, raw, kind, file, symbol, status));
+                var sourceId = edge.SourceNodeId;
+                if (edge.Kind is "documents_symbol" or "mentions_symbol")
+                {
+                    var src = nodes[sourceId];
+                    while (src.Kind is not (HarnessNodeKind.Section or HarnessNodeKind.Document) && src.ParentId is {} ancestor)
+                        src = nodes[ancestor];
+                    sourceId = src.Id;
+                }
+                if (!hasTarget || !ids.TryGetValue(sourceId, out var from)) continue;
+                var kind = KindIds.GetValueOrDefault(edge.Kind switch
+                {
+                    "typeUse" => "type_use", "references_member" or "reads" or "writes" or "memberAccess" => "member_access",
+                    "constructs" or "creates" or "objectCreation" => "instantiates", _ => edge.Kind
+                });
+                if (kind < 1) continue;
+                var key = (from,to,kind);
+                var certainty = edge.Certainty == HarnessCertainty.Resolved ? 1 : 2;
+                var prior = edges.GetValueOrDefault(key);
+                edges[key] = prior.Hits == 0 || (certainty,site,line).CompareTo((prior.Certainty,prior.File,prior.Line)) < 0
+                    ? (site,line,prior.Hits+1,certainty) : (prior.File,prior.Line,prior.Hits+1,prior.Certainty);
             }
-            if (edge.Kind == "markdown-link")
-            {
-                int? resolved = null;
-                var link = nodes[edge.TargetNodeId].Name;
-                var issue = edge.Certainty == HarnessCertainty.Unresolved ? "unresolved-reference" : LinkIssue(files[source].RelativePath,link,out resolved);
-                Link(link, 1, resolved, null, issue == null ? 1 : 2);
-            }
-            void Link(string raw, int kind, int? file, int? symbol, int status) =>
-                insert("INSERT INTO doc_links VALUES($site,$line,$raw,$kind,$file,$sid,$status)",
-                    ("$site",site), ("$line",line), ("$raw",raw), ("$kind",kind), ("$file",file), ("$sid",symbol), ("$status",status));
-            var sourceId = edge.SourceNodeId;
-            if (edge.Kind is "documents_symbol" or "mentions_symbol")
-            {
-                var src = nodes[sourceId];
-                while (src.Kind is not (HarnessNodeKind.Section or HarnessNodeKind.Document) && src.ParentId is {} ancestor)
-                    src = nodes[ancestor];
-                sourceId = src.Id;
-            }
-            if (!hasTarget || !ids.TryGetValue(sourceId, out var from)) continue;
-            var kind = KindIds.GetValueOrDefault(edge.Kind switch
-            {
-                "typeUse" => "type_use", "references_member" or "reads" or "writes" or "memberAccess" => "member_access",
-                "constructs" or "creates" or "objectCreation" => "instantiates", _ => edge.Kind
-            });
-            if (kind < 1) continue;
-            var key = (from,to,kind);
-            var certainty = edge.Certainty == HarnessCertainty.Resolved ? 1 : 2;
-            var prior = edges.GetValueOrDefault(key);
-            edges[key] = prior.Hits == 0 || (certainty,site,line).CompareTo((prior.Certainty,prior.File,prior.Line)) < 0
-                ? (site,line,prior.Hits+1,certainty) : (prior.File,prior.Line,prior.Hits+1,prior.Certainty);
         }
         if (!markdownOnly)
         foreach (var node in graph.Nodes)
