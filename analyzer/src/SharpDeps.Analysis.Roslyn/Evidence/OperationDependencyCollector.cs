@@ -84,7 +84,7 @@ public sealed class OperationDependencyCollector
         OperationPartition? prior = null, CollectedEvidence[]? saved = null,
         IReadOnlyDictionary<string, string>? hashes = null)
     {
-        var trees = input.Compilation.SyntaxTrees.ToArray();
+        var trees = input.EvidenceTrees(_documents);
         if (_externalTypes is not null || trees.Length < 2)
             return Collect([input], token);
 

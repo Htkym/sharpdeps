@@ -126,6 +126,43 @@ public sealed class OperationDependencyCollectorTests : IDisposable
     }
 
     [Fact]
+    public void ReorderedGeneratorOutputsReuseTheMatchingOperations()
+    {
+        var root = CreateTemporaryDirectory();
+        var registry = new SourceDocumentRegistry(Identity.WorkspaceRootId(root), root);
+        var first = Generated("A.g.cs", "public class A { public int Get() => B.Value(); }");
+        var second = Generated("B.g.cs", "public class B { public static int Value() => 42; }");
+        var token = TestContext.Current.CancellationToken;
+        var compilation = CSharpCompilation.Create("Sample", [second, first], PlatformReferences(),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var input = new SymbolIndexInput("sample", "Sample", compilation);
+        var symbols = SymbolIndexBuilder.Build(registry, [input], token);
+        var resolver = new SymbolResolver(new Dictionary<string, IReadOnlyDictionary<string, string>>
+        {
+            ["sample"] = new Dictionary<string, string> { ["Sample"] = "sample" }
+        }) { ErrorFreeVariants = new HashSet<string> { "sample" } };
+        OperationDependencyCollector Collector() => new(resolver, registry, symbols, ProfileHash);
+
+        var original = Collector().CollectProject(input, token);
+        var saved = (original.HarnessEvidence ?? original.Evidence).ToArray();
+        Assert.Contains(saved, item => item.Evidence.Kind == "calls");
+        var other = input with { Compilation = compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(first, second) };
+        var replay = Collector().CollectProject(other, token, original.Partition, saved,
+            symbols.Documents.ToDictionary(doc => doc.Id, doc => doc.ContentHash));
+        Assert.Equal(2, replay.ReusedTrees);
+        Assert.Equal(Collector().CollectProject(other, token).Evidence, replay.Evidence);
+
+        SyntaxTree Generated(string name, string text)
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+            var path = Path.Combine(root, name);
+            registry.RegisterGenerated("sample", "Sample", "Demo/Generator", name, path,
+                Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)), bytes.Length);
+            return CSharpSyntaxTree.ParseText(text, path: path, cancellationToken: TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact]
     public void ProjectCollectionPreservesOrderedCallsExtensionBindingsAndMethodGroups()
     {
         var files = Enumerable.Range(0, 37).Select(i => ($"C{i}.cs", $$"""

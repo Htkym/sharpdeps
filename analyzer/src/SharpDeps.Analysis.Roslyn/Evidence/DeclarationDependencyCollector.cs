@@ -108,7 +108,7 @@ public sealed class DeclarationDependencyCollector
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            foreach (var tree in input.Compilation.SyntaxTrees)
+            foreach (var tree in includeHarness ? input.EvidenceTrees(_documents) : input.Compilation.SyntaxTrees)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var model = input.Compilation.GetSemanticModel(tree);

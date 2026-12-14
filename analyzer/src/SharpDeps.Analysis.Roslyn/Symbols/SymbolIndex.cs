@@ -86,7 +86,17 @@ public sealed record SymbolIndex(
     SymbolIndexSummary Summary);
 
 /// <summary>One project variant and the compilation that represents it.</summary>
-public sealed record SymbolIndexInput(string VariantId, string ProjectName, Compilation Compilation);
+public sealed record SymbolIndexInput(string VariantId, string ProjectName, Compilation Compilation)
+{
+    internal SyntaxTree[] EvidenceTrees(SourceDocumentRegistry documents)
+    {
+        var trees = Compilation.SyntaxTrees.ToArray();
+        var first = trees.Length;
+        while (first > 0 && documents.IsGeneratedTree(VariantId, trees[first - 1])) first--;
+        trees.AsSpan(first).Sort(static (left, right) => string.CompareOrdinal(left.FilePath, right.FilePath));
+        return trees;
+    }
+}
 
 public static class SymbolIndexBuilder
 {
