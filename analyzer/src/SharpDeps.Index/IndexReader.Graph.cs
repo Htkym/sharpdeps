@@ -31,6 +31,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         internal readonly Dictionary<int,Symbol> Symbols = [];
         internal readonly Dictionary<Edge,string> Sites = [];
         internal CsrGraphCache? Graph;
+        internal FreshnessChecker? Freshness;
         internal Dictionary<string,int[]>? Catalog;
         internal Dictionary<string,int[]>? DocumentCatalog;
     }
@@ -53,7 +54,8 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         var max = Number("maxChars",tool == "inspect" ? 5000 : tool == "read" ? 8000 : 20000);
         if (tool == "status")
         {
-            var dirty = FreshnessChecker.Dirty(reader,root,mode != "local",token);
+            if (cache.Freshness?.Root != root) cache.Freshness = new FreshnessChecker(reader, root, token);
+            var dirty = cache.Freshness.Dirty(mode != "local", token);
             var freshness = dirty.Length == 0 ? "fresh" : "stale";
             var dbBytes = new FileInfo(reader.IndexPath).Length;
             if (json) return JsonSerializer.Serialize(new { epoch,mode,freshness,dirty,dbBytes });

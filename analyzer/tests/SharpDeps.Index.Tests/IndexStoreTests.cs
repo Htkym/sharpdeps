@@ -16,6 +16,39 @@ public sealed class IndexStoreTests
     private const string HttpGetCode = "namespace App; partial class Service { partial void Before(); [HttpGet(\" /café/{id} \"), HttpGet(\"\"), HttpGet] partial void Before() { } }\n";
 
     [Fact]
+    public void StatusRechecksTheCurrentWorktreeAndCommittedInputsInOneSession()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var main = new StoreFixture();
+        using var other = new StoreFixture(main.Workspace, main.Document, StoreFixture.Code.Replace("Before", "Second"));
+        var stamp = File.GetLastWriteTimeUtc(main.CodePath);
+        File.SetLastWriteTimeUtc(other.CodePath, stamp);
+        var original = main.Snapshot(1, "Before");
+        using var writer = main.Writer();
+        writer.WriteFull(original with
+        {
+            Files = [original.Files[0] with { MtimeNs = (stamp.Ticks - DateTime.UnixEpoch.Ticks) * 100 }, original.Files[1]]
+        }, token);
+        using var session = new IndexToolSession(main.IndexPath);
+        Assert.Empty(Dirty(main));
+        Assert.Equal(["src/App.cs"], Dirty(other));
+        Assert.Empty(Dirty(main));
+        File.AppendAllText(main.CodePath, " ");
+        Assert.Equal(["src/App.cs"], Dirty(main));
+        File.Copy(other.CodePath, main.CodePath, true);
+        writer.WriteFull(other.Snapshot(2, "Second"), token);
+        Assert.Empty(Dirty(main));
+        Assert.Empty(Dirty(other));
+
+        string[] Dirty(StoreFixture tree)
+        {
+            var request = JsonSerializer.SerializeToElement(new { workspaceUuid = main.Workspace, worktreeReadonly = tree != main });
+            using var result = JsonDocument.Parse(session.Query(tree.Root, "status", request, true, token));
+            return result.RootElement.GetProperty("dirty").Deserialize<string[]>()!;
+        }
+    }
+
+    [Fact]
     public void LegacyJsonRetainsDocumentIdentityAndSymbolLinks()
     {
         using var fixture = new StoreFixture();
