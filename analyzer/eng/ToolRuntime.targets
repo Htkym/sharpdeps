@@ -19,7 +19,7 @@
       <_Crossgen Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(_Crossgen).exe</_Crossgen>
     </PropertyGroup>
     <ItemGroup>
-      <_SharedStartup Include="$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SQLitePCLRaw.*.dll" />
+      <_SharedStartup Include="$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SQLitePCLRaw.core.dll;$(PublishDir)SQLitePCLRaw.provider.e_sqlite3.dll" />
       <_WindowsStartup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Analysis.Core.dll;@(_SharedStartup)" />
     </ItemGroup>
     <MakeDir Directories="$(_StartupDir);$(_StartupDir)linux-x64" />
