@@ -2,6 +2,8 @@ namespace SharpDeps.Index;
 
 using System.Collections;
 using System.Runtime.InteropServices;
+using Microsoft.Data.Sqlite;
+using SQLitePCL;
 
 internal sealed class CsrGraphCache
 {
@@ -27,27 +29,36 @@ internal sealed class CsrGraphCache
 
     internal static CsrGraphCache Load(IndexReader reader, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        var db = reader.Handle;
         var graph = new CsrGraphCache(ReadCache() ?? ReadRows(), token);
-        using var testQuery = reader.Command("SELECT sid FROM symbols WHERE is_test=1");
-        using var testRows = testQuery.ExecuteReader();
-        while (testRows.Read())
+        using var tests = Prepare("SELECT sid FROM symbols WHERE is_test=1"u8);
+        int rc;
+        while ((rc = raw.sqlite3_step(tests)) == raw.SQLITE_ROW)
         {
             token.ThrowIfCancellationRequested();
-            var sid = testRows.GetInt32(0);
-            if (sid > 0 && sid < graph.tests.Length) graph.tests[sid] = true;
+            var sid = raw.sqlite3_column_int64(tests, 0);
+            if (sid > 0 && sid < graph.tests.Length) graph.tests[(int)sid] = true;
         }
+        token.ThrowIfCancellationRequested();
+        SqliteException.ThrowExceptionForRC(rc, db);
         return graph;
+
+        sqlite3_stmt Prepare(ReadOnlySpan<byte> sql)
+        {
+            SqliteException.ThrowExceptionForRC(raw.sqlite3_prepare_v2(db, sql, out var statement, out _), db);
+            return statement;
+        }
 
         byte[]? ReadCache()
         {
-            using var command = reader.Command("""
-                SELECT graph.value, children.value FROM meta graph, meta children
-                WHERE graph.key='csr_rows' AND children.key='csr_children'
-                    AND length(graph.value) + length(children.value) <= $limit
-                """, ("$limit", MaximumEdges * 12 + 2 * sizeof(int)));
-            using var rows = command.ExecuteReader();
-            return rows.Read() && rows[0] is byte[] data && rows[1] is byte[] children
-                ? MergeChildren(data, children) : null;
+            using var stmt = Prepare(CacheSql);
+            var result = raw.sqlite3_step(stmt);
+            token.ThrowIfCancellationRequested();
+            SqliteException.ThrowExceptionForRC(result, db);
+            return result == raw.SQLITE_ROW && raw.sqlite3_column_type(stmt, 0) == raw.SQLITE_BLOB &&
+                raw.sqlite3_column_type(stmt, 1) == raw.SQLITE_BLOB
+                ? MergeChildren(raw.sqlite3_column_blob(stmt, 0).ToArray(), raw.sqlite3_column_blob(stmt, 1).ToArray()) : null;
         }
 
         byte[] ReadRows()
@@ -69,6 +80,12 @@ internal sealed class CsrGraphCache
             }
         }
     }
+
+    private static readonly byte[] CacheSql = System.Text.Encoding.UTF8.GetBytes($"""
+        SELECT graph.value, children.value FROM meta graph, meta children
+        WHERE graph.key='csr_rows' AND children.key='csr_children'
+            AND length(graph.value) + length(children.value) <= {MaximumEdges * 12 + 2 * sizeof(int)}
+        """);
 
     private const int MaximumEdges = IndexSnapshotValidator.MaximumCollectionItems * 2;
     private static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid graph reference.");
@@ -180,7 +197,8 @@ internal sealed class CsrGraphCache
         var edges = Edges;
         var extra = MemoryMarshal.Cast<byte,int>(data.AsSpan(sizeof(int) + sizeof(ulong) * length));
         var max = 0;
-        var previous = 0;
+        var previous = 1;
+        var kindCount = GraphProjection.Kinds.Length;
         for (var i = 0; i < length; i++)
         {
             if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
@@ -188,8 +206,8 @@ internal sealed class CsrGraphCache
             var source = Source(edge);
             var target = Target(edge);
             var kind = (int)(edge >> KindShift) & KindMask;
-            if (source < previous || source is < 1 or > 8_000_000 || target is < 1 or > 8_000_000 ||
-                kind < 1 || kind >= GraphProjection.Kinds.Length) throw Invalid();
+            if (source < previous || source > 8_000_000 || target is < 1 or > 8_000_000 ||
+                kind < 1 || kind >= kindCount) throw Invalid();
             if ((edge >> HitsShift) == 0)
             {
                 if (extra.IsEmpty || extra[0] < HitsLimit) throw Invalid();

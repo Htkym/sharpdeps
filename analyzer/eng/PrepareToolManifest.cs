@@ -112,6 +112,10 @@ static bool OnStartupPath(Type owner, MethodBase method) => owner.Name switch
         or "IndexSectionIdentity" or "IndexSearchText" or "ParagraphProof" or "DocumentKeys" or "SearchTokenizer"
         or "EvidenceParts" or "SavedEvidence" or "SnapshotEncoder" or "SnapshotDecoder" or "FreshnessChecker"
         or "HarnessIdentity" or "MarkdownIdentity" or "PhaseMetrics" or "SourceTextEncoding" => true,
+    "GraphProjection" => method.Name is ".cctor" or "Terms",
+    "CsrGraphCache" => method.IsConstructor || method.Name is ".cctor" or "Load" or "MergeChildren" or "Merge"
+        or "Source" or "Target" or "get_Edges" or "PackOrdered" or "Encode"
+        || method.Name.StartsWith("<Load>", StringComparison.Ordinal),
     "CliIndexer" => !method.DeclaringType!.Name.Contains("BuildCoreAsync") && !method.Name.Contains("BuildCoreAsync"),
     "IndexWriter" => method.IsConstructor || method.Name == "Dispose" || method.Name.StartsWith("Open", StringComparison.Ordinal)
         || method.Name.Contains("Markdown") || method.Name.Contains("Append"),

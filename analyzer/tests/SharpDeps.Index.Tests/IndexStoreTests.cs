@@ -662,6 +662,32 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void GraphReadsTestFlagsFromThePinnedSnapshotAndFallsBackWhenCacheIsMissing()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var fixture = new StoreFixture();
+        using var writer = fixture.Writer();
+        writer.WriteFull(fixture.Snapshot(1, "Before"), token);
+        using var pinned = fixture.Reader();
+        int source;
+        using (var db = IndexDatabase.Open(fixture.IndexPath, false))
+        {
+            source = Convert.ToInt32(IndexDatabase.Scalar(db, null, "SELECT src_sid FROM edges LIMIT 1"));
+            IndexDatabase.Execute(db, null, "UPDATE symbols SET is_test=1 WHERE sid=$id", ("$id", source));
+            IndexDatabase.Execute(db, null, "DELETE FROM meta WHERE key='csr_rows'");
+        }
+
+        using var latest = fixture.Reader();
+        var cached = CsrGraphCache.Load(pinned, token);
+        var rebuilt = CsrGraphCache.Load(latest, token);
+        Assert.False(cached.IsTest(source));
+        Assert.True(rebuilt.IsTest(source));
+        var edges = cached.Adjacent(source, "outgoing").ToArray();
+        Assert.NotEmpty(edges);
+        Assert.Equal(edges, rebuilt.Adjacent(source, "outgoing"));
+    }
+
+    [Fact]
     public void SectionEditsMaintainForwardOrderAndOverflowCounts()
     {
         Gen.Int[0, 143].Array[30].Sample(input =>

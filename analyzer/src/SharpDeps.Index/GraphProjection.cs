@@ -43,8 +43,11 @@ internal static class GraphProjection
         "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service",
         "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute"];
 
-    private static readonly Dictionary<string,int> KindIds = Kinds.Index().ToDictionary(pair => pair.Item,
-        pair => pair.Index, StringComparer.Ordinal);
+    private static class EdgeIds
+    {
+        internal static readonly Dictionary<string,int> ByName = Kinds.Index().ToDictionary(pair => pair.Item,
+            pair => pair.Index, StringComparer.Ordinal);
+    }
 
     internal static (string Title, string Body) Terms(string name, string fullName, string path, IndexSearchText? metadata)
         => (SearchTokenizer.Index(name, fullName, metadata?.Heading, metadata?.Name),
@@ -369,7 +372,7 @@ internal static class GraphProjection
                     sourceId = src.Id;
                 }
                 if (!hasTarget || !ids.TryGetValue(sourceId, out var from)) continue;
-                var kind = KindIds.GetValueOrDefault(edge.Kind switch
+                var kind = EdgeIds.ByName.GetValueOrDefault(edge.Kind switch
                 {
                     "typeUse" => "type_use", "references_member" or "reads" or "writes" or "memberAccess" => "member_access",
                     "constructs" or "creates" or "objectCreation" => "instantiates", _ => edge.Kind

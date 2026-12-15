@@ -31,6 +31,7 @@ public sealed partial class IndexReader : IDisposable
     public int EdgeCount => Convert.ToInt32(Meta("edge_count"));
     public IReadOnlyDictionary<string,long> ExternalInputs => SyncInputs.External((byte[])Meta("inputs"));
     internal IReadOnlyList<HarnessGraphDiagnostic> Diagnostics => Snapshot().Graph.Diagnostics ?? [];
+    internal SQLitePCL.sqlite3 Handle => connection.Handle ?? throw new ObjectDisposedException(nameof(IndexReader));
     internal SqliteCommand Command(string sql, params (string Name, object? Value)[] args)
         => IndexDatabase.Command(connection, transaction, sql, args);
     internal object Meta(string key) => IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key=$key", ("$key",key))
