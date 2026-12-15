@@ -1,5 +1,22 @@
 # MCP stdio の照会仕様
 
+## Skills over MCP
+
+`server/discover`（2026-07-28）と従来の `initialize` は `capabilities.resources` と `capabilities.extensions["io.modelcontextprotocol/skills"]` を返します。`directoryRead` は `true` です。スキルの読み取りには索引や `--trusted` は必要ありません。
+
+| メソッド | 入力と結果 |
+| --- | --- |
+| `skills/list` | `sharpdeps-query` の説明と配信する全ファイルの URI、バイト数、SHA-256 を返す |
+| `skills/get` | `uri` に `skill://sharpdeps-query/SKILL.md` を指定すると、一覧と同じスキル情報を返す |
+| `resources/list` | 同梱した Markdown ファイルを列挙する |
+| `resources/read` | `uri` に一覧のファイルを指定すると本文を返す |
+| `resources/directory/read` | `skill://sharpdeps-query` またはその `/references` の直下を列挙する |
+| `resources/templates/list` | テンプレートは空配列を返す |
+
+未公開の URI やメソッドに合わない URI は `-32602` で拒否します。プロジェクト内の同名ファイルは配信しません。[手動でスキルを導入する場合](../mcp.ja.md#skills-over-mcp-に未対応の場合)も、以下のツールと権限は共通です。
+
+## 検索と同期
+
 `{"command":"sharpdeps","args":["mcp"]}` で起動します。引数を省略すると、作業ディレクトリから親をたどって索引や Git のルートを探します。応答の本文はテキストです。行番号は 1 から始まり、終了行を含みます。
 
 | ツール | 必須引数 | 任意の引数 |

@@ -1,3 +1,6 @@
 # インターフェイスの追跡
 
-`inspect` に `{"queries":["IOrderStore"]}` を渡し、`impl_bridge` の実装先をたどります。`relations` に `{"symbol":"IOrderStore.Save","direction":"incoming","edgeKinds":["calls"]}` を渡すと、直接の呼び出し元を調べられます。実行時の実装を判断する前に、DI の登録箇所も確認してください。
+1. `inspect` → `{"queries":["IDraftService"]}`
+2. `relations` → `{"symbol":"IDraftService.SaveAsync","direction":"incoming","edgeKinds":["calls"]}`
+
+呼び出し箇所と DI に登録された実装を分けて示す。登録だけで実行時のインスタンスは断定できない。

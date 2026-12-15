@@ -1,5 +1,10 @@
-# SharpDeps の照会
+# SharpDeps の検索
 
-名前が分かっている場合は `inspect` の `queries` に指定します。`impl_bridge` は実装と DI 登録を、`calls_via_interface` はインターフェイス経由の呼び出しを示します。名前が分からない場合は `locate` で日本語やルートを検索し、同じ世代の `#sid` で候補を選びます。
+- 名前が分かる → `inspect`。実装と DI 登録は `impl_bridge`、インターフェイス経由の呼び出しは `calls_via_interface` を確認。
+- 日本語やルートから探す → `locate`。文書から宣言をたどる。`#ID` は同じ世代でのみ使う。
+- 呼び出し元や経路を調べる → `relations`。`edgeKinds` で絞る。経路は `to` を指定し、矢印で方向を確認。テストからの呼び出しは `includeTests` で含める。
+- 根拠を示す → 信頼済みのソースは `read`、リンク切れは `check_docs`。パスと行番号を添える。
 
-`relations` の `symbol` と `to` に起点と終点を指定して経路を調べます。既定では双方向に探索するため、呼び出し方向は矢印で確認してください。`read` でソース、`check_docs` でリンクを確認します。`sync` の `checkOnly` で鮮度を確認し、ビルドは許可を得た場合だけ実行します。
+`sync` に `{"checkOnly":true}` を渡して鮮度を確認。作業ツリーの差異を明示し、ビルド前に許可を得る。
+
+[インターフェイスの追跡例](references/interface-contracts.ja.md)

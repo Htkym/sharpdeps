@@ -1,16 +1,15 @@
 ---
 name: sharpdeps-query
-description: Trace C# implementations, callers and related Markdown across projects in a saved SharpDeps index.
+description: Use SharpDeps to trace C# callers, interface implementations, DI registrations, HTTP routes and linked Markdown across .NET projects.
 ---
 
-# SharpDeps query
+# SharpDeps
 
-For a worked example, see [Trace an interface](references/interface-contracts.md). For Japanese guidance, see [SharpDeps の照会](SKILL.ja.md) and [インターフェイスの追跡](references/interface-contracts.ja.md).
+- Known symbol → `inspect`. Follow `impl_bridge` to registrations. Check `calls_via_interface` before ruling out callers.
+- Keyword, route or Japanese text → `locate`. Follow document links to code. Reuse a returned `#ID` only within its index epoch.
+- Callers or paths → `relations`. Filter by `edgeKinds`. For paths, set `to` and check arrow direction. Use `includeTests` for test callers.
+- Evidence → `read` for trusted source lines, `check_docs` for broken links. Cite paths and lines.
 
-Use `inspect` with `{"queries":["IOrderStore"]}` for a known symbol. Check `impl_bridge` for concrete types, DI registration and outgoing calls. For a concrete class, check `calls_via_interface` before concluding that it has no callers.
+Check freshness with `sync` and `{"checkOnly":true}`. Flag worktree differences. Ask before building.
 
-For unfamiliar code, pass up to 16 names, routes or Japanese terms to `locate`. Use `scope: "docs"` for Markdown and follow linked symbols. Resolve ambiguous names with a returned `#sid` in the same epoch.
-
-Trace a path with `relations` and `{"symbol":"OrderStore","to":"SharedLog"}`. The default traverses both directions. Check arrows before inferring call direction. Narrow by `edgeKinds` or request `depth: 2`. Test code requires `includeTests: true`.
-
-Use `read` for source ranges and `check_docs` for broken links or explicit symbol references. Cite paths and lines. Check freshness with `sync` and `{"checkOnly":true}`. Obtain authorization before running a build. In a read-only worktree, mention any differences from the main checkout.
+[Interface example](references/interface-contracts.md) · [日本語](SKILL.ja.md)

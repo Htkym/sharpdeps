@@ -4,15 +4,25 @@
 
 ### English
 
-- Install the unified SharpDeps tool for both the CLI and the MCP server. Rebuild earlier indexes in Schema 5.
-- Use incremental sync, search Japanese text, inspect implementations and trace paths across the workspace.
-- Update plain Markdown paragraphs and headings without loading the full code graph. Use the same SharpDeps build for all processes that share an index. Older preview builds cannot read the new cache format.
+SharpDeps 1.0 brings local C# code search, incremental indexing and a Model Context Protocol (MCP) server to one .NET tool. Install it with the .NET 11 SDK using `dotnet tool install --global SharpDeps --version 1.0.0`.
+
+- Find callers, interface implementations, DI registrations and linked Markdown with `inspect`. Use `locate` for Japanese text, symbols and routes. Use `relations` to trace a path across projects.
+- Run `sync` after edits or `watch --trusted` while developing. SharpDeps reuses compiler inputs, checks public API hashes and updates Markdown without loading the entire graph for supported edits.
+- On a restored .NET solution with 41 projects and 2,436 inputs, two Windows development runs took 15.02–16.04 s for initial sync and 419–431 ms for a method body edit. Consecutive edits can require broader analysis. [Measurement details](https://github.com/Htkym/sharpdeps/blob/v1.0.0/docs/mcp.md#incremental-indexing-performance)
+- Start `sharpdeps mcp` to serve the six tools and `sharpdeps-query` through Skills over MCP. For clients without this extension, use the tools directly or extract the attached `sharpdeps-query-1.0.0.zip` into the client’s skills directory. Verify the ZIP against `SHA256SUMS`.
+
+**Breaking changes.** `SharpDeps` replaces `SharpDeps.Cli` and `SharpDeps.Mcp`. Remove the older CLI if it owns the `sharpdeps` command. Replace `sharpdeps-mcp` with `sharpdeps mcp`. Rebuild Schema 1–4 indexes for Schema 5. Use the same build for all processes sharing an index. In VS Code, rerun **Analyze** to replace report v2 with v3. [Upgrade instructions](https://github.com/Htkym/sharpdeps/blob/v1.0.0/docs/mcp.md#upgrade-from-sharpdeps-0x)
 
 ### 日本語
 
-- CLI と MCP サーバーを一つのツールに統合しました。旧形式の索引は Schema 5 で再作成してください。
-- 差分同期、日本語検索、実装先の確認、プロジェクトをまたぐ経路の検索に対応しました。
-- Markdown の通常の段落や見出しを更新するときに、コードの依存関係をすべて読み込む処理を省きました。旧プレビュー版は新しいキャッシュ形式を読み込めないため、同じ索引を使うプロセスでは SharpDeps のビルドをそろえてください。
+SharpDeps 1.0 では、C# のコード検索、差分同期、MCP サーバーを一つの .NET ツールにまとめました。.NET 11 SDK で `dotnet tool install --global SharpDeps --version 1.0.0` を実行して導入できます。
+
+- `inspect` で呼び出し元、実装先、DI 登録、関連する Markdown をまとめて確認できます。日本語やシンボル名、ルートから探すには `locate`、プロジェクトをまたぐ経路を調べるには `relations` を使います。
+- 編集後は `sync` で同期し、開発中は `watch --trusted` で保存を監視できます。コンパイラ入力を再利用し、公開 API のハッシュで再解析の範囲を絞ります。Markdown の段落や見出しの更新では、依存関係全体の読み込みを省けます。
+- 41 プロジェクト、入力 2,436 件の .NET ソリューションを復元し、Windows で開発版を 2 回測定しました。初回同期は 15.02～16.04 秒、メソッド本体の編集後は 419～431 ms でした。連続編集では再解析の範囲が広がる場合があります。[測定条件](https://github.com/Htkym/sharpdeps/blob/v1.0.0/docs/mcp.ja.md#差分更新の性能)
+- `sharpdeps mcp` で6つのツールと `sharpdeps-query` を配信します。Skills over MCP に未対応でもツールを直接呼び出せます。スキルを手動で導入する場合は、添付の `sharpdeps-query-1.0.0.zip` を `SHA256SUMS` と照合してから、クライアントのスキル用フォルダーに展開してください。
+
+**互換性に関する変更**　`SharpDeps.Cli` と `SharpDeps.Mcp` は `SharpDeps` に統合しました。旧 CLI が `sharpdeps` コマンドを登録している場合は、先に旧 CLI をアンインストールしてください。サーバーの起動コマンドは `sharpdeps-mcp` から `sharpdeps mcp` に変更します。Schema 1～4 の索引は Schema 5 で作り直し、同じ索引を使うプロセスではビルドをそろえてください。VS Code の旧レポートは「解析」を再実行して v3 に更新します。[移行手順](https://github.com/Htkym/sharpdeps/blob/v1.0.0/docs/mcp.ja.md#旧版からの移行)
 
 ## 0.7.0
 

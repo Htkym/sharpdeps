@@ -1,5 +1,7 @@
 # SharpDeps CLI と MCP
 
+[English](mcp.md) · [旧版からの移行](#旧版からの移行) · [スキルの手動導入](#skills-over-mcp-に未対応の場合) · [照会の例](#照会の例)
+
 ## .NET のコードを検索する
 
 .NET 11 SDK でツールをインストールします。初回の同期前に、対象の SDK で依存関係を復元してください。`Shop.slnx` は手元のソリューション名かプロジェクト名に置き換えます。同期時にビルド処理やソースジェネレーターが実行されるため、`--trusted` は信頼できるプロジェクトだけに指定してください。
@@ -20,13 +22,13 @@ sharpdeps status
 
 ### MCP サーバーを接続する
 
-作業ディレクトリでクライアントを起動し、stdio の設定に次の項目を追加します。
+索引を作成したディレクトリでクライアントを起動します。[Codex](https://developers.openai.com/codex/mcp/) では `codex mcp add sharpdeps -- sharpdeps mcp` を一度実行してください。`mcpServers` を使うクライアントでは、次の設定を追加します。
 
 ```json
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
 ```
 
-[Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) に対応するクライアントでは、`sharpdeps-query` を個別にインストールする必要はありません。上の設定を使うと、Claude Code では `/sharpdeps:sharpdeps-query IOrderStore の実装と呼び出し元を調べて` と入力できます。
+[Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) に対応するクライアントでは、`sharpdeps-query` を個別にインストールする必要はありません。上の設定を使うと、Claude Code では `/sharpdeps:sharpdeps-query IDraftService の実装と呼び出し元を調べて` と入力できます。
 
 `skills/list` と `skills/get` は、スキルの説明と各ファイルの URI、バイト数、SHA-256 を返します。配信対象はサーバーに同梱したファイルだけです。`resources/read` で `skill://sharpdeps-query/SKILL.md` や日英の参照資料を取得できます。スキルの取得に索引や `--trusted` は不要です。
 
@@ -34,7 +36,68 @@ sharpdeps status
 
 ソースの読み取りと Markdown の自動更新を許可する場合は、サーバーの引数に `--trusted` を加えます。ビルドも許可する場合は `--allow-mutations` を追加してください。
 
-Schema 5 では索引を作り直す必要があります。以前の DB を残すには、同期時と照会時の両方で `--index .sharpdeps/v5.sqlite` を指定してください。[CLI と MCP の操作ガイド](../README.ja.md)に詳しい手順があります。
+## Skills over MCP に未対応の場合
+
+**MCP のツールを直接使う場合**は、上の接続設定をそのまま使えます。次のように AI に依頼してください。スキルのインストールは不要です。
+
+> SharpDeps の `inspect` で `IDraftService` の実装と DI 登録を調べてください。次に `relations` で `IDraftService.SaveAsync` の直接の呼び出し元を調べ、ファイル名と行番号を示してください。
+
+`inspect` の引数は `{"queries":["IDraftService"]}` です。結果の `impl_bridge` に実装先と登録箇所が表示されます。`relations` には `{"symbol":"IDraftService.SaveAsync","direction":"incoming","edgeKinds":["calls"]}` を渡します。手元のコードを調べるときはシンボル名を置き換えてください。
+
+**ローカルの Agent Skills を読み込める場合**は、サーバーが配信する手順と同じものを手動で導入できます。
+
+1. [SharpDeps v1.0.0](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.0) から `sharpdeps-query-1.0.0.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v1.0.0/skills/sharpdeps-query)をコピーしても構いません。
+2. 中身を確認して、クライアントのスキル用フォルダーに ZIP を展開します。`SKILL.md` と同じ階層に `references/` を残してください。既に同名のスキルがある場合は、上書きする前に退避します。
+3. 索引を作成したプロジェクトでクライアントを開き直し、スキル一覧に `sharpdeps-query` があることを確認します。
+
+| クライアント | 展開後のプロジェクト内のパス | 呼び出し例 |
+| --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/skills/) | `.agents/skills/sharpdeps-query/SKILL.md` | `$sharpdeps-query IDraftService.SaveAsync の呼び出し元を調べて` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/sharpdeps-query/SKILL.md` | `/sharpdeps-query IDraftService.SaveAsync の呼び出し元を調べて` |
+
+ZIP の内容は操作手順と参照資料です。SharpDeps 本体と MCP 接続は別途必要です。サーバーの更新時には手元のスキルも更新してください。サーバーから直接読み込めるようになったら、手動で置いたコピーを外すと重複を防げます。
+
+**MCP 自体を使えない場合**は CLI で検索してください。SharpDeps のリポジトリで次の例を実行すると、Blazor の保存処理と SignalR ハブの関係を確認できます。`--root` でサンプル専用の索引を作成します。
+
+```sh
+cd comparison/fixture-v1
+dotnet restore Demo.slnx
+sharpdeps sync --trusted --root "$PWD" --target Demo.slnx
+sharpdeps inspect IDraftService --root "$PWD"
+sharpdeps relations IDraftService.SaveAsync --direction incoming --edge-kind calls --root "$PWD"
+sharpdeps relations LayoutEditor --to DisplayHub --root "$PWD"
+```
+
+## 旧版からの移行
+
+旧版の監視プロセスと MCP サーバーを停止し、`dotnet tool list --global` で導入済みのツールを確認してください。`SharpDeps.Cli` が登録するコマンド名は新版と同じ `sharpdeps` です。一覧にあれば、`dotnet tool uninstall --global SharpDeps.Cli` を実行してから `SharpDeps` をインストールします。
+
+クライアントの起動コマンドを `sharpdeps-mcp` から `sharpdeps` に変更し、引数の先頭に `mcp` を加えます。すべての接続を切り替えたら、旧版の `SharpDeps.Mcp` をアンインストールできます。
+
+Schema 5 の索引は新規に作成します。同じ索引を共有するプロセスでは SharpDeps のビルドをそろえてください。旧 DB を残すには、同期、検索、MCP サーバーの起動時に同じ新しいパスを指定します。
+
+```sh
+sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v5.sqlite
+sharpdeps status --index .sharpdeps/v5.sqlite
+sharpdeps mcp --index .sharpdeps/v5.sqlite
+```
+
+この例ではクライアントの `args` を `["mcp","--index",".sharpdeps/v5.sqlite"]` にします。[VS Code の保存済み索引](guide.ja.md#保存済み索引を使う)は既定の `.sharpdeps/index.sqlite` だけを読みます。旧索引を残して VS Code でも試す場合は、別の作業コピーを使ってください。
+
+| 旧コマンドやツール | SharpDeps 1.0 |
+| --- | --- |
+| `sharpdeps-mcp` | `sharpdeps mcp` |
+| `index`、`update` | 初回も更新も `sync` |
+| `lookup`、`find-symbols` | `locate` で候補を探し、`inspect` で詳細を確認 |
+| `read-symbols` | `--trusted` を指定して `read` |
+
+## 差分更新の性能
+
+[README の測定値](../README.ja.md#net-ソリューションの解析にかかる時間)は、復元済みの .NET ソリューションで CLI の同期を操作ごとに 2 回ずつ実行した結果です。開発版の圧縮設定は 1.0 の採用時と同じです。パッケージの復元、検索、VS Code の描画にかかる時間は含みません。
+
+編集後に `sharpdeps sync --trusted --target Shop.slnx --json` を実行すると、`syncMode` で処理の種類を確認できます。変更がない場合は `noop`、Markdown だけを更新した場合は `markdown-delta` です。公開 API のハッシュが同じなら `tier1a-local` で参照元の再解析を省けます。API の変更は `tier1b-cascade`、ビルド設定の変更やキャッシュを再利用できない場合は `tier2-full` になることがあります。全件を解析し直すには `--full` を指定します。
+
+別の測定では、戻り値の式に同じファイルで解決済みの `string.Replace` を追加しました。参照先を再利用して位置を補正する改修により、同期時間の中央値は 3,711 ms から 789 ms に短縮しました（各 3 回）。初めて使うオーバーロードでは再コンパイルが必要になる場合があります。連続編集の測定では、公開プロパティの追加に 17.59 秒、削除に 18.47 秒かかりました。
 
 ## 索引の同期
 
@@ -51,6 +114,8 @@ sharpdeps read "#42" --trusted --start-line 6 --end-line 12
 sharpdeps check-docs --path-prefix docs/
 sharpdeps sync --check-only --json
 ```
+
+CLI の `check-docs` は MCP の `check_docs` に対応します。MCP の `sync` に `{"checkOnly":true}` を渡すと、ビルドせずに索引の状態を確認できます。
 
 検索結果は既定でテストを除外します。対象プロジェクトの選択や動的に構築されるルートによっては、依存関係の一部が表示されません。
 

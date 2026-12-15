@@ -1,5 +1,7 @@
 # Project-bound agent package export
 
+For SharpDeps 1.0, start with the [MCP server](mcp.md#connect-the-mcp-server). It serves the `sharpdeps-query` skill. If your client only reads skills from disk, use the [standalone skill ZIP](mcp.md#use-sharpdeps-without-skills-over-mcp). The project export below is a separate option for clients that need a plugin package with `sharpdeps-routing` and optional server configuration.
+
 The scripts in `eng/agent-packages/` only forward arguments to an already installed `sharpdeps` CLI. They do not download software, create a .NET tool manifest, install a plugin, change source trust, or edit host profiles.
 
 Install the unified `SharpDeps` tool with the .NET 11 SDK. Exported packages contain configuration and guidance. See [Create a saved index](mcp.md#create-a-saved-index).

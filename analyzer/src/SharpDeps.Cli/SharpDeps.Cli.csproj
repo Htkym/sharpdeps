@@ -10,8 +10,9 @@
     <Version>1.0.0</Version>
     <PackageIcon>icon.png</PackageIcon>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Description>Index a .NET solution locally. Search C# symbols, find callers and callees, and inspect the matching source lines from the command line.</Description>
-    <PackageTags>dotnet;csharp;code-search;call-graph;dependency-analysis;static-analysis;cli</PackageTags>
+    <Description>Local C# code search and dependency analysis for AI coding agents. Use the SharpDeps CLI or Model Context Protocol (MCP) server to find callers, interface implementations, dependency injection registrations, ASP.NET Core routes and linked Markdown. Includes incremental Roslyn indexing and Skills over MCP.</Description>
+    <PackageTags>dotnet;csharp;roslyn;mcp;mcp-server;skills-over-mcp;agent-skills;code-search;call-graph;dependency-analysis;static-analysis;dependency-injection;aspnetcore;razor;markdown;cli</PackageTags>
+    <PackageReleaseNotes>https://github.com/Htkym/sharpdeps/releases/tag/v1.0.0</PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/Htkym/sharpdeps</PackageProjectUrl>
     <UseAppHost>false</UseAppHost>
     <ServerGarbageCollection>true</ServerGarbageCollection>

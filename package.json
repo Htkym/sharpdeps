@@ -1,7 +1,7 @@
 {
   "name": "sharpdeps",
   "displayName": "SharpDeps — .NET Dependency Map",
-  "description": "Map .NET dependencies in VS Code, find cycles, and jump to C# source. Copy dependency context for your AI assistant.",
+  "description": "Explore C# and .NET dependency graphs in VS Code. Find cycles, trace method calls, jump to source lines and copy evidence for AI coding assistants.",
   "version": "1.0.0",
   "publisher": "htkym",
   "license": "MIT",
@@ -35,7 +35,7 @@
     "code navigation",
     "mermaid",
     "architecture",
-    "namespace",
+    "call graph",
     "circular dependency"
   ],
   "icon": "resources/icon.png",

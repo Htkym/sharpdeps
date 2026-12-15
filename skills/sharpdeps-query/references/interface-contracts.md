@@ -1,3 +1,6 @@
 # Trace an interface
 
-Call `inspect` with `{"queries":["IOrderStore"]}`. Follow the implementation ID in `impl_bridge`. For direct callers, call `relations` with `{"symbol":"IOrderStore.Save","direction":"incoming","edgeKinds":["calls"]}`. Check the registration site before inferring which implementation runs.
+1. `inspect` → `{"queries":["IDraftService"]}`
+2. `relations` → `{"symbol":"IDraftService.SaveAsync","direction":"incoming","edgeKinds":["calls"]}`
+
+Report the call site separately from the registered implementation. A DI registration alone cannot prove which instance ran.

@@ -87,7 +87,11 @@ jobs:
             > artifacts/release-tools/release-identity.json
           node scripts/check-mcp-mutation.js "artifacts/release-tools/SharpDeps.$version.nupkg" "$version" > artifacts/release-tools/mutation-helper.json
           test "$(ls -1 artifacts/release-tools/*.nupkg | wc -l)" -eq 1
-          (cd artifacts/release-tools && sha256sum *.nupkg > SHA256SUMS)
+          skill_zip="artifacts/release-tools/sharpdeps-query-$version.zip"
+          git archive --worktree-attributes --mtime="$(git show -s --format=%cI HEAD)" --format=zip --output="$skill_zip" HEAD:skills sharpdeps-query
+          unzip -q "$skill_zip" -d "$RUNNER_TEMP/skill-check"
+          diff -r skills/sharpdeps-query "$RUNNER_TEMP/skill-check/sharpdeps-query"
+          (cd artifacts/release-tools && sha256sum *.nupkg "sharpdeps-query-$version.zip" > SHA256SUMS)
 
       - name: Preserve verified tools for NuGet publication
         uses: actions/upload-artifact@v7.0.2
@@ -123,7 +127,7 @@ jobs:
             END { if (!found) exit 1 }
           ' CHANGELOG.md > .local/release-notes.md
           grep -q '[^[:space:]]' .local/release-notes.md
-          assets=(artifacts/release-tools/*.nupkg artifacts/release-tools/SHA256SUMS)
+          assets=(artifacts/release-tools/*.nupkg "artifacts/release-tools/sharpdeps-query-$version.zip" artifacts/release-tools/SHA256SUMS)
           if [ "$INCLUDE_VSIX" = true ]; then assets+=("$VSIX_PATH" "$VSIX_PATH.sha256"); fi
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --title "SharpDeps $version" --notes-file .local/release-notes.md
 
