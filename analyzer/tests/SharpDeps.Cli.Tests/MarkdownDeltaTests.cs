@@ -51,6 +51,82 @@ public sealed partial class IncrementalSyncTests
         }
     }
 
+    [Theory]
+    [InlineData(false, "context")]
+    [InlineData(true, "context")]
+    [InlineData(false, "windybay")]
+    [InlineData(false, null)]
+    public async Task RemovingTrailingHeadingsPreservesSearchLinksAndTheRemainingGraph(bool appendFirst, string? anchor)
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        var path = Path.Combine(fixture.Root, "Guide.md");
+        var original = anchor == null
+            ? "---\ntitle: Guide\n---\n\n# Guide\n\n## Context\n\n[Library](Library/Library.cs) and `Library.Read`.\n\n~~~\nCode\n~~~\n\n"
+            : "<p>\n<img alt=\"Library\" src=\"logo.png\"/>\n</p>\n\n# Guide\n\n## Context\n\n[More](Other.md) and `Library.Read`.\n";
+        var suffix = new[] { "\n\n### AlpineMeadow\n", "\n\n#### WindyBay\n", "\n\n### NorthPort\n" };
+        File.WriteAllText(path, original + (appendFirst ? suffix[0] : string.Concat(suffix)));
+        if (anchor != null)
+            File.WriteAllText(Path.Combine(fixture.Root, "Other.md"), $"# Other\n\n[Section](Guide.md#{anchor})\n");
+        if (appendFirst)
+            File.AppendAllText(Path.Combine(fixture.Root, "App", "App.cs"), "class Callers {" +
+                string.Concat(Enumerable.Range(0, 1024).Select(n => $"int Call{n}() => Library.Read();")) + "}");
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        if (appendFirst)
+            foreach (var heading in suffix.Skip(1))
+            {
+                File.AppendAllText(path, heading);
+                await Publish();
+            }
+        using (var prior = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token))
+            Assert.NotEmpty(prior.Search("WindyBay", token: token));
+        if (appendFirst) Assert.Contains("NorthPort", Children());
+        File.WriteAllText(path, original);
+        await Publish(anchor != "windybay");
+        if (appendFirst)
+        {
+            var children = Children();
+            Assert.DoesNotContain("AlpineMeadow", children);
+            Assert.DoesNotContain("NorthPort", children);
+        }
+        using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.Empty(actual.Search("WindyBay", token: token));
+        var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
+        var cold = await CliIndexer.BuildForPublicationAsync(oracle, full.Snapshot, token);
+        using var independent = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
+        independent.WriteFull(cold.Snapshot, token, cold.VerifySelection);
+        Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));
+        var differences = FullBuildOracle.Differences(new(cold.Snapshot, [], [], Environment.ProcessId),
+            new(actual.Snapshot(token), [], [], Environment.ProcessId));
+        Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(15)));
+
+        if (anchor == null)
+        {
+            File.AppendAllText(path, "\nNext paragraph.\n");
+            await Publish(false);
+        }
+
+        string Children() => IndexTools.Query(fixture.Root, options.IndexPath, "relations",
+            JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, symbol = "Context",
+                edgeKinds = new[] { "contains" }, direction = "outgoing" }), cancellationToken: token);
+
+        async Task Publish(bool fast = true)
+        {
+            var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
+                new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
+            if (fast) Assert.NotNull(delta.AppendedText);
+            else Assert.Null(delta.AppendedText);
+            delta.Publish(writer, token);
+            delta.AdoptCommittedState!();
+            delta.DiscardPreparedState!();
+        }
+    }
+
     [Fact]
     public async Task ParagraphReplacementsKeepLaterLinksAndSymbolLocations()
     {

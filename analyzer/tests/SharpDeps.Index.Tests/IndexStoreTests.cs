@@ -582,7 +582,7 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
-    public void AppendedSectionsMaintainForwardOrderAndOverflowCounts()
+    public void SectionEditsMaintainForwardOrderAndOverflowCounts()
     {
         Gen.Int[0, 143].Array[30].Sample(input =>
         {
@@ -596,6 +596,10 @@ public sealed class IndexStoreTests
                 changes = CsrGraphCache.MergeChildren(changes, CsrGraphCache.PackOrdered(2, [child, mention]));
             var updated = CsrGraphCache.MergeChildren(saved, changes);
             Assert.Equal(Pack([.. edges, .. children, .. mentions]), updated);
+            var kept = children.Take(children.Length / 2).ToArray();
+            var removed = children.Skip(kept.Length).Select(e => e.Target).ToHashSet();
+            Assert.Equal(Pack([.. edges, .. kept]), CsrGraphCache.RemoveSections(Pack([.. edges, .. children]), removed));
+            Assert.Empty(removed);
         }, iter: 100);
     }
 

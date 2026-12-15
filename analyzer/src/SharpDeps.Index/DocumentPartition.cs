@@ -231,7 +231,7 @@ internal sealed record DocumentKeys(IndexDocumentIdentity Doc, string Document, 
     }
 
     internal Dictionary<string, string> Rebind(DocumentKeys target, IReadOnlyList<HarnessNode> nodes, int edges, int mentions,
-        int? insertedEdge, CancellationToken token)
+        int? firstEdge, CancellationToken token, int edgeDelta = 1)
     {
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
         if (Hash != null || target.Hash != null)
@@ -242,7 +242,7 @@ internal sealed record DocumentKeys(IndexDocumentIdentity Doc, string Document, 
             Map("mention", mentions);
             Map("edge", edges);
         }
-        else if (insertedEdge is { } start) Map("edge", edges, start);
+        else if (firstEdge is { } start) Map("edge", edges, start);
         return ids;
 
         void Map(string kind, int count, int start = 0)
@@ -250,7 +250,8 @@ internal sealed record DocumentKeys(IndexDocumentIdentity Doc, string Document, 
             for (int i = start; i < count; i++)
             {
                 token.ThrowIfCancellationRequested();
-                ids.Add(Id(kind, i), target.Id(kind, kind == "edge" && i >= insertedEdge ? i + 1 : i));
+                if (kind == "edge" && edgeDelta < 0 && i >= firstEdge && i + edgeDelta < firstEdge) continue;
+                ids.Add(Id(kind, i), target.Id(kind, kind == "edge" && i >= firstEdge ? i + edgeDelta : i));
             }
         }
     }

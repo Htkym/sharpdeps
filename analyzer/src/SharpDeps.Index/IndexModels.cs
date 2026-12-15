@@ -41,7 +41,10 @@ public sealed record IndexReuseSymbol(string NodeId, string FullName, string Sho
         => symbols.OrderBy(s => s.FullName, StringComparer.Ordinal).ThenBy(s => s.NodeId, StringComparer.Ordinal)
             .ThenBy(s => s.VariantId, StringComparer.Ordinal).ThenBy(s => s.SourceId, StringComparer.Ordinal).ToArray();
 }
-public sealed record IndexSectionIdentity(string LocalKey, string Token, string? HeadingKey, string? BodyHash);
+public sealed record IndexSectionIdentity(string LocalKey, string Token, string? HeadingKey, string? BodyHash)
+{
+    internal bool WasAppendable { get; init; }
+}
 internal sealed record ParagraphProof(int Section, int Start, int Length, int Offset, int BodyStart, int BodyEnd);
 
 public sealed record IndexDocumentIdentity(Guid DocumentUuid, string RelativePath, string? ExplicitId,

@@ -110,6 +110,26 @@ internal sealed class CsrGraphCache
             | ((ulong)(edge.Certainty - 1) << CertaintyShift) | ((ulong)hits << HitsShift);
     }
 
+    internal static byte[] RemoveSections(byte[] data, HashSet<int> sections)
+    {
+        if (data.Length < sizeof(int)) throw Invalid();
+        var count = MemoryMarshal.Read<int>(data);
+        if (count is < 0 or > MaximumEdges || data.Length < sizeof(int) + count * sizeof(ulong)) throw Invalid();
+        var rows = MemoryMarshal.Cast<byte, ulong>(data.AsSpan(sizeof(int), count * sizeof(ulong)));
+        var kept = 0;
+        foreach (var row in rows)
+        {
+            if (((int)(row >> KindShift) & KindMask) == 20 && row >> HitsShift == 1 && sections.Remove(Target(row)))
+                continue;
+            rows[kept++] = row;
+        }
+        if (kept == count) return data;
+        data.AsSpan(sizeof(int) + count * sizeof(ulong)).CopyTo(data.AsSpan(sizeof(int) + kept * sizeof(ulong)));
+        Array.Resize(ref data, data.Length - (count - kept) * sizeof(ulong));
+        MemoryMarshal.Write(data, in kept);
+        return data;
+    }
+
     internal static byte[] MergeChildren(byte[] data, byte[] children)
     {
         if (children.Length < sizeof(int)) throw Invalid();

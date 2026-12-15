@@ -264,16 +264,7 @@ internal static class GraphProjection
             files[pos.Source].Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource ? 4 : 3;
         foreach (var group in graph.Nodes.Where(n => n.Kind == HarnessNodeKind.Section && n.Location?.RawSpan != null)
                      .GroupBy(n => files[n.Location!.SourceId].RelativePath))
-        {
-            var anchors = headings[group.Key] = new(StringComparer.OrdinalIgnoreCase);
-            foreach (var section in group.OrderBy(n => n.Location!.RawSpan!.Value.Start))
-            {
-                var slug = Slug(section.Name);
-                if (slug.Length == 0) continue;
-                if (!anchors.Add(slug))
-                    for (var suffix = 1; !anchors.Add(slug + "-" + suffix); suffix++) { }
-            }
-        }
+            headings[group.Key] = Anchors(group);
         var edges = new Dictionary<(int Source,int Target,int Kind),(int File,int Line,int Hits,int Certainty)>();
         var links = new List<(int Site, int Line, string Target, int Kind, int? File, int? Symbol, int Status)>();
         var aggregation = !markdownOnly && graph.Edges.Count >= 1024 ? Task.Run(Aggregate, token) : null;
@@ -469,6 +460,18 @@ internal static class GraphProjection
             var i = Array.BinarySearch(lines, offset);
             return i < 0 ? ~i : i + 1;
         }
+    }
+
+    internal static HashSet<string> Anchors(IEnumerable<HarnessNode> sections)
+    {
+        var anchors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var section in sections.OrderBy(n => n.Location!.RawSpan!.Value.Start))
+        {
+            var slug = Slug(section.Name);
+            if (slug.Length != 0 && !anchors.Add(slug))
+                for (var suffix = 1; !anchors.Add(slug + "-" + suffix); suffix++) { }
+        }
+        return anchors;
     }
 
     private static string Slug(string heading)

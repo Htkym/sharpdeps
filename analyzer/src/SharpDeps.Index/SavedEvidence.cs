@@ -20,7 +20,7 @@ internal static class SavedEvidence
         var workspace = Guid.ParseExact(g.WorkspaceId[3..], "N");
         var tails = lookupNodes == null && snapshot.Documents.Count != 0;
         var localKeys = tails && snapshot.Documents is [{ LocalKeys: true }];
-        w.Write((byte)(localKeys ? 9 : tails ? 8 : lookupNodes is null ? 2 : 3));
+        w.Write((byte)(localKeys ? 11 : tails ? 10 : lookupNodes is null ? 2 : 3));
         w.Text(g.WorkspaceId); w.Text(g.SnapshotId); w.Write(g.Generation); w.Write((int)g.Coverage);
         w.Items(g.Variants, v =>
         {
@@ -74,7 +74,11 @@ internal static class SavedEvidence
         {
             w.Write(d.DocumentUuid.ToByteArray()); w.Text(d.RelativePath); w.Text(d.ExplicitId); w.Text(d.ContentHash);
             w.Text(d.ScopeId); w.Text(d.ParserVersion); w.Text(d.ContractVersion); w.Text(d.ProfileId); w.Text(d.OptionsHash);
-            w.Items(d.Sections, s => { w.Text(s.LocalKey); w.Text(s.Token); w.Text(s.HeadingKey); w.Text(s.BodyHash); });
+            w.Items(d.Sections, s =>
+            {
+                w.Text(s.LocalKey); w.Text(s.Token); w.Text(s.HeadingKey); w.Text(s.BodyHash);
+                if (tails) w.Write(s.WasAppendable);
+            });
             w.Items(d.Diagnostics, w.Text);
             if (tails)
             {
@@ -158,8 +162,8 @@ internal static class SavedEvidence
             using var input = new MemoryStream(data);
             using var r = new SnapshotDecoder(input, token);
             var format = r.ReadByte();
-            var localKeys = format == 9 && documentPart;
-            if (lookupNodes is null ? !localKeys && format is not (2 or 4 or 5 or 6 or 7 or 8) : format != 3)
+            var localKeys = format is 9 or 11 && documentPart;
+            if (lookupNodes is null ? !localKeys && format is not (2 or 4 or 5 or 6 or 7 or 8 or 10) : format != 3)
                 throw new InvalidDataException();
             var id = r.Required();
             var workspace = Guid.ParseExact(id[3..], "N");
@@ -202,7 +206,10 @@ internal static class SavedEvidence
                 edges, legacy, markdown, diagnostics);
             var documents = r.RequiredItems(() => new IndexDocumentIdentity(new Guid(r.ReadBytes(16)), r.Required(),
                 r.Text(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(),
-                r.RequiredItems(() => new IndexSectionIdentity(r.Required(), r.Required(), r.Text(), r.Text())))
+                r.RequiredItems(() => new IndexSectionIdentity(r.Required(), r.Required(), r.Text(), r.Text())
+                {
+                    WasAppendable = format >= 10 && r.ReadBoolean()
+                }))
                 {
                     Diagnostics = r.RequiredItems(r.Required),
                     LocalKeys = localKeys,

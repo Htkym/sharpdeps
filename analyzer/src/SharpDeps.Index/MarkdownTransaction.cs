@@ -393,6 +393,96 @@ internal sealed class MarkdownTransaction : IDisposable
         Set("markdown_targets", IndexDatabase.Compress(stream.ToArray()));
     }
 
+    internal static bool PreservesAnchors(sqlite3 connection, IndexFile file, IndexSnapshot current, CancellationToken token)
+    {
+        using var read = new MarkdownTransaction(connection, false, token);
+        return read.PreservesAnchors(file, current);
+    }
+
+    private bool PreservesAnchors(IndexFile file, IndexSnapshot current)
+    {
+        const string sql = """
+            SELECT raw_target FROM doc_links WHERE link_kind=1 AND instr(raw_target,'#')>0
+                AND resolved_file_id=(SELECT file_id FROM files WHERE path=?)
+            """;
+        var status = raw.sqlite3_prepare_v2(db, sql, out var statement);
+        using var command = statement;
+        Check(status);
+        Check(raw.sqlite3_bind_text(statement, 1, file.RelativePath));
+        HashSet<string>? anchors = null;
+        while ((status = raw.sqlite3_step(statement)) == raw.SQLITE_ROW)
+        {
+            token.ThrowIfCancellationRequested();
+            var link = raw.sqlite3_column_text(statement, 0).utf8_to_string();
+            var anchor = link[(link.IndexOf('#') + 1)..];
+            if (anchor.Length == 0) continue;
+            anchors ??= GraphProjection.Anchors(current.Graph.Nodes.Where(n => n.Kind == HarnessNodeKind.Section &&
+                n.Location?.SourceId == file.SourceId && n.Location.RawSpan != null));
+            if (!anchors.Contains(Uri.UnescapeDataString(anchor))) return false;
+        }
+        if (status != raw.SQLITE_DONE) Check(status);
+        return true;
+    }
+
+    private void RemoveHeadings(IndexSnapshot previous, JsonElement ids, int fileId,
+        Dictionary<string,IndexSearchText> prior, Dictionary<string,IndexSearchText> fields, IndexFile file)
+    {
+        var cached = Value("SELECT value FROM meta WHERE key='csr_children'") as byte[];
+        var removed = new HashSet<int>();
+        foreach (var node in previous.Graph.Nodes)
+        {
+            if (node.Kind != HarnessNodeKind.Section || node.Location?.SourceId != file.SourceId || fields.ContainsKey(node.Id)) continue;
+            var sid = ids.GetProperty(node.Id).GetInt32();
+            if (node.ParentId == null || !removed.Add(sid)) throw Invalid();
+            var terms = GraphProjection.Terms(node.Name, node.Name, file.RelativePath, prior[node.Id]);
+            Value("INSERT INTO search_fts(search_fts,rowid,title_tokens,body_tokens) VALUES('delete',?,?,?)",
+                sid, terms.Title, terms.Body);
+            Value("DELETE FROM edges WHERE src_sid=? AND dst_sid=? AND kind_id=20 AND site_file_id=?",
+                ids.GetProperty(node.ParentId).GetInt32(), sid, fileId);
+            if (raw.sqlite3_changes(db) != 1) throw Invalid();
+            Value("DELETE FROM symbols WHERE sid=? AND file_id=? AND kind=11", sid, fileId);
+            if (raw.sqlite3_changes(db) != 1) throw Invalid();
+        }
+        if (removed.Count != prior.Count - fields.Count) throw Invalid();
+        WriteMap("document_ids", ids, false);
+        using var names = Map("document_names");
+        WriteMap("document_names", names.RootElement, true);
+        if (cached != null)
+        {
+            Value("INSERT OR REPLACE INTO meta VALUES('csr_children',?)", CsrGraphCache.RemoveSections(cached, removed));
+            if (removed.Count > 0) Set("csr_rows", CsrGraphCache.RemoveSections((byte[])Meta("csr_rows"), removed));
+            if (removed.Count != 0) throw Invalid();
+        }
+
+        void WriteMap(string key, JsonElement map, bool grouped)
+        {
+            using var stream = new MemoryStream();
+            using (var json = new Utf8JsonWriter(stream))
+            {
+                json.WriteStartObject();
+                foreach (var field in map.EnumerateObject())
+                {
+                    if (!grouped)
+                    {
+                        if (!removed.Contains(field.Value.GetInt32())) field.WriteTo(json);
+                        continue;
+                    }
+                    var started = false;
+                    foreach (var value in field.Value.EnumerateArray())
+                    {
+                        if (removed.Contains(value.GetInt32())) continue;
+                        if (!started) json.WriteStartArray(field.Name);
+                        started = true;
+                        value.WriteTo(json);
+                    }
+                    if (started) json.WriteEndArray();
+                }
+                json.WriteEndObject();
+            }
+            Set(key, IndexDatabase.Compress(stream.ToArray()));
+        }
+    }
+
     private void Project(IndexFile file, string text, IndexSnapshot previous, IndexSnapshot current)
     {
         var path = file.RelativePath;
@@ -411,6 +501,12 @@ internal sealed class MarkdownTransaction : IDisposable
         }
         var prior = previous.SearchText.Where(f => f.Path == path).ToDictionary(f => f.NodeId);
         var fields = current.SearchText.Where(f => f.Path == path).ToDictionary(f => f.NodeId);
+        if (fields.Count < prior.Count)
+        {
+            if (!PreservesAnchors(file, current))
+                throw new IndexStoreException("SOURCE_CHANGED_SINCE_STAGING", "Markdown references changed.");
+            RemoveHeadings(previous, ids, fileId, prior, fields, file);
+        }
         foreach (var node in current.Graph.Nodes)
         {
             if (node.Location?.SourceId != file.SourceId || node.Location.RawSpan is not { } span ||
@@ -537,6 +633,17 @@ public sealed partial class IndexWriter
             if (previous.WorkspaceId != SharpDeps.Analysis.Core.Identity.HarnessIdentity.WorkspaceId(WorkspaceUuid))
                 throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "Staging belongs to a different workspace.");
             return MarkdownTransaction.Read(MarkdownConnection(token), previous, relative, names, token);
+        }
+        finally { Monitor.Exit(gate); }
+    }
+
+    internal bool PreservesAnchors(IndexFile file, IndexSnapshot current, CancellationToken token)
+    {
+        if (!Monitor.TryEnter(gate)) throw new IndexStoreException("INDEX_BUSY", "This writer already has an operation in progress.");
+        try
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return MarkdownTransaction.PreservesAnchors(MarkdownConnection(token), file, current, token);
         }
         finally { Monitor.Exit(gate); }
     }
