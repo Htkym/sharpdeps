@@ -59,7 +59,7 @@ internal static class IncrementalSyncPlanner
             foreach (var file in saved.Files)
             {
                 if (file.Kind != "markdown" || file.Deleted || !CliIndexer.IsMarkdown(file.RelativePath)) continue;
-                if (discovery.IsCompleted)
+                if (discovery.IsCompleted && saved.TrackedKey != null)
                 {
                     plan = Inspect(selection, saved);
                     return plan is { MarkdownOnly: true, Changed: [var relative] } ? relative : null;
@@ -67,8 +67,7 @@ internal static class IncrementalSyncPlanner
                 var info = CliPaths.Input(selection.Root, file.RelativePath, directories);
                 if (!info.Exists || Matches(file, info)) continue;
                 checking = Task.Run(() => Inspect(selection, saved), token);
-                if (selection.MetricsDirectory == null && selection.TimeoutSeconds != 0 &&
-                    saved.TrackedKey != null && saved.Files.Count >= 128)
+                if (selection.MetricsDirectory == null && selection.TimeoutSeconds != 0)
                     plan = new(saved.Generation, [info.FullName], [file.RelativePath], false, saved.TrackedKey)
                         { Confirmation = checking };
                 return file.RelativePath;

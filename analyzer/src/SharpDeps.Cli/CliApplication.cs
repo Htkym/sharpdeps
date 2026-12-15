@@ -151,11 +151,7 @@ public static partial class CliApplication
         finally
         {
             if (preparation is not null)
-            {
-                try { await preparation; }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested)
-                { throw new CliFailure("TIMEOUT", 4); }
-            }
+                await preparation.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 

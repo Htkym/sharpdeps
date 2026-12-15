@@ -105,6 +105,14 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async Task<CliIndexBuild> BuildCoreAsync(CliIndexOptions options, bool full, CancellationToken token)
     {
+        if (options.Plan is { Confirmation: { } checking } candidate)
+        {
+            if (candidate.Previous?.PendingDocument is { } reading) await Task.WhenAll(checking, reading);
+            options = options with
+            {
+                Plan = (await checking) with { Previous = candidate.Previous, PreparedDocument = candidate.PreparedDocument }
+            };
+        }
         token.ThrowIfCancellationRequested();
         var directory = Path.GetDirectoryName(options.Target)!;
         if (SolutionFilterTarget.IsFilter(options.Target))

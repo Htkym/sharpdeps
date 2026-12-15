@@ -93,21 +93,25 @@ public sealed class CliMarkdownInputTests
                 .Confirm(fixture.Root, key, token);
     }
 
-    [Fact]
-    public async Task MarkdownAppendDoesNotHideAMethodEditWithUnchangedFileStats()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MarkdownAppendDoesNotHideAMethodEditWithUnchangedFileStats(bool tracked)
     {
         using var fixture = new Fixture();
         var token = TestContext.Current.CancellationToken;
         var code = Path.Combine(fixture.Root, "Example.cs");
         File.WriteAllText(code, "public class Example { public int Read() => 1; }");
         File.WriteAllText(fixture.MarkdownPath, "# Guide\n\nExisting text.\n");
-        var other = Enumerable.Range(0, 128).Select(i => $"Part{i}.cs").ToArray();
-        foreach (var file in other)
-            File.WriteAllText(Path.Combine(fixture.Root, file), $"class {Path.GetFileNameWithoutExtension(file)} {{ }}");
         await fixture.Restore(token);
-        await RunGit(fixture.Root, "init");
-        await RunGit(fixture.Root, ["update-index", "--add", "--info-only", "--",
-            .. Directory.GetFiles(fixture.Root).Select(file => Path.GetFileName(file)!)]);
+        if (tracked)
+        {
+            for (var i = 0; i < 128; i++)
+                File.WriteAllText(Path.Combine(fixture.Root, $"Part{i}.cs"), $"class Part{i} {{ }}");
+            await RunGit(fixture.Root, "init");
+            await RunGit(fixture.Root, ["update-index", "--add", "--info-only", "--",
+                .. Directory.GetFiles(fixture.Root).Select(file => Path.GetFileName(file)!)]);
+        }
         Assert.Equal("tier2-full", await Sync());
         File.AppendAllText(fixture.MarkdownPath, "\n## Reading\n");
         Assert.Equal("markdown-delta", await Sync());

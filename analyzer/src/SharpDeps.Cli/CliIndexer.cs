@@ -1450,15 +1450,16 @@ public static partial class CliIndexer
         {
             RejectLinks(directory);
             if (times != null) times[directory] = IncrementalSyncPlanner.Timestamp(directory);
-            foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
             {
                 token.ThrowIfCancellationRequested();
+                var path = entry.FullName;
                 if (++count > MaximumWalkEntries)
                     throw CliIndexDiagnostics.Budget("walk-entries", MaximumWalkEntries, count);
                 if (IsIndexOutput(path, indexPath) || outputs?.Contains(path) == true)
                     continue;
-                var attributes = File.GetAttributes(path);
-                if ((attributes & FileAttributes.Directory) != 0 && (Path.GetFileName(path).StartsWith('.') || ExcludedDirectories.Contains(Path.GetFileName(path))))
+                var attributes = entry.Attributes;
+                if ((attributes & FileAttributes.Directory) != 0 && (entry.Name.StartsWith('.') || ExcludedDirectories.Contains(entry.Name)))
                     continue;
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw new CliIndexException("CLI_LINK_INPUT_REJECTED");

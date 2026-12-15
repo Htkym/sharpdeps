@@ -177,6 +177,34 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task JoinedSyncReturnsOnlyTheOwnersResultAfterALocalReadFailure()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+        await using var owner = new CliCoordinator(writer);
+        File.AppendAllText(Path.Combine(fixture.Root, "Guide.md"), "\n## New section\n");
+        var source = Path.Combine(fixture.Root, "App", "App.cs");
+        File.SetLastWriteTimeUtc(source, File.GetLastWriteTimeUtc(source).AddMinutes(-1));
+        using var editing = new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        owner.RequestAccepted = _ => editing.Dispose();
+
+        using var output = new StringWriter();
+        var exit = await CliApplication.RunAsync(["sync", "--trusted", "--root", fixture.Root, "--target",
+            options.Target, "--index", options.IndexPath, "--configuration", options.Configuration, "--json"],
+            output, TextWriter.Null, token);
+
+        Assert.True(exit == 0, output.ToString());
+        using var reply = JsonDocument.Parse(output.ToString());
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.Equal(2, reader.Generation);
+        Assert.Equal(reader.Generation, reply.RootElement.GetProperty("epoch").GetInt64());
+    }
+
+    [Fact]
     public async Task SyncJoiningADocumentWriterRechecksTheCommittedGeneration()
     {
         using var fixture = new Fixture();
