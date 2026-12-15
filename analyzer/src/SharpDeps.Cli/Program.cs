@@ -1,10 +1,10 @@
 using SharpDeps.Cli;
 
-if (args is ["mcp", ..] && OperatingSystem.IsLinux())
+if (OperatingSystem.IsLinux() && (args is ["mcp", ..] || args is [var cmd, ..] && cmd.Equals("watch", StringComparison.OrdinalIgnoreCase)))
     AppContext.SetSwitch("System.Globalization.Invariant", true);
 using var cancellation = new CancellationTokenSource();
 Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = true; cancellation.Cancel(); };
-if (OperatingSystem.IsWindows() && args is ["--watch-helper", "watch", ..])
+if ((OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) && args is ["--watch-helper", "watch", ..])
     return await CliApplication.WatchWorkerAsync(args[1..], cancellation.Token);
 if (args is ["--mcp-query-helper", var expected, "modern" or "legacy", var pid, "mcp", ..]
     && int.TryParse(pid, out var parent) && (parent == 0 || parent > 0 && OperatingSystem.IsLinux()))

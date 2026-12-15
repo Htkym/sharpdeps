@@ -2,7 +2,6 @@ namespace SharpDeps.Cli;
 
 using SharpDeps.Analysis.Core.Diagnostics;
 
-using System.Diagnostics;
 using System.IO.Pipes;
 using SharpDeps.Index;
 using SharpDeps.Query;
@@ -60,12 +59,11 @@ internal sealed class CliCoordinator : IAsyncDisposable
         this.writer = writer;
         executor = build is null ? new CoordinatorExecutor(writer) : null;
         this.build = build ?? executor!.BuildAsync;
-        using var process = Process.GetCurrentProcess();
         var instance = Guid.NewGuid();
         Window = window;
         desiredRevision = committedRevision = window?.Revision ?? 0;
         Owner = window?.Owner ?? new(CoordinatorProtocol.Version, instance, writer.WorkspaceUuid, writer.CanonicalRoot,
-            writer.IndexPath, "sharpdeps-" + instance.ToString("N"), process.Id, process.StartTime.ToUniversalTime().ToString("o"));
+            writer.IndexPath, "sharpdeps-" + instance.ToString("N"), Environment.ProcessId, writer.LeaseStartUtc);
         // Prepare the actual listener before publishing its endpoint. Ownership still comes only from writer.
         var first = NewPipe();
         try { CoordinatorProtocol.Publish(Owner); }

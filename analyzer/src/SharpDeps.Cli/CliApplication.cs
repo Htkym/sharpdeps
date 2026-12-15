@@ -18,75 +18,87 @@ public static partial class CliApplication
         {
             options = CliArguments.Parse(args);
             token.ThrowIfCancellationRequested();
-            if (options.Command == "help")
+            if (options.Command is "sync" or "watch" && !options.Has("check-only") || options.Command == "coordinator-status")
             {
-                const string usage = """
-                    sharpdeps sync [--trusted] [--target project|solution] [--full | --check-only] [--local-index]
-                    sharpdeps locate <queries...> [--scope code|docs|all] [--limit N]
-                    sharpdeps inspect <queries...> [--include-body] [--max-chars N]
-                    sharpdeps relations <symbol> [--direction both|incoming|outgoing] [--edge-kind K] [--depth 1|2] [--to symbol]
-                    sharpdeps read <targets...> --trusted [--start-line N] [--end-line N] [--include-generated]
-                    sharpdeps check-docs [--path-prefix path] [--check-unlinked-public-types]
-                    sharpdeps watch --trusted [--target project|solution]
-                    sharpdeps status
-                    sharpdeps mcp [--trusted [--allow-mutations]]
-                    Options: --root absolute-directory, --index root-contained.sqlite, --json (CLI)
-                    Use --trusted for source access, Markdown refresh and builds. Builds can execute project code.
-                    """;
-                await stdout.WriteLineAsync(options.Has("json") ? JsonSerializer.Serialize(new { usage }) : usage);
-                return 0;
+                if (options.Command != "coordinator-status" && !options.Has("trusted"))
+                    throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
+                var workspace = CliWorkspace.Resolve(options);
+                if (workspace.WorktreeReadonly) throw new CliFailure("WORKTREE_READONLY", 5);
+                if (options.Command == "coordinator-status")
+                    return await CoordinatorStatusAsync(options, workspace.Root, workspace.IndexPath, stdout, token);
+                if (options.Command == "sync")
+                    return await IndexAsync(options, workspace.Root, workspace.IndexPath, stdout, stderr, token, mutation);
+                var update = CoordinatorUpdate.Parse(options, workspace.Root, workspace.IndexPath, Guid.Empty);
+                return await WatchAsync(options, update, stdout, stderr, token);
             }
-            if (options.Command == "doctor")
-                return await Reply(stdout, options, new { runtime = RuntimeInformation.FrameworkDescription,
-                    sdkProbe = "not-run", toolTargetFramework = "net11.0", indexing = "trusted target SDK/MSBuild required" });
-            if (options.Command is "agent-export" or "agent-remove")
-            {
-                var package = CliAgentPackage.Run(options, token);
-                var issues = package.ErrorCode is { } code
-                    ? new[] { new QueryIssue(code, "Package operation is incomplete; preserve retained paths. No host configuration was changed.") }
-                    : Array.Empty<QueryIssue>();
-                await Reply(stdout, options, package, issues);
-                return package.ErrorCode is null ? 0 : package.ErrorCode == "CANCELLED" ? 130 : 5;
-            }
-            if (options.Command is "install" or "uninstall")
-            {
-                var installation = CliAgentInstallation.Run(options, token);
-                var issues = installation.ErrorCode is { } code
-                    ? new[] { new QueryIssue(code, "Setup is incomplete; preserve retained paths and review both destinations before retrying.") }
-                    : Array.Empty<QueryIssue>();
-                await Reply(stdout, options, installation, issues);
-                return installation.ErrorCode is null ? 0 : installation.ErrorCode == "CANCELLED" ? 130 : 5;
-            }
-            var write = options.Command is "sync" or "watch" && !options.Has("check-only");
-            if (write && !options.Has("trusted")) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
-            if (!write && options.Command != "coordinator-status")
-            {
-                var input = options.GraphRequest();
-                var tool = options.Command == "sync" ? "status" : options.Command.Replace('-', '_');
-                var result = await QueryAsync(options, CliWorkspace.Resolve(options), tool, input, token);
-                await stdout.WriteLineAsync(result);
-                return 0;
-            }
-            var workspace = CliWorkspace.Resolve(options);
-            if (workspace.WorktreeReadonly) throw new CliFailure("WORKTREE_READONLY", 5);
-            if (options.Command == "sync")
-                return await IndexAsync(options, workspace.Root, workspace.IndexPath, stdout, stderr, token, mutation);
-            if (options.Command == "watch")
-                return await WatchAsync(options, workspace.Root, workspace.IndexPath, stdout, stderr, token);
-            return await CoordinatorStatusAsync(options, workspace.Root, workspace.IndexPath, stdout, token);
+            return await RunCommandAsync(options, stdout, token);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            var (code, exit) = error is CliIndexException failure ? (failure.Code, failure.ExitCode) : GraphFailure(error);
-            var message = Message(code, error);
-            var diagnostic = options?.Command == "sync" ? CliIndexDiagnostics.Get(error) : null;
-            if (mutation is not null || args.Contains("--json") || options?.Command == "coordinator-status")
-                await stdout.WriteLineAsync(JsonSerializer.Serialize(new { apiVersion = "1",
-                    command = mutation ?? options?.Command, requestId = options?.RequestId ?? "cli",
-                    indexDiagnostic = diagnostic, errors = new[] { new QueryIssue(code, message) } }, QueryJson.Options));
-            else await stdout.WriteLineAsync(message);
-            return exit;
+            return await ReportErrorAsync(error, stdout, args, options, mutation);
         }
+    }
+
+    private static async Task<int> RunCommandAsync(CliArguments options, TextWriter stdout, CancellationToken token)
+    {
+        if (options.Command == "help")
+        {
+            const string usage = """
+                sharpdeps sync [--trusted] [--target project|solution] [--full | --check-only] [--local-index]
+                sharpdeps locate <queries...> [--scope code|docs|all] [--limit N]
+                sharpdeps inspect <queries...> [--include-body] [--max-chars N]
+                sharpdeps relations <symbol> [--direction both|incoming|outgoing] [--edge-kind K] [--depth 1|2] [--to symbol]
+                sharpdeps read <targets...> --trusted [--start-line N] [--end-line N] [--include-generated]
+                sharpdeps check-docs [--path-prefix path] [--check-unlinked-public-types]
+                sharpdeps watch --trusted [--target project|solution]
+                sharpdeps status
+                sharpdeps mcp [--trusted [--allow-mutations]]
+                Options: --root absolute-directory, --index root-contained.sqlite, --json (CLI)
+                Use --trusted for source access, Markdown refresh and builds. Builds can execute project code.
+                """;
+            await stdout.WriteLineAsync(options.Has("json") ? JsonSerializer.Serialize(new { usage }) : usage);
+            return 0;
+        }
+        if (options.Command == "doctor")
+            return await Reply(stdout, options, new { runtime = RuntimeInformation.FrameworkDescription,
+                sdkProbe = "not-run", toolTargetFramework = "net11.0", indexing = "trusted target SDK/MSBuild required" });
+        if (options.Command is "agent-export" or "agent-remove")
+        {
+            var package = CliAgentPackage.Run(options, token);
+            var issues = package.ErrorCode is { } code
+                ? new[] { new QueryIssue(code, "Package operation is incomplete; preserve retained paths. No host configuration was changed.") }
+                : Array.Empty<QueryIssue>();
+            await Reply(stdout, options, package, issues);
+            return package.ErrorCode is null ? 0 : package.ErrorCode == "CANCELLED" ? 130 : 5;
+        }
+        if (options.Command is "install" or "uninstall")
+        {
+            var installation = CliAgentInstallation.Run(options, token);
+            var issues = installation.ErrorCode is { } code
+                ? new[] { new QueryIssue(code, "Setup is incomplete; preserve retained paths and review both destinations before retrying.") }
+                : Array.Empty<QueryIssue>();
+            await Reply(stdout, options, installation, issues);
+            return installation.ErrorCode is null ? 0 : installation.ErrorCode == "CANCELLED" ? 130 : 5;
+        }
+        var input = options.GraphRequest();
+        var tool = options.Command == "sync" ? "status" : options.Command.Replace('-', '_');
+        var result = await QueryAsync(options, CliWorkspace.Resolve(options), tool, input, token);
+        await stdout.WriteLineAsync(result);
+        return 0;
+    }
+
+    private static async Task<int> ReportErrorAsync(Exception error, TextWriter stdout, string[] args,
+        CliArguments? options, string? mutation)
+    {
+        var (code, exit) = error is CliIndexException failure ? (failure.Code, failure.ExitCode) : GraphFailure(error);
+        var message = Message(code, error);
+        var diagnostic = options?.Command == "sync" ? CliIndexDiagnostics.Get(error) : null;
+        if (mutation is not null || args.Contains("--json") || options?.Command == "coordinator-status")
+            await stdout.WriteLineAsync(JsonSerializer.Serialize(new { apiVersion = "1",
+                command = mutation ?? options?.Command, requestId = options?.RequestId ?? "cli",
+                indexDiagnostic = diagnostic, errors = new[] { new QueryIssue(code, message) } }, QueryJson.Options));
+        else await stdout.WriteLineAsync(message);
+        return exit;
     }
 
     private static string Message(string code, Exception error) => code + (code switch
@@ -301,33 +313,40 @@ public static partial class CliApplication
         return await SyncReply(stdout, options, built.Result(), mutation);
     }
 
-    private static async Task<int> WatchAsync(CliArguments options, string root, string indexPath,
+    private static async Task<int> WatchAsync(CliArguments options, CoordinatorUpdate selection,
         TextWriter stdout, TextWriter stderr, CancellationToken token)
     {
-        // Validate target and budgets before creating workspace state or taking ownership.
-        var watchUpdate = CoordinatorUpdate.Parse(options, root, indexPath, Guid.Empty);
-        var state = CliWorkspaceState.Open(root, create: !File.Exists(indexPath));
-        if (OperatingSystem.IsWindows() && System.Reflection.Assembly.GetEntryAssembly() == typeof(CliApplication).Assembly)
-        {
-            var selection = watchUpdate with { Options = watchUpdate.Options with { WorkspaceUuid = state.WorkspaceUuid } };
-            var host = await WatchWindowsAsync(selection, options.Has("quiet") ? TextWriter.Null : stderr, token);
-            return await Reply(stdout, options, new { coordinatorState = "stopped", ownerInstance = host });
-        }
-        using var writer = IndexWriter.Open(root, indexPath, state.WorkspaceUuid, isTrusted: true);
+        var error = options.Has("quiet") ? TextWriter.Null : stderr;
+        var tool = System.Reflection.Assembly.GetEntryAssembly() == typeof(CliApplication).Assembly;
         Guid instance;
-        await using (var owner = new CliCoordinator(writer))
+        if (tool && OperatingSystem.IsLinux())
         {
-            instance = owner.Owner.Instance;
-            owner.StartWatch(watchUpdate with { Options = watchUpdate.Options with { WorkspaceUuid = state.WorkspaceUuid } },
-                    WatchResync);
-            if (!options.Has("quiet")) await stderr.WriteLineAsync("sharpdeps: watching workspace changes");
-            var ownerStopped = owner.Stopped;
-            var stopped = await Task.WhenAny(Task.Delay(Timeout.InfiniteTimeSpan, token), ownerStopped);
-            if (!token.IsCancellationRequested && stopped == ownerStopped)
-                throw new CliFailure("COORDINATOR_UNAVAILABLE", 6);
+            using var lease = LinuxWatch.Reserve(selection.Options);
+            instance = await SuperviseAsync(selection, error, Guid.NewGuid(), Guid.NewGuid(), null, lease, token);
         }
-        return await Reply(stdout, options, new { coordinatorState = "stopped", ownerInstance = instance });
+        else instance = await WatchLocalAsync(selection, error, tool, token);
+        return await StoppedAsync(stdout, options, instance);
     }
+
+    private static async Task<Guid> WatchLocalAsync(CoordinatorUpdate update, TextWriter error, bool tool,
+        CancellationToken token)
+    {
+        var options = update.Options;
+        var state = CliWorkspaceState.Open(options.Root, create: !File.Exists(options.IndexPath));
+        var selection = update with { Options = options with { WorkspaceUuid = state.WorkspaceUuid } };
+        if (tool && OperatingSystem.IsWindows()) return await WatchWindowsAsync(selection, error, token);
+        using var writer = IndexWriter.Open(options.Root, options.IndexPath, state.WorkspaceUuid, isTrusted: true);
+        await using var owner = new CliCoordinator(writer);
+        owner.StartWatch(selection, WatchResync);
+        await error.WriteLineAsync("sharpdeps: watching workspace changes");
+        var stopped = owner.Stopped;
+        if (await Task.WhenAny(Task.Delay(Timeout.InfiniteTimeSpan, token), stopped) == stopped && !token.IsCancellationRequested)
+            throw new CliFailure("COORDINATOR_UNAVAILABLE", 6);
+        return owner.Owner.Instance;
+    }
+
+    private static Task<int> StoppedAsync(TextWriter stdout, CliArguments options, Guid instance)
+        => Reply(stdout, options, new { coordinatorState = "stopped", ownerInstance = instance });
 
     private static async Task<int> CoordinatorStatusAsync(CliArguments options, string root, string indexPath,
         TextWriter stdout, CancellationToken token)

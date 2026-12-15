@@ -16,6 +16,36 @@ using Xunit;
 public sealed partial class CliTests
 {
     [Fact]
+    public void LinuxWatchIgnoresItsOwnWritesAndResumesForDiscoveryAndNestedSources()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux retirement uses inotify.");
+        using var fixture = new Fixture(seed: false);
+        var path = Path.Combine(fixture.Root, "custom.sqlite");
+        var nested = Directory.CreateDirectory(Path.Combine(fixture.Root, "src"));
+        var ignored = Directory.CreateDirectory(Path.Combine(fixture.Root, ".git"));
+        var id = Guid.NewGuid();
+        var owner = new CoordinatorOwner(CoordinatorProtocol.Version, id, fixture.Uuid, fixture.Root, path,
+            "sharpdeps-" + id.ToString("N"), Environment.ProcessId, DateTime.UtcNow.ToString("O"));
+        CoordinatorProtocol.Publish(owner);
+        var token = TestContext.Current.CancellationToken;
+        using var changes = LinuxWatch.CreateMonitor();
+        var monitor = new LinuxWatch(changes);
+        Assert.True(monitor.Arm(owner, token));
+        File.WriteAllText(Path.Combine(nested.FullName, "Pending.md"), "# Save");
+        monitor.Disarm();
+        Assert.True(monitor.Arm(owner, token));
+        File.WriteAllText(path + "-wal", "commit");
+        File.WriteAllText(Path.Combine(ignored.FullName, "ignore.cs"), "");
+        Assert.False(LinuxWatch.Wait(changes, TimeSpan.FromMilliseconds(50), token));
+        Assert.Equal(owner, CoordinatorProtocol.Discover(fixture.Root, path, fixture.Uuid));
+        Assert.True(LinuxWatch.Wait(changes, TimeSpan.FromSeconds(2), token));
+        using var resumed = LinuxWatch.CreateMonitor();
+        Assert.True(new LinuxWatch(resumed).Arm(owner, token));
+        File.WriteAllText(Path.Combine(nested.FullName, "Change.cs"), "class C;");
+        Assert.True(LinuxWatch.Wait(resumed, TimeSpan.FromSeconds(2), token));
+    }
+
+    [Fact]
     public async Task IndexReportsTheFirstExceededFileBudgetWithoutLeakingItsPath()
     {
         using var fixture = new Fixture(seed: false);

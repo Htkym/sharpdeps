@@ -116,8 +116,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                             if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = 250;
                         } while (await wake.WaitAsync(TimeSpan.FromMilliseconds(delay), stopped.Token));
                     }
-                    var retiring = owner.Window is { Expired: true };
-                    if (retiring) owner.Window!.Wake.Reset();
+                    var retiring = owner.Window is { Expired: true } windowToClose && windowToClose.PrepareRetirement(stopped.Token);
                     var captured = Volatile.Read(ref revision);
                     var update = selection with { Full = false, Options = selection.Options with { AllowSemanticReuse = true } };
                     CoordinatorReply reply;
@@ -154,6 +153,10 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                 {
                     metrics?.Fail(error is OperationCanceledException);
                     owner.WatchFailed(this, CliCoordinator.ErrorCode(error));
+                }
+                finally
+                {
+                    if (owner.Window is { } window && !window.Retire.Task.IsCompleted) window.CancelRetirement();
                 }
 
                 try

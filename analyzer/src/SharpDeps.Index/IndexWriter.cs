@@ -3,6 +3,7 @@ namespace SharpDeps.Index;
 using SharpDeps.Analysis.Core.Diagnostics;
 
 using System.Diagnostics;
+using Microsoft.Win32.SafeHandles;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
@@ -27,6 +28,7 @@ public sealed partial class IndexWriter : IDisposable
     public string IndexPath { get; }
     public Guid WorkspaceUuid { get; }
     public int SchemaVersion => schemaVersion;
+    internal string LeaseStartUtc { get; private init; } = "";
     internal Action? BeforePublish { get; set; }
 
     public static IndexWriter Open(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted)
@@ -42,8 +44,16 @@ public sealed partial class IndexWriter : IDisposable
         return OpenCore(root, indexPath, workspaceUuid, true, !worker, proof, worker);
     }
 
+    internal static IndexWriter OpenInheritedWatch(string root, string path, Guid workspaceUuid, Guid key,
+        SafeFileHandle inherited, int parent, bool resume)
+    {
+        if (!OperatingSystem.IsLinux() || key == Guid.Empty) throw new InvalidOperationException();
+        var proof = System.Security.Cryptography.SHA256.HashData(key.ToByteArray());
+        return OpenCore(root, path, workspaceUuid, true, false, proof, resume, inherited, parent);
+    }
+
     private static IndexWriter OpenCore(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted, bool defer,
-        byte[]? proof = null, bool worker = false)
+        byte[]? proof = null, bool worker = false, SafeFileHandle? inherited = null, int parent = 0)
     {
         RequireTrust(isTrusted);
         var workspace=HarnessIdentity.WorkspaceId(workspaceUuid);
@@ -57,14 +67,15 @@ public sealed partial class IndexWriter : IDisposable
         try
         {
             var file = path + ".writer.lock";
-            lease = proof == null ? new(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
+            lease = inherited != null ? new FileStream(inherited, FileAccess.ReadWrite) { Position = 0 }
+                : proof == null ? new(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
                 : worker ? new(file, FileMode.Open, FileAccess.Read, FileShare.Write)
                 : new(file, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
         }
         catch (IOException error) { throw new IndexStoreException("INDEX_BUSY", "Another storage owner holds this index lease.",error); }
         try
         {
-            using var process=Process.GetCurrentProcess();
+            string started;
             var existing=File.Exists(path);
             var schemaVersion=existing ? IndexDatabase.InspectHeader(path) : IndexDatabase.CurrentSchemaVersion;
             if (worker)
@@ -72,17 +83,22 @@ public sealed partial class IndexWriter : IDisposable
                 if (lease.Length is < 2 or > 8192) throw new IndexStoreException("INDEX_BUSY", "Invalid reservation.");
                 using var record = JsonDocument.Parse(lease);
                 if (!record.RootElement.TryGetProperty("watch", out var claim) ||
-                    !claim.GetBytesFromBase64().AsSpan().SequenceEqual(proof))
+                    !claim.GetBytesFromBase64().AsSpan().SequenceEqual(proof) ||
+                    !record.RootElement.TryGetProperty("processStartUtc", out var stamp) || !stamp.TryGetDateTime(out var utc) ||
+                    parent != 0 && (!record.RootElement.TryGetProperty("processId", out var owner) || owner.GetInt32() != parent))
                     throw new IndexStoreException("INDEX_BUSY", "Watch ownership changed.");
+                started = utc.ToUniversalTime().ToString("o");
             }
             else
             {
+                using var process = parent == 0 ? Process.GetCurrentProcess() : Process.GetProcessById(parent);
+                started = process.StartTime.ToUniversalTime().ToString("o");
                 lease.SetLength(0);
                 using (var json = new Utf8JsonWriter(lease))
                 {
                     json.WriteStartObject();
-                    json.WriteNumber("processId", Environment.ProcessId);
-                    json.WriteString("processStartUtc", process.StartTime.ToUniversalTime().ToString("o"));
+                    json.WriteNumber("processId", process.Id);
+                    json.WriteString("processStartUtc", started);
                     json.WriteString("canonicalRoot", root);
                     json.WriteString("indexPath", path);
                     json.WriteNumber("schemaVersion", schemaVersion);
@@ -92,7 +108,7 @@ public sealed partial class IndexWriter : IDisposable
                 lease.Flush();
             }
             var connection = defer && (existing || proof != null && !worker) ? null : Connect(path, workspace, existing, schemaVersion);
-            return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion) { Created = !existing };
+            return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion) { Created = !existing, LeaseStartUtc = started };
         }
         catch { lease.Dispose();throw; }
     }

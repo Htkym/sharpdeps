@@ -3,15 +3,30 @@ namespace SharpDeps.Cli;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
 using SharpDeps.Index;
 
-internal sealed class WatchWindow(CoordinatorOwner owner, long revision, EventWaitHandle wake, bool poll)
+internal sealed class WatchWindow(CoordinatorOwner owner, long revision, EventWaitHandle? wake, SafeFileHandle? changes, bool poll)
 {
     private long deadline = poll ? 0 : Environment.TickCount64 + Idle;
     private static long Idle => (long)CliSemanticSession.Idle.TotalMilliseconds;
     internal CoordinatorOwner Owner => owner;
     internal long Revision => revision;
-    internal EventWaitHandle Wake => wake;
+    private readonly LinuxWatch? monitor = changes == null ? null : new(changes);
+    internal void CancelRetirement() => monitor?.Disarm();
+
+    internal bool PrepareRetirement(CancellationToken token)
+    {
+        if (wake != null) return wake.Reset();
+        try
+        {
+            if (monitor?.Arm(owner, token) == true) return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        Used();
+        return false;
+    }
+
     internal bool Expired => Environment.TickCount64 >= Volatile.Read(ref deadline);
     internal TimeSpan Next(TimeSpan period)
         => TimeSpan.FromMilliseconds(Math.Clamp(Volatile.Read(ref deadline) - Environment.TickCount64, 0, period.TotalMilliseconds));
@@ -53,15 +68,29 @@ public static partial class CliApplication
         watcher.Error += (_, _) => Signal();
         try { watcher.EnableRaisingEvents = true; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return await SuperviseAsync(selection, error, instance, key, wake, null, token);
+    }
+
+    private static async Task<Guid> SuperviseAsync(CoordinatorUpdate selection, TextWriter error,
+        Guid instance, Guid key, EventWaitHandle? wake, SafeFileHandle? lease, CancellationToken token)
+    {
+        var options = selection.Options;
+        var expected = options.WorkspaceUuid;
         var start = CreateChild(new(options.Root, options.IndexPath, false));
+        if (OperatingSystem.IsLinux()) start.KillOnParentExit = true;
+        start.RedirectStandardError = OperatingSystem.IsWindows();
         start.StandardInputEncoding = new System.Text.UTF8Encoding(false);
         start.ArgumentList.Add("--watch-helper");
         start.ArgumentList.Add("watch");
-        foreach (var arg in selection.Arguments().Skip(1)) start.ArgumentList.Add(arg);
+        var arguments = selection.Arguments();
+        for (var i = 1; i < arguments.Length; i++) start.ArgumentList.Add(arguments[i]);
         var revision = 0L;
         var poll = false;
         while (!token.IsCancellationRequested)
         {
+            using var changes = lease != null ? LinuxWatch.CreateMonitor() : null;
+            if (lease != null)
+                start.InheritedHandles = changes is { IsInvalid: false } ? [lease, changes] : [lease];
             using (var child = Process.Start(start) ?? throw new CliFailure("COORDINATOR_UNAVAILABLE", 6))
             {
                 try
@@ -70,25 +99,32 @@ public static partial class CliApplication
                     {
                         control.Write(key.ToByteArray());
                         control.Write(instance.ToByteArray());
-                        control.Write(options.WorkspaceUuid.ToByteArray());
+                        control.Write(expected.ToByteArray());
                         control.Write(Environment.ProcessId);
                         control.Write(revision);
                         control.Write(poll);
+                        if (lease != null)
+                        {
+                            control.Write(lease.DangerousGetHandle().ToInt32());
+                            control.Write(changes!.DangerousGetHandle().ToInt32());
+                        }
                     }
-                    var diagnostics = child.StandardError.BaseStream.CopyToAsync(Stream.Null);
+                    var diagnostics = start.RedirectStandardError ? child.StandardError.BaseStream.CopyToAsync(Stream.Null) : Task.CompletedTask;
                     using var stop = token.Register(() => child.StandardInput.Close());
-                    var startup = await child.StandardOutput.ReadLineAsync();
-                    if (startup != "ready")
+                    var startup = child.StandardOutput.ReadLine();
+                    if (!Guid.TryParseExact(startup, "N", out var id) || id == Guid.Empty || expected != Guid.Empty && id != expected)
                     {
                         if (token.IsCancellationRequested) break;
-                        if (startup != null && startup.StartsWith("INDEX_", StringComparison.Ordinal))
-                            throw new CliFailure(startup, ExitFor(startup));
+                        if (startup?.Split(' ') is ["error", var status, var code] && int.TryParse(status, out var exit))
+                            throw new CliFailure(code, exit);
                         throw new CliFailure("COORDINATOR_UNAVAILABLE", 6);
                     }
+                    expected = id;
                     if (revision == 0) await error.WriteLineAsync("sharpdeps: watching workspace changes");
                     string? last = null;
-                    while (await child.StandardOutput.ReadLineAsync() is { } line) last = line;
-                    await Task.WhenAll(child.WaitForExitAsync(), diagnostics);
+                    while (child.StandardOutput.ReadLine() is { } line) last = line;
+                    child.WaitForExit();
+                    await diagnostics;
                     if (token.IsCancellationRequested) break;
                     if (child.ExitCode != 0 || !long.TryParse(last, CultureInfo.InvariantCulture, out revision))
                         throw new CliFailure("COORDINATOR_UNAVAILABLE", 6);
@@ -102,25 +138,26 @@ public static partial class CliApplication
                     }
                 }
             }
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-            poll = WaitHandle.WaitAny([token.WaitHandle, wake], WatchResync) == WaitHandle.WaitTimeout;
+            if (OperatingSystem.IsWindows())
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            poll = wake != null
+                ? WaitHandle.WaitAny([token.WaitHandle, wake], WatchResync) == WaitHandle.WaitTimeout
+                : !LinuxWatch.Wait(changes!, WatchResync, token);
         }
         return instance;
     }
 
-    [SupportedOSPlatform("windows")]
     internal static async Task<int> WatchWorkerAsync(string[] args, CancellationToken token)
     {
         try { return await RunWatchWorkerAsync(args, token); }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            var code = CliCoordinator.ErrorCode(ex);
-            await Console.Out.WriteLineAsync(code);
-            return ExitFor(code);
+            var (code, exit) = GraphFailure(ex);
+            await Console.Out.WriteLineAsync($"error {exit} {code}");
+            return exit;
         }
     }
 
-    [SupportedOSPlatform("windows")]
     private static async Task<int> RunWatchWorkerAsync(string[] args, CancellationToken token)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -128,20 +165,31 @@ public static partial class CliApplication
         var key = new Guid(input.ReadBytes(16));
         var instance = new Guid(input.ReadBytes(16));
         var expected = new Guid(input.ReadBytes(16));
-        using var parent = Process.GetProcessById(input.ReadInt32());
+        var parent = input.ReadInt32();
         var revision = input.ReadInt64();
         var poll = input.ReadBoolean();
+        var descriptor = OperatingSystem.IsLinux() ? input.ReadInt32() : -1;
+        var monitor = OperatingSystem.IsLinux() ? input.ReadInt32() : -1;
         var arguments = CliArguments.Parse(args);
+        if (!arguments.Has("trusted")) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
+        if (parent <= 0 || key == Guid.Empty || instance == Guid.Empty || revision < 0 ||
+            expected == Guid.Empty && (!OperatingSystem.IsLinux() || revision != 0 || poll))
+            throw new CliFailure("COORDINATOR_UNAVAILABLE", 6);
         var workspace = CliWorkspace.Resolve(arguments);
-        if (!arguments.Has("trusted") || workspace.WorktreeReadonly) return 5;
-        var id = CliWorkspaceState.Open(workspace.Root, false).WorkspaceUuid;
-        if (id != expected) return 6;
-        var selection = CoordinatorUpdate.Parse(arguments, workspace.Root, workspace.IndexPath, id);
+        if (workspace.WorktreeReadonly) throw new CliFailure("WORKTREE_READONLY", 5);
+        var selection = CoordinatorUpdate.Parse(arguments, workspace.Root, workspace.IndexPath, expected);
+        using var inherited = OperatingSystem.IsLinux() ? LinuxWatch.InheritLease(descriptor, workspace.IndexPath, parent) : null;
+        using var changes = monitor == -1 ? null : LinuxWatch.InheritMonitor(monitor);
+        var id = CliWorkspaceState.Open(workspace.Root, expected == Guid.Empty && !File.Exists(workspace.IndexPath)).WorkspaceUuid;
+        if (expected != Guid.Empty && id != expected) throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
+        selection = selection with { Options = selection.Options with { WorkspaceUuid = id } };
+        using var writer = inherited == null ? IndexWriter.OpenWatch(workspace.Root, workspace.IndexPath, id, key, worker: true)
+            : IndexWriter.OpenInheritedWatch(workspace.Root, workspace.IndexPath, id, key, inherited, parent, expected != Guid.Empty);
         var identity = new CoordinatorOwner(CoordinatorProtocol.Version, instance, id, workspace.Root, workspace.IndexPath,
-            "sharpdeps-" + instance.ToString("N"), parent.Id, parent.StartTime.ToUniversalTime().ToString("o"));
-        using var wake = EventWaitHandle.OpenExisting(identity.Endpoint + "-wake", new NamedWaitHandleOptions { CurrentUserOnly = true });
-        var window = new WatchWindow(identity, revision, wake, poll);
-        using var writer = IndexWriter.OpenWatch(workspace.Root, workspace.IndexPath, id, key, worker: true);
+            "sharpdeps-" + instance.ToString("N"), parent, writer.LeaseStartUtc);
+        using var wake = OperatingSystem.IsWindows()
+            ? EventWaitHandle.OpenExisting(identity.Endpoint + "-wake", new NamedWaitHandleOptions { CurrentUserOnly = true }) : null;
+        var window = new WatchWindow(identity, revision, wake, changes, poll);
         await using var owner = new CliCoordinator(writer, window: window);
         _ = Task.Run(() =>
         {
@@ -151,7 +199,7 @@ public static partial class CliApplication
             catch (ObjectDisposedException) { }
         });
         owner.StartWatch(selection, WatchResync);
-        await Console.Out.WriteLineAsync("ready");
+        await Console.Out.WriteLineAsync(id.ToString("N"));
         var stopped = owner.Stopped;
         var ended = await Task.WhenAny(window.Retire.Task, Task.Delay(Timeout.InfiniteTimeSpan, lifetime.Token), stopped);
         if (ended == stopped) return 6;

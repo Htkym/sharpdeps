@@ -1279,6 +1279,9 @@ public static partial class CliIndexer
             && Guid.TryParseExact(path.Substring(prefix.Length, 32), "N", out _);
     }
 
+    internal static bool IsWatchDirectory(string name)
+        => !ExcludedDirectories.Contains(name) || name.Equals("obj", StringComparison.OrdinalIgnoreCase);
+
     internal static bool IsWatchExcluded(string root, string path, string indexPath)
         => IsIndexOutput(path, indexPath)
             || !IsInput(path) && !string.IsNullOrEmpty(Path.GetExtension(path))
