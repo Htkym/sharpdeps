@@ -18,6 +18,17 @@ public sealed partial class IncrementalSyncTests
             </Project>
             """);
         File.WriteAllText(Path.Combine(app, "App.cs"), """namespace App; public class Store { } public partial class Page { void Save() {} }""");
+        var actions = Path.Combine(app, "Actions.cs");
+        const string source = """
+            #nullable enable
+            namespace App;
+            class Actions
+            {
+                string Format(string text) => Echo(text);
+                static string Echo(string value) => value;
+            }
+            """;
+        File.WriteAllText(actions, source);
         var markup = Path.Combine(app, "Page.razor");
         void Edit(string value, string ending = "\r\n") => File.WriteAllText(markup, ($$"""
             @page "/editor"
@@ -34,12 +45,21 @@ public sealed partial class IncrementalSyncTests
         var initial = await CliIndexer.BuildForPublicationAsync(options, null, token);
         initial.Publish(writer, token);
         using var executor = new CoordinatorExecutor(writer);
-        foreach (var (label, extracted) in new[] { ("変更を保存", 0), ("更新", 0), ("戻る", 0), ("送信", 1), ("OK", 1), ("@Library.Read()", 1) })
+        Edit("変更を保存");
+        await Verify(0);
+        File.WriteAllText(actions, source.Replace("Echo(text)", "Echo(text.Trim())"));
+        await Verify(2, "cli.projectCollectorsReused");
+        foreach (var (label, extracted) in new[] { ("更新", 0), ("戻る", 0), ("送信", 1), ("OK", 1), ("@Library.Read()", 1) })
         {
             Edit(label);
+            await Verify(extracted);
+        }
+
+        async Task Verify(int count, string diagnostic = "cli.projectCollectorsExtracted")
+        {
             var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
             Assert.Equal("tier1a-local", delta.SyncMode);
-            Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.projectCollectorsExtracted" && d.Count == extracted);
+            Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == diagnostic && d.Count == count);
             delta.Publish(writer, token);
             delta.AdoptCommittedState?.Invoke();
             delta.DiscardPreparedState?.Invoke();

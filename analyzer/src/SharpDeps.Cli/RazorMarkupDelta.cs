@@ -117,7 +117,7 @@ public static partial class CliIndexer
         {
             Rebound = true,
             Generated = owner.Generated.Select(d => d == generated ? updated : d).ToArray(),
-            Extraction = parts with { Symbols = symbols, Evidence = evidence, Operations = null }
+            Extraction = parts with { Symbols = symbols, Evidence = evidence }
         };
         bodies[updated.ContentHash] = replacement;
         return true;
