@@ -13,7 +13,7 @@ SharpDeps は、**C# のコードをローカルで検索できる MCP（Model C
 | どの ASP.NET Core エンドポイントに送信するか | `Drafts.cs:12` から `POST /api/drafts` に送信 |
 | 仕様書のどこに説明があるか | `drafts.md:8` の「下書き保存」 |
 
-## SharpDeps 1.0.0 の主な変更
+## SharpDeps 1.0 の主な変更
 
 - **編集後の差分更新を高速化しました。** `sharpdeps sync --trusted` で同期するか、`sharpdeps watch --trusted` で保存を監視できます。コンパイラの入力を再利用し、公開 API のハッシュから再解析の範囲を絞ります。Markdown だけを編集した場合は、コードの依存関係をすべて読み込まずにリンクと検索結果を更新できます。
 - **CLI と MCP サーバーを一つの .NET ツールに統合しました。** 日本語の仕様書から C# の宣言を探したり、Razor から SignalR までの経路をたどったりできます。Git の作業ツリーからメインの索引を参照することもできます。
@@ -36,7 +36,7 @@ SharpDeps は、**C# のコードをローカルで検索できる MCP（Model C
 [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) をインストールし、作業ディレクトリのルートで次のコマンドを実行します。`Shop.slnx` は対象のソリューション名かプロジェクト名に置き換えてください。同期時に MSBuild のターゲットやソースジェネレーターが実行されるため、`--trusted` は信頼できるプロジェクトだけに指定します。
 
 ```sh
-dotnet tool install --global SharpDeps --version 1.0.0
+dotnet tool install --global SharpDeps --version 1.0.1
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps status
@@ -52,9 +52,11 @@ sharpdeps status
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
 ```
 
+NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。1.0.1 からこの起動設定を同梱しています。グローバルにインストールせずに起動する場合は `dnx SharpDeps@1.0.1 --yes -- mcp --root "/path/to/workspace"` を使ってください。
+
 **[Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) に対応している場合**は、スキルを個別にインストールする必要はありません。Claude Code では `/sharpdeps:sharpdeps-query IDraftService の実装と呼び出し元を調べて` と入力できます。
 
-**Skills over MCP に未対応の場合**も、同じ設定でツールを使えます。AI に「SharpDeps の `inspect` で `IDraftService` の実装を調べ、`relations` で `IDraftService.SaveAsync` の呼び出し元を探して」と依頼してください。スキルを手元に置くには、[GitHub Releases](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.0) の `sharpdeps-query-1.0.0.zip` を展開します。[Codex と Claude Code への導入手順](docs/mcp.ja.md#skills-over-mcp-に未対応の場合)
+**Skills over MCP に未対応の場合**も、同じ設定でツールを使えます。AI に「SharpDeps の `inspect` で `IDraftService` の実装を調べ、`relations` で `IDraftService.SaveAsync` の呼び出し元を探して」と依頼してください。スキルを手元に置くには、[GitHub Releases](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.1) の `sharpdeps-query-1.0.1.zip` を展開します。[Codex と Claude Code への導入手順](docs/mcp.ja.md#skills-over-mcp-に未対応の場合)
 
 既定の設定では保存済みの索引を検索できます。ソースの読み取りと Markdown の自動更新を許可する場合は、サーバーの引数に `--trusted` を加えます。MCP 経由のビルドも許可する場合は、さらに `--allow-mutations` を指定してください。
 

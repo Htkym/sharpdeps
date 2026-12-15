@@ -9,7 +9,7 @@
 C# と Razor の索引作成には、.NET 11 SDK に含まれる `dotnet-format` の Roslyn を使います。対象プロジェクトが別の SDK に固定されている場合も、同じ `dotnet` から .NET 11 SDK を利用できるようにしてください。対応環境は Windows、Linux（musl を含む）、macOS の x64 と Arm64 です。
 
 ```sh
-dotnet tool install --global SharpDeps --version 1.0.0
+dotnet tool install --global SharpDeps --version 1.0.1
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps locate OrderStore 保存
@@ -27,6 +27,8 @@ sharpdeps status
 ```json
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
 ```
+
+NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。1.0.1 からこの起動設定を同梱しています。グローバルにインストールせずに起動する場合は `dnx SharpDeps@1.0.1 --yes -- mcp --root "/path/to/workspace"` を使ってください。
 
 [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) に対応するクライアントでは、`sharpdeps-query` を個別にインストールする必要はありません。上の設定を使うと、Claude Code では `/sharpdeps:sharpdeps-query IDraftService の実装と呼び出し元を調べて` と入力できます。
 
@@ -46,7 +48,7 @@ sharpdeps status
 
 **ローカルの Agent Skills を読み込める場合**は、サーバーが配信する手順と同じものを手動で導入できます。
 
-1. [SharpDeps v1.0.0](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.0) から `sharpdeps-query-1.0.0.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v1.0.0/skills/sharpdeps-query)をコピーしても構いません。
+1. [SharpDeps v1.0.1](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.1) から `sharpdeps-query-1.0.1.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v1.0.1/skills/sharpdeps-query)をコピーしても構いません。
 2. 中身を確認して、クライアントのスキル用フォルダーに ZIP を展開します。`SKILL.md` と同じ階層に `references/` を残してください。既に同名のスキルがある場合は、上書きする前に退避します。
 3. 索引を作成したプロジェクトでクライアントを開き直し、スキル一覧に `sharpdeps-query` があることを確認します。
 

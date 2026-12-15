@@ -208,13 +208,27 @@ async function checkCli(file, version, definition = checkDefinitions()) {
   const entries = await readArchive(
     file,
     (name) =>
-      ['icon.png', 'README.md'].includes(name) ||
+      ['icon.png', 'README.md', '.mcp/server.json'].includes(name) ||
       /^[^/]+\.nuspec$/.test(name) ||
       isSyntamarkAssembly(name) ||
       required.some((item) => name === prefix + item)
   );
   const spec = checkCommonToolMetadata(entries, file, definition.cliPackageId, version, definition);
   assert.match(spec, /<packageType\s+name="DotnetTool"/);
+  assert.match(spec, /<packageType\s+name="McpServer"/);
+  assert.ok(entries['.mcp/server.json'], 'Missing NuGet MCP server manifest');
+  const server = JSON.parse(entries['.mcp/server.json'].toString('utf8'));
+  assert.equal(server.version, version);
+  const pkg = server.packages.find((item) => item.registryType === 'nuget');
+  assert.equal(pkg?.identifier, definition.cliPackageId);
+  assert.equal(pkg.version, version);
+  assert.equal(pkg.runtimeHint, 'dnx');
+  assert.equal(pkg.transport.type, 'stdio');
+  assert.deepEqual(
+    pkg.packageArguments.map(({ type, value }) => [type, value]),
+    ['mcp', '--root', '{workspace_root}'].map((value) => ['positional', value])
+  );
+  assert.equal(pkg.packageArguments[2].variables.workspace_root.isRequired, true);
   for (const name of required) assert.ok(entries[prefix + name], name);
   assert.match(
     entries[prefix + 'DotnetToolSettings.xml'].toString('utf8'),

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Htkym/sharpdeps",
+  "description": "Trace C# callers, interface implementations, DI registrations and Markdown in a local .NET index.",
+  "version": "@PACKAGE_VERSION@",
+  "repository": {
+    "url": "https://github.com/Htkym/sharpdeps",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "nuget",
+      "identifier": "SharpDeps",
+      "version": "@PACKAGE_VERSION@",
+      "runtimeHint": "dnx",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        { "type": "positional", "value": "mcp" },
+        { "type": "positional", "value": "--root" },
+        {
+          "type": "positional",
+          "value": "{workspace_root}",
+          "variables": {
+            "workspace_root": {
+              "description": "Absolute path to the workspace containing the saved SharpDeps index.",
+              "isRequired": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
