@@ -1,45 +1,37 @@
-# 保存済み入力のwatch収束部品
+# 保存済みの入力の監視と VS Code への反映
 
-現行のproduction watchはCLI owner内のC# FileSystemWatcherを使う。拡張機能は明示起動済みownerの状態を読み、新しいcommitted世代だけを反映する。CLIの現在の起動・取消・予算は[coordinator契約](coordinator-ipc-v1.ja.md)、利用手順は[操作ガイド](../guide.ja.md#保存済み索引を使う)を参照する。
+CLI の `watch` がファイルの変更を検知して、保存済みの索引を更新します。VS Code は確定した世代だけを読み取ります。起動、取り消し、待ち時間の上限は[更新プロセスの契約](coordinator-ipc-v1.ja.md)、操作例は[操作ガイド](../guide.ja.md#保存済み索引を使う)を参照してください。
 
-## 既存watchのcommitted世代をVS Codeで追従する限定接続
+## VS Code で表示を自動更新する
 
-`sharpdeps.savedIndexAutoRefresh`は既定falseで、trustedな単一folderのsavedIndex表示だけへ適用する。
-利用者が既存CLIの`serve --watch`を明示起動し、互換CLIの絶対pathをsavedIndexCliPathに設定する。
-拡張はread-onlyのcoordinator-statusを直列に取得するだけで、writer、watch、解析、restoreを起動しない。
-完了後2秒で次の照会を予約し、status processは5秒・出力64KiBで制限する。設定無効化、root/provider/panelの
-終了で監視を解放し、variant/runtime設定変更は明示Refreshまで自動反映を止める。
+`sharpdeps.savedIndexAutoRefresh` の既定値は `false` です。信頼済みの単一フォルダーで savedIndex を使うときだけ有効にできます。互換性のある `SharpDeps.Cli.dll` の絶対パスを `sharpdeps.savedIndexCliPath` に設定し、対象を選んで `watch` を起動してください。拡張機能は `coordinator-status` を一度に一件ずつ呼び出し、書き込み、監視、解析、復元は開始しません。
 
-idle ownerの新committed tuple（workspace/snapshot/generation）を新QueryHost readerで読取り、前後のowner instance、
-revision/desiredRevision、committed tupleとreaderのtupleが一致する場合だけ表示を交換する。旧providerはその間保持し、
-途中の入力/context変更やowner交替、dirty/updating/degraded、停止、読取失敗は旧表示とstaleを保持する。
-新世代では旧cursor/selection/evidenceを再利用せず、旧readerの遅延応答と失敗をpanelから送信しない。
-未保存bufferのstale、Partial/unverifiedと既存source hash/UTF-16検査を維持し、owner idleをfreshness証明とはしない。
-statusはownerのwatch有無を証明しない。watch起動と対象選択は利用者が行い、拡張はownerのcommitted結果だけを追う。
-即時trust revokeの制約は[保存表示の操作](saved-primary-action-v1.ja.md)を参照する。この接続だけで全環境のwatch動作や性能を保証しない。
+照会が終わってから 2 秒後に次の照会を予約します。各照会の制限は 5 秒、出力は 64 KiB です。設定を無効にした場合や、ルート、表示用のプロバイダー、パネルの利用が終わった場合は照会を停止します。バリアントやランタイムの設定を変えた場合は、手動で表示を更新するまで自動反映を止めます。
 
-## CLI ownerのwatch
+更新プロセスが `idle` で新しい世代が確定しているときは、QueryHost で新しいリーダーを開きます。読み取りの前後で所有者の識別子、`revision`、`desiredRevision`、確定した世代の情報が一致し、リーダーのワークスペース、スナップショット、世代も同じ場合だけ表示を切り替えます。
 
-`serve --trusted --watch --target TARGET`は実OS leaseを持つCLI owner内でC#の
-FileSystemWatcherを開始します。TS部品やNode runtimeをproductionで起動せず、
-二つ目のwriterは作りません。root内のbounded raw bytes/inventoryのSHA-256を抽出前に
-captureし、同じwatch revisionとhashを既存IndexWriterのtransaction callbackで照合します。
-通知revisionはowner gateの前に進めるため、Commit中の通知もguardから検査できます。
-成功結果はdurable commit後だけ作り、入力変更、停止、予算超過、SDK選択失敗では
-旧generation／Queryを残します。
+処理中に入力や表示対象が変わった場合、所有者が交替した場合、状態が `dirty`、`updating`、`degraded` の場合、停止や読み取り失敗の場合には、直前の表示を古い結果（`stale`）として残します。新しい世代では、古いカーソル、選択、参照の根拠を再利用しません。古いリーダーから遅れて届いた結果や失敗も表示に反映しません。
 
-起動時と周期resyncはfull抽出、通常通知は既存のclosed-input update経路を使います。
-既定30秒の周期はstage完了後から数え、遅い抽出を周期だけで失効させません。
-rootのhashが同じでも周期fullを省略しないため、祖先config／SDK／外部入力を再評価する
-機会があります。未知external入力のstage中変更を完全に検知する保証はなく、
-Partial／unverifiedを維持します。SDK identityが変わった場合はownerの再起動が必要です。
+保存前の編集は `stale` のままです。ソースのハッシュと UTF-16 の位置を引き続き検査し、`Partial` と `unverified` の表示を維持します。`idle` という状態だけでは、監視が続いているか、現在の入力と索引が一致するかは判断できません。信頼を取り消す際の制約は[保存表示の操作](saved-primary-action-v1.ja.md)を参照してください。
 
-通知とwatch scanは.git/.sharpdeps/bin/objを除外します。custom index本体、WAL/SHM/journal、
-writer lock、owner descriptorとその一時fileも両方から除外します。親directory全体を
-除外して利用者のsourceを消すことはありません。CLIのfull publication guardは
-bin/objを含む既存の意味入力を検査します。TS部品はextension未接続のため、独自の
-拡張子選別manifestをCLIの完全な入力閉包とは扱いません。
+## CLI が変更を取り込む条件
 
-CLIとTSのMarkdown拡張子は.md/.markdown/.mdxへ揃えます。MDXは保存本文の静的
-Markdown解析に限り、JSXや式を実行しません。CLI watchは開始時にtrustedを必須とし、
-trust撤回にはowner processを停止します。sleep/resume、network mountなどを含むすべての環境での動作を保証するものではありません。
+```text
+sharpdeps watch --trusted --target App.slnx
+```
+
+監視には `--trusted` が必要です。信頼を取り消すには監視を停止します。Node.js は起動しません。監視中は OS の書き込みロックを保持し、同じ索引に複数のプロセスが同時に書き込むことを防ぎます。
+
+起動時は保存済みの入力の SHA-256 ハッシュを照合します。その後は C# の `FileSystemWatcher` で変更通知を受け取り、連続する通知をまとめて処理します。Markdown だけの変更では最後の通知から 12 ミリ秒、C# などの入力の変更では 250 ミリ秒待ちます。通知がなくても、前の処理の完了から 30 秒後に差分を確認します。OS の通知が使えない場合も定期確認を続けます。
+
+差分の確認にはファイルのサイズと更新日時を使います。両方を維持したまま内容を書き換えた場合や、ルートの外にある入力が変わった場合は、変更を見逃すことがあります。すべてを解析し直すには `sharpdeps sync --trusted --full` を使います。登録済みの SDK を変更するには監視を再起動してください。
+
+監視中は書き込みの確定時にも通知のリビジョンを照合します。処理中に新しい通知を検出した場合や、停止、入力上限の超過、SDK の選択失敗で更新できなかった場合も、直前に確定した世代は引き続き照会できます。
+
+Windows と Linux にツールとしてインストールした CLI では、更新のない状態が 10 分続くと、変更がないことを確認してから解析用の子プロセスを終了できます。親プロセスは書き込みロックを保持し、通知や定期確認で処理を再開します。この間に `coordinator-status` が応答を得られなくても、ロックが解放されたとは判断できません。
+
+## 監視対象から外すファイル
+
+`.git`、`.sharpdeps`、`bin`、`obj` の内部は監視対象から外します。ただし、`obj` 内の `project.assets.json` は変更を検知します。独自の保存先を指定した索引も、DB 本体、WAL、SHM、ジャーナル、書き込みロック、所有者の情報とその一時ファイルを除きます。同じディレクトリにあるソースは対象に残ります。
+
+Markdown の拡張子は CLI と TypeScript の両方で `.md`、`.markdown`、`.mdx` が対象です。MDX は保存済みの本文を静的に解析し、JSX や式を実行しません。拡張機能は TypeScript の監視部品を使っていません。スリープからの復帰後やネットワーク上のファイルシステムでは、すべての変更通知を受信できる保証はありません。
