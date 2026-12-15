@@ -152,6 +152,8 @@ function checkCommonToolMetadata(entries, file, expectedPackageId, version, defi
   return spec;
 }
 
+const isSyntamarkAssembly = (name) => /(^|\/)Syntamark\.dll$/i.test(name);
+
 function checkSyntamarkPayload(entries, managedPrefix, packageId, definition, framework) {
   const deps = JSON.parse(entries[managedPrefix + `${packageId}.deps.json`].toString('utf8'));
   assert.ok(
@@ -159,11 +161,10 @@ function checkSyntamarkPayload(entries, managedPrefix, packageId, definition, fr
     `${packageId} selected runtime dependency`
   );
   const assemblySha256 = definition.pin.artifacts.runtime.assemblySha256;
-  assert.equal(
-    hash(entries[managedPrefix + 'Syntamark.dll']),
-    typeof assemblySha256 === 'string' ? assemblySha256 : assemblySha256[framework],
-    `${packageId} fixed runtime bytes`
-  );
+  const expected = typeof assemblySha256 === 'string' ? assemblySha256 : assemblySha256[framework];
+  for (const name of Object.keys(entries).filter(isSyntamarkAssembly)) {
+    assert.equal(hash(entries[name]), expected, `${packageId} fixed runtime bytes for ${name}`);
+  }
 }
 
 async function checkVsix(file, definition = checkDefinitions()) {
@@ -209,6 +210,7 @@ async function checkCli(file, version, definition = checkDefinitions()) {
     (name) =>
       ['icon.png', 'README.md'].includes(name) ||
       /^[^/]+\.nuspec$/.test(name) ||
+      isSyntamarkAssembly(name) ||
       required.some((item) => name === prefix + item)
   );
   const spec = checkCommonToolMetadata(entries, file, definition.cliPackageId, version, definition);
