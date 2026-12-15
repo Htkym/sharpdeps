@@ -129,7 +129,13 @@ public static partial class CliIndexer
     }
 
     private static bool PlainText(ReadOnlySpan<char> value)
-        => !value.ContainsAnyExceptInRange(' ', '~') && !value.ContainsAny('"', '\\', '/');
+    {
+        if (value.ContainsAny('"', '\\', '/')) return false;
+        if (!value.ContainsAnyExceptInRange(' ', '~')) return true;
+        foreach (var c in value)
+            if (c is not (>= ' ' and <= '~' or '、' or '。') && !char.IsLetterOrDigit(c)) return false;
+        return true;
+    }
 
     private static string? MaskedHash(string text, int[] ranges)
     {
@@ -161,10 +167,10 @@ public static partial class CliIndexer
             var absolute = InsideRoot(options.Root, path);
             var stamp = IncrementalSyncPlanner.Timestamp(absolute);
             var input = await ReadInput(absolute, token);
-            if (input.EncodingName != "utf8" || input.Bytes != file.ByteLength || input.Text.Length != file.Utf16Length
+            if (input.EncodingName != "utf8" || input.Text.Length != file.Utf16Length
                 || MaskedHash(input.Text, proof.Ranges) != proof.Hash) return null;
             hashes.Add(file.SourceId, input.Hash);
-            files[index] = file with { ContentHash = input.Hash, MtimeNs = stamp };
+            files[index] = file with { ContentHash = input.Hash, MtimeNs = stamp, ByteLength = input.Bytes };
         }
         var previous = reader.ForSourceEdit(token);
         if (previous.DeferredCodeEdges == null || previous.SourceLayouts is not { } layouts ||

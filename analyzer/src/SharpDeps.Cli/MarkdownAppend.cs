@@ -208,9 +208,9 @@ public static partial class CliIndexer
     private static bool Plain(ReadOnlySpan<char> value)
     {
         if (value.Length == 0 || !char.IsLetter(value[0]) || value[^1] == ' ') return false;
-        if (value[^1] is '.' or '。') value = value[..^1];
+        if (value[^1] == '.') value = value[..^1];
         foreach (var ch in value)
-            if (ch != ' ' && !char.IsLetterOrDigit(ch)) return false;
+            if (ch is not (' ' or '、' or '。') && !char.IsLetterOrDigit(ch)) return false;
         return true;
     }
 

@@ -186,7 +186,7 @@ public sealed partial class IncrementalSyncTests
         var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
         full.Publish(writer, token);
         using var executor = new CoordinatorExecutor(writer);
-        foreach (var (oldText, replacement) in new[] { ("旧版の手順", "新版の手順"), ("新版の手順", "新しく追加した手順"), ("保存の説明", "保存方法") })
+        foreach (var (oldText, replacement) in new[] { ("旧版の手順", "新版の手順"), ("新版の手順", "変更後は、次の手順を確認。設定も確認"), ("保存の説明", "保存方法") })
         {
             markdown = markdown.Replace(oldText, replacement);
             File.WriteAllText(path, markdown);

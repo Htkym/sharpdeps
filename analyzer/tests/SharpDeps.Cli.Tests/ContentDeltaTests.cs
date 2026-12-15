@@ -23,10 +23,11 @@ public sealed partial class IncrementalSyncTests
         using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
         Assert.NotNull(await Reuse("note"));
         Assert.Null(await Reuse("data"));
+        Assert.Null(await Reuse("note", "\u2028{} "));
 
-        Task<CliIndexBuild?> Reuse(string word)
+        Task<CliIndexBuild?> Reuse(string word, string value = "edit")
         {
-            File.WriteAllText(path, source.Replace(word, "edit"));
+            File.WriteAllText(path, source.Replace(word, value));
             var update = IncrementalSyncPlanner.Plan(new CoordinatorUpdate(options, false).RecheckInputs(), token);
             return CliIndexer.TryReuseSourceAsync(options, reader, update.Options.Plan!, token);
         }

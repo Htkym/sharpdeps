@@ -73,9 +73,9 @@ public sealed partial class IncrementalSyncTests
         using var executor = new CoordinatorExecutor(writer);
         Edit("Value", "Read()", "// demo", "3");
         await Verify(true);
-        Edit("Title", "Read()", "// demo");
+        Edit("保存先名称", "Read()", "// demo");
         await Verify(true);
-        Edit("Title", "Read()", "// text");
+        Edit("保存先名称", "Read()", "// 保存方法");
         await Verify(true);
         File.AppendAllText(Path.Combine(fixture.Root, "Guide.md"), "\nMore information\n");
         await Verify(true);
@@ -83,7 +83,7 @@ public sealed partial class IncrementalSyncTests
         await Verify(false);
         fixture.WriteLibrary("0", 0);
         await Verify(false);
-        Edit("Title", "Number", "// text");
+        Edit("保存先名称", "Number", "// 保存方法");
         await Verify(false);
 
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -94,7 +94,7 @@ public sealed partial class IncrementalSyncTests
         using var command = db.CreateCommand();
         command.CommandText = "DELETE FROM meta WHERE key='markdown_snapshot_id'";
         Assert.Equal(1, command.ExecuteNonQuery());
-        Edit("Other", "Number", "// text");
+        Edit("次のラベル", "Number", "// 保存方法");
         var update = IncrementalSyncPlanner.Plan(new(options, false), token);
         var error = await Assert.ThrowsAsync<IndexStoreException>(() => executor.BuildAsync(update, token));
         Assert.Equal("INDEX_INVALID_SNAPSHOT", error.Code);
