@@ -28,7 +28,7 @@ public sealed record IndexProject(string Name, string Path, string Tfm, byte[] C
 
     internal int CacheLength => expandedLength ?? bytes.Length;
     internal byte[] EncodeCache() => expandedLength.HasValue ? bytes : Compress(bytes);
-    private static byte[] Compress(ReadOnlySpan<byte> cache) => IndexDatabase.CompressCache(cache, quality: 3);
+    private static byte[] Compress(ReadOnlySpan<byte> cache) => IndexDatabase.CompressCache(cache, quality: 1);
 }
 
 public sealed record DeltaPatch(IndexSnapshot Snapshot, IReadOnlyList<string> ChangedPaths)

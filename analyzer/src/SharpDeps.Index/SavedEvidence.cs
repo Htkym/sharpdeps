@@ -8,7 +8,7 @@ internal static class SavedEvidence
 {
     internal static byte[] Encode(IndexSnapshot snapshot, CancellationToken token,
         IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, IReadOnlyList<HarnessNode>? lookupNodes = null)
-        => IndexDatabase.CompressCache(Serialize(snapshot, token, referenceTable, lookupNodes).Span);
+        => IndexDatabase.CompressCache(Serialize(snapshot, token, referenceTable, lookupNodes).Span, quality: 3);
 
     internal static ReadOnlyMemory<byte> Serialize(IndexSnapshot snapshot, CancellationToken token,
         IReadOnlyList<HarnessSymbolOccurrence>? referenceTable, IReadOnlyList<HarnessNode>? lookupNodes,

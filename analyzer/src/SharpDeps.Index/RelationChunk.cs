@@ -36,7 +36,7 @@ internal sealed record RelationChunk(string Key, byte[]? Data, int[] References)
             var raw = SavedEvidence.Serialize(segment, token, local, null, nonstandard, derivedIds).Span;
             var key = KeyFor(raw);
             var bytes = existing.TryGetValue(key, out var saved) && Matches(saved, raw)
-                ? null : IndexDatabase.CompressCache(raw, quality: 3);
+                ? null : IndexDatabase.CompressCache(raw, quality: 2);
             if (nonstandard.Count > 0) lock (custom) custom.UnionWith(nonstandard);
             parts[i] = new(key, bytes, mapping);
         });
