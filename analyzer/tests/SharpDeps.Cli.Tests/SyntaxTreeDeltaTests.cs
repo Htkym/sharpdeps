@@ -15,6 +15,7 @@ public sealed partial class IncrementalSyncTests
         var file = Path.Combine(fixture.Root, "App/App.cs");
         const string source = "partial class App { static int Pick(int value) => System.Math.Max(value, 1); }";
         File.WriteAllText(file, source);
+        File.WriteAllText(Path.Combine(fixture.Root, "App/Stable.cs"), "#warning notice\npublic class Stable { }");
         var other = Path.Combine(fixture.Root, "App/Caller.cs");
         File.WriteAllText(other, """
             using System.Linq;
@@ -51,11 +52,14 @@ public sealed partial class IncrementalSyncTests
             }
             var counts = PositiveCounters(metrics);
             Assert.Equal(operations, counts.Contains("operations.trees-reused"));
+            Assert.Equal(operations, counts.Contains("semantic.api-hash-reused"));
             Assert.Equal(declarations, counts.Contains("declarations.projects-reused"));
             delta.Publish(writer, token);
             using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
             var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false },
                 previous, token, null, () => Guid.ParseExact(delta.Snapshot.Graph.SnapshotId, "N"));
+            Assert.Equal(cold.Snapshot.Projects.OrderBy(p => p.Path).Select(p => Convert.ToHexString(p.ApiHash)),
+                actual.Snapshot(token).Projects.OrderBy(p => p.Path).Select(p => Convert.ToHexString(p.ApiHash)));
             var differences = FullBuildOracle.Differences(new(cold.Snapshot, [], [], Environment.ProcessId),
                 new(actual.Snapshot(token), [], [], Environment.ProcessId));
             Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(10)));

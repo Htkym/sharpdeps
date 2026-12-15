@@ -333,6 +333,7 @@ public static partial class CliIndexer
                     var changes = new ProjectBuildRecipeCache.Changes(changed,
                         headers.ToDictionary(entry => entry.Key, entry => entry.Value.ApiHash), SavedGenerated, EvidenceOwners,
                         async key => (await extraction)[key].Extraction.Symbols.Members.Select(m => m.Name).ToHashSet(StringComparer.Ordinal),
+                        key => headers[key].Operations,
                         original is { Kind: "source", Deleted: false, Utf16Length: { } length } ? (length, original.ContentHash) : null);
                     var compilation = cache.CompileAsync(headers.Values.Select(c => c.Recipe).ToArray(), loadOptions, token, changes);
                     await Task.WhenAll(extraction, compilation);

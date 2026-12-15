@@ -213,7 +213,8 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
 
     internal sealed record Changes(IReadOnlySet<string> Paths, IReadOnlyDictionary<string, byte[]> PreviousApi,
         Func<string, GeneratedSourceDocumentInfo[]> SavedGenerated, Func<IReadOnlySet<string>, Task<string[]>> EvidenceOwners,
-        Func<string, Task<HashSet<string>>> MemberNames, (int Length, string Hash)? PreviousSource = null);
+        Func<string, Task<HashSet<string>>> MemberNames, Func<string, OperationPartition?> Operations,
+        (int Length, string Hash)? PreviousSource = null);
 
     internal async Task<(SemanticLoadResult Loaded, bool Cascade, Dictionary<string, byte[]> ApiHashes)> CompileAsync(
         ProjectBuildRecipe[] recipes, SemanticLoadOptions options, CancellationToken token, Changes? changes = null)
@@ -247,7 +248,21 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         var cascadeRequired = false;
         if (changes is not null)
         {
-            hashes = direct.ToDictionary(key => key, key => PublicApiHashBuilder.Compute(built[key], token), StringComparer.Ordinal);
+            foreach (var key in direct)
+            {
+                using var timing = PhaseMetrics.Measure("semantic.api-hash");
+                var state = states[key];
+                var variant = variants[key];
+                if (direct.Count == 1 && changes.PreviousSource != null && paths.Count == 1 &&
+                    BodyOnly(graph[key], variant, built[key], changes.Operations(key), paths.Single(), token) &&
+                    (state.Retained.Length == variant.GeneratedDocumentCount ||
+                        OutputsMatch(state.Driver.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray(), changes.SavedGenerated(key))))
+                {
+                    hashes[key] = changes.PreviousApi[key];
+                    PhaseMetrics.Count("semantic.api-hash-reused", 1);
+                }
+                else hashes[key] = PublicApiHashBuilder.Compute(built[key], token);
+            }
             var changed = direct.Where(key => !hashes[key].AsSpan()
                 .SequenceEqual(changes.PreviousApi[key])).ToHashSet(StringComparer.Ordinal);
             cascadeRequired = changed.Count != 0;
@@ -433,6 +448,18 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         var compilation = built[owner].AddReferences(dependencies.Except(graph[owner].ProjectReferences.Select(r => r.Path))
             .Select(id => built[id].ToMetadataReference()));
         return WithDiagnosticOptions(compilation, graph[owner], token, out _);
+    }
+
+    internal static bool BodyOnly(ProjectBuildRecipe recipe, ProjectVariantInfo current, Compilation compilation,
+        OperationPartition? prior, string path, CancellationToken token)
+    {
+        if (prior == null || recipe.Variant.ErrorDiagnosticCount != 0 || current.ErrorDiagnosticCount != 0 ||
+            recipe.Variant.GeneratedDocumentCount != current.GeneratedDocumentCount || recipe.Additional.Contains(path))
+            return false;
+        var index = Array.IndexOf(recipe.Sources, path);
+        return (uint)index < (uint)prior.Trees.Length && prior.Trees[index].DeclarationHash is { Length: 32 } saved &&
+            compilation.SyntaxTrees.ElementAtOrDefault(index) is { } tree && tree.FilePath == path &&
+            saved.AsSpan().SequenceEqual(OperationDependencyCollector.DeclarationHash(tree, token));
     }
 
     private static bool OutputsMatch(GeneratedSourceResult[] outputs, GeneratedSourceDocumentInfo[] saved)

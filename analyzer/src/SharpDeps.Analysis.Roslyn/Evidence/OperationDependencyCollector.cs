@@ -41,7 +41,8 @@ public sealed record OperationCollectionResult(
 }
 
 internal sealed record CallSite(int Start, int ReceiverLength, int Index, string? Method, bool Argument);
-internal sealed record OperationSlice(int Primary, int Additional, OperationCollectionStats Stats, CallSite[]? Calls = null);
+internal sealed record OperationSlice(int Primary, int Additional, OperationCollectionStats Stats, CallSite[]? Calls = null,
+    byte[]? DeclarationHash = null);
 internal sealed record OperationPartition(string Declarations, OperationSlice[] Trees, string? Layout = null,
     HarnessTargetSymbol[]? StringMethods = null);
 
@@ -106,8 +107,9 @@ public sealed class OperationDependencyCollector
         }
 
         string? layout = null;
+        var declarationsByFile = new byte[]?[trees.Length];
         var shape = _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true
-            ? DeclarationHash(trees, documents, token, out layout) : null;
+            ? DeclarationHash(trees, documents, declarationsByFile, token, out layout) : null;
         CollectedEvidence[]? declarations = null;
         var parts = new OperationCollectionResult[trees.Length];
         var retained = 0;
@@ -159,8 +161,8 @@ public sealed class OperationDependencyCollector
             var parallel = new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount, CancellationToken = token };
             Parallel.ForEach(Partitioner.Create(pending, EnumerablePartitionerOptions.NoBuffering), parallel, CollectTree);
         }
-        var partition = shape == null ? null : new OperationPartition(shape, parts.Select(p => new OperationSlice(
-            p.Evidence.Count, (p.HarnessEvidence?.Count ?? p.Evidence.Count) - p.Evidence.Count, p.Stats, p.Calls)).ToArray(),
+        var partition = shape == null ? null : new OperationPartition(shape, parts.Select((p, i) => new OperationSlice(
+            p.Evidence.Count, (p.HarnessEvidence?.Count ?? p.Evidence.Count) - p.Evidence.Count, p.Stats, p.Calls, declarationsByFile[i])).ToArray(),
             layout, parts.Any(p => p.Calls != null) ? StringMethods(input) : null);
         var stats = new OperationCollectionStats(parts.Sum(p => p.Stats.BodiesScanned), parts.Sum(p => p.Stats.UnresolvedOperations),
             parts.Sum(p => p.Stats.DynamicReferences), parts.Sum(p => p.Stats.CandidateOnlySymbols));
@@ -191,54 +193,71 @@ public sealed class OperationDependencyCollector
         return result with { HarnessEvidence = output.AsReadOnly() };
     }
 
-    private string? DeclarationHash(SyntaxTree[] trees, SourceDocument[] documents, CancellationToken token, out string? layout)
+    private string DeclarationHash(SyntaxTree[] trees, SourceDocument[] documents, byte[]?[] declarations,
+        CancellationToken token, out string? layout)
     {
-        layout = null;
         using var positions = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Span<int> location = stackalloc int[3];
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Append(_profileHash);
+        Append(digest, _profileHash);
         for (var i = 0; i < trees.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            Append(documents[i].Id);
-            Append(trees[i].FilePath);
+            Append(digest, documents[i].Id);
+            Append(digest, trees[i].FilePath);
             if (documents[i].Origin != "userSource") continue;
-            var root = trees[i].GetRoot(token);
-            if (root.ContainsDiagnostics) return null;
-            var text = trees[i].GetText(token).ToString();
-            var start = 0;
-            foreach (var method in root.DescendantNodes(n => n is not MethodDeclarationSyntax).OfType<MethodDeclarationSyntax>())
-            {
-                var body = (SyntaxNode?)method.Body ?? method.ExpressionBody;
-                if (body == null || body.ContainsDirectives) continue;
-                Append(text.AsSpan(start, body.SpanStart - start));
-                start = body.Span.End;
-                var content = text.AsSpan(body.SpanStart, body.Span.Length);
-                var generic = content.Contains('<');
-                location.Clear();
-                if (generic || text.AsSpan(start).IndexOfAnyExcept(" \t\r\n};") >= 0)
-                {
-                    var end = trees[i].GetLineSpan(body.Span, token).EndLinePosition;
-                    location[0] = start;
-                    location[1] = end.Line;
-                    location[2] = end.Character;
-                }
-                positions.AppendData(MemoryMarshal.AsBytes(location));
-                positions.AppendData(BitConverter.GetBytes(generic ? content.Length : 0));
-                if (generic) positions.AppendData(MemoryMarshal.AsBytes(content));
-            }
-            Append(text.AsSpan(start));
-            digest.AppendData(BitConverter.GetBytes(-1));
+            var hash = DeclarationHash(trees[i], token, positions);
+            declarations[i] = hash;
+            digest.AppendData(hash);
         }
         layout = Convert.ToHexString(positions.GetHashAndReset());
         return Convert.ToHexString(digest.GetHashAndReset());
+    }
 
-        void Append(ReadOnlySpan<char> part)
+    internal static byte[] DeclarationHash(SyntaxTree tree, CancellationToken token, IncrementalHash? positions = null)
+    {
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Append(digest, tree.FilePath);
+        Span<int> location = stackalloc int[3];
+        var root = tree.GetRoot(token);
+        var text = tree.GetText(token).ToString();
+        if (root.ContainsDiagnostics)
         {
-            digest.AppendData(BitConverter.GetBytes(part.Length));
-            digest.AppendData(MemoryMarshal.AsBytes(part));
+            digest.AppendData(BitConverter.GetBytes(-1));
+            Append(digest, text);
+            return digest.GetHashAndReset();
         }
+        var start = 0;
+        foreach (var method in root.DescendantNodes(n => n is not MethodDeclarationSyntax).OfType<MethodDeclarationSyntax>())
+        {
+            var body = (SyntaxNode?)method.Body ?? method.ExpressionBody;
+            if (body == null || body.ContainsDirectives) continue;
+            Append(digest, text.AsSpan(start, body.SpanStart - start));
+            start = body.Span.End;
+            if (positions == null) continue;
+            var content = text.AsSpan(body.SpanStart, body.Span.Length);
+            var generic = content.Contains('<');
+            location.Clear();
+            if (generic || text.AsSpan(start).IndexOfAnyExcept(" \t\r\n};") >= 0)
+            {
+                var end = tree.GetLineSpan(body.Span, token).EndLinePosition;
+                location[0] = start;
+                location[1] = end.Line;
+                location[2] = end.Character;
+            }
+            positions.AppendData(MemoryMarshal.AsBytes(location));
+            positions.AppendData(BitConverter.GetBytes(generic ? content.Length : 0));
+            if (generic) positions.AppendData(MemoryMarshal.AsBytes(content));
+        }
+        Append(digest, text.AsSpan(start));
+        return digest.GetHashAndReset();
+    }
+
+    private static void Append(IncrementalHash digest, ReadOnlySpan<char> part)
+    {
+        Span<byte> size = stackalloc byte[sizeof(int)];
+        BitConverter.TryWriteBytes(size, part.Length);
+        digest.AppendData(size);
+        digest.AppendData(MemoryMarshal.AsBytes(part));
     }
 
     public OperationCollectionResult Collect(
