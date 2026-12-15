@@ -393,8 +393,9 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             });
             pending.ExceptWith(wave);
         }
-        return built[owner].AddReferences(dependencies.Except(graph[owner].ProjectReferences.Select(r => r.Path))
+        var compilation = built[owner].AddReferences(dependencies.Except(graph[owner].ProjectReferences.Select(r => r.Path))
             .Select(id => built[id].ToMetadataReference()));
+        return WithDiagnosticOptions(compilation, graph[owner], token, out _);
     }
 
     private static bool OutputsMatch(GeneratedSourceResult[] outputs, GeneratedSourceDocumentInfo[] saved)
@@ -468,12 +469,18 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         return CSharpCompilation.Create(recipe.AssemblyName, trees, metadataReferences, options);
     }
 
+    private static CSharpCompilation WithDiagnosticOptions(CSharpCompilation compilation, ProjectBuildRecipe recipe,
+        CancellationToken token, out AnalyzerConfigSet configs)
+    {
+        configs = AnalyzerConfigSet.Create(recipe.Configs.Select(path => AnalyzerConfig.Parse(Read(path, recipe.ChecksumAlgorithm, token), path)).ToImmutableArray());
+        return compilation.WithOptions(compilation.Options.WithSyntaxTreeOptionsProvider(new DiagnosticOptions(configs, recipe.Sources)));
+    }
+
     private ProjectState Create(ProjectBuildRecipe recipe, IReadOnlySet<string> paths,
         Func<string, GeneratedSourceDocumentInfo[]>? savedGenerated, CancellationToken token)
     {
         var compilation = CreateCompilation(recipe, token, out var parse);
-        var configs = AnalyzerConfigSet.Create(recipe.Configs.Select(path => AnalyzerConfig.Parse(Read(path, recipe.ChecksumAlgorithm, token), path)).ToImmutableArray());
-        compilation = compilation.WithOptions(compilation.Options.WithSyntaxTreeOptionsProvider(new DiagnosticOptions(configs, recipe.Sources)));
+        compilation = WithDiagnosticOptions(compilation, recipe, token, out var configs);
         GeneratedSourceDocumentInfo[] retained = [];
         var analyzersToRun = recipe.Analyzers;
         if (savedGenerated is not null && recipe.GeneratorDeclarations is not null

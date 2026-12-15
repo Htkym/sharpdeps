@@ -7,20 +7,30 @@ using Xunit;
 public sealed partial class IncrementalSyncTests
 {
     [Theory]
-    [InlineData("public static int Threshold => 5;", "Library.Threshold", "reads")]
-    [InlineData("public int Threshold => 5;", "new Library().Threshold", "reads")]
-    [InlineData("public static int Threshold() => 5;", "Library.Threshold()", "calls")]
-    public async Task InsertedMemberPreservesShiftedSitesAndBindsLaterConsumers(string declaration, string use, string edgeKind)
+    [InlineData("public static int Threshold => 5;", "Library.Threshold", "reads", "default", 0)]
+    [InlineData("public int Threshold => 5;", "new Library().Threshold", "reads", "error", 1)]
+    [InlineData("public static int Threshold() => 5;", "Library.Threshold()", "calls", "none", 0)]
+    public async Task InsertedMemberPreservesShiftedSitesAndBindsLaterConsumers(
+        string declaration, string use, string edgeKind, string severity, int expectedErrors)
     {
         using var fixture = new Fixture();
         var token = TestContext.Current.CancellationToken;
         var options = fixture.Options;
         var library = Path.Combine(fixture.Root, "Library/Library.cs");
         var guide = Path.Combine(fixture.Root, "Guide.md");
-        var initial = """
+        var project = Path.ChangeExtension(library, ".csproj");
+        File.WriteAllText(project, File.ReadAllText(project).Replace("</PropertyGroup>",
+            "<GenerateDocumentationFile>true</GenerateDocumentationFile></PropertyGroup>"));
+        File.WriteAllText(Path.Combine(fixture.Root, ".editorconfig"),
+            $"root = true\n[*.cs]\ndotnet_diagnostic.CS1591.severity = {severity}\n");
+        const string documentation = "/// <inheritdoc />";
+        var initial = $$"""
+            {{documentation}}
             public class Library
             {
+                {{documentation}}
                 public static int Number => 0;
+                {{documentation}}
                 public static int Read() => System.Math.Abs(Number);
             }
             """;
@@ -54,6 +64,9 @@ public sealed partial class IncrementalSyncTests
         {
             var saved = actual.Snapshot(token);
             var rebuilt = expected.Snapshot(token);
+            Assert.Equal(expectedErrors, rebuilt.Graph.Diagnostics!.SingleOrDefault(d => d.Code == "cli.compilerErrors")?.Count ?? 0);
+            Assert.Equal(rebuilt.Graph.Diagnostics!.Where(d => d.Code is "cli.compilerErrors" or "cli.loaderLimitations"),
+                saved.Graph.Diagnostics!.Where(d => d.Code is "cli.compilerErrors" or "cli.loaderLimitations"));
             Assert.Equal(rebuilt.Graph.Edges, saved.Graph.Edges);
             Assert.Equal(rebuilt.Graph.Nodes, saved.Graph.Nodes);
             Assert.Equal(rebuilt.Graph.SymbolOccurrences.SelectMany(o => o.Declarations ?? []),
@@ -107,6 +120,7 @@ public sealed partial class IncrementalSyncTests
         Assert.Equal(0L, query.ExecuteScalar());
         using var final = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
         var result = final.Snapshot(token).Graph;
+        Assert.Equal(expectedErrors, result.Diagnostics!.SingleOrDefault(d => d.Code == "cli.compilerErrors")?.Count ?? 0);
         Assert.Contains(result.Edges, e => e.Kind == edgeKind && result.Nodes.Any(n => n.Id == e.TargetNodeId && n.Name == "Threshold"));
     }
 

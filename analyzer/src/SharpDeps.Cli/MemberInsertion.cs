@@ -61,7 +61,7 @@ public static partial class CliIndexer
         if (headers.Count != previous.Projects.Count ||
             headers.Values.Where(h => h.Recipe.Sources.Contains(absolute, PathComparer)).ToArray() is not [var header] ||
             headers.Values.Any(h => h.Recipe.Additional.Contains(absolute, PathComparer)) ||
-            header.Recipe is not { BindingFilter: { Length: >= 64 and <= 16384 } filter } recipe ||
+            header.Recipe is not { Variant.ErrorDiagnosticCount: 0, BindingFilter: { Length: >= 64 and <= 16384 } filter } recipe ||
             recipe.Additional.Any(IsRazor) ||
             header.Generated.Any(d => d.GeneratorIdentity != ProjectBuildRecipe.RegexIdentity))
             return null;
@@ -89,8 +89,9 @@ public static partial class CliIndexer
         if (tree.GetText(token).ToString() != input.Text) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
         var model = compilation.GetSemanticModel(tree);
         var addedSyntax = (MemberDeclarationSyntax)tree.GetRoot(token).FindNode(syntaxMember.Span);
-        if (model.GetDeclaredSymbol(addedSyntax, token) is not { ContainingType: { } type } addedMember ||
-            model.GetDiagnostics(cancellationToken: token).Any(d => d.Severity == DiagnosticSeverity.Error) ||
+        var errors = model.GetDiagnostics(cancellationToken: token).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+        if (errors.Any(d => d.Id != "CS1591") ||
+            model.GetDeclaredSymbol(addedSyntax, token) is not { ContainingType: { } type } addedMember ||
             PublicApiHashBuilder.NewMembers(compilation, prior.ApiHash,
                 cached.Extraction.Symbols.Members.Select(m => m.Name).ToHashSet(StringComparer.Ordinal), token, addedMember) is not { } added ||
             !added.Members.SetEquals(isProperty ? [name, "get_" + name] : [name])) return null;
@@ -146,9 +147,29 @@ public static partial class CliIndexer
         var api = PublicApiHashBuilder.Compute(compilation, token);
         var updated = Extend(cached, symbols, insertion, fact, file.ContentHash, api);
         if (updated == null) return null;
+        if (errors.Length != 0)
+        {
+            var report = recipe.Variant with { ErrorDiagnosticCount = errors.Length, FirstCompilerErrorCode = errors[0].Id };
+            updated = updated with { Recipe = updated.Recipe with { Variant = report, BindingFilter = null } };
+        }
         var projectUpdate = prior with { ApiHash = api, BuildCache = ProjectCache.Encode([updated]) };
         var diagnostics = (previous.Graph.Diagnostics ?? []).Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
             && d.Code != "cli.semanticGraphReused").ToList();
+        if (errors.Length != 0)
+        {
+            var limits = 0;
+            SemanticLoader.AddCompilationErrors([(recipe.Variant.ProjectName, recipe.Variant.TargetFramework, errors)], _ => limits++);
+            Increment("cli.compilerErrors", errors.Length);
+            Increment("cli.loaderLimitations", limits);
+        }
+
+        void Increment(string code, int value)
+        {
+            var existing = diagnostics.FindIndex(d => d.Code == code);
+            if (existing < 0) diagnostics.Add(new(code, value));
+            else diagnostics[existing] = new(code, diagnostics[existing].Count + value);
+        }
+
         diagnostics.Add(new("cli.semanticVariantsLoaded", 1));
         diagnostics.Add(new("cli.semanticWorkspaceReused", 1));
         diagnostics.Add(new("cli.projectCollectorsExtracted", 1));
