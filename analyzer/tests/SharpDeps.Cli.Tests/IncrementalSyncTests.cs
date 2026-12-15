@@ -1,5 +1,6 @@
 namespace SharpDeps.Cli.Tests;
 
+using System.Text.Json;
 using CsCheck;
 using Microsoft.Data.Sqlite;
 using SharpDeps.Index;
@@ -8,6 +9,43 @@ using Xunit;
 [Collection("markdown-index")]
 public sealed partial class IncrementalSyncTests
 {
+    [Fact]
+    public async Task InspectKeepsInterfaceSourceAndLinksWithinTheCharacterLimit()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        File.WriteAllText(Path.Combine(fixture.Root, "App", "App.cs"), """
+            namespace Example.Orders.Notifications;
+            public interface ISender
+            {
+                void Send(string body);
+            }
+            public class Handler : ISender
+            {
+                public void Send(string body) { }
+            }
+            """);
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+
+        JsonElement Inspect(int maxChars) => JsonElement.Parse(IndexTools.Query(fixture.Root, options.IndexPath, "inspect",
+            JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, queries = new[] { "ISender" },
+                trusted = true, maxChars }), true, token));
+
+        var full = Inspect(5000).GetProperty("text").GetString()!;
+        Assert.Contains("Example.Orders.Notifications.Handler.Send [#", full);
+        var compact = Inspect(full.Length - 5);
+        Assert.False(compact.GetProperty("truncated").GetBoolean());
+        var text = compact.GetProperty("text").GetString()!;
+        Assert.Contains("interface Example.Orders.Notifications.ISender [#", text);
+        Assert.Contains("## impl_bridge", text);
+        Assert.Contains("Handler.Send [#", text);
+        Assert.EndsWith("}", text);
+        Assert.True(Inspect(80).GetProperty("truncated").GetBoolean());
+    }
+
     [Fact]
     public async Task SupersededWatchStartupStillChecksBytesWithPreservedTimestamps()
     {

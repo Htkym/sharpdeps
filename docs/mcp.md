@@ -51,4 +51,6 @@ When you omit `--root`, SharpDeps searches parent directories for an index, Git 
 | `check_docs` | `{"pathPrefix":"docs/"}` | Broken links and unresolved explicit symbol references |
 | `sync` | `{"checkOnly":true}` | Index epoch, freshness and database size |
 
+If an `inspect` response would exceed `maxChars`, SharpDeps shortens related member names to `Type.Member` where possible. Each link keeps its symbol ID and source location. The main declaration keeps its full name. If the response still exceeds the limit, use `read` or `relations` with the symbol ID.
+
 By default, queries omit tests. Use `includeTests` for test callers. A missing edge does not prove the absence of a dependency. Project selection, generated code and dynamic routing can limit the graph.

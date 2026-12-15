@@ -38,6 +38,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
 
     private readonly StringBuilder output = new();
     private readonly List<Symbol> results = [];
+    private List<(int Start, int Length)>? qualifiers;
     private CsrGraphCache Graph => cache.Graph ??= CsrGraphCache.Load(reader,token);
     private bool Flag(string name) => args.TryGetProperty(name,out var v) && v.GetBoolean();
     private int Number(string name,int fallback) => args.TryGetProperty(name,out var v) ? v.GetInt32() : fallback;
@@ -81,6 +82,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             case "inspect":
             case "read":
                 var bodies = new StringBuilder();
+                if (tool == "inspect") qualifiers = [];
                 foreach (var query in Terms(tool == "read" ? "targets" : "queries"))
                 {
                     var symbol = Resolve(query);
@@ -89,6 +91,11 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
                     if (tool == "inspect") Inspect(symbol);
                     if (Flag("trusted")) Source(symbol,tool == "read",bodies,max);
                     else if (tool == "read") throw new IndexStoreException("WORKSPACE_UNTRUSTED","Source access requires --trusted.");
+                }
+                for (var i = (qualifiers?.Count ?? 0) - 1; i >= 0 && output.Length + bodies.Length > max; i--)
+                {
+                    var prefix = qualifiers![i];
+                    output.Remove(prefix.Start, prefix.Length);
                 }
                 output.Append(bodies);
                 break;
@@ -214,7 +221,14 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
     private void Show(Edge e,int sid)
     {
         var dest = Get(e.Other(sid));
-        output.AppendLine($"{(e.Source == sid ? "->" : "<-")} {e.Name}{(e.Certainty == 1 ? "" : "?")} {dest.FullName} [#{dest.Sid}] at {Site(e)}");
+        output.Append($"{(e.Source == sid ? "->" : "<-")} {e.Name}{(e.Certainty == 1 ? "" : "?")} ");
+        if (qualifiers != null && dest.Kind is "method" or "property" or "field" or "event")
+        {
+            var member = dest.FullName.LastIndexOf('.');
+            var type = member > 0 ? dest.FullName.LastIndexOf('.', member - 1) : -1;
+            if (type >= 0) qualifiers.Add((output.Length, type + 1));
+        }
+        output.AppendLine($"{dest.FullName} [#{dest.Sid}] at {Site(e)}");
     }
 
     private IEnumerable<int> Members(int sid) => Graph.Adjacent(sid,"outgoing")
