@@ -427,7 +427,7 @@ internal sealed class MarkdownTransaction : IDisposable
     private void RemoveHeadings(IndexSnapshot previous, JsonElement ids, int fileId,
         Dictionary<string,IndexSearchText> prior, Dictionary<string,IndexSearchText> fields, IndexFile file)
     {
-        var cached = Value("SELECT value FROM meta WHERE key='csr_children'") as byte[];
+        var cached = Value(CsrGraphCache.ChildrenQuery) as byte[];
         var removed = new HashSet<int>();
         foreach (var node in previous.Graph.Nodes)
         {
@@ -548,7 +548,7 @@ internal sealed class MarkdownTransaction : IDisposable
 
         void UpdateEdges(int sid, int? parent, int start)
         {
-            var cached = Value("SELECT value FROM meta WHERE key='csr_children'") as byte[];
+            var cached = Value(CsrGraphCache.ChildrenQuery) as byte[];
             List<CsrGraphCache.Edge>? additions = cached == null ? null : [];
             if (parent.HasValue)
             {

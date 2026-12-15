@@ -9,9 +9,9 @@ public sealed partial class IncrementalSyncTests
     [Theory]
     [InlineData("public static int Threshold => 5;", "Library.Threshold", "reads", "default", 0)]
     [InlineData("public int Threshold => 5;", "new Library().Threshold", "reads", "error", 1)]
-    [InlineData("public static int Threshold() => 5;", "Library.Threshold()", "calls", "none", 0)]
+    [InlineData("public static int Threshold() => 5;", "Library.Threshold()", "calls", "none", 0, true)]
     public async Task InsertedMemberPreservesShiftedSitesAndBindsLaterConsumers(
-        string declaration, string use, string edgeKind, string severity, int expectedErrors)
+        string declaration, string use, string edgeKind, string severity, int expectedErrors, bool largeGraph = false)
     {
         using var fixture = new Fixture();
         var token = TestContext.Current.CancellationToken;
@@ -36,6 +36,9 @@ public sealed partial class IncrementalSyncTests
             """;
         File.WriteAllText(library, initial);
         File.WriteAllText(guide, "# Guide\n");
+        if (largeGraph)
+            File.WriteAllText(Path.Combine(fixture.Root, "App/Catalog.cs"), "internal class Catalog {" +
+                string.Concat(Enumerable.Range(1, 1024).Select(i => $"public int Entry{i} => {i};")) + "}");
         await fixture.Restore(token);
         using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
         using var executor = new CoordinatorExecutor(writer);
@@ -53,6 +56,16 @@ public sealed partial class IncrementalSyncTests
         using var query = db.CreateCommand();
         query.CommandText = "SELECT count(*) FROM meta WHERE key='member_insertion'";
         Assert.Equal(1L, query.ExecuteScalar());
+        if (largeGraph)
+        {
+            using var cached = db.CreateCommand();
+            cached.CommandText = "SELECT count(*) FROM meta WHERE key IN ('csr_rows','csr_children')";
+            Assert.Equal(2L, cached.ExecuteScalar());
+            var relations = IndexTools.Query(fixture.Root, options.IndexPath, "relations",
+                System.Text.Json.JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid,
+                    symbol = "Library", direction = "outgoing", edgeKinds = new[] { "contains" } }), false, token);
+            Assert.Contains("Library.Threshold", relations);
+        }
 
         var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
         var cold = await CliIndexer.BuildForPublicationAsync(oracle, full.Snapshot, token);

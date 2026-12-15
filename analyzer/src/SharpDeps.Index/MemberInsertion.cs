@@ -44,6 +44,7 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
                 UPDATE symbols SET start_line=start_line+CASE WHEN start_line>=$line THEN $lines ELSE 0 END,
                     end_line=end_line+$lines WHERE file_id=$file AND end_line>=$line
                 """, ("$line",line), ("$lines",Lines), ("$file",file));
+            var children = scalar(CsrGraphCache.ChildrenQuery) as byte[];
             execute("UPDATE edges SET first_line=first_line+$lines WHERE site_file_id=$file AND first_line>=$line",
                 ("$lines",Lines), ("$file",file), ("$line",line));
             execute("""
@@ -54,6 +55,9 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
             if (Convert.ToInt32(scalar("SELECT changes()")) != 1) throw Invalid();
             execute("INSERT INTO edges VALUES($owner,$sid,20,$file,$line,1,1)",
                 ("$owner",owner), ("$sid",sid), ("$file",file), ("$line",line));
+            if (children != null)
+                execute("INSERT OR REPLACE INTO meta VALUES('csr_children',$data)",
+                    ("$data", CsrGraphCache.MergeChildren(children, CsrGraphCache.PackOrdered(1, [new(owner, sid, 20)]))));
             var catalog = JsonSerializer.Deserialize<Dictionary<string,List<int>>>(IndexDatabase.Expand(
                 (byte[])scalar("SELECT blob FROM exact_catalog WHERE id=1")!))!;
             foreach (var key in new[] { Member.Name.ToLowerInvariant(), Binding.FullName.ToLowerInvariant() }.Distinct())

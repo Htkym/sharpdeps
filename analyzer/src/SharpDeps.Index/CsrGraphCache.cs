@@ -58,7 +58,7 @@ internal sealed class CsrGraphCache
             SqliteException.ThrowExceptionForRC(result, db);
             return result == raw.SQLITE_ROW && raw.sqlite3_column_type(stmt, 0) == raw.SQLITE_BLOB &&
                 raw.sqlite3_column_type(stmt, 1) == raw.SQLITE_BLOB
-                ? MergeChildren(raw.sqlite3_column_blob(stmt, 0).ToArray(), raw.sqlite3_column_blob(stmt, 1).ToArray()) : null;
+                ? MergeChildren(raw.sqlite3_column_blob(stmt, 0), raw.sqlite3_column_blob(stmt, 1)) : null;
         }
 
         byte[] ReadRows()
@@ -88,6 +88,9 @@ internal sealed class CsrGraphCache
         """);
 
     private const int MaximumEdges = IndexSnapshotValidator.MaximumCollectionItems * 2;
+    internal static readonly string ChildrenQuery =
+        $"SELECT value FROM meta WHERE key='csr_children' AND length(value)<={sizeof(int) + MaximumEdges * sizeof(ulong)}";
+
     private static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid graph reference.");
 
     internal static byte[] PackOrdered(int length, IEnumerable<Edge> input)
@@ -147,21 +150,21 @@ internal sealed class CsrGraphCache
         return data;
     }
 
-    internal static byte[] MergeChildren(byte[] data, byte[] children)
+    internal static byte[] MergeChildren(ReadOnlySpan<byte> data, ReadOnlySpan<byte> children)
     {
         if (children.Length < sizeof(int)) throw Invalid();
         var length = MemoryMarshal.Read<int>(children);
         if (length is < 0 or > MaximumEdges || children.Length != sizeof(int) + length * sizeof(ulong)) throw Invalid();
-        return length == 0 ? data : Merge(data, MemoryMarshal.Cast<byte, ulong>(children.AsSpan(sizeof(int))));
+        return length == 0 ? data.ToArray() : Merge(data, MemoryMarshal.Cast<byte, ulong>(children[sizeof(int)..]));
     }
 
-    private static byte[] Merge(byte[] data, ReadOnlySpan<ulong> children)
+    private static byte[] Merge(ReadOnlySpan<byte> data, ReadOnlySpan<ulong> children)
     {
         if (data.Length < sizeof(int)) throw Invalid();
         var count = MemoryMarshal.Read<int>(data);
         if (count < 0 || count > MaximumEdges - children.Length ||
             data.Length < sizeof(int) + count * sizeof(ulong)) throw Invalid();
-        var rows = MemoryMarshal.Cast<byte, ulong>(data.AsSpan(sizeof(int), count * sizeof(ulong)));
+        var rows = MemoryMarshal.Cast<byte, ulong>(data.Slice(sizeof(int), count * sizeof(ulong)));
         var result = new byte[data.Length + children.Length * sizeof(ulong)];
         var total = count + children.Length;
         MemoryMarshal.Write(result, in total);
@@ -183,7 +186,7 @@ internal sealed class CsrGraphCache
             start = lo;
         }
         var tail = sizeof(int) + start * sizeof(ulong);
-        data.AsSpan(tail).CopyTo(result.AsSpan(tail + children.Length * sizeof(ulong)));
+        data[tail..].CopyTo(result.AsSpan(tail + children.Length * sizeof(ulong)));
         return result;
     }
 
