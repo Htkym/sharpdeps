@@ -907,9 +907,13 @@ public static partial class CliIndexer
                 attributes[member.Id] = new(testVariants.Contains(member.ProjectVariantId),
                     typeById.TryGetValue(member.TypeId, out var parent) && parent.Kind == "interface", false, member.Signature);
             classification = graph.LegacyReferences.Where(r => attributes.ContainsKey(r.LegacyId)).GroupBy(r => r.NodeId)
-                .ToDictionary(g => g.Key, g => new SearchSymbol(g.All(r => attributes[r.LegacyId].Test),
-                    g.All(r => attributes[r.LegacyId].Contract), g.Any(r => attributes[r.LegacyId].Public),
-                    string.Join(" ", g.Select(r => attributes[r.LegacyId].Signature).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))));
+                .ToDictionary(g => g.Key, g =>
+                {
+                    if (g.Count() == 1) return attributes[g.First().LegacyId];
+                    var group = g.Select(r => attributes[r.LegacyId]).ToArray();
+                    return new SearchSymbol(group.All(s => s.Test), group.All(s => s.Contract), group.Any(s => s.Public),
+                        string.Join(" ", group.Select(s => s.Signature).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)));
+                });
             if (warmed is not null)
             {
                 deltaPaths.UnionWith(previous!.Files.Where(f => f.Kind == IndexFileKinds.GeneratedSource).Select(f => f.RelativePath));
@@ -1554,8 +1558,7 @@ public static partial class CliIndexer
     private static IReadOnlyList<MarkdownSymbolCandidate> MakeCatalog(HarnessGraphEnvelope graph, SymbolIndex index,
         IReadOnlyList<CollectedEvidence> evidence, IReadOnlyDictionary<string, string> projectPaths)
     {
-        var legacy = graph.LegacyReferences.GroupBy(l => l.LegacyId, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
+        var legacy = graph.LegacyReferences.ToLookup(l => l.LegacyId, StringComparer.Ordinal);
         var occurrences = graph.SymbolOccurrences.ToDictionary(o => o.Id, StringComparer.Ordinal);
         var projects = graph.Variants.ToDictionary(v => v.Id, v => projectPaths[v.ProjectId], StringComparer.Ordinal);
         var types = index.Types.ToDictionary(t => t.Id, StringComparer.Ordinal);
@@ -1581,7 +1584,7 @@ public static partial class CliIndexer
             var typeId = HarnessIdentity.ExternalSymbolId(workspaceUuid,
                 symbol.AssemblyIdentity, "type", symbol.TypeCanonicalSignature);
             if (externalIds.Contains(typeId)
-                && !(legacy.GetValueOrDefault(symbol.LegacyTypeId)?.Length > 0))
+                && !legacy.Contains(symbol.LegacyTypeId))
                 result.Add(new(typeId, typeName, shortName,
                     symbol.TypeCanonicalSignature.StartsWith("doc:", StringComparison.Ordinal) ? symbol.TypeCanonicalSignature[4..] : null));
             Add(symbol.LegacyTypeId, typeName, shortName,
@@ -1598,7 +1601,7 @@ public static partial class CliIndexer
 
         void Add(string oldId, string fullName, string shortName, string? documentationId, string? ns)
         {
-            foreach (var reference in legacy.GetValueOrDefault(oldId) ?? [])
+            foreach (var reference in legacy[oldId])
             {
                 if (reference.OccurrenceId is null)
                     continue;
@@ -1693,31 +1696,45 @@ public static partial class CliIndexer
         long? deferredLength)
     {
         var filePaths = manifest.Values.ToDictionary(i => i.File.SourceId, i => i.File.RelativePath, StringComparer.Ordinal);
-        var locations = deferredLength.HasValue ? null : graph.SymbolOccurrences.GroupBy(o => o.LogicalSymbolId, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.SelectMany(o => o.Declarations ?? (o.Location is { } l ? [l] : []))
-                .Select(l => filePaths[l.SourceId]).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).FirstOrDefault(), StringComparer.Ordinal);
+        var locations = new Dictionary<string,string>(StringComparer.Ordinal);
+        if (!deferredLength.HasValue)
+        {
+            foreach (var occurrence in graph.SymbolOccurrences)
+                foreach (var site in occurrence.Declarations ?? (occurrence.Location is { } location ? [location] : []))
+                {
+                    var path = filePaths[site.SourceId];
+                    if (!locations.TryGetValue(occurrence.LogicalSymbolId, out var first) || string.CompareOrdinal(path, first) < 0)
+                        locations[occurrence.LogicalSymbolId] = path;
+                }
+        }
         var fields = markdown.SelectMany(m => m.SearchFields).GroupBy(s => s.NodeId, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
-        var result = new List<IndexSearchText>();
+        var result = new List<IndexSearchText>(graph.Nodes.Count);
         foreach (var node in graph.Nodes)
         {
             if (deferredLength.HasValue && (node.Location == null || manifest[filePaths[node.Location.SourceId]].File.Kind != "markdown"))
                 continue;
-            if (saved.TryGetValue(node.Id, out var old) && !fields.ContainsKey(node.Id))
+            var heading = "";
+            var body = "";
+            if (fields.TryGetValue(node.Id, out var selected))
+            {
+                heading = string.Join("\n", selected.Where(f => f.Kind == "heading").Select(f => f.Content.Text ?? "").Distinct());
+                body = string.Join("\n", selected.Where(f => f.Kind != "heading").Select(f => f.Content.Text ?? "").Distinct());
+            }
+            else if (saved.TryGetValue(node.Id, out var old))
             {
                 result.Add(old);
                 continue;
             }
-            var selected = fields.GetValueOrDefault(node.Id) ?? [];
-            var heading = string.Join("\n", selected.Where(f => f.Kind == "heading").Select(f => f.Content.Text ?? "").Distinct());
-            var body = string.Join("\n", selected.Where(f => f.Kind != "heading").Select(f => f.Content.Text ?? "").Distinct());
-            var path = node.Location is { } location ? filePaths[location.SourceId] : locations?.GetValueOrDefault(node.Id) ?? "";
+            var path = node.Location is { } location ? filePaths[location.SourceId] : locations.GetValueOrDefault(node.Id) ?? "";
             var flags = classification.GetValueOrDefault(node.Id);
             result.Add(new(node.Id, node.Name, flags.Signature ?? node.Signature ?? "", heading, body, path)
             { IsTest = flags.Test, IsInterface = flags.Contract, IsPublic = flags.Public });
         }
         // Reject over-large selected text instead of silently truncating a searchable document.
-        if (result.Any(r => new[] { r.Name, r.Signature, r.Heading, r.Body, r.Path }.Any(s => s.Length > IndexSnapshotValidator.MaximumSearchFieldUtf16))
+        const int max = IndexSnapshotValidator.MaximumSearchFieldUtf16;
+        if (result.Any(r => r.Name.Length > max || r.Signature.Length > max || r.Heading.Length > max ||
+            r.Body.Length > max || r.Path.Length > max)
             || EvidenceParts.SearchLength(result) + deferredLength.GetValueOrDefault()
                 > IndexSnapshotValidator.MaximumSearchTextUtf16)
             throw new CliIndexException("CLI_SEARCH_BUDGET_EXCEEDED");
