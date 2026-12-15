@@ -41,7 +41,7 @@ public static class HarnessGraphProjector
         var symbols = new Dictionary<string, HarnessSymbolOccurrence>(StringComparer.Ordinal);
         var methodSymbols = new HashSet<string>(StringComparer.Ordinal);
         var legacy = new HashSet<HarnessLegacyReference>();
-        var edges = new Dictionary<string, HarnessEdge>(evidence.Count, StringComparer.Ordinal);
+        var edges = new List<HarnessEdge>(evidence.Count);
         var externalOccurrences = new Dictionary<(string Variant, HarnessTargetSymbol Target), HarnessSymbolOccurrence>(
             EqualityComparer<(string Variant, HarnessTargetSymbol Target)>.Create(
                 static (left, right) => left == right,
@@ -148,8 +148,8 @@ public static class HarnessGraphProjector
             var location = new HarnessLocation(group.Key.DocumentId, null, group.Key.SourceContentHash, Raw(group.Key.DocumentId, span.Start, span.Length));
             var id = HarnessIdentity.EdgeId(workspaceId, source.Id, target.Id, kind, location.SourceId,
                 location.ContentHash!, location.RawSpan, service.Producer! + registrationVariant.Id);
-            edges[id] = new(id, source.LogicalSymbolId, target.LogicalSymbolId, source.Id, target.Id,
-                source.VariantId, kind, HarnessCertainty.Resolved, service.Producer!, location, service.Evidence.Origin);
+            edges.Add(new(id, source.LogicalSymbolId, target.LogicalSymbolId, source.Id, target.Id,
+                source.VariantId, kind, HarnessCertainty.Resolved, service.Producer!, location, service.Evidence.Origin));
         }
 
         var routes = new Dictionary<string, HarnessSymbolOccurrence>(StringComparer.OrdinalIgnoreCase);
@@ -173,7 +173,7 @@ public static class HarnessGraphProjector
 
         HarnessSymbolOccurrence?[]? targets = null;
         if (evidence.Count < 1024 || Environment.ProcessorCount == 1)
-            ProjectRange(0, evidence.Count, null);
+            ProjectRange(0, evidence.Count, edges);
         else
         {
             var partSize = Math.Min(8192, (evidence.Count - 1) / Environment.ProcessorCount + 1);
@@ -208,10 +208,10 @@ public static class HarnessGraphProjector
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.Flatten().InnerExceptions[0]);
             }
             foreach (var partition in partitions)
-                foreach (var edge in partition) AddEdge(edge);
+                edges.AddRange(partition);
         }
 
-        void ProjectRange(int start, int end, List<HarnessEdge>? part)
+        void ProjectRange(int start, int end, List<HarnessEdge> part)
         {
             for (var i = start; i < end; i++)
             {
@@ -230,7 +230,7 @@ public static class HarnessGraphProjector
             }
         }
 
-        void ProjectOwner(List<HarnessEdge>? part, int i, CollectedEvidence entry, string sourceKey)
+        void ProjectOwner(List<HarnessEdge> part, int i, CollectedEvidence entry, string sourceKey)
         {
             var record = entry.Evidence;
             if (!symbols.TryGetValue(sourceKey, out var source))
@@ -295,15 +295,12 @@ public static class HarnessGraphProjector
                         && location.RawSpan is not null && !string.IsNullOrEmpty(location.ContentHash)
                         ? entry.ExtensionBinding : null,
                     ProjectHttpGetDeclaration(entry, kind, certainty, sourceKey, source, location));
-                if (part == null) AddEdge(edge);
-                else part.Add(edge);
+                part.Add(edge);
             }
         }
 
-        void AddEdge(HarnessEdge edge)
+        static HarnessEdge Merge(HarnessEdge previous, HarnessEdge edge)
         {
-            if (edges.TryAdd(edge.Id, edge)) return;
-            var previous = edges[edge.Id];
             var conflictingBinding = previous.ExtensionBinding != edge.ExtensionBinding;
             var conflictingHttpGet = previous.HttpGetDeclaration != edge.HttpGetDeclaration;
             if ((int)previous.Certainty > (int)edge.Certainty) edge = previous;
@@ -315,7 +312,7 @@ public static class HarnessGraphProjector
                 if (conflictingHttpGet) edge = edge with
                 { HttpGetDeclaration = new(HarnessHttpGetDeclarationState.Omitted, OmissionReason: "semantic-unavailable") };
             }
-            edges[edge.Id] = edge;
+            return edge;
         }
 
         if (coverage == HarnessCoverage.CompleteWithinScope && diagnostics.Count > 0) coverage = HarnessCoverage.Partial;
@@ -335,28 +332,38 @@ public static class HarnessGraphProjector
 
         IReadOnlyList<HarnessEdge> OrderedEdges()
         {
-            var rows = edges.Values.ToArray();
-            static int Compare(HarnessEdge left, HarnessEdge right) => string.CompareOrdinal(left.Id, right.Id);
-            if (rows.Length < 4096)
-                Array.Sort(rows, Compare);
-            else
+            var order = new ulong[edges.Count];
+            for (var i = 0; i < order.Length; i++)
             {
-                var prefixes = new uint[rows.Length];
-                for (var i = 0; i < rows.Length; i++)
-                    prefixes[i] = uint.Parse(rows[i].Id.AsSpan("hedg_".Length, 8),
-                        System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
-                Array.Sort(prefixes, rows);
-                for (var i = 1; i < prefixes.Length; i++)
+                var prefix = uint.Parse(edges[i].Id.AsSpan("hedg_".Length, 8),
+                    System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
+                order[i] = ((ulong)prefix << 32) | (uint)i;
+            }
+            Array.Sort(order);
+            var rows = new HarnessEdge[edges.Count];
+            var count = 0;
+            for (var i = 0; i < order.Length; i++)
+            {
+                var first = i;
+                while (i + 1 < order.Length && order[i + 1] >> 32 == order[first] >> 32) i++;
+                if (i == first)
                 {
-                    if (prefixes[i] != prefixes[i - 1]) continue;
-                    var first = i - 1;
-                    while (i + 1 < prefixes.Length && prefixes[i + 1] == prefixes[first]) i++;
-                    rows.AsSpan(first, i - first + 1).Sort(Compare);
+                    rows[count++] = EdgeAt(order[i]);
+                    continue;
+                }
+                foreach (var edge in order[first..(i + 1)].Select(EdgeAt).OrderBy(e => e.Id, StringComparer.Ordinal))
+                {
+                    if (count > 0 && rows[count - 1].Id == edge.Id)
+                        rows[count - 1] = Merge(rows[count - 1], edge);
+                    else rows[count++] = edge;
                 }
             }
+            if (count < rows.Length) Array.Resize(ref rows, count);
             for (var i = 0; i < rows.Length; i++)
                 rows[i] = BoundOptionalMetadata(rows[i]);
             return Array.AsReadOnly(rows);
+
+            HarnessEdge EdgeAt(ulong key) => edges[unchecked((int)key)];
         }
 
         HarnessRawSpan Raw(string sourceId, int start, int length)
