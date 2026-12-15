@@ -329,9 +329,11 @@ public static partial class CliIndexer
                         TryReuseRazorMarkup(previous, await Capture(InsideRoot(root, path), "razor"), await extraction,
                             savedGeneratedBodies.Value))
                         changed.Clear();
+                    var original = plan.Changed is [var touched] ? previous.Files.FirstOrDefault(f => f.RelativePath == touched) : null;
                     var changes = new ProjectBuildRecipeCache.Changes(changed,
                         headers.ToDictionary(entry => entry.Key, entry => entry.Value.ApiHash), SavedGenerated, EvidenceOwners,
-                        async key => (await extraction)[key].Extraction.Symbols.Members.Select(m => m.Name).ToHashSet(StringComparer.Ordinal));
+                        async key => (await extraction)[key].Extraction.Symbols.Members.Select(m => m.Name).ToHashSet(StringComparer.Ordinal),
+                        original is { Kind: "source", Deleted: false, Utf16Length: { } length } ? (length, original.ContentHash) : null);
                     var compilation = cache.CompileAsync(headers.Values.Select(c => c.Recipe).ToArray(), loadOptions, token, changes);
                     await Task.WhenAll(extraction, compilation);
                     cached = await extraction;

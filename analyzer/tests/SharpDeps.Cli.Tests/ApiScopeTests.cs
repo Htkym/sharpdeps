@@ -154,6 +154,56 @@ public sealed partial class IncrementalSyncTests
         finally { delta.DiscardPreparedState?.Invoke(); }
     }
 
+    [Theory]
+    [InlineData("public static bool Check(int id) => Library.IsReady(id);", 0)]
+    [InlineData("public static System.Func<int, bool> Check => Library.IsReady;", 1)]
+    public async Task TrailingOptionalParameterRebindsConsumersAndPreservesUnrelatedVariants(string usage, int errors)
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        var library = Path.Combine(fixture.Root, "Library/Library.cs");
+        var client = Directory.CreateDirectory(Path.Combine(fixture.Root, "Client")).FullName;
+        File.WriteAllText(Path.Combine(client, "Client.csproj"), File.ReadAllText(Path.Combine(fixture.Root, "App/App.csproj"))
+            .Replace("../Library/Library.csproj", "../App/App.csproj"));
+        File.WriteAllText(options.Target, File.ReadAllText(options.Target).Replace("</Solution>",
+            """<Project Path="Client/Client.csproj"/></Solution>"""));
+        File.WriteAllText(Path.Combine(client, "Client.cs"), "class Client { public bool Use() => App.Check(1); }");
+        File.WriteAllText(Path.Combine(fixture.Root, "App/App.cs"), "public static class App { " + usage + " }");
+        const string source = "public static class Library { public static bool IsReady(int id) => id > 0; }";
+        File.WriteAllText(library, source);
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        Assert.DoesNotContain(full.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.compilerErrors");
+
+        File.WriteAllText(library, source.Replace("int id", "int id, bool force = false"));
+        using var executor = new CoordinatorExecutor(writer);
+        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        try
+        {
+            if (errors == 0)
+            {
+                Assert.Equal("tier1b-cascade", delta.SyncMode);
+                Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.projectCollectorsReused" && d.Count == 1);
+            }
+            delta.Publish(writer, token);
+        }
+        finally { delta.DiscardPreparedState?.Invoke(); }
+
+        var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
+        var cold = await CliIndexer.BuildForPublicationAsync(oracle, full.Snapshot, token);
+        using var independent = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
+        independent.WriteFull(cold.Snapshot, token, cold.VerifySelection);
+        Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));
+        using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        using var expected = IndexReader.Open(oracle.IndexPath, options.WorkspaceUuid, token);
+        var graph = actual.Snapshot(token).Graph;
+        Assert.Equal(errors, graph.Diagnostics!.SingleOrDefault(d => d.Code == "cli.compilerErrors")?.Count ?? 0);
+        Assert.Equal(expected.Snapshot(token).Graph.Edges, graph.Edges);
+    }
+
     [Fact]
     public async Task NewStaticPropertyCanMakeAnEscapedReferenceAmbiguous()
     {

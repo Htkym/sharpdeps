@@ -195,7 +195,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
 
     internal sealed record Changes(IReadOnlySet<string> Paths, IReadOnlyDictionary<string, byte[]> PreviousApi,
         Func<string, GeneratedSourceDocumentInfo[]> SavedGenerated, Func<IReadOnlySet<string>, Task<string[]>> EvidenceOwners,
-        Func<string, Task<HashSet<string>>> MemberNames);
+        Func<string, Task<HashSet<string>>> MemberNames, (int Length, string Hash)? PreviousSource = null);
 
     internal async Task<(SemanticLoadResult Loaded, bool Cascade, Dictionary<string, byte[]> ApiHashes)> CompileAsync(
         ProjectBuildRecipe[] recipes, SemanticLoadOptions options, CancellationToken token, Changes? changes = null)
@@ -234,16 +234,22 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                 .SequenceEqual(changes.PreviousApi[key])).ToHashSet(StringComparer.Ordinal);
             cascadeRequired = changed.Count != 0;
             var cascade = graph.Keys.Where(id => dependencies[id].Overlaps(changed)).ToHashSet(StringComparer.Ordinal);
+            HashSet<string>? skipped = null;
             if (changed.Count == 1 && direct.Count == 1 && cascade.Count > 0)
             {
                 var key = changed.Single();
-                if (graph[key].Variant.ErrorDiagnosticCount == 0 && variants[key].ErrorDiagnosticCount == 0 &&
-                    PublicApiHashBuilder.NewMembers(built[key], changes.PreviousApi[key], await changes.MemberNames(key), token) is { } names)
+                var prior = changes.PreviousApi[key];
+                var additions = variants[key].ErrorDiagnosticCount == 0
+                    ? PublicApiHashBuilder.NewMembers(built[key], prior, await changes.MemberNames(key), token) : null;
+                if (graph[key].Variant.ErrorDiagnosticCount == 0 &&
+                    projectErrors.All(project => project.Errors.All(error => error.Id == "CS1573")) &&
+                    (additions ?? TrailingParameter(built[key], changes, prior, token)) is { } names)
                 {
                     var impacts = cascade.AsParallel().WithCancellation(token)
                         .ToDictionary(id => id, id => Impact(graph[id], names, changes.SavedGenerated(id), token));
                     var required = impacts.Where(p => p.Value != ApiImpact.None).Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
-                    cascade.RemoveWhere(id => !required.Contains(id) && !dependencies[id].Overlaps(required));
+                    skipped = cascade.Except(required).ToHashSet(StringComparer.Ordinal);
+                    cascade.IntersectWith(required);
                     verifyGenerated.UnionWith(cascade.Where(id => impacts[id] != ApiImpact.Binding));
                     verifyGenerated.ExceptWith(await changes.EvidenceOwners(direct));
                 }
@@ -254,6 +260,19 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             cascade.UnionWith(owners);
             affected.IntersectWith(direct.Concat(cascade));
             if (cascade.Count != 0) await Compile(cascade);
+            if (skipped is { Count: > 0 })
+            {
+                var boundary = skipped.Except(cascade).SelectMany(id => dependencies[id]).Where(cascade.Contains).Distinct();
+                foreach (var id in boundary.Where(variants.ContainsKey))
+                {
+                    var hash = PublicApiHashBuilder.Compute(built[id], token);
+                    var outputs = states[id].Driver.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray();
+                    if (variants[id].ErrorDiagnosticCount != 0 || !hash.AsSpan().SequenceEqual(changes.PreviousApi[id]) ||
+                        !OutputsMatch(outputs, changes.SavedGenerated(id)))
+                        throw new InvalidDataException("A consumer changed beyond the verified API boundary.");
+                    hashes[id] = hash;
+                }
+            }
         }
         if (!projectErrors.IsEmpty) SemanticLoader.AddCompilationErrors(projectErrors, limitations.Add);
         var profile = SemanticLoader.BuildProfile(recipes.OrderBy(r => r.Variant.ProjectName, StringComparer.Ordinal)
@@ -404,6 +423,39 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         var byPath = saved.ToDictionary(d => d.FilePath!, StringComparer.Ordinal);
         return outputs.All(output => byPath.Remove(output.SyntaxTree.FilePath, out var prior) &&
             prior.HintName == output.HintName && prior.Text == output.SourceText.ToString());
+    }
+
+    private static PublicApiHashBuilder.AddedMembers? TrailingParameter(Compilation compilation,
+        Changes changes, byte[] previousApi, CancellationToken token)
+    {
+        if (changes.PreviousSource is not { } prior || changes.Paths.Count != 1 ||
+            compilation.SyntaxTrees.SingleOrDefault(t => changes.Paths.Contains(t.FilePath)) is not { } tree) return null;
+        var root = tree.GetCompilationUnitRoot(token);
+        if (root.ContainsDiagnostics || root.ContainsDirectives) return null;
+        var text = tree.GetText(token);
+        if (text.Length <= prior.Length) return null;
+        foreach (var syntax in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
+        {
+            token.ThrowIfCancellationRequested();
+            var args = syntax.ParameterList.Parameters;
+            if (args.Count < 2 || args[^1] is not { Default.Value: LiteralExpressionSyntax, AttributeLists.Count: 0 } ||
+                !syntax.Modifiers.Any(SyntaxKind.StaticKeyword)) continue;
+            var span = TextSpan.FromBounds(args.GetSeparator(args.Count - 2).SpanStart, args[^1].Span.End);
+            if (span.Length != text.Length - prior.Length) continue;
+            var oldText = text.WithChanges(new TextChange(span, ""));
+            if (Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(oldText.ToString()))) != prior.Hash) return null;
+            var model = compilation.GetSemanticModel(tree);
+            if (model.GetDeclaredSymbol(syntax, token) is not { MethodKind: MethodKind.Ordinary, IsStatic: true,
+                DeclaredAccessibility: Accessibility.Public, IsExtensionMethod: false, ContainingType.IsStatic: true,
+                PartialDefinitionPart: null, PartialImplementationPart: null, Arity: 0 } method ||
+                method.GetAttributes().Length != 0 || method.Parameters[^1] is not { IsOptional: true, HasExplicitDefaultValue: true,
+                    IsParams: false } || method.ContainingType.GetMembers(method.Name).Length != 1 ||
+                method.Name is "Main" or "Create" || method.ReturnType.SpecialType == SpecialType.None) return null;
+            var old = compilation.ReplaceSyntaxTree(tree, tree.WithChangedText(oldText));
+            if (!PublicApiHashBuilder.Compute(old, token).AsSpan().SequenceEqual(previousApi)) return null;
+            return new(new(StringComparer.Ordinal) { method.Name }, new(StringComparer.Ordinal));
+        }
+        return null;
     }
 
     private enum ApiImpact { None, Generation, Binding }
