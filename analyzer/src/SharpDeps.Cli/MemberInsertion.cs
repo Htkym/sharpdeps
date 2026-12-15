@@ -39,11 +39,11 @@ public static partial class CliIndexer
             !previous.SourceLayouts.ContainsKey(old.SourceId)) return null;
         var absolute = InsideRoot(options.Root, path);
         var info = new FileInfo(absolute);
-        if (info.Length - old.ByteLength < "public static".Length || info.Length - old.ByteLength > IndexSnapshotValidator.MaximumSearchFieldUtf16)
+        if (info.Length - old.ByteLength < "public".Length || info.Length - old.ByteLength > IndexSnapshotValidator.MaximumSearchFieldUtf16)
             return null;
         var input = await ReadInput(absolute, token);
         if (input.EncodingName != "utf8" || input.HasBom || input.Text.Length <= oldLength ||
-            !input.Text.Contains("static", StringComparison.Ordinal)) return null;
+            !input.Text.Contains("public", StringComparison.Ordinal)) return null;
         var file = old with { Utf16Length = input.Text.Length, ByteLength = input.Bytes, ContentHash = input.Hash,
             MtimeNs = (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100 };
         return await AnalyzeInsertion(options, plan, previous, old, new InputText(absolute, file, input.Text, false), token);
@@ -68,9 +68,10 @@ public static partial class CliIndexer
         var key = recipe.Variant.VariantKey;
         var parse = new CSharpParseOptions(recipe.LanguageVersion, recipe.DocumentationMode, preprocessorSymbols: recipe.Defines);
         var syntax = CSharpSyntaxTree.ParseText(input.Text, parse, absolute, Encoding.UTF8, token);
-        if (Candidate(syntax, length, old.ContentHash, token) is not { } candidate) return null;
-        var name = candidate.Identifier.ValueText;
-        if (ProjectBuildRecipe.CheckBinding(filter, name) || ProjectBuildRecipe.CheckBinding(filter, "get_" + name)) return null;
+        if (Candidate(syntax, length, old.ContentHash, token) is not (var syntaxMember, var name)) return null;
+        var isProperty = syntaxMember is PropertyDeclarationSyntax;
+        if (ProjectBuildRecipe.CheckBinding(filter, name) ||
+            isProperty && ProjectBuildRecipe.CheckBinding(filter, "get_" + name)) return null;
         var projectPath = Path.GetRelativePath(options.Root, recipe.Variant.ProjectPath).Replace('\\', '/');
         var prior = previous.Projects.Single(p => p.Path == projectPath);
         if (ProjectCache.Decode(prior.BuildCache, token) is not [var cached]) return null;
@@ -87,12 +88,12 @@ public static partial class CliIndexer
         var tree = compilation.SyntaxTrees.Single(t => PathComparer.Equals(t.FilePath, absolute));
         if (tree.GetText(token).ToString() != input.Text) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
         var model = compilation.GetSemanticModel(tree);
-        var property = (PropertyDeclarationSyntax)tree.GetRoot(token).FindNode(candidate.Span);
-        if (model.GetDeclaredSymbol(property, token) is not IPropertySymbol { ContainingType: { } type } ||
-            model.GetDiagnostics(property.Span, token).Any(d => d.Severity == DiagnosticSeverity.Error) ||
-            PublicApiHashBuilder.NewStaticProperties(compilation, prior.ApiHash,
-                cached.Extraction.Symbols.Members.Select(m => m.Name).ToHashSet(StringComparer.Ordinal), token) is not { } added ||
-            !added.Members.SetEquals([name, "get_" + name])) return null;
+        var addedSyntax = (MemberDeclarationSyntax)tree.GetRoot(token).FindNode(syntaxMember.Span);
+        if (model.GetDeclaredSymbol(addedSyntax, token) is not { ContainingType: { } type } addedMember ||
+            model.GetDiagnostics(cancellationToken: token).Any(d => d.Severity == DiagnosticSeverity.Error) ||
+            PublicApiHashBuilder.NewMembers(compilation, prior.ApiHash,
+                cached.Extraction.Symbols.Members.Select(m => m.Name).ToHashSet(StringComparer.Ordinal), token, addedMember) is not { } added ||
+            !added.Members.SetEquals(isProperty ? [name, "get_" + name] : [name])) return null;
         foreach (var other in recipes.Values)
         {
             if (!ProjectBuildRecipeCache.Closure(other, recipes).Contains(key)) continue;
@@ -108,7 +109,7 @@ public static partial class CliIndexer
         var symbols = SymbolIndexBuilder.Build(documents, [unit], type, token);
         if (symbols.Types is not [var owner] || owner.Declarations is not [var declaration] ||
             declaration.DocumentId != file.SourceId || symbols.Members.Where(m => m.Name == name).ToArray() is not [var member] ||
-            member.Kind != "property" || !cached.Extraction.Symbols.Types.Any(t => t.Id == owner.Id) ||
+            member.Kind != (isProperty ? "property" : "method") || !cached.Extraction.Symbols.Types.Any(t => t.Id == owner.Id) ||
             !cached.Extraction.Symbols.Members.Where(m => m.TypeId == owner.Id).Select(m => m.Id)
                 .SequenceEqual(symbols.Members.Where(m => m.Id != member.Id).Select(m => m.Id))) return null;
         var resolver = new SymbolResolver(new Dictionary<string, IReadOnlyDictionary<string, string>>
@@ -117,7 +118,7 @@ public static partial class CliIndexer
             r.Variant.ProjectName, r.Variant.ProjectPath, r.Variant.TargetFramework)).ToArray(),
             new(options.Target, options.Configuration, options.Platform));
         var collector = new DeclarationDependencyCollector(resolver, documents, symbols, profile.ProfileHash);
-        if (collector.CollectMemberSignature(unit, model, property, owner.Id, token) is not
+        if (collector.CollectMemberSignature(unit, model, addedSyntax, owner.Id, token) is not
                 { TargetIsExternal: true, TargetSymbol: { } target, Evidence.Kind: "signature" } fact ||
             !cached.Extraction.Evidence.Any(e => e.TargetSymbol == target && e.SourceVariantId == key)) return null;
         var project = previous.Files.Single(f => f.RelativePath == projectPath);
@@ -138,9 +139,9 @@ public static partial class CliIndexer
             if (await MentionsAsync(options, previous, binding, path, token)) return null;
         var search = new IndexSearchText(node.Id, name, member.Signature, "", "", path) { IsTest = recipe.Variant.Kind == "test" };
         var lines = GraphProjection.LineStarts(input.Text);
-        var range = tree.GetText(token).Lines.GetLinePositionSpan(new(property.SpanStart, length));
+        var range = tree.GetText(token).Lines.GetLinePositionSpan(new(addedSyntax.SpanStart, length));
         var insertedLines = range.End.Line - range.Start.Line;
-        var insertion = new MemberInsertion(file.SourceId, property.SpanStart, length, insertedLines, parent, node,
+        var insertion = new MemberInsertion(file.SourceId, addedSyntax.SpanStart, length, insertedLines, parent, node,
             occurrence, legacy, binding, search, edge);
         var api = PublicApiHashBuilder.Compute(compilation, token);
         var updated = Extend(cached, symbols, insertion, fact, file.ContentHash, api);
@@ -181,7 +182,7 @@ public static partial class CliIndexer
         };
     }
 
-    private static PropertyDeclarationSyntax? Candidate(SyntaxTree syntax, int length, string oldHash, CancellationToken token)
+    private static (MemberDeclarationSyntax Member, string Name)? Candidate(SyntaxTree syntax, int length, string oldHash, CancellationToken token)
     {
         var root = syntax.GetCompilationUnitRoot(token);
         if (root.ContainsDiagnostics || root.ContainsDirectives || root.Members.Any(m => m is GlobalStatementSyntax) ||
@@ -190,23 +191,31 @@ public static partial class CliIndexer
             return null;
         var text = syntax.GetText(token);
         var source = text.ToString();
-        foreach (var property in owner.Members.OfType<PropertyDeclarationSyntax>())
+        foreach (var member in owner.Members)
         {
             token.ThrowIfCancellationRequested();
-            if (property is not { Type: PredefinedTypeSyntax, ExpressionBody.Expression: LiteralExpressionSyntax,
-                AttributeLists.Count: 0, Modifiers.Count: 2 } || !property.Modifiers.Any(SyntaxKind.PublicKeyword) ||
-                !property.Modifiers.Any(SyntaxKind.StaticKeyword) || property.Span.Length >= length ||
-                property.SpanStart + length > text.Length) continue;
-            var start = property.SpanStart;
+            if (member.AttributeLists.Count != 0 || !member.Modifiers.Any(SyntaxKind.PublicKeyword) ||
+                member.Modifiers.Count != (member.Modifiers.Any(SyntaxKind.StaticKeyword) ? 2 : 1) ||
+                member.Span.Length >= length || member.SpanStart + length > text.Length) continue;
+            var name = member switch
+            {
+                PropertyDeclarationSyntax { Type: PredefinedTypeSyntax, ExpressionBody.Expression: LiteralExpressionSyntax } p
+                    => p.Identifier.ValueText,
+                MethodDeclarationSyntax { ReturnType: PredefinedTypeSyntax, ExpressionBody.Expression: LiteralExpressionSyntax,
+                    ParameterList.Parameters.Count: 0, TypeParameterList: null, Modifiers.Count: 2 } m => m.Identifier.ValueText,
+                _ => null
+            };
+            if (name == null) continue;
+            var start = member.SpanStart;
             var line = text.Lines.GetLineFromPosition(start);
             var next = text.Lines.GetLineFromPosition(start + length);
-            if (property.Span.End > line.End || !source.AsSpan(line.Start, start - line.Start).IsWhiteSpace() ||
-                !source.AsSpan(property.Span.End, length - property.Span.Length).IsWhiteSpace() ||
+            if (member.Span.End > line.End || !source.AsSpan(line.Start, start - line.Start).IsWhiteSpace() ||
+                !source.AsSpan(member.Span.End, length - member.Span.Length).IsWhiteSpace() ||
                 next.Start != line.Start + length || next.LineNumber == line.LineNumber ||
                 source.AsSpan(start, length).ContainsAny('\u0085', '\u2028', '\u2029')) continue;
             var before = source.Remove(start, length);
             if (Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(before))) == oldHash)
-                return property;
+                return (member, name);
         }
         return null;
     }

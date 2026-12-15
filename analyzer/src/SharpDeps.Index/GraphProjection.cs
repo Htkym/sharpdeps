@@ -14,6 +14,17 @@ internal static class GraphProjection
     private sealed record SymbolRow(HarnessNode Node, Position[] Locations, string Name, string FullName,
         int Kind, bool IsTest, IndexSearchText? Metadata, (string Title, string Body)? Tokens, byte[]? Outline);
 
+    internal static int SymbolKind(HarnessNode node, IndexSearchText? metadata) => node.Kind switch
+    {
+        HarnessNodeKind.Document => 10, HarnessNodeKind.Section => 11, HarnessNodeKind.Route => 12,
+        HarnessNodeKind.SourceFile => 13,
+        _ => node.SymbolKind switch
+        {
+            "interface" => 1, "struct" => 3, "record" => 4, "enum" => 5, "method" => 6, "property" => 7,
+            "field" => 8, "event" => 9, _ => metadata?.IsInterface == true ? 1 : node.Kind == HarnessNodeKind.Member ? 6 : 2
+        }
+    };
+
     internal static int[] LineStarts(string text)
     {
         var starts = new List<int> { 0 };
@@ -176,16 +187,7 @@ internal static class GraphProjection
                 : node.Kind == HarnessNodeKind.Document ? Path.GetFileName(fullName) : node.Name;
             var isTest = metadata?.IsTest == true || owners.FirstOrDefault() is { } ownerOccurrence &&
                 projectTests.GetValueOrDefault(variants[ownerOccurrence.VariantId].ProjectId);
-            var kind = node.Kind switch
-            {
-                HarnessNodeKind.Document => 10, HarnessNodeKind.Section => 11, HarnessNodeKind.Route => 12,
-                HarnessNodeKind.SourceFile => 13,
-                _ => node.SymbolKind switch
-                {
-                    "interface" => 1, "struct" => 3, "record" => 4, "enum" => 5, "method" => 6, "property" => 7,
-                    "field" => 8, "event" => 9, _ => metadata?.IsInterface == true ? 1 : node.Kind == HarnessNodeKind.Member ? 6 : 2
-                }
-            };
+            var kind = SymbolKind(node, metadata);
             var write = changed == null || !previous!.ContainsKey(node.Id) ||
                 locations.Any(p => changed.Contains(p.Path) || Role(p) == 4);
             return new(node, locations, name, fullName, kind, isTest, metadata,

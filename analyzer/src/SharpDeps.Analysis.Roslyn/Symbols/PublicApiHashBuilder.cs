@@ -24,10 +24,10 @@ public static class PublicApiHashBuilder
     public static byte[] Compute(Compilation compilation, CancellationToken cancellationToken = default)
         => Compute(compilation, null, cancellationToken);
 
-    internal sealed record AddedProperties(HashSet<string> Members, HashSet<string> BaseTypes);
+    internal sealed record AddedMembers(HashSet<string> Members, HashSet<string> BaseTypes);
 
-    internal static AddedProperties? NewStaticProperties(Compilation compilation, byte[] priorHash,
-        IReadOnlySet<string> priorNames, CancellationToken token)
+    internal static AddedMembers? NewMembers(Compilation compilation, byte[] priorHash,
+        IReadOnlySet<string> priorNames, CancellationToken token, ISymbol? inserted = null)
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
         var baseTypes = new HashSet<string>(StringComparer.Ordinal);
@@ -39,12 +39,14 @@ public static class PublicApiHashBuilder
             if (type.TypeKind != TypeKind.Class || type.IsRecord || type.IsExtension || type.IsFileLocal ||
                 type.DeclaredAccessibility != Accessibility.Public || type.AllInterfaces.Length != 0 ||
                 type.BaseType?.SpecialType != SpecialType.System_Object) continue;
-            foreach (var property in type.GetMembers().OfType<IPropertySymbol>())
+            if (inserted != null && !SymbolEqualityComparer.Default.Equals(inserted.ContainingType, type)) continue;
+            IEnumerable<ISymbol> candidates = inserted != null ? [inserted]
+                : type.GetMembers().OfType<IPropertySymbol>().Where(p => p.IsStatic);
+            foreach (var member in candidates)
             {
-                if (!property.IsStatic || property.IsImplicitlyDeclared || property.GetMethod is null ||
-                    property.DeclaredAccessibility != Accessibility.Public || property.SetMethod != null ||
-                    property.IsIndexer || property.GetAttributes().Length != 0 || priorNames.Contains(property.Name) ||
-                    property.Name is "Length" or "Count" or "Item" or "Current" or "GetEnumerator" or "GetAsyncEnumerator"
+                if (member.IsImplicitlyDeclared || member.DeclaredAccessibility != Accessibility.Public ||
+                    member.GetAttributes().Length != 0 || priorNames.Contains(member.Name) ||
+                    member.Name is "Main" or "Length" or "Count" or "Item" or "Current" or "GetEnumerator" or "GetAsyncEnumerator"
                         or "GetAwaiter" or "IsCompleted" or "MoveNext" or "MoveNextAsync" or "Dispose" or "DisposeAsync"
                         or "Deconstruct" or "Add" or "Slice" or "Empty" or "Where" or "Select" or "SelectMany"
                         or "OrderBy" or "ThenBy" or "OrderByDescending" or "ThenByDescending" or "GroupBy"
@@ -54,10 +56,15 @@ public static class PublicApiHashBuilder
                     if (types.Any(t => SymbolEqualityComparer.Default.Equals(t.BaseType?.OriginalDefinition, type))) continue;
                     baseTypes.Add(type.Name);
                 }
-                names.Add(property.Name);
-                names.Add(property.GetMethod.Name);
-                skipped.Add(property);
-                skipped.Add(property.GetMethod);
+                if (member is IPropertySymbol { IsIndexer: false, GetMethod: { } getter, SetMethod: null })
+                {
+                    names.Add(getter.Name);
+                    skipped.Add(getter);
+                }
+                else if (member is not IMethodSymbol { MethodKind: MethodKind.Ordinary, IsStatic: true, Arity: 0, Parameters.Length: 0 })
+                    continue;
+                names.Add(member.Name);
+                skipped.Add(member);
             }
         }
         return skipped.Count > 0 && Compute(compilation, skipped, token).AsSpan().SequenceEqual(priorHash)

@@ -238,7 +238,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             {
                 var key = changed.Single();
                 if (graph[key].Variant.ErrorDiagnosticCount == 0 && variants[key].ErrorDiagnosticCount == 0 &&
-                    PublicApiHashBuilder.NewStaticProperties(built[key], changes.PreviousApi[key], await changes.MemberNames(key), token) is { } names)
+                    PublicApiHashBuilder.NewMembers(built[key], changes.PreviousApi[key], await changes.MemberNames(key), token) is { } names)
                 {
                     var impacts = cascade.AsParallel().WithCancellation(token)
                         .ToDictionary(id => id, id => Impact(graph[id], names, changes.SavedGenerated(id), token));
@@ -407,7 +407,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
 
     private enum ApiImpact { None, Generation, Binding }
 
-    private static ApiImpact Impact(ProjectBuildRecipe recipe, PublicApiHashBuilder.AddedProperties names,
+    private static ApiImpact Impact(ProjectBuildRecipe recipe, PublicApiHashBuilder.AddedMembers names,
         GeneratedSourceDocumentInfo[] generated, CancellationToken token)
     {
         if (recipe.Variant.ErrorDiagnosticCount != 0 || generated.Length != recipe.Variant.GeneratedDocumentCount ||

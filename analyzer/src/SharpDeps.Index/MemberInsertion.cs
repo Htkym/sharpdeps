@@ -28,9 +28,9 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
         execute("UPDATE symbols SET outline_blob=$outline WHERE sid=$owner",
             ("$outline",Owner.Outline == null ? null : IndexDatabase.Compress(Encoding.UTF8.GetBytes(Owner.Outline))), ("$owner",owner));
         execute("""
-            INSERT INTO symbols SELECT $sid,project_id,file_id,7,$name,$full,$signature,NULL,$line,$line,0,is_test,0,NULL
+            INSERT INTO symbols SELECT $sid,project_id,file_id,$kind,$name,$full,$signature,NULL,$line,$line,0,is_test,0,NULL
             FROM symbols WHERE sid=$owner AND file_id=$file
-            """, ("$sid",sid), ("$name",Member.Name), ("$full",Binding.FullName), ("$signature",Search.Signature),
+            """, ("$sid",sid), ("$kind",GraphProjection.SymbolKind(Member, Search)), ("$name",Member.Name), ("$full",Binding.FullName), ("$signature",Search.Signature),
             ("$line",line), ("$owner",owner), ("$file",file));
         if (Convert.ToInt32(scalar("SELECT changes()")) != 1) throw Invalid();
         execute("INSERT INTO edges VALUES($owner,$sid,20,$file,$line,1,1)",

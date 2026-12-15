@@ -77,12 +77,12 @@ public sealed class DeclarationDependencyCollector
         => CollectCore(inputs, true, cancellationToken);
 
     internal CollectedEvidence? CollectMemberSignature(SymbolIndexInput input, SemanticModel model,
-        PropertyDeclarationSyntax property, string owner, CancellationToken token)
+        MemberDeclarationSyntax declaration, string owner, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        _tree.Begin(property.SyntaxTree, true);
+        _tree.Begin(declaration.SyntaxTree, true);
         var results = new List<CollectedEvidence>();
-        CollectMember(model, input, property, owner, results);
+        CollectMember(model, input, declaration, owner, results);
         return results is [var result] ? result with
         {
             HarnessDeclarationOwners = _harnessOwners[result.Evidence.Id]

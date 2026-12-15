@@ -6,8 +6,11 @@ using Xunit;
 
 public sealed partial class IncrementalSyncTests
 {
-    [Fact]
-    public async Task InsertedPropertyPreservesShiftedSitesAndBindsLaterConsumers()
+    [Theory]
+    [InlineData("public static int Threshold => 5;", "Library.Threshold", "reads")]
+    [InlineData("public int Threshold => 5;", "new Library().Threshold", "reads")]
+    [InlineData("public static int Threshold() => 5;", "Library.Threshold()", "calls")]
+    public async Task InsertedMemberPreservesShiftedSitesAndBindsLaterConsumers(string declaration, string use, string edgeKind)
     {
         using var fixture = new Fixture();
         var token = TestContext.Current.CancellationToken;
@@ -28,7 +31,7 @@ public sealed partial class IncrementalSyncTests
         using var executor = new CoordinatorExecutor(writer);
         var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
         full.Publish(writer, token);
-        var updated = initial.Replace("public static int Read()", "public static int Threshold => 5;\n    public static int Read()");
+        var updated = initial.Replace("public static int Read()", declaration + "\n    public static int Read()");
         File.WriteAllText(library, updated);
         var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
         Assert.Equal("tier1b-cascade", delta.SyncMode);
@@ -97,14 +100,44 @@ public sealed partial class IncrementalSyncTests
             Assert.Contains(graph.Edges, edge => edge.TargetNodeId == property.Id && edge.TargetOccurrenceId == occurrence.Id
                 && edge.Kind == "documents_symbol");
         }
-        File.WriteAllText(Path.Combine(fixture.Root, "App/App.cs"), "class App { public int Use() => Library.Threshold; }");
+        File.WriteAllText(Path.Combine(fixture.Root, "App/App.cs"), "class App { public int Use() => " + use + "; }");
         var consumer = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
         consumer.Publish(writer, token);
         consumer.DiscardPreparedState!();
         Assert.Equal(0L, query.ExecuteScalar());
         using var final = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
         var result = final.Snapshot(token).Graph;
-        Assert.Contains(result.Edges, e => e.Kind == "reads" && result.Nodes.Any(n => n.Id == e.TargetNodeId && n.Name == "Threshold"));
+        Assert.Contains(result.Edges, e => e.Kind == edgeKind && result.Nodes.Any(n => n.Id == e.TargetNodeId && n.Name == "Threshold"));
+    }
+
+    [Fact]
+    public async Task InsertedMethodConflictingWithAnExistingAccessorReportsTheCompilerError()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var library = Path.Combine(fixture.Root, "Library/Library.cs");
+        var source = """
+            public class Library
+            {
+                public static int Number => 0;
+                public static int Read() => Number;
+            }
+            """;
+        File.WriteAllText(Path.Combine(fixture.Root, "Guide.md"), "# Guide\n");
+        File.WriteAllText(library, source);
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+
+        File.WriteAllText(library, source.Replace("public static int Read()", "public static int get_Number() => 4;\n    public static int Read()"));
+        using var executor = new CoordinatorExecutor(writer);
+        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        try
+        {
+            Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.compilerErrors" && d.Count == 1);
+        }
+        finally { delta.DiscardPreparedState?.Invoke(); }
     }
 
     [Fact]
