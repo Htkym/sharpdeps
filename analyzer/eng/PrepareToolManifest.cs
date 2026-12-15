@@ -112,12 +112,22 @@ static bool OnStartupPath(Type owner, MethodBase method) => owner.Name switch
         or "IndexSectionIdentity" or "IndexSearchText" or "ParagraphProof" or "DocumentKeys" or "SearchTokenizer"
         or "EvidenceParts" or "SavedEvidence" or "SnapshotEncoder" or "SnapshotDecoder" or "FreshnessChecker"
         or "HarnessIdentity" or "MarkdownIdentity" or "PhaseMetrics" or "SourceTextEncoding" => true,
-    "GraphProjection" => method.Name is ".cctor" or "Terms",
+    "GraphProjection" => method.Name is ".cctor" or "Terms" or "LineStarts",
     "CsrGraphCache" => method.IsConstructor || method.Name is ".cctor" or "Load" or "MergeChildren" or "Merge"
         or "Source" or "Target" or "get_Edges" or "PackOrdered" or "Encode"
         || method.Name.StartsWith("<Load>", StringComparison.Ordinal),
-    "CliIndexer" => !method.DeclaringType!.Name.Contains("BuildCoreAsync") && !method.Name.Contains("BuildCoreAsync"),
-    "IndexWriter" => method.IsConstructor || method.Name == "Dispose" || method.Name.StartsWith("Open", StringComparison.Ordinal)
+    "CliIndexer" => StartupMethod(method.Name) && StartupMethod(method.DeclaringType!.Name),
+    "IndexSnapshotValidator" => method.Name is "ValidateRelativePath" or "Identifier" or "PrintableAscii" or "Require",
+    "SourceDelta" => method.Name == "RequiresCatalog",
+    "CliProjectReuse" => method.Name == "IsExecutionDiagnostic",
+    "Identity" => method.Name == "FormatId",
+    "IndexWriter" => method.DeclaringType!.Name == "MarkdownInputCheck"
+        || method.Name is "RequireTrust" or "get_BeforePublish" or "get_IndexPath" or "get_CanonicalRoot" or "get_WorkspaceUuid"
+        || method.IsConstructor || method.Name == "Dispose" || method.Name.StartsWith("Open", StringComparison.Ordinal)
         || method.Name.Contains("Markdown") || method.Name.Contains("Append"),
     _ => false
 };
+
+static bool StartupMethod(string name) => !name.Contains("BuildCoreAsync") && !name.Contains("Member")
+    && !name.Contains("Content") && !name.Contains("Source") && !name.Contains("Call")
+    && !name.Contains("Catalog") && !name.Contains("Edit") && !name.Contains("RazorMarkup");
