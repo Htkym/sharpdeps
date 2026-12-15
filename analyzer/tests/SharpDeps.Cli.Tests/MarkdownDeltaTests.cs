@@ -456,8 +456,8 @@ public sealed partial class IncrementalSyncTests
         var options = fixture.Options;
         var guide = Path.Combine(fixture.Root, "Guide.md");
         var other = Path.Combine(fixture.Root, "Other.md");
-        File.WriteAllText(guide, "# Guide\n\n[Other](Other.md#other)\n\nOriginal text.\n");
-        File.WriteAllText(other, "# Other\n\n[Guide](Guide.md#guide)\n\nAnother entry.\n");
+        File.WriteAllText(guide, "# Guide\n\n[Other](Other.md#other) and [Library](Library/Library.cs)\n\nOriginal text.\n");
+        File.WriteAllText(other, "# Other\n\n[Guide](Guide.md#guide) and [App](./App/App.cs)\n\nAnother entry.\n");
         using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
         var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
         full.Publish(writer, token);
@@ -478,6 +478,11 @@ public sealed partial class IncrementalSyncTests
         }
         using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
         var actual = reader.Snapshot(token);
+        var nodes = actual.Graph.Nodes.ToDictionary(n => n.Id);
+        var links = actual.Graph.Edges.Where(e => e.Kind == "documents_symbol")
+            .Select(e => (nodes[e.SourceNodeId].Name, nodes[e.TargetNodeId].Name)).ToHashSet();
+        Assert.Contains(("Library/Library.cs", "Read"), links);
+        Assert.Contains(("./App/App.cs", "Use"), links);
         Assert.NotEmpty(reader.Search("HarvestNotes", token: token));
         Assert.NotEmpty(reader.Search("VineyardPlans", token: token));
         Assert.Equal("PlantingSchedule.", actual.SearchText.Single(f => f.Heading == "GardenPlans").Body);

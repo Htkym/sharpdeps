@@ -102,10 +102,11 @@ public static partial class MarkdownSymbolResolver
         return keys;
     }
 
-    internal sealed class CatalogIndex(HarnessGraphEnvelope graph, IReadOnlyList<MarkdownSymbolCandidate> symbols, CancellationToken token)
+    internal sealed class CatalogIndex(HarnessGraphEnvelope graph, IReadOnlyList<MarkdownSymbolCandidate> symbols,
+        CancellationToken token, HashSet<string>? keys = null)
     {
         private readonly HashSet<string?> sources = ValidateCatalog(new(graph, symbols), graph.WorkspaceId, token);
-        internal ILookup<string, MarkdownSymbolCandidate> Names { get; } = IndexNames(symbols, token);
+        internal ILookup<string, MarkdownSymbolCandidate> Names { get; } = IndexNames(symbols, token, keys);
 
         internal void Check(MarkdownSymbolCatalog catalog, string workspaceId, CancellationToken cancellation)
         {
@@ -347,20 +348,27 @@ public static partial class MarkdownSymbolResolver
 
     /// <summary>Append evidence to this source generation. The owner first merges referenced nodes/variants/occurrences into graph.</summary>
     public static HarnessGraphEnvelope ProjectGraph(HarnessGraphEnvelope graph, MarkdownSymbolResolution resolution)
+        => ProjectGraphs(graph, [resolution]);
+
+    internal static HarnessGraphEnvelope ProjectGraphs(HarnessGraphEnvelope graph, IReadOnlyList<MarkdownSymbolResolution> resolutions)
     {
         HarnessGraphContract.ValidateHeader(graph);
-        ArgumentNullException.ThrowIfNull(resolution);
-        if (graph.WorkspaceId != resolution.WorkspaceId || graph.SnapshotId != resolution.SnapshotId
-            || graph.Generation != resolution.Generation || !graph.Nodes.Any(n => n.Id == resolution.DocumentId
-                && n.Location == resolution.DocumentLocation))
-            throw new ArgumentException("Mention evidence must be projected into its original workspace/source generation.");
-        var existing = graph.Nodes.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
-        if (resolution.Mentions.Any(m => !existing.Contains(m.OwnerNodeId)
-            || m.CandidateNodeIds.Any(id => !existing.Contains(id) || (m.Scope.VariantId is { } variant
-                && (!graph.Variants.Any(v => v.Id == variant) || !graph.SymbolOccurrences.Any(o =>
-                    o.LogicalSymbolId == id && o.VariantId == variant))))))
-            throw new ArgumentException("The owner must merge all mention owners and selected symbol nodes/variants/occurrences before projection.");
-        return ProjectMentions(graph, resolution.Mentions, resolution.Reasons.Count != 0);
+        var existing = graph.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        foreach (var resolution in resolutions)
+        {
+            ArgumentNullException.ThrowIfNull(resolution);
+            if (graph.WorkspaceId != resolution.WorkspaceId || graph.SnapshotId != resolution.SnapshotId
+                || graph.Generation != resolution.Generation || !existing.TryGetValue(resolution.DocumentId, out var document)
+                || document.Location != resolution.DocumentLocation)
+                throw new ArgumentException("Mention evidence must be projected into its original workspace/source generation.");
+            if (resolution.Mentions.Any(m => !existing.ContainsKey(m.OwnerNodeId)
+                || m.CandidateNodeIds.Any(id => !existing.ContainsKey(id) || (m.Scope.VariantId is { } variant
+                    && (!graph.Variants.Any(v => v.Id == variant) || !graph.SymbolOccurrences.Any(o =>
+                        o.LogicalSymbolId == id && o.VariantId == variant))))))
+                throw new ArgumentException("The owner must merge all mention owners and selected symbol nodes/variants/occurrences before projection.");
+        }
+        return ProjectMentions(graph, resolutions.Count == 1 ? resolutions[0].Mentions :
+            resolutions.SelectMany(r => r.Mentions).ToArray(), resolutions.Any(r => r.Reasons.Count != 0));
     }
 
     internal static HarnessGraphEnvelope ProjectMentions(HarnessGraphEnvelope graph,
@@ -393,9 +401,10 @@ public static partial class MarkdownSymbolResolver
         => string.Concat(new[] { scope.Project, scope.Namespace, scope.VariantId }.Select(s => s is null ? "-:" : s.Length + ":" + s));
 
     internal static ILookup<string, MarkdownSymbolCandidate> IndexNames(IReadOnlyList<MarkdownSymbolCandidate> symbols,
-        CancellationToken token)
+        CancellationToken token, HashSet<string>? keys = null)
     {
-        return NamesAndSymbols().ToLookup(pair => pair.Key, pair => pair.Symbol, StringComparer.Ordinal);
+        return NamesAndSymbols().Where(pair => keys == null || keys.Contains(pair.Key))
+            .ToLookup(pair => pair.Key, pair => pair.Symbol, StringComparer.Ordinal);
 
         IEnumerable<(string Key, MarkdownSymbolCandidate Symbol)> NamesAndSymbols()
         {

@@ -986,9 +986,28 @@ public static partial class CliIndexer
         }
         using (PhaseMetrics.Measure("markdown.graph-freeze"))
             graph = accumulator?.Freeze() ?? graph;
-        var sources = projections.Count == 0 || markdownOnly && previous!.OmittedCodeNodes > 0 ? Array.Empty<InputText>()
-            : manifest.Values.Where(i => i.File.Kind == "source").ToArray();
-        if (projections.Count != 0) names ??= new MarkdownSymbolResolver.CatalogIndex(codeCatalog, catalogSymbols, token);
+        var linked = new HashSet<string>(StringComparer.Ordinal);
+        var lookup = new HashSet<string>[projections.Count];
+        for (var i = 0; i < projections.Count; i++)
+        {
+            var (_, projection, prepared) = projections[i];
+            lookup[i] = MarkdownSymbolResolver.LookupNames(prepared, token);
+            foreach (var link in projection.Links)
+                if (link.Source.Target is { } linkTarget)
+                {
+                    if (linkTarget.StartsWith("global::", StringComparison.Ordinal)) linkTarget = linkTarget[8..];
+                    linked.Add(linkTarget[(linkTarget.LastIndexOf('/') + 1)..]);
+                }
+        }
+        var sources = linked.Count == 0 || markdownOnly && previous!.OmittedCodeNodes > 0 ? Array.Empty<InputText>()
+            : manifest.Values.Where(i => i.File.Kind == "source" && linked.Contains(Path.GetFileName(i.AbsolutePath))).ToArray();
+        if (projections.Count != 0 && names == null)
+        {
+            var needed = projections.Any(p => p.Projection.Attributes.Any(a => a.Key == "sharpdeps.symbols"))
+                ? null : lookup.SelectMany(keys => keys).Concat(sources.Select(source => source.File.SourceId)).ToHashSet(StringComparer.Ordinal);
+            names = new MarkdownSymbolResolver.CatalogIndex(codeCatalog, catalogSymbols, token, needed);
+        }
+        var resolutions = new MarkdownSymbolResolution[projections.Count];
         var aliasesByDirectory = new Dictionary<string, IReadOnlyDictionary<string, string>>(PathComparer);
         var firstChanged = identities.Count - projections.Count;
         for (var i = 0; i < projections.Count; i++)
@@ -1003,9 +1022,9 @@ public static partial class CliIndexer
             }
             var resolution = MarkdownSymbolResolver.ResolvePrepared(projection, prepared, new(codeCatalog, catalogSymbols, aliases),
                 names, scope: null, token);
-            graph = MarkdownSymbolResolver.ProjectGraph(graph, resolution);
+            resolutions[i] = resolution;
             var keys = resolution.Mentions.Select(m => MarkdownSymbolResolver.LookupKey(m, aliases))
-                .OfType<string>().Union(MarkdownSymbolResolver.LookupNames(prepared, token), StringComparer.Ordinal)
+                .OfType<string>().Union(lookup[i], StringComparer.Ordinal)
                 .Order(StringComparer.Ordinal).ToArray();
             identities[firstChanged + i] = identities[firstChanged + i] with
             {
@@ -1016,6 +1035,7 @@ public static partial class CliIndexer
                 Diagnostics = projection.ProjectionReasons.Concat(resolution.Reasons).Distinct(StringComparer.Ordinal).ToArray()
             };
         }
+        if (resolutions.Length != 0) graph = MarkdownSymbolResolver.ProjectGraphs(graph, resolutions);
         if (semanticEdges.Count != 0) graph = graph with { Edges = semanticEdges.Concat(graph.Edges).ToArray() };
         foreach (var reason in identities.SelectMany(document => document.Diagnostics))
             diagnostics["markdown." + reason] = diagnostics.GetValueOrDefault("markdown." + reason) + 1;
