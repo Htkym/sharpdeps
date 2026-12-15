@@ -13,7 +13,6 @@ public static class IndexSnapshotValidator
     public const int MaximumSearchFieldUtf16 = 64 * 1024;
     public const int MaximumSearchTextUtf16 = 32 * 1024 * 1024;
     public const int MaximumReuseCatalogUtf16 = 32 * 1024 * 1024;
-    public const int MaximumProjectProofUtf16 = 32 * 1024 * 1024;
     public const int MaximumCollectionItems = 1_000_000;
     public const long MaximumInputFileBytes = 64L * 1024 * 1024;
     public const long MaximumInputTotalBytes = 256L * 1024 * 1024;
@@ -36,12 +35,17 @@ public static class IndexSnapshotValidator
     public static void ValidateRelativePath(string path)
     {
         Identifier(path, "Relative path", MaximumPathUtf16);
-        Require(!path.StartsWith('/') && !path.Contains(':') && !path.Contains('\\')
-            && !path.Split('/').Any(s => s is "" or "." or ".."), "Use an owner-normalized workspace-relative path.");
+        const string invalid = "Use an owner-normalized workspace-relative path.";
+        var rest = path.AsSpan();
+        Require(!rest.ContainsAny(':', '\\'), invalid);
+        foreach (var range in rest.Split('/'))
+            Require(rest[range] is not ("" or "." or ".."), invalid);
     }
 
+    private static readonly System.Buffers.SearchValues<char> Hex = System.Buffers.SearchValues.Create("0123456789abcdef");
+
     public static void ValidateHash(string hash)
-        => Require(hash is not null && hash.Length == 64 && !hash.AsSpan().ContainsAnyExcept("0123456789abcdef"),
+        => Require(hash is not null && hash.Length == 64 && !hash.AsSpan().ContainsAnyExcept(Hex),
             "A lowercase full SHA256 hash is required.");
 
     private static IndexValidationLookups ValidateCore(IndexSnapshot snapshot, CancellationToken token)
@@ -55,7 +59,7 @@ public static class IndexSnapshotValidator
         var nodes = Unique(graph.Nodes, n => n.Id, "Node", token);
         var variants = Unique(graph.Variants, v => v.Id, "Variant", token);
         var occurrences = Unique(graph.SymbolOccurrences, o => o.Id, "Occurrence", token);
-        _ = Unique(graph.Edges, e => e.Id, "Edge", token);
+        Count(graph.Edges, "Edge");
         var files = Unique(snapshot.Files, f => f.SourceId, "Source file", token);
         var filesByPath = new Dictionary<string, IndexFile>(StringComparer.OrdinalIgnoreCase);
         long inputBytes = 0;
@@ -133,7 +137,7 @@ public static class IndexSnapshotValidator
                     HashId(node.Id, "hpr");
                     Require(node.ParentId == graph.WorkspaceId, "A project must belong to the workspace root.");
                     break;
-                case HarnessNodeKind.Namespace or HarnessNodeKind.Type or HarnessNodeKind.Member or HarnessNodeKind.ExternalSymbol:
+                case HarnessNodeKind.Namespace or HarnessNodeKind.Type or HarnessNodeKind.Member or HarnessNodeKind.Route or HarnessNodeKind.ExternalSymbol:
                     HashId(node.Id, "hsym"); break;
                 case HarnessNodeKind.Document: HashId(node.Id, "hdoc"); break;
                 case HarnessNodeKind.Section: HashId(node.Id, "hsec"); break;
@@ -142,7 +146,7 @@ public static class IndexSnapshotValidator
             }
             Location(node.Location);
         }
-        var owners = new Dictionary<string, (string? Project, string? Document)>(StringComparer.Ordinal);
+        var owners = new Dictionary<string, (string? Project, string? Document)>(nodes.Count, StringComparer.Ordinal);
         var ownerPending = new List<HarnessNode>();
         var ownerSeen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var node in nodes.Values) { token.ThrowIfCancellationRequested(); Owner(node.Id); }
@@ -171,40 +175,40 @@ public static class IndexSnapshotValidator
             if (occurrence.Declarations is not null)
             {
                 Count(occurrence.Declarations, "Declarations");
-                var declarations = new HashSet<HarnessLocation>();
+                var declarations = occurrence.Declarations.Count > 1 ? new HashSet<HarnessLocation>() : null;
                 foreach (var declaration in occurrence.Declarations)
                 {
                     token.ThrowIfCancellationRequested();
-                    Require(declaration is not null && declarations.Add(declaration), "Declaration locations must be non-null and unique.");
+                    Require(declaration is not null && declarations?.Add(declaration) != false, "Declaration locations must be non-null and unique.");
                     Location(declaration);
                 }
-                Require(occurrence.Location is null || declarations.Contains(occurrence.Location),
+                Require(occurrence.Location is null || occurrence.Declarations.Contains(occurrence.Location),
                     "The primary occurrence location must be one of its declared locations.");
             }
         }
-        var catalogOccurrences = files.Values.Any(f => f.Reuse is not null)
-            ? Checked(occurrences.Values, token).GroupBy(o => o.LogicalSymbolId, StringComparer.Ordinal)
-                .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal) : null;
-        foreach (var file in files.Values.Where(f => f.Reuse is not null))
+        long recipeBytes = 0;
+        foreach (var project in snapshot.Projects)
         {
-            token.ThrowIfCancellationRequested();
-            var reuse = file.Reuse!;
-            Require(!file.Deleted, "Reuse proof must belong to a live target input.");
-            Identifier(reuse.OwnerVersion, "Reuse owner version", 128);
-            ValidateHash(reuse.OptionsHash); ValidateHash(reuse.InputHash);
-            ValidateHash(reuse.EnvironmentHash); ValidateHash(reuse.DependencyHash);
-            Identifier(reuse.SdkPath, "Reuse SDK path", MaximumPathUtf16);
-            Count(reuse.Catalog, "Reuse catalog");
+            ValidateRelativePath(project.Path);
+            recipeBytes += project.CacheLength;
+            Require(project.ApiHash.Length == 32, "Invalid API fingerprint.");
+            Require(recipeBytes <= MaximumInputTotalBytes, "Compiler recipes exceed the snapshot budget.");
+        }
+        var catalogOccurrences = snapshot.Catalog.Count > 0
+            ? Checked(occurrences.Values, token).ToLookup(o => o.LogicalSymbolId, StringComparer.Ordinal) : null;
+        {
+            Count(snapshot.Catalog, "Reuse catalog");
             long catalogLength = 0;
-            foreach (var symbol in reuse.Catalog)
+            foreach (var symbol in snapshot.Catalog)
             {
                 token.ThrowIfCancellationRequested();
                 Require(symbol is not null, "Reuse catalog symbol cannot be null.");
                 Require(nodes.TryGetValue(symbol.NodeId, out var node)
                     && node.Kind is HarnessNodeKind.Type or HarnessNodeKind.Member or HarnessNodeKind.ExternalSymbol,
                     "Reuse catalog must identify a real symbol node.");
-                foreach (var value in new[] { symbol.FullName, symbol.ShortName, symbol.DocumentationId,
-                    symbol.Project, symbol.Namespace, symbol.VariantId, symbol.SourceId })
+                ReadOnlySpan<string?> fields = [symbol.FullName, symbol.ShortName, symbol.DocumentationId,
+                    symbol.Project, symbol.Namespace, symbol.VariantId, symbol.SourceId];
+                foreach (var value in fields)
                 {
                     token.ThrowIfCancellationRequested();
                     if (value is null) continue;
@@ -214,7 +218,7 @@ public static class IndexSnapshotValidator
                 }
                 Require(!string.IsNullOrWhiteSpace(symbol.FullName) && !string.IsNullOrWhiteSpace(symbol.ShortName),
                     "Reuse catalog needs exact symbol names.");
-                var symbolOccurrences = catalogOccurrences!.GetValueOrDefault(symbol.NodeId) ?? [];
+                var symbolOccurrences = catalogOccurrences![symbol.NodeId];
                 if (symbol.VariantId is not null)
                     Require(variants.ContainsKey(symbol.VariantId) && symbolOccurrences.Any(o => o.VariantId == symbol.VariantId),
                         "Reuse catalog variant must identify an actual occurrence.");
@@ -224,58 +228,56 @@ public static class IndexSnapshotValidator
                             && (o.Location?.SourceId == symbol.SourceId || o.Declarations?.Any(d => d.SourceId == symbol.SourceId) == true))),
                         "Reuse catalog source must identify an actual declaration.");
             }
-            if (reuse.Projects is { } projects)
-            {
-                Identifier(projects.Version, "Project reuse version", 128);
-                ValidateHash(projects.StructureHash);
-                Require(projects.Variants is { Count: > 0 and <= 64 }, "Project reuse needs a bounded variant set.");
-                var projectProofs = Unique(projects.Variants, p => p.Key, "Project reuse key", token);
-                Require(projectProofs.Values.Select(p => p.VariantId).Distinct(StringComparer.Ordinal).Count() == variants.Count
-                    && projectProofs.Count == variants.Count, "Project proof must cover exactly the graph variants.");
-                var sources = new HashSet<string>(StringComparer.Ordinal);
-                long dataLength = 0;
-                foreach (var project in projectProofs.Values)
-                {
-                    token.ThrowIfCancellationRequested();
-                    Require(variants.TryGetValue(project.VariantId, out var variant) && variant.ProjectId == project.ProjectId,
-                        "Project proof must bind the actual project variant.");
-                    Count(project.SourceIds, "Project reuse sources"); Count(project.References, "Project reuse references");
-                    Require(Checked(project.SourceIds, token).Distinct(StringComparer.Ordinal).Count() == project.SourceIds.Count
-                        && Checked(project.References, token).Distinct(StringComparer.Ordinal).Count() == project.References.Count,
-                        "Project proof source/reference sets must be unique.");
-                    foreach (var source in project.SourceIds)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        Require(files.TryGetValue(source, out var input) && input.Kind == "source" && !input.Deleted,
-                            "Project proof source must be a live captured compiler input.");
-                        sources.Add(source);
-                    }
-                    foreach (var reference in Checked(project.References, token))
-                        Require(reference != project.Key && projectProofs.ContainsKey(reference), "Project reference proof is not closed.");
-                    Require(project.Data.ValueKind == JsonValueKind.Object, "Project extraction data must be an object.");
-                    dataLength = checked(dataLength + project.Data.GetRawText().Length);
-                    Require(dataLength <= MaximumProjectProofUtf16, "Project extraction proof exceeds its bounded text budget.");
-                }
-                Require(sources.SetEquals(Checked(files.Values, token).Where(f => !f.Deleted && f.Kind == "source").Select(f => f.SourceId)),
-                    "Project proof must own every captured compiler input; shared inputs may have several owners.");
-            }
         }
+        var unordered = 0;
         long extensionDisplayLength = 0;
         long httpGetTemplateLength = 0;
-        foreach (var edge in graph.Edges)
+        if (graph.Edges.Count < 1024)
+            for (var i = 0; i < graph.Edges.Count; i++) ValidateEdge(i);
+        else
+        {
+            try
+            {
+                Parallel.For(0, graph.Edges.Count, new ParallelOptions { CancellationToken = token }, ValidateEdge);
+            }
+            catch (AggregateException error)
+            {
+                token.ThrowIfCancellationRequested();
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.Flatten().InnerExceptions[0]);
+            }
+        }
+        if (unordered != 0)
+        {
+            var edgeIds = new HashSet<string>(graph.Edges.Count, StringComparer.Ordinal);
+            foreach (var edge in graph.Edges)
+            {
+                token.ThrowIfCancellationRequested();
+                Require(edgeIds.Add(edge.Id), "Edge IDs must be unique.");
+            }
+        }
+
+        void ValidateEdge(int index)
         {
             token.ThrowIfCancellationRequested();
-            Require(nodes.ContainsKey(edge.SourceNodeId) && nodes.ContainsKey(edge.TargetNodeId), "Edge endpoints do not exist.");
+            var edge = graph.Edges[index];
+            Require(edge is not null, "Edge cannot be null.");
+            Identifier(edge.Id, "Edge ID");
+            if (index != 0 && Volatile.Read(ref unordered) == 0 && string.CompareOrdinal(graph.Edges[index - 1]?.Id, edge.Id) >= 0)
+                Interlocked.Exchange(ref unordered, 1);
             Require(Enum.IsDefined(edge.Certainty), "Unknown edge certainty.");
             // Kind/producer are extensible strings in harness-v1, unlike the closed node/certainty enums.
             Identifier(edge.Kind, "Edge kind", 128); Identifier(edge.Producer, "Edge producer", 256);
             if (edge.Origin is not null) Identifier(edge.Origin, "Edge origin", 256);
-            if (edge.VariantId is not null) Require(variants.ContainsKey(edge.VariantId), "Edge variant does not exist.");
             if (edge.SourceOccurrenceId is not null)
             {
                 Require(occurrences.TryGetValue(edge.SourceOccurrenceId, out var source)
                     && source.LogicalSymbolId == edge.SourceNodeId, "Edge source occurrence does not match its logical endpoint.");
                 Require(edge.VariantId == source.VariantId, "Edge variant does not match its source occurrence.");
+            }
+            else
+            {
+                Require(nodes.ContainsKey(edge.SourceNodeId), "Edge endpoints do not exist.");
+                if (edge.VariantId is not null) Require(variants.ContainsKey(edge.VariantId), "Edge variant does not exist.");
             }
             if (edge.TargetOccurrenceId is not null)
             {
@@ -286,6 +288,7 @@ public static class IndexSnapshotValidator
                 if (edge.SourceOccurrenceId is null && edge.VariantId is not null)
                     Require(edge.VariantId == target.VariantId, "Selected target occurrence belongs to another variant.");
             }
+            else Require(nodes.ContainsKey(edge.TargetNodeId), "Edge endpoints do not exist.");
             Location(edge.Evidence);
             if (edge.ExtensionBinding is { } binding)
             {
@@ -299,9 +302,8 @@ public static class IndexSnapshotValidator
                     Require(binding.OmissionReason is null, "Saved extension binding metadata cannot have an omission reason.");
                     Identifier(binding.ReceiverTypeDisplay!, "Extension receiver display", HarnessExtensionBinding.MaximumReceiverDisplayUtf16);
                     Identifier(binding.ConstructedMethodDisplay!, "Extension method display", HarnessExtensionBinding.MaximumMethodDisplayUtf16);
-                    extensionDisplayLength = checked(extensionDisplayLength + binding.ReceiverTypeDisplay!.Length
-                        + binding.ConstructedMethodDisplay!.Length);
-                    Require(extensionDisplayLength <= HarnessExtensionBinding.MaximumSnapshotDisplayUtf16,
+                    var length = binding.ReceiverTypeDisplay!.Length + binding.ConstructedMethodDisplay!.Length;
+                    Require(Interlocked.Add(ref extensionDisplayLength, length) <= HarnessExtensionBinding.MaximumSnapshotDisplayUtf16,
                         "Extension binding displays exceed the snapshot text budget.");
                 }
                 else
@@ -339,8 +341,7 @@ public static class IndexSnapshotValidator
                         "HttpGet literal range must follow its attribute name within the original UTF-16 source.");
                     Require(DeclaredHere(source.Location, literal) || source.Declarations?.Any(location => DeclaredHere(location, literal)) == true,
                         "HttpGet literal evidence must belong to its saved member declaration.");
-                    httpGetTemplateLength = checked(httpGetTemplateLength + declaration.Template!.Length);
-                    Require(httpGetTemplateLength <= HarnessHttpGetDeclaration.MaximumSnapshotTemplateUtf16,
+                    Require(Interlocked.Add(ref httpGetTemplateLength, declaration.Template!.Length) <= HarnessHttpGetDeclaration.MaximumSnapshotTemplateUtf16,
                         "HttpGet templates exceed the snapshot text budget.");
                 }
                 else
@@ -358,7 +359,7 @@ public static class IndexSnapshotValidator
             }
         }
         Count(graph.LegacyReferences, "Legacy references");
-        var legacy = new HashSet<(int Schema, string Legacy, string Node, string? Occurrence)>();
+        var legacy = new HashSet<(int Schema, string Legacy, string Node, string? Occurrence)>(graph.LegacyReferences.Count);
         foreach (var reference in graph.LegacyReferences)
         {
             token.ThrowIfCancellationRequested();
@@ -446,25 +447,27 @@ public static class IndexSnapshotValidator
             Require(aliases.Add((alias.Kind, alias.OldId, alias.NewId)), "Aliases must be unique.");
         }
         var search = Unique(snapshot.SearchText, s => s.NodeId, "Search node", token);
-        long searchLength = 0;
+        long searchLength = snapshot.DeferredSearchLength ?? 0;
+        Require(searchLength is >= 0 and <= MaximumSearchTextUtf16, "Invalid deferred search size.");
         foreach (var row in search.Values)
         {
             token.ThrowIfCancellationRequested();
             Require(nodes.ContainsKey(row.NodeId), "Search node does not exist.");
-            foreach (var value in new[] { row.Name, row.Signature, row.Heading, row.Body, row.Path })
+            ReadOnlySpan<string> fields = [row.Name, row.Signature, row.Heading, row.Body, row.Path];
+            foreach (var value in fields)
             {
                 token.ThrowIfCancellationRequested();
                 Text(value, "Search field", MaximumSearchFieldUtf16);
                 searchLength = checked(searchLength + value.Length);
                 Require(searchLength <= MaximumSearchTextUtf16, "Selected search text exceeds the snapshot limit.");
             }
-            if (row.Path.Length != 0) ValidateRelativePath(row.Path);
+            if (row.Path.Length != 0 && !filesByPath.ContainsKey(row.Path)) ValidateRelativePath(row.Path);
         }
         token.ThrowIfCancellationRequested();
         if (bodyIntegrityError is not null)
             throw bodyIntegrityError;
 
-        return new(nodes, occurrences, files);
+        return new(nodes, files, search);
 
         void Location(HarnessLocation? location)
         {
@@ -478,7 +481,8 @@ public static class IndexSnapshotValidator
             // Exact ordinal membership already proves the source ID passed the manifest identifier checks.
             Require(!file.Deleted, "Location source is not a live manifest file.");
             Require(location.ContentHash == file.ContentHash, "Location content hash differs from its manifest source.");
-            if (location.SourceVersion is not null) Text(location.SourceVersion, "Source version", 4096);
+            if (location.SourceVersion is not null && location.SourceVersion != file.ContentHash)
+                Text(location.SourceVersion, "Source version", 4096);
             if (location.RawSpan is { } span)
                 Require(span.Start >= 0 && span.Length >= 0 && (long)span.Start + span.Length <= int.MaxValue
                     && (file.Utf16Length is null || (long)span.Start + span.Length <= file.Utf16Length.Value),
@@ -513,7 +517,7 @@ public static class IndexSnapshotValidator
     }
 
     private static bool IsSymbol(HarnessNodeKind kind)
-        => kind is HarnessNodeKind.Namespace or HarnessNodeKind.Type or HarnessNodeKind.Member or HarnessNodeKind.ExternalSymbol;
+        => kind is HarnessNodeKind.Namespace or HarnessNodeKind.Type or HarnessNodeKind.Member or HarnessNodeKind.Route or HarnessNodeKind.ExternalSymbol;
 
     private static Dictionary<string, T> Unique<T>(IReadOnlyList<T> values, Func<T, string> key, string label, CancellationToken token) where T : class
     {
@@ -544,7 +548,7 @@ public static class IndexSnapshotValidator
 
     private static void HashId(string id, string prefix)
         => Require(id.Length == prefix.Length + 65 && id.StartsWith(prefix, StringComparison.Ordinal) && id[prefix.Length] == '_'
-            && !id.AsSpan(prefix.Length + 1).ContainsAnyExcept("0123456789abcdef"), "Non-canonical harness identity.");
+            && !id.AsSpan(prefix.Length + 1).ContainsAnyExcept(Hex), "Non-canonical harness identity.");
 
     private static void OptionalIdentifier(string? value, string label, int limit)
     {
@@ -553,10 +557,14 @@ public static class IndexSnapshotValidator
 
     private static void Identifier(string value, string label, int limit = 2048)
     {
+        if (value is { Length: > 0 } && value.Length <= limit && value[0] != ' ' && value[^1] != ' ' &&
+            PrintableAscii(value)) return;
         Text(value, label, limit);
         if (string.IsNullOrWhiteSpace(value) || value != value.Trim() || ContainsControlCharacters(value.AsSpan()))
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", label + " must be nonempty and owner-normalized.");
     }
+
+    private static bool PrintableAscii(string value) => !value.AsSpan().ContainsAnyExceptInRange(' ', '~');
 
     internal static bool ContainsControlCharacters(ReadOnlySpan<char> value)
         => value.ContainsAnyInRange('\0', '\u001f') || value.ContainsAnyInRange('\u007f', '\u009f');
@@ -576,4 +584,4 @@ public static class IndexSnapshotValidator
 }
 
 internal sealed record IndexValidationLookups(Dictionary<string, HarnessNode> Nodes,
-    Dictionary<string, HarnessSymbolOccurrence> Occurrences, Dictionary<string, IndexFile> Files);
+    Dictionary<string, IndexFile> Files, Dictionary<string, IndexSearchText> Search);

@@ -14,6 +14,9 @@ public sealed class ExternalTypeRegistry
     public void Register(string typeId, string displayName)
         => _displayNameById.TryAdd(typeId, displayName);
 
+    internal void Register(string typeId, Microsoft.CodeAnalysis.ITypeSymbol type)
+        => _displayNameById.GetOrAdd(typeId, static (_, symbol) => Symbols.SymbolResolver.ReportDisplayName(symbol), type);
+
     public IReadOnlyDictionary<string, string> Entries
         => _displayNameById.ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
 }

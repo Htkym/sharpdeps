@@ -30,6 +30,8 @@ public sealed class PackageSourceTests
             File.WriteAllText(Path.Combine(fixture.Root, "Directory.Build.props"),
                 "<Project><PropertyGroup><BaseIntermediateOutputPath>.obj/custom/</BaseIntermediateOutputPath></PropertyGroup></Project>");
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var source = Path.Combine(fixture.Root, "Consumer.cs");
+        File.WriteAllText(source, "public class Consumer { public int Id() => 1; }");
         await fixture.RestoreProject(deadline.Token, customIntermediate);
         var workspace = Guid.NewGuid();
         var index = Path.Combine(fixture.Root, ".sharpdeps", "index.sqlite");
@@ -38,7 +40,6 @@ public sealed class PackageSourceTests
         var first = await CliIndexer.BuildForPublicationAsync(options, null, deadline.Token);
         var package = Assert.Single(first.Snapshot.Files, QueryWorkspace.IsPackage);
         Assert.Contains("PackageType", Assert.Single(first.Snapshot.StoredPackageBodies).Body, StringComparison.Ordinal);
-        Assert.All(first.Snapshot.Files, f => Assert.Null(f.Reuse));
         var type = Assert.Single(first.Snapshot.Graph.Nodes, n => n.Name == "PackageType");
         var occurrence = Assert.Single(first.Snapshot.Graph.SymbolOccurrences,
             o => o.LogicalSymbolId == type.Id && o.Location?.SourceId == package.SourceId);
@@ -57,18 +58,28 @@ public sealed class PackageSourceTests
         var workspaceReader = new QueryWorkspace(fixture.Root);
         Assert.Equal(savedBody, Encoding.UTF8.GetString(workspaceReader.ReadStored(package, savedBody)));
 
+        var update = new CoordinatorUpdate(options, false);
+        Assert.NotNull(IncrementalSyncPlanner.Plan(update, deadline.Token).Noop);
+        File.WriteAllText(source, "public class Consumer { public int Id() => 2; }");
         var pending = await CliIndexer.BuildForPublicationAsync(options, first.Snapshot, deadline.Token);
+        Assert.Equal("tier1a-local", pending.SyncMode);
+        Assert.Equal(first.Snapshot.StoredPackageBodies, pending.Snapshot.StoredPackageBodies);
+        Assert.Contains(pending.Snapshot.Graph.Edges, edge => edge.Id == httpGet.Id);
+        var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false }, first.Snapshot, deadline.Token);
         var assetsPath = Path.Combine(fixture.Root, customIntermediate ? ".obj/custom" : "obj", "project.assets.json");
         var originalAssets = File.ReadAllText(assetsPath);
         File.AppendAllText(assetsPath, "\n");
+        Assert.Null(IncrementalSyncPlanner.Plan(update, deadline.Token).Noop);
         var changed = Assert.Throws<CliIndexException>(() => writer.Commit(IndexStage.Create(pending.Snapshot),
             deadline.Token, pending.VerifySelection));
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", changed.Code);
+        Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<CliIndexException>(cold.VerifySelection).Code);
         File.WriteAllText(assetsPath, originalAssets);
         File.WriteAllText(fixture.SourcePath, PackageFixture.Text + "// changed after staging");
         changed = Assert.Throws<CliIndexException>(() => writer.Commit(IndexStage.Create(pending.Snapshot),
             deadline.Token, pending.VerifySelection));
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", changed.Code);
+        Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<CliIndexException>(cold.VerifySelection).Code);
         await Assert.ThrowsAsync<CliIndexException>(() => CliIndexer.BuildAsync(options, first.Snapshot, deadline.Token));
         using var reader = IndexReader.Open(index, workspace);
         Assert.Equal(1, reader.Snapshot().Graph.Generation);
@@ -104,10 +115,10 @@ public sealed class PackageSourceTests
         entry.ExtractToFile(source);
         var compilationText = File.ReadAllText(source, Encoding.UTF8);
         fixture.Assets["libraries"] = new JsonObject { [library.Key] = library.Value.DeepClone() };
-        fixture.Assets["targets"] = new JsonObject { ["net10.0"] = new JsonObject
+        fixture.Assets["targets"] = new JsonObject { ["net11.0"] = new JsonObject
             { [library.Key] = new JsonObject { ["type"] = "package" } } };
         fixture.SaveAssets();
-        var binding = CliPackageSource.Bind(fixture.ProjectPath, "net10.0", source, compilationText, fixture.Paths);
+        var binding = CliPackageSource.Bind(fixture.ProjectPath, "net11.0", source, compilationText, fixture.Paths);
         Assert.Equal(id, binding.PackageId);
         Assert.Equal(compilationText, binding.Text[binding.CompilationOffset..]);
         Assert.Equal(expectedHash, JsonNode.Parse(File.ReadAllText(Path.Combine(directory, ".nupkg.metadata")))!["contentHash"]!.GetValue<string>());
@@ -122,7 +133,7 @@ public sealed class PackageSourceTests
         {
             ["dependencies"] = new JsonObject
             {
-                ["net10.0"] = new JsonObject { ["Test.Package"] = new JsonObject
+                ["net11.0"] = new JsonObject { ["Test.Package"] = new JsonObject
                     { ["resolved"] = "1.0.0", ["contentHash"] = metadata["contentHash"]!.DeepClone() } },
                 ["net8.0"] = new JsonObject { ["Test.Package"] = new JsonObject
                     { ["resolved"] = "2.0.0", ["contentHash"] = "another-version" } },
@@ -134,20 +145,20 @@ public sealed class PackageSourceTests
         var workspace = Guid.NewGuid();
         var rootId = Identity.WorkspaceRootId(fixture.Root);
         var project = HarnessIdentity.ProjectId(workspace, "App.csproj");
-        var variant = HarnessIdentity.VariantId(workspace, project, "net10.0", "Debug");
+        var variant = HarnessIdentity.VariantId(workspace, project, "net11.0", "Debug");
         SourceDocumentRegistry Registry() => new(rootId, fixture.Root, HarnessIdentity.WorkspaceId(workspace));
         SharpDeps.Analysis.Contracts.SourceDocument Register(SourceDocumentRegistry registry, string key, string stable)
             => registry.RegisterPackage(key, "App", stable, info.PackageId, info.Version, info.RelativePath,
                 fixture.SourcePath, info.ContentHash, info.ByteLength);
         var forward = Registry();
-        var first = Register(forward, "absolute-original|net10.0", variant);
+        var first = Register(forward, "absolute-original|net11.0", variant);
         var other = Register(forward, "other", "other-stable-variant");
         var relocatedRoot = fixture.Root + "-relocated";
         var reverse = new SourceDocumentRegistry(Identity.WorkspaceRootId(relocatedRoot), relocatedRoot,
             HarnessIdentity.WorkspaceId(workspace));
         Assert.Equal(other, Register(reverse, "other", "other-stable-variant"));
-        Assert.Equal(first, Register(reverse, "relocated-absolute|net10.0", variant));
-        Assert.Equal(first, forward.ResolveTreeDocument("absolute-original|net10.0", fixture.Tree));
+        Assert.Equal(first, Register(reverse, "relocated-absolute|net11.0", variant));
+        Assert.Equal(first, forward.ResolveTreeDocument("absolute-original|net11.0", fixture.Tree));
         Assert.Equal("packageSource", first.Origin);
         Assert.Equal(2, forward.Documents.Count);
 
@@ -161,7 +172,7 @@ public sealed class PackageSourceTests
         var index = Path.Combine(fixture.Root, ".sharpdeps", "index.sqlite");
         using (var writer = IndexWriter.Open(fixture.Root, index, workspace, true))
         {
-            Assert.Equal(4, writer.SchemaVersion);
+            Assert.Equal(5, writer.SchemaVersion);
             writer.Commit(IndexStage.Create(snapshot));
         }
         // Neither verification nor stored reads may depend on the extracted package cache.
@@ -178,8 +189,8 @@ public sealed class PackageSourceTests
     }
 
     [Theory]
-    [InlineData("net10.0", "2.0.0")]
-    [InlineData("net10.0", "1.0.0")]
+    [InlineData("net11.0", "2.0.0")]
+    [InlineData("net11.0", "1.0.0")]
     [InlineData("net8.0", "1.0.0")]
     [InlineData("net8.0", "not-a-version")]
     public void MatchingLockEntriesWithoutHashesCannotBypassProvenance(string framework, string version)
@@ -196,7 +207,7 @@ public sealed class PackageSourceTests
     }
 
     [Theory]
-    [InlineData("net10.0")]
+    [InlineData("net11.0")]
     [InlineData("net8.0")]
     public void MatchingLockEntriesRequireResolvedVersionEvenWithValidHash(string framework)
     {
@@ -226,11 +237,11 @@ public sealed class PackageSourceTests
         if (missing == "framework")
             dependencies.Clear();
         else if (missing == "package")
-            dependencies["net10.0"] = new JsonObject();
+            dependencies["net11.0"] = new JsonObject();
         else
         {
-            dependencies["net8.0"] = dependencies["net10.0"]!.DeepClone();
-            dependencies.Remove("net10.0");
+            dependencies["net8.0"] = dependencies["net11.0"]!.DeepClone();
+            dependencies.Remove("net11.0");
         }
         File.WriteAllText(lockPath, locked.ToJsonString());
         var error = Assert.Throws<PackageDocumentRegistrationException>(() => fixture.Bind());
@@ -389,7 +400,7 @@ public sealed class PackageSourceTests
         {
             Directory.CreateDirectory(Path.Combine(Root, "obj"));
             Directory.CreateDirectory(Path.GetDirectoryName(SourcePath)!);
-            File.WriteAllText(ProjectPath, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
+            File.WriteAllText(ProjectPath, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>"
                 + "<ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>");
             CliTests.PinRegisteredSdk(Root);
             Assert.True(SemanticEnvironment.TryRegister(Root, out var reason), reason);
@@ -400,7 +411,7 @@ public sealed class PackageSourceTests
             Assets = new JsonObject
             {
                 ["project"] = new JsonObject { ["restore"] = new JsonObject { ["projectPath"] = ProjectPath, ["packagesPath"] = Cache } },
-                ["targets"] = new JsonObject { ["net10.0"] = new JsonObject { ["test.package/1.0.0"] = new JsonObject { ["type"] = "package" } } },
+                ["targets"] = new JsonObject { ["net11.0"] = new JsonObject { ["test.package/1.0.0"] = new JsonObject { ["type"] = "package" } } },
                 ["libraries"] = new JsonObject { ["test.package/1.0.0"] = new JsonObject
                 {
                     ["type"] = "package", ["path"] = "test.package/1.0.0",
@@ -413,7 +424,7 @@ public sealed class PackageSourceTests
         }
 
         public CliPackageSource.Binding Bind(string? text = null)
-            => CliPackageSource.Bind(ProjectPath, "net10.0", Tree.FilePath, text ?? Tree.GetText().ToString(), Paths);
+            => CliPackageSource.Bind(ProjectPath, "net11.0", Tree.FilePath, text ?? Tree.GetText().ToString(), Paths);
 
         public void SaveAssets() => File.WriteAllText(Path.Combine(Root, "obj", "project.assets.json"), Assets.ToJsonString());
 
@@ -425,7 +436,7 @@ public sealed class PackageSourceTests
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, new JsonObject
             {
-                ["dependencies"] = new JsonObject { ["net10.0"] = new JsonObject
+                ["dependencies"] = new JsonObject { ["net11.0"] = new JsonObject
                     { ["Test.Package"] = new JsonObject { ["resolved"] = "1.0.0", ["contentHash"] = hash } } }
             }.ToJsonString());
         }
@@ -448,7 +459,7 @@ public sealed class PackageSourceTests
             var assetsPath = Path.Combine(Root, customIntermediate ? ".obj/custom" : "obj", "project.assets.json");
             var restored = JsonNode.Parse(File.ReadAllText(assetsPath))!;
             restored["libraries"]!["test.package/1.0.0"] = Assets["libraries"]!["test.package/1.0.0"]!.DeepClone();
-            restored["targets"]!["net10.0"]!["test.package/1.0.0"] = Assets["targets"]!["net10.0"]!["test.package/1.0.0"]!.DeepClone();
+            restored["targets"]!["net11.0"]!["test.package/1.0.0"] = Assets["targets"]!["net11.0"]!["test.package/1.0.0"]!.DeepClone();
             File.WriteAllText(assetsPath, restored.ToJsonString());
         }
 

@@ -6,34 +6,27 @@
     <IsPackable>true</IsPackable>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>sharpdeps</ToolCommandName>
-    <PackageId>SharpDeps.Cli</PackageId>
-    <Version>0.7.0</Version>
+    <PackageId>SharpDeps</PackageId>
+    <Version>1.0.0</Version>
     <PackageIcon>icon.png</PackageIcon>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Description>Index a .NET solution locally. Search C# symbols, find callers and callees, and inspect the matching source lines from the command line.</Description>
-    <PackageTags>dotnet;csharp;code-search;call-graph;dependency-analysis;static-analysis;cli</PackageTags>
+    <Description>Local C# code search and dependency analysis for AI coding agents. Use the SharpDeps CLI or Model Context Protocol (MCP) server to find callers, interface implementations, dependency injection registrations, ASP.NET Core routes and linked Markdown. Includes incremental Roslyn indexing and Skills over MCP.</Description>
+    <PackageTags>dotnet;csharp;roslyn;mcp;mcp-server;skills-over-mcp;agent-skills;code-search;call-graph;dependency-analysis;static-analysis;dependency-injection;aspnetcore;razor;markdown;cli</PackageTags>
+    <PackageReleaseNotes>https://github.com/Htkym/sharpdeps/releases/tag/v1.0.0</PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/Htkym/sharpdeps</PackageProjectUrl>
     <UseAppHost>false</UseAppHost>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'any'">
-    <RuntimeIdentifiers>any</RuntimeIdentifiers>
-    <ToolPackageRuntimeIdentifiers>win-x64;any</ToolPackageRuntimeIdentifiers>
-  </PropertyGroup>
-  <!-- Optimize first-call saved queries; this does not change query deadlines or library hosts. -->
-  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
-    <TieredCompilation>true</TieredCompilation>
-    <TieredPGO>false</TieredPGO>
-    <TieredCompilationQuickJitForLoops>true</TieredCompilationQuickJitForLoops>
     <ServerGarbageCollection>true</ServerGarbageCollection>
+    <GarbageCollectionAdaptationMode>0</GarbageCollectionAdaptationMode>
+    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
-  <ItemGroup Condition="'$(Configuration)' == 'Release'">
-    <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="8" />
-  </ItemGroup>
   <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="8" />
+    <ProjectReference Include="..\SharpDeps.Mcp\SharpDeps.Mcp.csproj" />
+    <InternalsVisibleTo Include="SharpDeps.Mcp.Tests" />
     <Reference Include="Microsoft.Build" HintPath="$(MSBuildBinPath)/Microsoft.Build.dll" Private="false" />
     <Reference Include="Microsoft.Build.Framework" HintPath="$(MSBuildBinPath)/Microsoft.Build.Framework.dll" Private="false" />
     <PackageReference Include="NuGet.Frameworks" ExcludeAssets="runtime" PrivateAssets="all" Publish="true" />
-    <PackageReference Include="NuGet.Packaging" />
+    <PackageReference Include="NuGet.Packaging" ExcludeAssets="runtime" PrivateAssets="all" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" />
     <None Include="..\..\..\resources\icon.png" Pack="true" PackagePath="/" />
     <None Update="README.md" Pack="true" PackagePath="/" />
@@ -41,9 +34,15 @@
     <ProjectReference Include="..\SharpDeps.Analysis.Roslyn\SharpDeps.Analysis.Roslyn.csproj" />
     <ProjectReference Include="..\SharpDeps.Analysis.Markdown\SharpDeps.Analysis.Markdown.csproj" />
   </ItemGroup>
-  <Target Name="SelectPortableToolRuntimeIdentifiers" BeforeTargets="ComputeToolPackageRuntimeIdentifiersToPack">
+  <Target Name="SelectToolPayload" AfterTargets="PackTool">
     <ItemGroup>
-      <ToolPackageRuntimeIdentifiersToPack Include="any" />
+      <TfmSpecificPackageFile Remove="$(PublishDir)/**/*.pdb;$(PublishDir)/BuildHost-*/**;$(PublishDir)/**/Microsoft.CodeAnalysis*.dll" />
+      <TfmSpecificPackageFile Remove="$(PublishDir)/**/System.Security.Cryptography.Pkcs.dll;$(PublishDir)Humanizer.dll;$(PublishDir)Microsoft.VisualStudio.SolutionPersistence.dll" />
+      <TfmSpecificPackageFile Remove="$(PublishDir)System.Composition.*.dll;$(PublishDir)Microsoft.Extensions.DependencyInjection.dll;$(PublishDir)Microsoft.Extensions.Logging.dll" />
+      <_UnsupportedRuntime Include="$(PublishDir)/runtimes/**"
+                           Exclude="$(PublishDir)/runtimes/win/**;$(PublishDir)/runtimes/win-x64/**;$(PublishDir)/runtimes/win-arm64/**;$(PublishDir)/runtimes/linux-x64/**;$(PublishDir)/runtimes/linux-arm64/**;$(PublishDir)/runtimes/linux-musl-x64/**;$(PublishDir)/runtimes/linux-musl-arm64/**;$(PublishDir)/runtimes/osx-x64/**;$(PublishDir)/runtimes/osx-arm64/**" />
+      <TfmSpecificPackageFile Remove="@(_UnsupportedRuntime)" />
     </ItemGroup>
   </Target>
+  <Import Project="../../eng/ToolRuntime.targets" />
 </Project>

@@ -114,7 +114,7 @@ $fixtureQuestions = [ordered]@{
                     question = 'Show the Greet overloads declared by Greeter and what each returns.'
                     initialNativeArguments = [ordered]@{
                         codegraphExplore = 'Show the Greet overloads declared by Greeter and what each returns.'
-                        sharpdepsTerm    = 'Greeter Greet'
+                        sharpdepsTerm    = 'Greeter'
                     }
                     sufficiencyMarkers = @('Greet(string name, string title)')
                     followupCandidates = @(

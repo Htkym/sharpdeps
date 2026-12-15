@@ -1,22 +1,28 @@
 # SharpDeps coordinator／local IPC契約 v1
 
-trusted `index`／`update`と明示起動の`serve`は同じ更新経路を使う。`serve --watch --target TARGET`は同じownerへ保存入力のwatch/resyncを接続する。MCPの明示変更toolもCLI経由でこのownerを使い、別writerを作らない。保存QueryのstdioとQuick／Semanticの実行境界を維持する。現在の索引形式は[保存契約](index-storage-v1.ja.md)、MCPの入口は[MCP契約](mcp-stdio-v1.ja.md)を参照する。
+CLI の `sync` と `watch` は同じ索引の書き込みロックを使います。MCP から更新する場合も CLI を経由します。保存済みの索引に対する照会と Quick／Semantic の解析は別に実行します。現在の索引形式は[保存契約](index-storage-v2.ja.md)、MCP の入口は [MCP 契約](mcp-stdio-v2.ja.md)を参照してください。
 
 ## 起動と保存読取り
 
 ```text
-sharpdeps serve --root ROOT_ABS --trusted
+sharpdeps watch --root ROOT_ABS --target App.csproj --trusted
 sharpdeps coordinator-status --root ROOT_ABS --quiet
-sharpdeps update --root ROOT_ABS --target App.csproj --trusted --timeout-seconds 180
+sharpdeps sync --root ROOT_ABS --target App.csproj --trusted --timeout-seconds 180
 ```
 
-`serve`はrootとindexに一つのwriter leaseを保持し、終了要求まで待つ。`--watch`なしの起動だけではSDK探索、解析、restoreを行わない。`--watch`は`--target`を必須とし、起動時full抽出と通知後の更新を行う。`--watch-resync-seconds`は1〜3600秒、既定30秒で、入力hashが変わらなくても周期ごとにfull抽出する。新しいwriterやNode processは作らない。更新にはそのclientも`--trusted`を明示する。`coordinator-status`はownerの状態を読むだけで、保存Queryの`status`とは別のcommandである。`serve`の終了要求はowner全体を停止する。更新clientのCtrl-C、timeout、接続断はそのclientの応答待ちを取り消す。
+`watch` は起動時に保存済みの入力を照合し、以後は通知を受けたときと前の処理が終わってから 30 秒後に差分を確認します。自動で対象を一つに絞れない場合は `--target` で指定します。すべての入力を解析し直すには `sync --trusted --full` を使います。監視の条件と対象外の入力は[監視の仕様](saved-input-watch-v1.ja.md)を参照してください。
 
-既存ownerがあれば`index`／`update`は専用IPCへ送る。接続できないときはOS leaseの実取得を試みる。取得成功時だけ短命ownerとして更新し、受理済みの他clientを処理して終了する。保存Queryはownerを起動せず、committed generationを固定したreaderで動く。更新後のQueryでは新readerを開く。古いreader／cursorの世代を途中で置き換えない。
+書き込みには各クライアントで `--trusted` が必要です。`coordinator-status` は更新を管理するプロセスの状態を、`status` は保存済みの索引の状態を返します。`watch` を終了すると監視は停止します。更新を依頼したクライアントでの Ctrl-C、タイムアウト、接続断は、そのクライアントの応答待ちを取り消します。
 
-ownerの`idle`、`dirty`、`updating`、`degraded`、`stopping`は更新処理の状態である。生存やidleだけでlive入力の完全な一致やQuery freshnessを証明しない。statusの`configurationProof`は`unverified`を保持する。trusted `verify-query`だけは保存snapshot ID/generationを照合し、直近の成功したproduction更新が持つclosed-input proofで現在の入力集合・設定/variant/参照/SDKを再評価する。照合の前後でowner revisionが同じidleの場合だけQuery用inventoryを返す。証明なし・不一致・更新中・既存64KiB frame上限超過は成功としない。client切断はその検査だけを取り消す。保存Queryの`refresh`は従来どおり`UPDATE_REQUIRED`であり、自動更新しない。
+`sync` で更新を共有するときは、所有者の情報があれば検証し、OS の書き込みロックの取得を試みる。VS Code の `index` と `update` もこの手順を使う。ロックを取得できれば、そのプロセスで更新する。前の所有者の接続先が残っていても、そこへ更新は送らない。ロックが使用中で有効な所有者の情報があるときだけ、専用の IPC で更新を依頼する。更新のために起動した所有者は、他のクライアントからすでに受け付けた依頼を処理してから終了する。
 
-watchも既存v1のstateへ写像し、wire fieldやstate名を追加しない。native監視が使えない場合は周期resyncを続け、idle相当をdegradedとして表示する。watchの失敗はstatusのerrorCodeへ保持し、次のwatchによるdurable commitが成功したときに消す。入力検査やSDK選択の失敗、停止後も、古いcommitted Queryは読める。拡張機能はopt-inの自動反映で既存ownerのcommitted世代だけを追い、watchを起動しない。CLIのtrust撤回にはowner processを停止する。同hostでの即時trust revokeの制約は[主操作の契約](saved-primary-action-v1.ja.md)を参照する。
+保存済みの索引に対するクエリは所有者を起動せず、確定済みの世代を固定して読み取る。更新後のクエリは新しいリーダーを開く。既存のリーダーやカーソルが参照する世代は途中で置き換えない。
+
+更新の状態は `idle`、`dirty`、`updating`、`degraded`、`stopping` で表します。`idle` でも現在の入力と索引の一致は保証されません。状態を照会したときの `configurationProof` は `unverified` です。
+
+信頼済みの `verify-query` は保存済みのスナップショット ID と世代を照合し、直近の更新で得た情報を使って入力の集合、設定、バリアント、参照、SDK を再評価します。照合の前後で所有者が同じリビジョンの `idle` にあり、照合に必要な情報がそろって結果が一致し、応答が 64 KiB に収まる場合だけ、照会用の入力一覧を返します。接続が切れるとその検査だけを取り消します。保存済みの索引を読む際に `refresh` を指定しても自動では更新せず、`UPDATE_REQUIRED` を返します。
+
+監視中も同じ状態名と通信形式を使います。OS の通知を使えない場合は定期確認を続け、待機中の状態を `degraded` として表示します。監視中の失敗は `errorCode` に記録し、次に監視からの更新が成功したときに消します。入力検査や SDK の選択に失敗した場合も、停止後も、確定済みの世代は読み取れます。VS Code で自動反映を有効にしても、拡張機能は監視を起動しません。CLI に対する信頼を取り消すには監視を停止します。制約は[主操作の契約](saved-primary-action-v1.ja.md)を参照してください。
 
 ## 所有と回復
 
@@ -30,17 +36,17 @@ ownerが異常終了した場合はOSがleaseを解放する。次の明示更�
 
 ## request、取消、世代
 
-待機中の同じtarget／configuration／platform／project selection／TFM／full要求を一batchへまとめる。clientのrequest ID、quiet、応答待ちtimeoutを解析条件に混ぜない。full `index`をreuse `update`で代用しない。running batchには後から合流させず、次のpending batchへ送る。batch開始ごとに最新committed snapshotを新readerで読み直す。
+対象、構成、プラットフォーム、プロジェクトの選択、TFM、`--full` の有無、計測結果の保存先が同じ待機中の依頼は一つにまとめます。依頼 ID、`--quiet`、応答の待ち時間は解析条件に含めません。実行中に届いた依頼は次の処理に回し、開始時点で確定済みの最新の世代を参照します。
 
 pending batch受理でdesired revisionを増やし、抽出開始時にcaptureする。公開時は同じgateの内側でrevision照合からIndexWriter.Commit完了まで行う。既知の新revisionや公開guardでの入力変更には一回だけ再抽出を試みる。同じ条件のpending batchがあればwaiterを統合する。変更が続く場合はdegradedと原因を返す。request数やrevisionをDB generationとして保存しない。
 
-watch通知はowner gateを取る前に独立revisionを進める。root内の保存bytes/inventoryのbounded SHA-256 snapshotを抽出前にcaptureし、既存IndexWriterのtransaction callback内で同じhashとrevisionを再検査する。rowsとFTS作成後の検査に失敗すればactive generationは変更しない。watch batchは専用の内部waiterとguardを持ち、通常clientのbatchには合流しない。失敗後は保存した古いsnapshotで再抽出せず、次のhintか周期でsnapshotを取り直す。周期tickは進行中のstageを失効させず、完了後に次のfull抽出を行う。成功結果を作るのはCommit完了後だけである。
+監視の通知を受けると、所有者のロックを待つ前に監視用のリビジョンを進めます。監視からの更新には専用の待ち合わせと検査を使い、通常のクライアントの依頼とはまとめません。書き込み時にリビジョンが変わっていた場合や入力の照合に失敗した場合は、新しい世代を公開しません。定期確認の時刻が来ただけでは、処理中の結果を破棄しません。更新成功の応答はコミット後に返します。
 
-通知とwatch snapshotは.git/.sharpdeps/bin/obj、custom index本体、WAL/SHM/journal、writer lock、owner descriptorとその一時fileを除外する。full抽出の既存publication guardはbin/objの意味入力を引き続き検査する。root外の祖先config、AdditionalFiles、任意PE等は周期fullで再評価する機会を持つが、未知external入力のstage中変更を完全に捕捉する保証はない。Partial/unverifiedを保持し、SDK identity変更はrestart-requiredで止める。large rootやlink、入力budgetを超えるtreeの自動watch成功は主張しない。
+監視対象はルート内の保存済みの入力です。ルート外の設定ファイルや参照先の変更をすべて検出できる保証はありません。対象範囲や照合結果に応じて `Partial` と `unverified` を維持します。登録済みの SDK を変更する場合は再起動が必要です。リンクや入力上限を超えるツリーでは監視に失敗することがあります。
 
 各clientの取消はそのwaiterだけを外す。他clientの共有更新tokenへ接続しない。受理済みの共有更新はownerの3600秒deadline、owner終了要求、公開guardで中断できる。すべてのclientが取消された未開始batchは抽出しない。短命ownerは自分のclient完了／取消後に新規更新の受理を閉じ、受理済みの処理を終える。
 
-`index`／`update --timeout-seconds 0`は共有ownerを使わない専有実行であり、このIPCへ送ると`ARGUMENT_UNSUPPORTED`となる。専有実行は同じOS writer leaseと公開guardを使い、既存ownerのleaseを奪わない。共有batchのcoalescing key、3600秒期限、waiterの取消規則は変更しない。
+`sync --trusted --timeout-seconds 0` で書き込みが必要な場合は、共有処理に参加せず、同じ OS のロックを専有して更新します。既存の所有者からロックは奪いません。この指定を IPC で送った場合や `watch` で使った場合は `ARGUMENT_UNSUPPORTED` になります。
 
 SDK登録はprocess全体に固定される。ownerは実SDK path/versionに固定し、同じSDKを使う別target directoryの依頼を受ける。各buildではtarget directoryから祖先のglobal.json集合とraw bytes、SDK探索に関係する環境を照合する。登録による環境初期化後のstampを使い、公開直前にも同じtargetのstampを検査する。公開guardは全dotnet設置先の候補を照合し、選択SDKが登録済みSDKと合わない場合やSDKが見つからなくなった場合は`COORDINATOR_SDK_RESTART_REQUIRED`を返す。旧SDKで新設定を公開しない。利用者がownerを停止して新processで起動する。複数のdotnet設置先がある環境では、意図したSDKの設置先を`DOTNET_ROOT`等で明示して起動する必要がある。ownerが任意root／SDKを同じprocessで再登録する機能はない。
 

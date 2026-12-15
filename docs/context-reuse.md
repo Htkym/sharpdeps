@@ -2,7 +2,7 @@
 
 `eng/opencode-context-reuse/` contains an experimental, explicitly opt-in OpenCode host adapter and its pure transformer. It is not bundled in the VSIX or MCP package and is not enabled by SharpDeps or any global host configuration. The native entry uses the host-provided OpenCode plugin SDK.
 
-For the shared standard-MCP retrieval path, see [host-neutral evidence and re-fetch](mcp.md#host-neutral-selective-evidence-and-re-fetch). This HTTP experiment is not required for that path and is not evidence of Codex, Copilot or Claude Code support.
+For the shared standard-MCP retrieval path, see [query tools](mcp.md#query-tools). This HTTP experiment is not required for that path and is not evidence of Codex, Copilot or Claude Code support.
 
 ## Boundary
 

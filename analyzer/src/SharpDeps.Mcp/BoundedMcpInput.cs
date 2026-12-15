@@ -2,11 +2,11 @@ namespace SharpDeps.Mcp;
 
 using System.Text;
 
-/// <summary>Bounds each UTF-8 stdio message before the SDK allocates a complete JSON line.</summary>
 public sealed class BoundedMcpInput(Stream inner) : Stream
 {
     public const int MaximumMessageBytes = 64 * 1024;
     private readonly Decoder decoder = new UTF8Encoding(false, true).GetDecoder();
+    internal LinuxMcpSession? Session { get; set; }
     private int lineBytes;
     public override bool CanRead => true;
     public override bool CanSeek => false;
@@ -25,6 +25,7 @@ public sealed class BoundedMcpInput(Stream inner) : Stream
     }
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
     {
+        if (Session != null && !Session.WaitForInput(lineBytes == 0, token)) return 0;
         var read = await inner.ReadAsync(buffer, token);
         Check(buffer.Span[..read], read == 0 && !buffer.IsEmpty);
         return read;

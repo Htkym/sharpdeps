@@ -11,6 +11,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     private FileSystemWatcher? native;
     private Task worker = Task.CompletedTask;
     private long revision;
+    private int sourceChanged;
     private int nativeAvailable;
     private int ending;
     private bool notificationsEnabled = true;
@@ -20,11 +21,18 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
 
     private void Changed(object sender, FileSystemEventArgs change)
     {
-        if (CliIndexer.IsWatchExcluded(selection.Options.Root, change.FullPath, selection.Options.IndexPath)
-            && (change is not RenamedEventArgs rename
-                || CliIndexer.IsWatchExcluded(selection.Options.Root, rename.OldFullPath, selection.Options.IndexPath))) return;
+        if (!Relevant(selection.Options, change)) return;
+        if (IsSource(change.FullPath) || change is RenamedEventArgs moved && IsSource(moved.OldFullPath))
+            Interlocked.Exchange(ref sourceChanged, 1);
         Invalidate();
+
+        static bool IsSource(string path) => CliIndexer.IsInput(path) && !CliIndexer.IsMarkdown(path);
     }
+
+    internal static bool Relevant(CliIndexOptions options, FileSystemEventArgs change)
+        => (change.ChangeType != WatcherChangeTypes.Changed || CliIndexer.IsInput(change.FullPath)) &&
+            (!CliIndexer.IsWatchExcluded(options.Root, change.FullPath, options.IndexPath) ||
+             change is RenamedEventArgs rename && !CliIndexer.IsWatchExcluded(options.Root, rename.OldFullPath, options.IndexPath));
 
     private void Failed(object sender, ErrorEventArgs error)
     {
@@ -86,51 +94,66 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         }
     }
 
+    private async Task SettleAsync()
+    {
+        using var metrics = PhaseMetrics.Measure("watch.settle");
+        var delay = 12;
+        do
+        {
+            if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = 250;
+        } while (await wake.WaitAsync(TimeSpan.FromMilliseconds(delay), stopped.Token));
+    }
+
     private async Task RunAsync()
     {
-        var full = true;
+        var periodic = true;
+        var first = true;
         try
         {
             while (!stopped.IsCancellationRequested)
             {
                 using var metrics = PhaseMetrics.TryStart(selection.Options.MetricsDirectory, "watch-cycle", selection.Options.Root);
                 EnsureNative();
-                PhaseMetrics.Decision("watch.reconciliation", full ? "full-resync" : "notification");
+                PhaseMetrics.Decision("watch.reconciliation", periodic ? "periodic" : "notification");
                 PhaseMetrics.Decision("watch.notifications", NativeAvailable ? "available" : "unavailable");
                 var succeeded = false;
                 try
                 {
-                    using (PhaseMetrics.Measure("watch.settle"))
-                        await Task.Delay(100, stopped.Token); // one bounded settle interval per reconciliation
+                    if (!first || wake.CurrentCount != 0)
+                        await SettleAsync();
+                    var retiring = owner.Window is { Expired: true } windowToClose && windowToClose.PrepareRetirement(stopped.Token);
                     var captured = Volatile.Read(ref revision);
-                    string? inputs = null;
-                    if (selection.Options.ProjectPaths is not { Count: > 0 })
+                    var update = selection with
                     {
-                        using var scan = PhaseMetrics.Measure("watch.input-scan");
-                        inputs = await CliIndexer.CaptureWatchInputsAsync(selection.Options.Root, selection.Options.IndexPath, stopped.Token);
-                    }
-                    VerifyRevision(captured);
-                    var rebuild = full || inputs is null;
-                    var update = selection with { Full = rebuild, Options = selection.Options with { AllowSemanticReuse = !rebuild } };
+                        Full = false,
+                        Options = selection.Options with { AllowSemanticReuse = true, RecheckContentHashes = first && !retiring }
+                    };
                     CoordinatorReply reply;
                     using (PhaseMetrics.Measure("watch.update-wait"))
                     {
-                        reply = await owner.UpdateAsync(update, "watch", stopped.Token, operationToken =>
-                        {
-                            VerifyRevision(captured);
-                            if (inputs is not null && CliIndexer.CaptureWatchInputsAsync(selection.Options.Root,
-                                    selection.Options.IndexPath, operationToken).GetAwaiter().GetResult() != inputs)
-                                throw new CliFailure("WATCH_INPUT_CHANGED", 3);
-                            VerifyRevision(captured);
-                        });
+                        reply = await owner.UpdateAsync(update, "watch", stopped.Token, _ => VerifyRevision(captured));
+                    }
+                    if (reply.ErrorCode == "COORDINATOR_SUPERSEDED")
+                    {
+                        metrics?.Fail(cancelled: false);
+                        continue;
                     }
                     if (reply.ErrorCode is { } code)
                     {
                         metrics?.Fail(code == "CANCELLED");
                         owner.WatchFailed(this, code);
                     }
+                    else if (retiring && reply.Result?.UpdateMode == "noop" && owner.Window!.Expired)
+                    {
+                        metrics?.Complete();
+                        owner.Window.Retire.TrySetResult();
+                        return;
+                    }
                     else
+                    {
+                        first = false;
                         succeeded = true;
+                    }
                 }
                 catch (OperationCanceledException) when (stopped.IsCancellationRequested)
                 {
@@ -143,13 +166,17 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                     metrics?.Fail(error is OperationCanceledException);
                     owner.WatchFailed(this, CliCoordinator.ErrorCode(error));
                 }
+                finally
+                {
+                    if (owner.Window is { } window && !window.Retire.Task.IsCompleted) window.CancelRetirement();
+                }
 
-                // Even an unchanged root hash needs full extraction: ancestor config, SDK and external inputs may change.
                 try
                 {
+                    var delay = succeeded && owner.Window is { } window ? window.Next(resyncPeriod) : resyncPeriod;
                     using (PhaseMetrics.Measure("watch.idle-wait"))
-                        full = !await wake.WaitAsync(resyncPeriod, stopped.Token);
-                    PhaseMetrics.Decision("watch.wakeup", full ? "periodic-resync" : "notification");
+                        periodic = !await wake.WaitAsync(delay, stopped.Token);
+                    PhaseMetrics.Decision("watch.wakeup", periodic ? "periodic-resync" : "notification");
                     if (succeeded)
                         metrics?.Complete();
                 }
@@ -159,7 +186,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                         metrics?.Fail(cancelled: true);
                     throw;
                 }
-                if (full) owner.WatchDirty(this);
+                if (periodic) owner.WatchDirty(this);
             }
         }
         catch (OperationCanceledException) when (stopped.IsCancellationRequested) { }

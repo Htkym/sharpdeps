@@ -42,7 +42,7 @@ public sealed partial class SourceDocumentRegistry
     private readonly string _rootId;
     private readonly string _rootDirectory;
     private readonly string _packageRootId;
-    private readonly Dictionary<string, SourceDocument> _byPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SourceDocument> _byPath = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _generatedPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SourceDocument> _generatedByIdentity = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SourceDocument> _generatedByTree = new(StringComparer.OrdinalIgnoreCase);
@@ -70,8 +70,6 @@ public sealed partial class SourceDocumentRegistry
             return existing;
         }
 
-        var relativePath = Identity.NormalizeRelativePath(Path.GetRelativePath(_rootDirectory, normalized));
-        var id = Identity.DocumentId(_rootId, relativePath, "userSource");
         byte[] bytes;
         try
         {
@@ -86,16 +84,28 @@ public sealed partial class SourceDocumentRegistry
             ? "unavailable"
             : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
 
-        var document = new SourceDocument(id, relativePath, "userSource", hash, bytes.LongLength, null);
+        if (normalized.EndsWith(".razor", StringComparison.OrdinalIgnoreCase))
+            _razor[normalized] = Microsoft.CodeAnalysis.Text.SourceText.From(new MemoryStream(bytes));
+        return RegisterCaptured(normalized, hash, bytes.LongLength);
+    }
+
+    internal SourceDocument RegisterCaptured(string normalized, string hash, long length)
+    {
+        if (_byPath.TryGetValue(normalized, out var existing)) return existing;
+        var relativePath = Identity.NormalizeRelativePath(Path.GetRelativePath(_rootDirectory, normalized));
+        var id = Identity.DocumentId(_rootId, relativePath, "userSource");
+        var document = new SourceDocument(id, relativePath, "userSource", length == 0 ? "unavailable" : hash, length, null);
         _byPath[normalized] = document;
         return document;
     }
 
     /// <summary>Retains #line coordinates without replacing physical evidence positions.</summary>
     public MappedLocation? MappedLocationFor(Microsoft.CodeAnalysis.SyntaxNode syntax)
+        => MappedLocationFor(syntax, syntax.SyntaxTree.GetLineSpan(syntax.Span));
+
+    internal MappedLocation? MappedLocationFor(Microsoft.CodeAnalysis.SyntaxNode syntax, Microsoft.CodeAnalysis.FileLinePositionSpan physical)
     {
         var mapped = syntax.SyntaxTree.GetMappedLineSpan(syntax.Span);
-        var physical = syntax.SyntaxTree.GetLineSpan(syntax.Span);
         if (!mapped.IsValid || (!mapped.HasMappedPath && mapped.StartLinePosition == physical.StartLinePosition)) return null;
         var directory = Path.GetDirectoryName(Path.GetFullPath(syntax.SyntaxTree.FilePath)) ?? _rootDirectory;
         string fullPath;

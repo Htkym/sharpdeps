@@ -28,7 +28,7 @@ public sealed record QuerySnapshot(string WorkspaceId, string Id, long Generatio
 {
     public int GraphSchemaVersion => HarnessGraphContract.SchemaVersion;
     public string IdentityVersion => HarnessGraphContract.IdentityVersion;
-    public int IndexSchemaVersion => 4;
+    public int IndexSchemaVersion => IndexDatabase.CurrentSchemaVersion;
     public string CoordinatorState => "not-connected";
     public int ResultFilterVersion => 1;
     public int SymbolDeclarationRowsVersion => 1;

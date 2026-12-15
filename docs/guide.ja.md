@@ -2,7 +2,7 @@
 
 [English](guide.md) · 日本語 · [README](../README.ja.md)
 
-[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) からインストールするか、ダウンロードした VSIX を「Extensions: Install from VSIX…」で選択します。このガイドは 0.7.0 に対応しており、利用には VS Code 1.149 以降が必要です。公開状況は Marketplace またはリリースページで確認してください。クイックモードの利用に別途 CLI を導入する必要はありません。0.6.0 をお使いの場合は、[0.6.0 のガイド](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/guide.ja.md)を参照してください。
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) からインストールするか、ダウンロードした VSIX を「Extensions: Install from VSIX…」で選択します。このガイドは 1.0.0 に対応しており、利用には VS Code 1.149 以降が必要です。公開状況は Marketplace またはリリースページで確認してください。クイックモードの利用に別途 CLI を導入する必要はありません。0.6.0 をお使いの場合は、[0.6.0 のガイド](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/guide.ja.md)を参照してください。
 
 画像は外部の型を非表示にした 0.1.0 の画面です。移動やグラフの操作を示すもので、保存済み索引の互換性はインストールした reader のバージョンによって決まります。
 
@@ -46,20 +46,20 @@ SharpDeps が SDK をダウンロードしたり、パッケージを自動で�
 
 ## アップグレード後に report v2 を再解析する
 
-0.7.0 の拡張機能はクイックとセマンティックに report v3 を使い、report v2 は読み込みません。元のソリューション、ソリューションフィルター、またはプロジェクトを開き直し、目的のモードと解析設定を選んで「解析」を押してください。セマンティックでは先に対象のパッケージを復元しておきます。古いレポートファイルの名前を変えたり、スキーマ番号を書き換えたりしないでください。この変更によって SQLite の保存済み索引が変換されたり無効になったりすることはありません。
+1.0.0 の拡張機能はクイックとセマンティックに report v3 を使い、report v2 は読み込みません。元のソリューション、ソリューションフィルター、またはプロジェクトを開き直し、目的のモードと解析設定を選んで「解析」を押してください。セマンティックでは先に対象のパッケージを復元しておきます。古いレポートファイルの名前を変えたり、スキーマ番号を書き換えたりしないでください。この変更によって SQLite の保存済み索引が変換されたり無効になったりすることはありません。
 
 ## 保存済み索引を使う
 
 `sharpdeps.resultProvider` を `savedIndex` に設定すると、拡張機能に同梱されている QueryHost でワークスペースの `.sharpdeps/index.sqlite` を読み込みます。拡張機能はこの既定パスのみを使い、索引パスの設定項目はありません。この設定はクイック／セマンティックの選択とは別です。閲覧には既存の .NET 11 ランタイムが必要であり、この経路はランタイムを自動取得しません。複数のバリアントがある場合は、表示したい `hvar_` の完全な ID を `sharpdeps.savedIndexVariant` に指定します。空欄のままにすると、バリアントが一つだけ存在する場合に限り自動選択されます。複数のバリアントが暗黙に統合されることはありません。
 
-0.7.0 の VSIX とツールは SQLite 索引スキーマ 4 を使い、古いスキーマをその場で変換しません。スキーマ 1〜3 の既存索引は、0.7.0 のツールで再作成してから読み込んでください。NuGet の CLI を更新したり `sharpdeps.savedIndexCliPath` を変更したりしても、同梱 reader は置き換わりません。再索引や別パスの指定例については[索引を作成する](mcp.ja.md#索引を作成する)を参照してください。VS Code で古いワークスペースと索引を残したまま新しい既定索引を試す場合は、別のソース作業コピーを用意してその既定パスに索引を作成してください。
+1.0.0 の VSIX とツールは SQLite 索引スキーマ 5 を使い、古いスキーマをその場で変換しません。スキーマ 1〜4 の既存索引は、1.0.0 のツールで再作成してから読み込んでください。NuGet の CLI を更新したり `sharpdeps.savedIndexCliPath` を変更したりしても、同梱 reader は置き換わりません。再索引や別パスの指定例については[旧版からの移行](mcp.ja.md#旧版からの移行)を参照してください。VS Code で古いワークスペースと索引を残したまま新しい既定索引を試す場合は、別のソース作業コピーを用意してその既定パスに索引を作成してください。
 
-「Refresh」を押すと保存結果を再読取りします。索引を作成または更新するには、互換性のある `SharpDeps.Cli.dll` の絶対パスを `sharpdeps.savedIndexCliPath` に設定したうえで、信頼済みワークスペースで「SharpDeps: Update Saved Index」を明示的に実行します。この外部 CLI は明示的な書き込みと owner 状態の観測を担い、読み取りは引き続き同梱 QueryHost が行います。更新には対象に合う SDK と復元済みの依存パッケージが必要です。0.7.0 の CLI DLL の直接実行と保存結果の照会には .NET 11 ランタイムが必要です。ローカルツールの導入・復元、`dotnet tool run`、`dnx` には .NET 11 SDK を使います。対応機能は[CLI と MCP のガイド](mcp.ja.md)、信頼境界とソース要件は[CLI 契約](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/cli-skill-v1.ja.md)を確認してください。
+「Refresh」を押すと保存結果を再読取りします。索引を作成または更新するには、互換性のある `SharpDeps.Cli.dll` の絶対パスを `sharpdeps.savedIndexCliPath` に設定したうえで、信頼済みワークスペースで「SharpDeps: Update Saved Index」を明示的に実行します。この外部 CLI は明示的な書き込みと owner 状態の観測を担い、読み取りは引き続き同梱 QueryHost が行います。更新には対象に合う SDK と復元済みの依存パッケージが必要です。1.0.0 の CLI DLL の直接実行と保存結果の照会には .NET 11 ランタイムが必要です。ローカルツールの導入・復元、`dotnet tool run`、`dnx` には .NET 11 SDK を使います。対応機能は[CLI と MCP のガイド](mcp.ja.md)、信頼境界とソース要件は[CLI 契約](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/cli-skill-v1.ja.md)を確認してください。
 
 `sharpdeps.savedIndexAutoRefresh` の既定値は `false` です。有効にするには、信頼済みの単一ワークスペースフォルダーで savedIndex を使い、同じ互換 CLI を設定したうえで、対象を選んで watch を別途起動します。以下の PowerShell の例は自分の環境に合わせてパスを置き換えて実行します。このコマンドは解析と索引への書き込みを開始します。
 
 ```powershell
-dotnet 'D:\tools\SharpDeps.Cli.dll' serve --root 'D:\work\repo' --target 'D:\work\repo\App.sln' --trusted --watch
+dotnet 'D:\tools\SharpDeps.Cli.dll' watch --root 'D:\work\repo' --target 'D:\work\repo\App.sln' --trusted
 ```
 
 拡張機能は既存の owner が確定した世代だけを表示に取り込み、watch や解析を自動起動しません。watch が停止したり読み取りに失敗したりした場合は、直前の表示を古い結果（stale）として残します。未保存の編集内容は索引に取り込まれません。`Partial` は解析範囲が不完全であること、`unverified` は現在の入力や設定との一致を確認できていないことを示します。プロジェクト選択や `.slnf` で範囲を絞った保存済み索引は、選択したプロジェクトの読み込みに成功しても `unverified` のままです。自動反映や owner の稼働だけで最新（fresh）にはなりません。詳細は[watch の範囲と制約](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/saved-input-watch-v1.ja.md)を参照してください。

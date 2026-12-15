@@ -1,11 +1,5 @@
 name: CodeGraph comparison (explicit only)
 
-# This workflow never runs as part of the normal CI. It starts only when a
-# human dispatches it, or when a push's head commit message carries the
-# explicit [comparison] marker. Stages are prepare (fixed inputs + tools),
-# smoke (the collection path on a minimal fixture), and small-index
-# (fixed-corpus index/query evidence). This does not evaluate final AI answers.
-
 on:
   workflow_dispatch:
     inputs:
@@ -16,6 +10,7 @@ on:
           - prepare
           - smoke
           - small-index
+          - v1-comparison
         default: smoke
       corpus:
         description: 'Corpus to prepare'
@@ -52,11 +47,26 @@ jobs:
         uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: |
-            11.0.100
-            10.0.404
+            11.0.101
+            10.0.405
           skip-lts-prepass: true
 
+      - uses: actions/setup-python@v7.1.0
+        if: inputs.stage == 'v1-comparison'
+        with:
+          python-version: 3.15.2
+      - name: Build pinned comparison tools
+        if: inputs.stage == 'v1-comparison'
+        shell: pwsh
+        run: ./comparison/prepare.ps1 -Root "${{ runner.temp }}/scg" -Stage Tools
+      - name: Compare isolated v1 fixture copies
+        if: inputs.stage == 'v1-comparison'
+        run: |
+          python -m pip install tiktoken==0.14.0
+          python -m unittest discover -s comparison/contract-check -p 'test_*.py'
+          python comparison/measure_v1.py "$RUNNER_TEMP/scg/t/sharpdeps-cli/SharpDeps.Cli.dll" "$RUNNER_TEMP/scg/t/codegraph/node_modules/.bin/codegraph" "$RUNNER_TEMP/scg/o/v1"
       - name: Prepare comparison inputs and tools
+        if: inputs.stage != 'v1-comparison'
         shell: pwsh
         run: ./comparison/prepare.ps1 -Root "${{ runner.temp }}/scg" -Stage All -Corpus "${{ inputs.corpus || 'all' }}"
 
@@ -87,7 +97,7 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/small-index-dotnet
         with:
           dotnet-version: |
-            11.0.100
+            11.0.101
             10.0.403
           skip-lts-prepass: true
       - uses: actions/setup-python@v7.1.0
@@ -126,7 +136,7 @@ jobs:
             $tool = Join-Path $root 't/cli'
             Run-SmokeStep build @('build', 'analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj', '-c', 'Release', '-o', $tool) $PWD.Path 600
             Run-SmokeStep restore @('restore', $spec.sharpdepsTarget, '--disable-parallel', '--nologo', '-p:Configuration=Release') $copy 600
-            Run-SmokeStep index @('exec', (Join-Path $tool 'SharpDeps.Cli.dll'), 'index', '--root', $copy, '--target', $spec.sharpdepsTarget, '--configuration', 'Release', '--index', '.sharpdeps/smoke.sqlite', '--timeout-seconds', '180', '--trusted') $copy 210
+            Run-SmokeStep index @('exec', (Join-Path $tool 'SharpDeps.Cli.dll'), 'sync', '--root', $copy, '--target', $spec.sharpdepsTarget, '--configuration', 'Release', '--index', '.sharpdeps/smoke.sqlite', '--timeout-seconds', '180', '--trusted') $copy 210
             Run-SmokeStep status @('exec', (Join-Path $tool 'SharpDeps.Cli.dll'), 'status', '--root', $copy, '--index', '.sharpdeps/smoke.sqlite', '--quiet') $copy 30
             $summary.indexAndStatusSucceeded = $true
           }
@@ -134,33 +144,46 @@ jobs:
             Stop-ComparisonProcesses
             $summary | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $out 'summary.json') -Encoding utf8
           }
-      - name: Verify retained package and generated bodies
-        shell: python
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.14.0
+          package-manager-cache: false
+      - name: Verify Schema 5 and retained package and generated bodies
         env:
           SMOKE_ROOT: ${{ runner.temp }}/small-index-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          import hashlib, json, os, pathlib, sqlite3
-          root = pathlib.Path(os.environ['SMOKE_ROOT'])
-          out = root / 'o/index-smoke'
-          db = root / 'i/small-sharpdeps/.sharpdeps/smoke.sqlite'
-          with sqlite3.connect(db.as_uri() + '?mode=ro', uri=True) as con:
-              generation = con.execute('select active_generation from metadata where singleton=1').fetchone()[0]
-              records = []
-              for kind, table in [('packageSource', 'package_bodies'), ('generatedSource', 'generated_bodies')]:
-                  rows = con.execute(f'select f.json, b.body from files f join {table} b using(generation,source_id) where f.generation=? and f.deleted=0', (generation,))
-                  for encoded, body in rows:
-                      item = json.loads(encoded)
-                      data = body.encode('utf-8')
-                      digest = hashlib.sha256(data).hexdigest()
-                      assert item['kind'] == kind and item['contentHash'] == digest
-                      assert item['byteLength'] == len(data) and item['utf16Length'] == len(body.encode('utf-16-le')) // 2
-                      records.append({'kind': kind, 'path': item['relativePath'], 'sourceId': item['sourceId'], 'sha256': digest, 'bytes': len(data)})
-              assert any(r['kind'] == 'packageSource' and r['path'].endswith('/Microsoft.NET.Test.Sdk.Program.cs') for r in records), 'Expected package source was not retained'
-              assert any(r['kind'] == 'generatedSource' for r in records), 'Expected generated sources were not retained'
-          (out / 'stored-source-evidence.json').write_text(json.dumps({'generation': generation, 'sources': records}, indent=2), encoding='utf-8')
-          summary = json.loads((out / 'summary.json').read_text(encoding='utf-8-sig'))
-          summary['success'] = True
-          (out / 'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { DatabaseSync } from 'node:sqlite';
+          import { brotliDecompressSync } from 'node:zlib';
+          const root = process.env.SMOKE_ROOT;
+          const out = join(root, 'o/index-smoke');
+          const db = new DatabaseSync(join(root, 'i/small-sharpdeps/.sharpdeps/smoke.sqlite'), { readOnly: true });
+          const meta = Object.fromEntries(db.prepare('select key,value from meta').all().map(r => [r.key, r.value]));
+          assert.equal(meta.schema_version, '5');
+          const generation = Number(meta.state_epoch);
+          assert(generation > 0);
+          const rows = db.prepare('select f.path, hex(f.sha256) hash, f.size, b.body_compressed body from files f left join generated_bodies b on b.content_hash=f.sha256 where f.kind=4');
+          const sources = [];
+          for (const row of rows.iterate()) {
+            const data = brotliDecompressSync(row.body);
+            assert.equal(data.length, row.size);
+            const digest = createHash('sha256').update(data).digest('hex');
+            assert.equal(digest, row.hash.toLowerCase());
+            sources.push({ path: row.path, bytes: data.length, sha256: digest });
+          }
+          db.close();
+          assert(sources.some(s => s.path.startsWith('generated/')));
+          assert(sources.some(s => s.path.endsWith('/Microsoft.NET.Test.Sdk.Program.cs')));
+          writeFileSync(join(out, 'stored-source-evidence.json'), JSON.stringify({ generation, sources }, null, 2));
+          const summaryPath = join(out, 'summary.json');
+          const summary = JSON.parse(readFileSync(summaryPath, 'utf8'));
+          assert(summary.indexAndStatusSucceeded);
+          writeFileSync(summaryPath, JSON.stringify({ ...summary, success: true }, null, 2));
+          JS
       - name: Retain Small smoke evidence even on failure
         if: always()
         uses: actions/upload-artifact@v7.0.2

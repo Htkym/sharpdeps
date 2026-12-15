@@ -3,7 +3,6 @@ namespace SharpDeps.Index;
 using SharpDeps.Analysis.Core.Diagnostics;
 
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 /// <summary>Serialized outside the write transaction so caller mutations cannot change staged facts.</summary>
@@ -24,9 +23,30 @@ public sealed class IndexStage
         return new IndexStage(serialized, ComputeManifestHash(snapshot.Files));
     }
     internal IndexSnapshot Materialize() => JsonSerializer.Deserialize<IndexSnapshot>(serialized, Json)!;
-    // Reuse is optional extraction metadata. Hash only the schema-1 input fields so older readers
-    // that ignore the additive JSON property can still verify a newly published input manifest.
     internal static string ComputeManifestHash(IReadOnlyList<IndexFile> files)
-        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(
-            files.OrderBy(f => f.SourceId, StringComparer.Ordinal).Select(f => f with { Reuse = null }).ToArray(), Json)))).ToLowerInvariant();
+    {
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>(Math.Clamp(files.Count, 1, 8192) * 320);
+        using (var json = new Utf8JsonWriter(buffer))
+        {
+            json.WriteStartArray();
+            var ordered = files.ToArray();
+            Array.Sort(ordered, static (a,b) => string.CompareOrdinal(a.SourceId, b.SourceId));
+            foreach (var file in ordered)
+            {
+                json.WriteStartObject();
+                json.WriteString("sourceId"u8, file.SourceId);
+                json.WriteString("relativePath"u8, file.RelativePath);
+                json.WriteString("kind"u8, file.Kind);
+                json.WriteString("contentHash"u8, file.ContentHash);
+                json.WriteNumber("byteLength"u8, file.ByteLength);
+                if (file.Utf16Length is int length) json.WriteNumber("utf16Length"u8, length);
+                else json.WriteNull("utf16Length"u8);
+                json.WriteBoolean("deleted"u8, file.Deleted);
+                json.WriteNumber("mtimeNs"u8, 0);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(buffer.WrittenSpan));
+    }
 }

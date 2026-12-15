@@ -49,11 +49,7 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
                 Path.Combine(root, ".sharpdeps", "baseline.sqlite"), Guid.Parse("11111111-2222-4333-8444-555555555555"));
             string[] terms = ["Service", "Shared", "Guide", "日本語", "missing-term"];
             var previous = await OracleProcess.RunAsync(new(options, null, terms), runRoot, "baseline", deadline.Token);
-            output.WriteLine($"Full oracle reuse proofs: {previous.Snapshot.Files.Count(f => f.Reuse is not null)}; restore SDK: {sdk}.");
-            var proof = Assert.Single(previous.Snapshot.Files, f => f.Reuse is not null).Reuse!;
-            Assert.NotNull(proof.Projects);
-            Assert.Equal(sdk, Path.GetFileName(proof.SdkPath));
-            Assert.Equal(3, proof.Projects.Variants.Count);
+            Assert.Equal(3, previous.Snapshot.Projects.Count);
             AssertFull(previous);
             AssertCodeLinks(previous.Snapshot);
             for (var step = 0; step < 5; step++)
@@ -81,16 +77,24 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
                 Assert.NotEqual(incremental.ProcessId, full.ProcessId);
                 AssertFull(full);
                 AssertCodeLinks(incremental.Snapshot);
-                Assert.Equal(previous.Snapshot.Graph.Generation + 1, incremental.Snapshot.Graph.Generation);
-                if (step < 2)
+                Assert.Equal(previous.Snapshot.Graph.Generation + (step == 0 ? 0 : 1), incremental.Snapshot.Graph.Generation);
+                if (step == 1)
                     Assert.Equal(1, Count(incremental, "cli.semanticGraphReused"));
-                else if (step is 2 or 4)
-                    AssertFull(incremental);
-                else
+                else if (step == 2)
                 {
                     Assert.Equal(1, Count(incremental, "cli.projectCollectorsExtracted"));
                     Assert.Equal(2, Count(incremental, "cli.projectCollectorsReused"));
+                    var graph = incremental.Snapshot.Graph;
+                    foreach (var name in new[] { "A", "B", "C" })
+                    {
+                        var project = Assert.Single(graph.Nodes, node => node.Kind == HarnessNodeKind.Project && node.Name == name);
+                        var variant = Assert.Single(graph.Variants, entry => entry.ProjectId == project.Id);
+                        var prefix = name == "A" ? "cli.projectExtracted." : "cli.projectReused.";
+                        Assert.Equal(1, Count(incremental, prefix + variant.Id));
+                    }
                 }
+                else
+                    AssertFull(incremental);
                 if (step >= 2)
                     Assert.True(Count(incremental, "cli.compilerErrors") > 0);
                 foreach (var reply in full.Queries.Values.Concat(incremental.Queries.Values))
@@ -135,9 +139,8 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
             Assert.All(edges, e => Assert.Contains(e.TargetNodeId, targets));
         }
         var nestedSource = snapshot.Files.Single(f => f.RelativePath == "docs/guide.md").SourceId;
-        var missing = Assert.Single(snapshot.Graph.Nodes, n => n.Kind == HarnessNodeKind.SymbolMention
+        Assert.DoesNotContain(snapshot.Graph.Nodes, n => n.Kind == HarnessNodeKind.SymbolMention
             && n.Name == "A/Service.cs" && n.Location?.SourceId == nestedSource);
-        Assert.DoesNotContain(snapshot.Graph.Edges, e => e.SourceNodeId == missing.Id && e.Kind == "documents_symbol");
     }
 
     private static void AssertFull(OracleObservation observation)

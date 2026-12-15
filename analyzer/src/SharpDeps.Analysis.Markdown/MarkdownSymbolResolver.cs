@@ -1,6 +1,7 @@
 namespace SharpDeps.Analysis.Markdown;
 
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -11,7 +12,11 @@ using SharpDeps.Analysis.Core.Identity;
 /// <summary>The trusted owner supplies aliases from actual nodes/occurrences in Graph; no files are opened.</summary>
 public sealed record MarkdownSymbolCandidate(string NodeId, string FullName, string ShortName,
     string? DocumentationId = null, string? Project = null, string? Namespace = null, string? VariantId = null,
-    string? SourceId = null);
+    string? SourceId = null)
+{
+    public override int GetHashCode() => NodeId?.GetHashCode(StringComparison.Ordinal) ?? 0;
+}
+
 public sealed record MarkdownSymbolCatalog(HarnessGraphEnvelope Graph, IReadOnlyList<MarkdownSymbolCandidate> Symbols,
     IReadOnlyDictionary<string, string>? CodeFileAliases = null);
 public sealed record MarkdownSymbolScope(string? Project = null, string? Namespace = null, string? VariantId = null);
@@ -30,12 +35,12 @@ public sealed class MarkdownSymbolResolution
 {
     internal MarkdownSymbolResolution(string workspaceId, string documentId, HarnessLocation documentLocation, string snapshotId, long generation,
         HarnessCoverage catalogCoverage,
-        IReadOnlyList<MarkdownSymbolMention> mentions, IReadOnlyList<string> reasons)
+        IReadOnlyList<MarkdownSymbolMention> mentions, IReadOnlyList<string> reasons, int headingStart)
     {
         WorkspaceId = workspaceId; DocumentId = documentId; DocumentLocation = documentLocation;
         SnapshotId = snapshotId; Generation = generation;
         CatalogCoverage = catalogCoverage;
-        Mentions = mentions; Reasons = reasons;
+        Mentions = mentions; Reasons = reasons; HeadingStart = headingStart;
         TokenIndex = Index(mentions.SelectMany(m => new[] { m.Token,
             m.Token.StartsWith("global::", StringComparison.Ordinal) ? m.Token[8..] : m.Token }.Select(t => (t, m.Id))));
         TargetIndex = Index(mentions.SelectMany(m => m.CandidateNodeIds.Select(t => (t, m.Id))));
@@ -48,6 +53,7 @@ public sealed class MarkdownSymbolResolution
     public long Generation { get; }
     public HarnessCoverage CatalogCoverage { get; }
     public IReadOnlyList<MarkdownSymbolMention> Mentions { get; }
+    internal int HeadingStart { get; }
     public IReadOnlyList<string> Reasons { get; }
     public IReadOnlyDictionary<string, IReadOnlyList<string>> TokenIndex { get; }
     public IReadOnlyDictionary<string, IReadOnlyList<string>> TargetIndex { get; }
@@ -60,13 +66,15 @@ public sealed class MarkdownSymbolResolution
 }
 
 /// <summary>Pure mention binding over shared parser facts. A code example never becomes a calls/conforms edge.</summary>
-public static class MarkdownSymbolResolver
+public static partial class MarkdownSymbolResolver
 {
+    internal const string BodyReferenceReason = "inline-code-kind-unavailable: shared DTO merges inline code into body text; body bindings remain heuristic";
     private const string CatalogIncomplete = "catalog-incomplete";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     // Lexes names in already decoded shared projections; it does not parse Markdown or C#.
-    private static readonly Regex Names = new(@"(?:global::)?[\p{L}_][\p{L}\p{Nd}_]*(?:\.[\p{L}_][\p{L}\p{Nd}_]*)*",
-        RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    [GeneratedRegex(@"(?:global::)?[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
+        RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex Names { get; }
 
     public static MarkdownSymbolResolution Resolve(MarkdownGraphProjection projection, string rawText,
         MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope = null, CancellationToken cancellationToken = default)
@@ -76,8 +84,44 @@ public static class MarkdownSymbolResolver
         MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope = null, CancellationToken cancellationToken = default)
         => ResolvePrepared(projection, prepared, catalog, null, scope, cancellationToken);
 
+    internal static HashSet<string> LookupNames(MarkdownPreparedInput input, CancellationToken token)
+    {
+        var facts = input.Facts;
+        return LookupNames(facts.TextRegions.Select(r => r.Content.Text)
+            .Concat(facts.Headings.Select(h => h.Text.Text)).Concat(facts.Fences.Select(f => f.Content.Text)), token);
+    }
+
+    internal static HashSet<string> LookupNames(IEnumerable<string?> texts, CancellationToken token)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var text in texts)
+        {
+            if (text == null) continue;
+            foreach (Match match in Names.Matches(text))
+            {
+                token.ThrowIfCancellationRequested();
+                keys.Add(match.Value.StartsWith("global::", StringComparison.Ordinal) ? match.Value[8..] : match.Value);
+            }
+        }
+        return keys;
+    }
+
+    internal sealed class CatalogIndex(HarnessGraphEnvelope graph, IReadOnlyList<MarkdownSymbolCandidate> symbols,
+        CancellationToken token, HashSet<string>? keys = null)
+    {
+        private readonly HashSet<string?> sources = ValidateCatalog(new(graph, symbols), graph.WorkspaceId, token);
+        internal ILookup<string, MarkdownSymbolCandidate> Names { get; } = IndexNames(symbols, token, keys);
+
+        internal void Check(MarkdownSymbolCatalog catalog, string workspaceId, CancellationToken cancellation)
+        {
+            if (!ReferenceEquals(graph, catalog.Graph) || !ReferenceEquals(symbols, catalog.Symbols)
+                || graph.WorkspaceId != workspaceId) throw new ArgumentException("Mismatched Markdown catalog.");
+            ValidateAliases(catalog, sources, cancellation);
+        }
+    }
+
     internal static MarkdownSymbolResolution ResolvePrepared(MarkdownGraphProjection projection, MarkdownPreparedInput prepared,
-        MarkdownSymbolCatalog catalog, ILookup<string, MarkdownSymbolCandidate>? names, MarkdownSymbolScope? scope,
+        MarkdownSymbolCatalog catalog, CatalogIndex? names, MarkdownSymbolScope? scope,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(projection);
@@ -91,7 +135,7 @@ public static class MarkdownSymbolResolver
 
     private static MarkdownSymbolResolution ResolveCore(MarkdownGraphProjection projection, string rawText,
         MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope, MarkdownSyntaxNode? syntaxRoot,
-        CancellationToken cancellationToken, ILookup<string, MarkdownSymbolCandidate>? names = null)
+        CancellationToken cancellationToken, CatalogIndex? index = null)
     {
         ArgumentNullException.ThrowIfNull(projection);
         ArgumentNullException.ThrowIfNull(rawText);
@@ -104,12 +148,13 @@ public static class MarkdownSymbolResolver
             || identity.ContractVersion != facts.ContractVersion || identity.ProfileId != facts.ProfileId
             || identity.OptionsHash != facts.OptionsHash)
             throw new ArgumentException("Graph parser/profile/options identity must match the shared facts.");
-        var hash = Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(rawText))).ToLowerInvariant();
+        var hash = Convert.ToHexStringLower(SHA256.HashData(StrictUtf8.GetBytes(rawText)));
         if (facts.TextHash != hash || document.Location is not { } location || location.SourceId != facts.SourceId
             || location.SourceVersion != facts.SourceVersion || location.ContentHash != hash
             || location.RawSpan != new HarnessRawSpan(0, rawText.Length))
             throw new ArgumentException("Raw source and graph binding must match the parser source/version/TextHash.");
-        ValidateCatalog(catalog, projection.Graph.WorkspaceId, cancellationToken);
+        if (index == null) ValidateCatalog(catalog, projection.Graph.WorkspaceId, cancellationToken);
+        else index.Check(catalog, projection.Graph.WorkspaceId, cancellationToken);
         int[] inlineCodeStarts = [];
         int[] inlineCodeMaxEnds = [];
         if (syntaxRoot is not null)
@@ -131,6 +176,7 @@ public static class MarkdownSymbolResolver
                 inlineCodeMaxEnds[i] = maxEnd;
             }
         }
+        var names = index?.Names ?? IndexNames(catalog.Symbols, cancellationToken);
         scope ??= new MarkdownSymbolScope();
         var mentions = new List<MarkdownSymbolMention>();
         var reasons = new List<string>();
@@ -147,20 +193,22 @@ public static class MarkdownSymbolResolver
                 scope, fragments, fragments.Length == 0 ? MarkdownMappingPrecision.Unknown : MarkdownMappingPrecision.CoveringTokens);
         }
         foreach (var fence in projection.Fences)
-            AddText(fence.Source.Content, fence.Source.ContentSpan, fence.NodeId, MarkdownMentionOrigin.CodeFence);
+            if (fence.Source.Info?.Split(' ', 2)[0].ToLowerInvariant() is "csharp" or "cs" or "c#")
+                AddText(fence.Source.Content, fence.Source.ContentSpan, fence.NodeId, MarkdownMentionOrigin.CodeFence);
         foreach (var region in facts.TextRegions.Where(r => r.Kind is "paragraph" or "tableCell"))
             AddText(region.Content, region.RawSpan, null, MarkdownMentionOrigin.BodyText);
+        var headingStart = mentions.Count;
         foreach (var heading in facts.Headings)
             AddText(heading.Text, heading.RawSpan, null, MarkdownMentionOrigin.BodyText);
         cancellationToken.ThrowIfCancellationRequested();
         if (mentions.Any(m => m.Origin == MarkdownMentionOrigin.BodyText))
-            reasons.Add("inline-code-kind-unavailable: shared DTO merges inline code into body text; body bindings remain heuristic");
+            reasons.Add(BodyReferenceReason);
         if (mentions.Any(m => m.Origin == MarkdownMentionOrigin.InlineCode))
             reasons.Add("inline-code-symbol-heuristic: shared syntax identifies code spans; symbol bindings remain heuristic");
         if (facts.FrontMatter.State is MarkdownFrontMatterState.Invalid or MarkdownFrontMatterState.Unterminated or MarkdownFrontMatterState.Unknown)
             reasons.Add("front-matter-not-usable: no explicit symbol mapping was inferred from invalid/unknown YAML");
         if (catalog.Graph.Coverage != HarnessCoverage.CompleteWithinScope) reasons.Add(CatalogIncomplete);
-        var result = Result(projection.Graph, document.Id, mentions, reasons, catalog.Graph.Coverage);
+        var result = Result(projection.Graph, document.Id, mentions, reasons, catalog.Graph.Coverage, headingStart);
         cancellationToken.ThrowIfCancellationRequested();
         return result;
 
@@ -210,6 +258,8 @@ public static class MarkdownSymbolResolver
             foreach (Match match in Names.Matches(decoded))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                var key = match.Value.StartsWith("global::", StringComparison.Ordinal) ? match.Value[8..] : match.Value;
+                if (!names.Contains(key)) continue;
                 Add(match.Value, "auto", text, new RawSpan(match.Index, match.Length), region, owner, origin, scope);
             }
         }
@@ -238,7 +288,7 @@ public static class MarkdownSymbolResolver
                 && fragments.All(fragment => fragment.Length > 0) && IsInlineCode(span))
                 origin = MarkdownMentionOrigin.InlineCode;
             var snippet = fragments.Length == 0 ? null : string.Concat(fragments.Select(s => rawText.Substring(s.Start, s.Length)));
-            var mention = new MarkdownSymbolMention(LocalId(document.Id, hash, "mention", mentions.Count.ToString()),
+            var mention = new MarkdownSymbolMention(MarkdownIdentity.ResolverId(document.Id, hash, "mention", mentions.Count.ToString(CultureInfo.InvariantCulture)),
                 owner, token, selector, origin is MarkdownMentionOrigin.ExplicitMetadata or MarkdownMentionOrigin.CodeFileLink
                     ? "documents_symbol" : "mentions_symbol",
                 origin, selectedScope, new(facts.SourceId, facts.SourceVersion, hash, covering),
@@ -290,7 +340,7 @@ public static class MarkdownSymbolResolver
         if (catalog.Graph.Coverage != HarnessCoverage.CompleteWithinScope) reasons.Add(CatalogIncomplete);
         var result = new MarkdownSymbolResolution(previous.WorkspaceId, previous.DocumentId, previous.DocumentLocation,
             previous.SnapshotId, previous.Generation, catalog.Graph.Coverage,
-            Array.AsReadOnly(mentions), Array.AsReadOnly(reasons.ToArray()));
+            Array.AsReadOnly(mentions), Array.AsReadOnly(reasons.ToArray()), previous.HeadingStart);
         cancellationToken.ThrowIfCancellationRequested();
         return result;
 
@@ -302,36 +352,51 @@ public static class MarkdownSymbolResolver
 
     /// <summary>Append evidence to this source generation. The owner first merges referenced nodes/variants/occurrences into graph.</summary>
     public static HarnessGraphEnvelope ProjectGraph(HarnessGraphEnvelope graph, MarkdownSymbolResolution resolution)
+        => ProjectGraphs(graph, [resolution]);
+
+    internal static HarnessGraphEnvelope ProjectGraphs(HarnessGraphEnvelope graph, IReadOnlyList<MarkdownSymbolResolution> resolutions)
     {
         HarnessGraphContract.ValidateHeader(graph);
-        ArgumentNullException.ThrowIfNull(resolution);
-        if (graph.WorkspaceId != resolution.WorkspaceId || graph.SnapshotId != resolution.SnapshotId
-            || graph.Generation != resolution.Generation || !graph.Nodes.Any(n => n.Id == resolution.DocumentId
-                && n.Location == resolution.DocumentLocation))
-            throw new ArgumentException("Mention evidence must be projected into its original workspace/source generation.");
-        var existing = graph.Nodes.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
-        if (resolution.Mentions.Any(m => !existing.Contains(m.OwnerNodeId)
-            || m.CandidateNodeIds.Any(id => !existing.Contains(id) || (m.Scope.VariantId is { } variant
-                && (!graph.Variants.Any(v => v.Id == variant) || !graph.SymbolOccurrences.Any(o =>
-                    o.LogicalSymbolId == id && o.VariantId == variant))))))
-            throw new ArgumentException("The owner must merge all mention owners and selected symbol nodes/variants/occurrences before projection.");
-        var oldIds = resolution.Mentions.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
-        var nodes = graph.Nodes.Where(n => !oldIds.Contains(n.Id)).Concat(resolution.Mentions.Select(m =>
+        var existing = graph.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        foreach (var resolution in resolutions)
+        {
+            ArgumentNullException.ThrowIfNull(resolution);
+            if (graph.WorkspaceId != resolution.WorkspaceId || graph.SnapshotId != resolution.SnapshotId
+                || graph.Generation != resolution.Generation || !existing.TryGetValue(resolution.DocumentId, out var document)
+                || document.Location != resolution.DocumentLocation)
+                throw new ArgumentException("Mention evidence must be projected into its original workspace/source generation.");
+            if (resolution.Mentions.Any(m => !existing.ContainsKey(m.OwnerNodeId)
+                || m.CandidateNodeIds.Any(id => !existing.ContainsKey(id) || (m.Scope.VariantId is { } variant
+                    && (!graph.Variants.Any(v => v.Id == variant) || !graph.SymbolOccurrences.Any(o =>
+                        o.LogicalSymbolId == id && o.VariantId == variant))))))
+                throw new ArgumentException("The owner must merge all mention owners and selected symbol nodes/variants/occurrences before projection.");
+        }
+        return ProjectMentions(graph, resolutions.Count == 1 ? resolutions[0].Mentions :
+            resolutions.SelectMany(r => r.Mentions).ToArray(), resolutions.Any(r => r.Reasons.Count != 0));
+    }
+
+    internal static HarnessGraphEnvelope ProjectMentions(HarnessGraphEnvelope graph,
+        IReadOnlyList<MarkdownSymbolMention> mentions, bool hasReasons)
+    {
+        var oldIds = mentions.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        var retained = mentions.Where(m => m.Origin == MarkdownMentionOrigin.ExplicitMetadata
+            || m.CandidateNodeIds.Count > 0).ToArray();
+        var nodes = graph.Nodes.Where(n => !oldIds.Contains(n.Id)).Concat(retained.Select(m =>
             new HarnessNode(m.Id, HarnessNodeKind.SymbolMention, m.Token, m.OwnerNodeId, m.Location))).ToArray();
         var edges = graph.Edges.Where(e => !oldIds.Contains(e.SourceNodeId)
             && !(oldIds.Contains(e.TargetNodeId) && e.Kind == "contains" && e.Producer == "markdown-symbol-resolver"))
-            .Concat(resolution.Mentions.Select(m => new HarnessEdge(LocalId(m.OwnerNodeId, m.Id, "contains"),
+            .Concat(retained.Select(m => new HarnessEdge(MarkdownIdentity.ResolverId(m.OwnerNodeId, m.Id, "contains"),
                 m.OwnerNodeId, m.Id, null, null, null, "contains", HarnessCertainty.Resolved,
                 "markdown-symbol-resolver", m.Location, m.Origin.ToString())))
-            .Concat(resolution.Mentions.SelectMany(m =>
-            m.CandidateNodeIds.Select(target => new HarnessEdge(LocalId(m.Id, target, m.Relation), m.Id, target,
+            .Concat(retained.SelectMany(m =>
+            m.CandidateNodeIds.Select(target => new HarnessEdge(MarkdownIdentity.ResolverId(m.Id, target, m.Relation), m.Id, target,
                 null, m.Scope.VariantId is null ? null : graph.SymbolOccurrences.First(o =>
                     o.LogicalSymbolId == target && o.VariantId == m.Scope.VariantId).Id,
                 m.Scope.VariantId, m.Relation, m.Certainty, "markdown-symbol-resolver", m.Location,
                 m.Origin.ToString())))).ToArray();
         return graph with { Nodes = Array.AsReadOnly(nodes), Edges = Array.AsReadOnly(edges),
             Coverage = graph.Coverage == HarnessCoverage.Failed ? graph.Coverage
-                : resolution.Reasons.Count != 0 || resolution.Mentions.Any(m => m.Certainty != HarnessCertainty.Resolved)
+                : hasReasons || mentions.Any(m => m.Certainty != HarnessCertainty.Resolved)
                     ? HarnessCoverage.Partial : graph.Coverage };
     }
 
@@ -340,9 +405,10 @@ public static class MarkdownSymbolResolver
         => string.Concat(new[] { scope.Project, scope.Namespace, scope.VariantId }.Select(s => s is null ? "-:" : s.Length + ":" + s));
 
     internal static ILookup<string, MarkdownSymbolCandidate> IndexNames(IReadOnlyList<MarkdownSymbolCandidate> symbols,
-        CancellationToken token)
+        CancellationToken token, HashSet<string>? keys = null)
     {
-        return NamesAndSymbols().ToLookup(pair => pair.Key, pair => pair.Symbol, StringComparer.Ordinal);
+        return NamesAndSymbols().Where(pair => keys == null || keys.Contains(pair.Key))
+            .ToLookup(pair => pair.Key, pair => pair.Symbol, StringComparer.Ordinal);
 
         IEnumerable<(string Key, MarkdownSymbolCandidate Symbol)> NamesAndSymbols()
         {
@@ -358,12 +424,18 @@ public static class MarkdownSymbolResolver
         }
     }
 
+    internal static string? LookupKey(MarkdownSymbolMention mention, IReadOnlyDictionary<string, string>? aliases)
+    {
+        var token = mention.Token.StartsWith("global::", StringComparison.Ordinal) ? mention.Token[8..] : mention.Token;
+        return mention.Selector == "sourceId" ? aliases?.GetValueOrDefault(token) : token;
+    }
+
     private static MarkdownSymbolMention Bind(MarkdownSymbolMention mention, MarkdownSymbolCatalog catalog,
         ILookup<string, MarkdownSymbolCandidate>? names = null)
     {
         var globallyQualified = mention.Token.StartsWith("global::", StringComparison.Ordinal);
         var token = globallyQualified ? mention.Token[8..] : mention.Token;
-        var key = mention.Selector == "sourceId" ? catalog.CodeFileAliases?.GetValueOrDefault(token) : token;
+        var key = LookupKey(mention, catalog.CodeFileAliases);
         var selected = names is null ? catalog.Symbols : key is null ? [] : names[key];
         var candidates = selected.Where(s => MatchesScope(s, mention.Scope));
         candidates = mention.Selector switch
@@ -399,7 +471,7 @@ public static class MarkdownSymbolResolver
             && (scope.Namespace is null || symbol.Namespace == scope.Namespace
                 || symbol.Namespace?.StartsWith(scope.Namespace + ".", StringComparison.Ordinal) == true);
 
-    private static void ValidateCatalog(MarkdownSymbolCatalog catalog, string workspaceId, CancellationToken cancellationToken)
+    private static HashSet<string?> ValidateCatalog(MarkdownSymbolCatalog catalog, string workspaceId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(catalog.Symbols);
@@ -453,14 +525,8 @@ public static class MarkdownSymbolResolver
                 throw new ArgumentException("Catalog source must identify an actual symbol declaration.");
             aliasSources.Add(symbol.SourceId);
         }
-        if (catalog.CodeFileAliases is not null)
-            foreach (var alias in catalog.CodeFileAliases)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (string.IsNullOrWhiteSpace(alias.Key) || string.IsNullOrWhiteSpace(alias.Value) || !aliasSources.Contains(alias.Value))
-                    throw new ArgumentException("Code-file aliases must map exact shared targets to catalogued declaration source IDs.");
-            }
-        cancellationToken.ThrowIfCancellationRequested();
+        ValidateAliases(catalog, aliasSources, cancellationToken);
+        return aliasSources;
 
         void AddSource(HarnessSymbolOccurrence occurrence, string? sourceId)
         {
@@ -469,12 +535,20 @@ public static class MarkdownSymbolResolver
         }
     }
 
-    private static MarkdownSymbolResolution Result(HarnessGraphEnvelope graph, string documentId,
-        List<MarkdownSymbolMention> mentions, IReadOnlyList<string> reasons, HarnessCoverage catalogCoverage)
-        => new(graph.WorkspaceId, documentId, graph.Nodes.Single(n => n.Id == documentId).Location!, graph.SnapshotId, graph.Generation,
-            catalogCoverage, Array.AsReadOnly(mentions.ToArray()), Array.AsReadOnly(reasons.ToArray()));
+    private static void ValidateAliases(MarkdownSymbolCatalog catalog, HashSet<string?> aliasSources, CancellationToken cancellationToken)
+    {
+        if (catalog.CodeFileAliases is not null)
+            foreach (var alias in catalog.CodeFileAliases)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(alias.Key) || string.IsNullOrWhiteSpace(alias.Value) || !aliasSources.Contains(alias.Value))
+                    throw new ArgumentException("Code-file aliases must map exact shared targets to catalogued declaration source IDs.");
+            }
+        cancellationToken.ThrowIfCancellationRequested();
+    }
 
-    private static string LocalId(params string[] parts)
-        => "hmdf_" + Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(
-            string.Concat(parts.Select(p => p.Length + ":" + p))))).ToLowerInvariant();
+    private static MarkdownSymbolResolution Result(HarnessGraphEnvelope graph, string documentId,
+        List<MarkdownSymbolMention> mentions, IReadOnlyList<string> reasons, HarnessCoverage catalogCoverage, int headingStart)
+        => new(graph.WorkspaceId, documentId, graph.Nodes.Single(n => n.Id == documentId).Location!, graph.SnapshotId, graph.Generation,
+            catalogCoverage, Array.AsReadOnly(mentions.ToArray()), Array.AsReadOnly(reasons.ToArray()), headingStart);
 }

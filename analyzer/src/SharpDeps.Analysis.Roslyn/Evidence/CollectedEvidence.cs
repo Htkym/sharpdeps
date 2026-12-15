@@ -25,7 +25,8 @@ public sealed record CollectedEvidence(
     string? Producer = null,
     IReadOnlyList<HarnessDeclarationOwner>? HarnessDeclarationOwners = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] HarnessExtensionBinding? ExtensionBinding = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] HarnessHttpGetDeclaration? HttpGetDeclaration = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] HarnessHttpGetDeclaration? HttpGetDeclaration = null,
+    string? Route = null)
 {
     /// <summary>A type that depends on itself must not be reported as a cycle.</summary>
     public bool IsSelfReference => Evidence.SourceEntityId == Evidence.TargetEntityId;
@@ -72,7 +73,10 @@ public sealed record HarnessTargetSymbol(
     string CanonicalSignature,
     string AssemblyIdentity,
     string TypeCanonicalSignature,
-    string TypeName);
+    string TypeName)
+{
+    public override int GetHashCode() => (LegacyMemberId ?? LegacyTypeId)?.GetHashCode(StringComparison.Ordinal) ?? 0;
+}
 
 /// <summary>Effective accessibility, including the containing types.</summary>
 public static class PublicSurface
@@ -98,4 +102,27 @@ public static class PublicSurface
         // private, or private-protected and therefore not external surface.
         _ => false
     };
+}
+
+internal sealed class EvidenceTree
+{
+    private SyntaxTree? _tree;
+    private SourceDocument? _document;
+    private bool? _hasErrors;
+
+    internal void Begin(SyntaxTree tree, bool errorFree)
+    {
+        _tree = tree;
+        _document = null;
+        _hasErrors = errorFree ? false : null;
+    }
+
+    internal SourceDocument? Resolve(Symbols.SourceDocumentRegistry documents, string key, SyntaxTree tree)
+        => tree == _tree ? _document ??= documents.ResolveTreeDocument(key, tree) : documents.ResolveTreeDocument(key, tree);
+
+    internal bool HasErrors(SemanticModel model, SyntaxNode node, CancellationToken token)
+    {
+        _hasErrors ??= model.GetDiagnostics(cancellationToken: token).Any(d => d.Severity == DiagnosticSeverity.Error);
+        return _hasErrors.Value && model.GetDiagnostics(node.Span, token).Any(d => d.Severity == DiagnosticSeverity.Error);
+    }
 }

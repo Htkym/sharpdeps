@@ -1,6 +1,7 @@
 namespace SharpDeps.Analysis.Core.Identity;
 
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using SharpDeps.Analysis.Contracts.Harness;
@@ -43,8 +44,12 @@ public static class HarnessIdentity
 
     public static string EdgeId(Guid workspaceUuid, string sourceOccurrenceId, string targetOccurrenceId,
         string kind, string sourceId, string contentHash, HarnessRawSpan? span, string producer)
-        => Hash("hedg", WorkspaceId(workspaceUuid), RequireId(sourceOccurrenceId, "hocc"),
-            RequireId(targetOccurrenceId, "hocc"), Required(kind), Required(producer), Required(sourceId), contentHash,
+        => EdgeId(WorkspaceId(workspaceUuid), RequireId(sourceOccurrenceId, "hocc"),
+            RequireId(targetOccurrenceId, "hocc"), kind, sourceId, contentHash, span, producer);
+
+    internal static string EdgeId(string workspaceId, string sourceOccurrenceId, string targetOccurrenceId,
+        string kind, string sourceId, string contentHash, HarnessRawSpan? span, string producer)
+        => Hash("hedg", workspaceId, sourceOccurrenceId, targetOccurrenceId, Required(kind), Required(producer), Required(sourceId), contentHash,
             span?.Start.ToString(System.Globalization.CultureInfo.InvariantCulture),
             span?.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
@@ -81,29 +86,65 @@ public static class HarnessIdentity
     private static string RequireId(string value, string prefix)
     {
         value = Required(value);
-        if (value.Length != prefix.Length + 65 || !value.StartsWith(prefix + "_", StringComparison.Ordinal)
+        if (value.Length != prefix.Length + 65 || !value.StartsWith(prefix, StringComparison.Ordinal) || value[prefix.Length] != '_'
             || value.AsSpan(prefix.Length + 1).ContainsAnyExcept("0123456789abcdef"))
             throw new ArgumentException("Expected a harness " + prefix + " identity.");
         return value;
     }
 
-    private static string Hash(string prefix, params string?[] fields)
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Append(HarnessGraphContract.IdentityVersion);
-        Append(prefix);
-        foreach (var field in fields) Append(field);
-        return prefix + "_" + Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    private static string Hash(string prefix, params ReadOnlySpan<string?> fields)
+        => HashFields(prefix, HarnessGraphContract.IdentityVersion, prefix, fields);
 
-        void Append(string? field)
+    internal static string HashFields(string prefix, string domain, string first, params ReadOnlySpan<string?> fields)
+    {
+        var capacity = checked(18 + StrictUtf8.GetByteCount(domain) + StrictUtf8.GetByteCount(first));
+        foreach (var field in fields)
+            capacity = checked(capacity + (field is null ? 1 : 9 + (field.Length < 256
+                ? StrictUtf8.GetMaxByteCount(field.Length) : StrictUtf8.GetByteCount(field))));
+        Span<byte> buffer = capacity <= 2048 ? stackalloc byte[capacity] : new byte[capacity];
+        var remaining = Append(buffer, domain);
+        remaining = Append(remaining, first);
+        foreach (var field in fields) remaining = Append(remaining, field);
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(buffer[..(capacity - remaining.Length)], hash);
+        return Identity.FormatId(prefix, hash);
+
+        static Span<byte> Append(Span<byte> output, string? field)
         {
-            hash.AppendData(new byte[] { field is null ? (byte)0 : (byte)1 });
-            if (field is null) return;
-            var bytes = StrictUtf8.GetBytes(field);
-            var size = new byte[8];
-            BinaryPrimitives.WriteUInt64BigEndian(size, (ulong)bytes.Length);
-            hash.AppendData(size);
-            hash.AppendData(bytes);
+            output[0] = field is null ? (byte)0 : (byte)1;
+            if (field is null) return output[1..];
+            var size = StrictUtf8.GetBytes(field, output[9..]);
+            BinaryPrimitives.WriteUInt64BigEndian(output[1..], (ulong)size);
+            return output[(9 + size)..];
         }
+    }
+}
+
+internal static class MarkdownIdentity
+{
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    internal static string OccurrenceId(string documentId, string scope, string source, string? version,
+        string? contentHash, string parser, string options, string kind, string key)
+        => HarnessIdentity.HashFields("hmdf", "sharpdeps-markdown-projection/1", documentId, scope, source,
+            version, contentHash, parser, options, kind, key);
+
+    internal static string ResolverId(params ReadOnlySpan<string> parts)
+    {
+        var size = 0;
+        foreach (var part in parts)
+            size = checked(size + 11 + StrictUtf8.GetByteCount(part));
+        Span<byte> buffer = size <= 2048 ? stackalloc byte[size] : new byte[size];
+        var position = 0;
+        foreach (var part in parts)
+        {
+            if (!part.Length.TryFormat(buffer[position..], out var length, provider: CultureInfo.InvariantCulture)) throw new InvalidOperationException();
+            position += length;
+            buffer[position++] = (byte)':';
+            position += StrictUtf8.GetBytes(part, buffer[position..]);
+        }
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(buffer[..position], hash);
+        return Identity.FormatId("hmdf", hash);
     }
 }

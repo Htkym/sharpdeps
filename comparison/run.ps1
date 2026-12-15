@@ -588,7 +588,7 @@ if (-not $SkipSetup -and -not $ResumeFrom) {
     }
     else {
         $index = Invoke-ComparisonQuery -Tool 'sharpdeps' -FilePath $dotnet `
-            -Arguments @('exec', $buildInfo.dll, 'index', '--root', $spec.copies.sharpdeps,
+            -Arguments @('exec', $buildInfo.dll, 'sync', '--root', $spec.copies.sharpdeps,
                 '--target', $spec.sharpdepsTarget, '--configuration', $spec.configuration,
                 '--index', '.sharpdeps/comparison.sqlite', '--timeout-seconds', '180', '--trusted') `
             -WorkingDirectory $spec.copies.sharpdeps `
@@ -738,11 +738,10 @@ function Invoke-ToolQuestion {
         }
         $outBase = Join-Path $OutputDir ("q-{0}-{1}-{2}" -f $Question.id, $Tool, $callIndex)
         if ($Tool -eq 'sharpdeps') {
+            $verb = if ($isInitial) { 'inspect' } else { 'locate' }
             $result = Invoke-ComparisonQuery -Tool 'sharpdeps' -FilePath $dotnet `
-                -Arguments @('exec', $buildInfo.dll, 'explore', '--root', $spec.copies.sharpdeps,
-                    '--index', '.sharpdeps/comparison.sqlite', '--trusted', '--term', $text,
-                    '--format', 'agent', '--scope-policy', 'unique', '--freshness', 'allow-stale',
-                    '--max-chars', '12000', '--max-bytes', '48000', '--max-milliseconds', '1000') `
+                -Arguments @('exec', $buildInfo.dll, $verb, '--root', $spec.copies.sharpdeps,
+                    '--index', '.sharpdeps/comparison.sqlite', '--trusted', '--query', $text) `
                 -WorkingDirectory $spec.copies.sharpdeps `
                 -TimeoutSeconds $QueryTimeoutSeconds -OutBase $outBase
         }

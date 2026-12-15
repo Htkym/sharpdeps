@@ -64,6 +64,28 @@ public sealed class HarnessGraphProjectorTests : IDisposable
     }
 
     [Fact]
+    public void ManyExternalCallsKeepEverySiteInOrdinalOrderAndMergeConflictingEvidence()
+    {
+        var sample = Collect("class Service { void Run() { System.Console.WriteLine(1); } }");
+        var call = Assert.Single(sample.Evidence, e => e.Evidence.Kind == "calls");
+        var sites = Enumerable.Range(0, 10_000).Select(i => call with
+        {
+            Evidence = call.Evidence with { PhysicalSpan = call.Evidence.PhysicalSpan! with { Start = i } }
+        }).ToArray();
+        var conflict = sites[0] with { Evidence = sites[0].Evidence with { Confidence = "candidate" } };
+        var graph = Project(sample with { Evidence = [.. sites, conflict] });
+        Assert.Equal(sites.Length, graph.Edges.Count);
+        Assert.Equal(Enumerable.Range(0, sites.Length), graph.Edges.Select(edge => edge.Evidence!.RawSpan!.Value.Start).Order());
+        Assert.Equal(graph.Edges.Select(e => e.Id).Order(StringComparer.Ordinal), graph.Edges.Select(e => e.Id));
+        var occurrenceId = Assert.Single(graph.Edges.Select(e => e.TargetOccurrenceId).Distinct());
+        var target = Assert.Single(graph.SymbolOccurrences, o => o.Id == occurrenceId);
+        Assert.Contains(graph.Nodes, n => n.Id == target.LogicalSymbolId && n.Name == "WriteLine");
+        Assert.Equal(call.TargetSymbol!.LegacyMemberId, Assert.Single(graph.LegacyReferences, r => r.OccurrenceId == occurrenceId).LegacyId);
+        Assert.Equal(0, Assert.Single(graph.Edges, e => e.Certainty == HarnessCertainty.Candidate).Evidence!.RawSpan!.Value.Start);
+        Assert.Contains(graph.Diagnostics!, d => d.Code == "roslyn.nonResolvedEvidence" && d.Count == 1);
+    }
+
+    [Fact]
     public void PreservesExternalAssemblyIdentityAndReportsUnknownWithoutConfirmedEdges()
     {
         var sample = Collect("""
@@ -189,7 +211,7 @@ public sealed class HarnessGraphProjectorTests : IDisposable
             public interface IContract<T> { T Convert(T value); }
             """);
         var graph = Project(sample);
-        var facts = graph.Edges.Where(e => e.Kind is "overrides" or "implements_explicitly").ToArray();
+        var facts = graph.Edges.Where(e => e.Kind == "overrides" || e.Kind == "implements" && graph.Nodes.Any(n => n.Id == e.SourceNodeId && n.Kind == HarnessNodeKind.Member)).ToArray();
         Assert.Equal(6, facts.Length);
         Assert.Equal(HarnessCoverage.CompleteWithinScope, graph.Coverage);
         var libraryVariant = Assert.Single(graph.Variants, v => v.ProjectId == HarnessIdentity.ProjectId(Workspace, "Library.csproj"));
@@ -220,10 +242,10 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         });
         Assert.DoesNotContain(graph.Edges, e => e.Kind is "calls" or "constructs");
         Assert.Equal(facts.Select(e => e.Id), Project(sample, generation: 2).Edges
-            .Where(e => e.Kind is "overrides" or "implements_explicitly").Select(e => e.Id));
+            .Where(e => e.Kind == "overrides" || e.Kind == "implements" && graph.Nodes.Any(n => n.Id == e.SourceNodeId && n.Kind == HarnessNodeKind.Member)).Select(e => e.Id));
         var restored = HarnessGraphContract.Read(JsonSerializer.Serialize(graph, HarnessGraphJsonContext.Default.HarnessGraphEnvelope));
         Assert.Equal(facts.Select(e => e.Id), restored.Edges
-            .Where(e => e.Kind is "overrides" or "implements_explicitly").Select(e => e.Id));
+            .Where(e => e.Kind == "overrides" || e.Kind == "implements" && graph.Nodes.Any(n => n.Id == e.SourceNodeId && n.Kind == HarnessNodeKind.Member)).Select(e => e.Id));
 
         var missing = Project(sample with
         {
@@ -231,7 +253,7 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         });
         Assert.Equal(HarnessCoverage.Partial, missing.Coverage);
         Assert.Contains(missing.Diagnostics!, d => d.Code == "roslyn.missingTarget" && d.Count == 4);
-        Assert.DoesNotContain(missing.Edges, e => e.Kind == "implements_explicitly");
+        Assert.DoesNotContain(missing.Edges, e => e.Kind == "implements" && missing.Nodes.Any(n => n.Id == e.SourceNodeId && n.Kind == HarnessNodeKind.Member));
     }
 
     [Fact]
@@ -395,23 +417,29 @@ public sealed class HarnessGraphProjectorTests : IDisposable
             """);
         var graph = Project(sample);
         var roles = graph.Edges.Where(edge => edge.Producer == "roslyn-di-registration").ToArray();
-        Assert.Equal(8, roles.Length);
-        foreach (var site in roles.GroupBy(edge => (edge.SourceOccurrenceId, edge.Evidence)))
+        Assert.Equal(4, roles.Length);
+        Assert.All(roles, edge =>
         {
-            Assert.Equal(new[] { "registers_scoped_implementation", "registers_scoped_service" },
-                site.Select(edge => edge.Kind).Order(StringComparer.Ordinal));
-            Assert.All(site, edge =>
+            Assert.Equal("registers_scoped", edge.Kind);
+            Assert.Equal(HarnessCertainty.Resolved, edge.Certainty);
+            Assert.NotNull(edge.Evidence!.RawSpan);
+            Assert.NotEmpty(edge.Evidence.ContentHash!);
+            var service = graph.Nodes.Single(n => n.Id == edge.SourceNodeId);
+            var implementation = graph.Nodes.Single(n => n.Id == edge.TargetNodeId);
+            var target = graph.SymbolOccurrences.Single(o => o.Id == edge.TargetOccurrenceId);
+            if (implementation.Kind == HarnessNodeKind.ExternalSymbol)
             {
-                Assert.Equal(HarnessCertainty.Resolved, edge.Certainty);
-                Assert.NotNull(edge.Evidence!.RawSpan);
-                Assert.NotEmpty(edge.Evidence.ContentHash!);
-                Assert.Equal(edge.VariantId, graph.SymbolOccurrences.Single(o => o.Id == edge.SourceOccurrenceId).VariantId);
-                var target = graph.SymbolOccurrences.Single(o => o.Id == edge.TargetOccurrenceId);
-                var node = graph.Nodes.Single(n => n.Id == target.LogicalSymbolId);
-                if (node.Kind == HarnessNodeKind.ExternalSymbol) Assert.Equal(edge.VariantId, target.VariantId);
-                else Assert.Equal(graph.Variants.Single(v => v.ProjectId == sample.Projects.Single(p => p.Key == "library10").ProjectId).Id, target.VariantId);
-            });
-        }
+                Assert.EndsWith("IDisposable", service.Name);
+                Assert.EndsWith("MemoryStream", implementation.Name);
+                Assert.Equal(edge.VariantId, target.VariantId);
+            }
+            else
+            {
+                Assert.Equal("Library.IService", service.Name);
+                Assert.Equal("Library.Implementation", implementation.Name);
+                Assert.Equal(graph.Variants.Single(v => v.ProjectId == sample.Projects.Single(p => p.Key == "library10").ProjectId).Id, target.VariantId);
+            }
+        });
         var restored = HarnessGraphContract.Read(JsonSerializer.Serialize(graph, HarnessGraphJsonContext.Default.HarnessGraphEnvelope));
         Assert.Equal(roles.Select(edge => edge.Id), restored.Edges.Where(edge => edge.Producer == "roslyn-di-registration").Select(edge => edge.Id));
         Assert.Equal(roles.Select(edge => edge.Id), Project(sample, generation: 2).Edges.Where(edge => edge.Producer == "roslyn-di-registration").Select(edge => edge.Id));
@@ -434,6 +462,221 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         }
     }
 
+    [Fact]
+    public void InheritedImplementationUsesDeclaringProject()
+    {
+        var sample = Collect("public interface IService { void Save(); } public class Service : Base, IService { }",
+            includeDeclarations: true, referencedSource: "public class Base { public void Save() { } }");
+        var graph = Project(sample);
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var edge = Assert.Single(graph.Edges, e => e.Kind == "implements" && nodes[e.SourceNodeId].Name == "Save");
+        Assert.Equal("Base", nodes[nodes[edge.SourceNodeId].ParentId!].Name);
+        Assert.Equal("IService", nodes[nodes[edge.TargetNodeId].ParentId!].Name);
+        Assert.Equal(sample.Projects.Single(p => p.Key == "library10").ProjectId,
+            graph.Variants.Single(v => v.Id == edge.VariantId).ProjectId);
+    }
+
+    [Fact(DisplayName = "Implicit methods, properties and events resolve to their interface members")]
+    public void ImplicitImplementations()
+    {
+        var graph = Project(Collect("""
+            public interface IService { void SaveAsync(); int Id { get; } event System.Action Saved; }
+            public class Service : IService
+            {
+                public void SaveAsync() { }
+                public void SaveAsync(int other) { }
+                public int Id => 0;
+                public event System.Action Saved;
+            }
+            """, includeDeclarations: true));
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var links = graph.Edges.Where(e => e.Kind == "implements" && nodes[e.SourceNodeId].Kind == HarnessNodeKind.Member);
+        Assert.Equal(["Id", "SaveAsync", "Saved"], links.Select(e => nodes[e.SourceNodeId].Name).Order(StringComparer.Ordinal));
+        Assert.All(links, e =>
+        {
+            Assert.Equal(nodes[e.SourceNodeId].Name, nodes[e.TargetNodeId].Name);
+            Assert.Equal("IService", nodes[nodes[e.TargetNodeId].ParentId!].Name);
+        });
+    }
+
+    [Fact(DisplayName = "Typed registrations and HTTP clients connect to minimal API, MVC and SignalR endpoints")]
+    public void RoutesAndLifetimes()
+    {
+        var sample = Collect("""
+            using Microsoft.AspNetCore.Builder;
+            using Microsoft.AspNetCore.Routing;
+            using Microsoft.AspNetCore.SignalR;
+            using Microsoft.AspNetCore.Mvc;
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection.Extensions;
+            using Microsoft.Extensions.Hosting;
+            using System.Net.Http;
+            using System.Net.Http.Json;
+            public interface IService { }
+            public class Service : IService { }
+            public class Worker : BackgroundService
+            {
+                protected override System.Threading.Tasks.Task ExecuteAsync(System.Threading.CancellationToken token)
+                    => System.Threading.Tasks.Task.CompletedTask;
+            }
+            public class DisplayHub : Hub { }
+            public class FeaturesAttribute(params string[] flags) : System.Attribute { }
+            [Features("ui", "api")]
+            [Route("/api/[controller]")]
+            public class DisplaysController
+            {
+                [HttpGet("{id:int}")]
+                public int Read(int id, IHubContext<DisplayHub> hub) => id;
+                public void Publish(HttpClient http, int id)
+                {
+                    http.PostAsJsonAsync("/api/v1/displays/publish", id);
+                    http.GetAsync($"api/displays/{id}");
+                    http.GetAsync("other");
+                }
+                public void Configure(IServiceCollection services, IEndpointRouteBuilder app)
+                {
+                    services.AddScoped<IService,Service>();
+                    services.AddSingleton<IService,Service>();
+                    services.AddTransient<IService,Service>();
+                    services.TryAddScoped<IService,Service>();
+                    services.TryAddSingleton<IService,Service>();
+                    services.TryAddTransient<IService,Service>();
+                    services.AddKeyedScoped<IService,Service>("a");
+                    services.AddKeyedSingleton<IService,Service>("b");
+                    services.AddKeyedTransient<IService,Service>("c");
+                    services.AddHttpClient<IService,Service>();
+                    services.AddHostedService<Worker>();
+                    var group = app.MapGroup("/api").MapGroup("v1");
+                    group.MapPost("/displays/publish", () => "ok");
+                    app.MapHub<DisplayHub>("/hubs/displays");
+                }
+            }
+            """, includeDeclarations: true, includeDi: true);
+        var graph = Project(sample);
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        Assert.Equal(["GET /api/Displays/{id:int}", "HUB /hubs/displays", "POST /api/v1/displays/publish"],
+            graph.Edges.Where(e => e.Kind == "maps_route").Select(e => nodes[e.TargetNodeId].Name).Order(StringComparer.Ordinal));
+        Assert.Equal(2, graph.Edges.Count(e => e.Kind == "calls_endpoint"));
+        Assert.Equal("DisplayHub", nodes[Assert.Single(graph.Edges, e => e.Kind == "uses_hub_context").TargetNodeId].Name);
+        foreach (var lifetime in new[] { "scoped", "singleton", "transient" })
+            Assert.Equal(3, graph.Edges.Count(e => e.Kind == "registers_" + lifetime));
+        Assert.Single(graph.Edges, e => e.Kind == "registers_http_client");
+        Assert.Single(graph.Edges, e => e.Kind == "registers_hosted");
+    }
+
+    [Fact(DisplayName = "Razor partials and injected and rendered dependencies retain markup positions")]
+    public void RazorLocations()
+    {
+        const string markup = "@page \"/display\"\n@inject IService Service\n<Child />\n<Other />\n";
+        var sample = Collect("""
+            #pragma checksum "Page.razor" "{8829d00f-11b8-4213-878b-770e8597ac16}" "01"
+            using Microsoft.AspNetCore.Components;
+            using Microsoft.AspNetCore.Components.Rendering;
+            public interface IService { }
+            public class Child : ComponentBase { }
+            public class Other : ComponentBase { }
+            [Route("/display")]
+            public partial class Page : ComponentBase
+            {
+                [Inject] public IService Service { get; set; }
+                protected override void BuildRenderTree(RenderTreeBuilder builder)
+                {
+            #line 3 "Page.razor"
+                    builder.OpenComponent<Child>(0);
+            #line default
+                    builder.OpenComponent(1, typeof(Other));
+                }
+            }
+            """, includeDeclarations: true, razor: markup, referencedSource: null);
+        var graph = Project(sample);
+        var page = graph.Nodes.Single(n => n.Name == "Page");
+        var raw = sample.Index.Documents.Single(d => d.RelativePath == "Page.razor");
+        var occurrence = graph.SymbolOccurrences.Single(o => o.LogicalSymbolId == page.Id);
+        Assert.Equal(raw.Id, occurrence.Location!.SourceId);
+        Assert.Contains(occurrence.Declarations!, d => d.SourceId != raw.Id);
+        var mapped = graph.Edges.Where(e => e.Kind is "renders_component" or "injects_service").ToArray();
+        Assert.Equal(3, mapped.Length);
+        Assert.All(mapped, edge =>
+        {
+            Assert.Equal(page.Id, edge.SourceNodeId);
+            Assert.Equal(raw.Id, edge.Evidence!.SourceId);
+        });
+        Assert.Equal([markup.IndexOf("@inject", StringComparison.Ordinal), markup.IndexOf("<Child", StringComparison.Ordinal),
+            markup.IndexOf("<Other", StringComparison.Ordinal)], mapped.Select(e => e.Evidence!.RawSpan!.Value.Start).Order());
+        Assert.Contains(graph.Nodes, n => n.Kind == HarnessNodeKind.Route && n.Name == "GET /display");
+    }
+
+    [Fact(DisplayName = "Razor declarations map inner line directives even without a checksum")]
+    public void RazorDeclarationTree()
+    {
+        const string markup = "@page \"/editor\"\n@inject IService Drafts\n";
+        var sample = Collect("""
+            using Microsoft.AspNetCore.Components;
+            public interface IService { }
+            public partial class Page : ComponentBase
+            {
+                [Inject] private
+            #line (2,9)-(2,17) "Page.razor"
+                IService
+            #line default
+                Drafts { get; set; }
+            }
+            """, includeDeclarations: true, razor: markup);
+        var graph = Project(sample);
+        var injection = Assert.Single(graph.Edges, e => e.Kind == "injects_service");
+        Assert.Equal(sample.Index.Documents.Single(d => d.RelativePath == "Page.razor").Id, injection.Evidence!.SourceId);
+        Assert.Equal(markup.IndexOf("@inject", StringComparison.Ordinal), injection.Evidence.RawSpan!.Value.Start);
+    }
+
+    [Fact(DisplayName = "Public API hashes ignore method bodies and include signatures, constants and friend assemblies")]
+    public void ApiHashAndOutline()
+    {
+        const string code = """
+            [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Friend")]
+            public class Service
+            {
+                public const int Count = 10;
+                private int Internal() => 0;
+                public int Read() => 1;
+            }
+            """;
+        var reference = MetadataReference.CreateFromFile(typeof(object).Assembly.Location);
+        byte[] Hash(string text) => PublicApiHashBuilder.Compute(CSharpCompilation.Create("App",
+            [CSharpSyntaxTree.ParseText(text)], [reference]));
+        var hash = Hash(code);
+        Assert.Equal(hash, Hash(code.Replace("=> 1", "=> 2")));
+        Assert.NotEqual(hash, Hash(code.Replace("Read()", "Read(int value)")));
+        Assert.NotEqual(hash, Hash(code.Replace("10", "12")));
+        Assert.NotEqual(hash, Hash(code.Replace("Friend", "Other")));
+        var graph = Project(Collect(code.Replace("=> 1", new string('\n', 280) + "=> 1")));
+        var outline = graph.Nodes.Single(n => n.Name == "Service").Outline;
+        Assert.Contains("Read()", outline);
+        Assert.DoesNotContain("Internal", outline);
+        Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(outline!), 1, 1500);
+    }
+
+    [Fact]
+    public void PartialTypeOutlineKeepsTheSameMembersWhenGeneratedFilesArriveInReverseOrder()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var a = CSharpSyntaxTree.ParseText("partial class Context {\n" +
+            string.Join("\n", Enumerable.Range(0, 100).Select(i => $"public int Property{i} {{ get; }}")) +
+            "\n}", path: "A.g.cs", cancellationToken: token);
+        var b = CSharpSyntaxTree.ParseText("partial class Context { public int Last { get; } }", path: "B.g.cs", cancellationToken: token);
+        var outline = Outline(a, b);
+        Assert.Contains("Property0", outline);
+        Assert.DoesNotContain("Last", outline);
+        Assert.Equal(outline, Outline(b, a));
+
+        string? Outline(params SyntaxTree[] trees)
+        {
+            var compilation = CSharpCompilation.Create("App", trees, [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]);
+            var declarations = trees.Select(t => new SymbolDeclarationLocation(t.FilePath, t.FilePath, 0, t.Length,
+                0, 0, t.GetText(token).Lines.Count - 1, 1)).ToArray();
+            return SymbolOutlineExtractor.Extract(compilation.GetTypeByMetadataName("Context")!, declarations, token);
+        }
+    }
+
     private sealed record Sample(SymbolIndex Index, IReadOnlyList<CollectedEvidence> Evidence,
         OperationCollectionStats Stats, IReadOnlyList<HarnessProjectVariant> Projects);
 
@@ -442,7 +685,7 @@ public sealed class HarnessGraphProjectorTests : IDisposable
             sample.Projects, sample.Index, sample.Evidence, sample.Stats);
 
     private Sample Collect(string text, bool twoVariants = false, bool includeDeclarations = false,
-        string? referencedSource = null, bool includeDi = false)
+        string? referencedSource = null, bool includeDi = false, string? razor = null)
     {
         Directory.CreateDirectory(_root);
         var path = Path.Combine(_root, "Sample.cs");
@@ -471,6 +714,13 @@ public sealed class HarnessGraphProjectorTests : IDisposable
             : new[] { new SymbolIndexInput("sample10", "Sample", compilation) };
         var inputs = library is null ? sampleInputs : sampleInputs.Append(new("library10", "Library", library)).ToArray();
         var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(_root), _root);
+        if (razor is not null)
+        {
+            var markup = Path.Combine(_root, "Page.razor");
+            File.WriteAllText(markup, razor);
+            documents.Register(markup);
+            documents.RegisterGenerated("sample10", "Sample", "Razor", "Page_razor.g.cs", path, "sample-hash", text.Length);
+        }
         var index = SymbolIndexBuilder.Build(documents, inputs);
         var resolver = new SymbolResolver(inputs.ToDictionary(i => i.VariantId, i =>
         {

@@ -28,7 +28,7 @@ public sealed class FixedQueryReplayTests(ITestOutputHelper output)
     public async Task SharedEngineMismatchOrMissingDllRejectsBeforeStartingQueryHosts(string fault, string name)
     {
         using var fixture = new ReplayFixture();
-        var input = Input(fixture, [Case("must-not-run","read_symbols",new {ids=new[]{fixture.Member}})]);
+        var input = Input(fixture, [Case("must-not-run","read",new {targets=new[]{"Run"}})]);
         var cliDirectory = Path.Combine(fixture.Root, "payloads", "cli");
         var mcpDirectory = Path.Combine(fixture.Root, "payloads", "mcp");
         foreach (var payload in new[] { cliDirectory, mcpDirectory })
@@ -82,29 +82,23 @@ public sealed class FixedQueryReplayTests(ITestOutputHelper output)
     [Fact]
     public async Task GraphOperationsMatchAcrossProcessesAndReadWholeVerifiedDeclarations()
     {
-        using var fixture = new ReplayFixture(documents:true);
-        var results = await RunAsync(fixture,"graph-v2",[
-            Case("find","find_symbols",new {queries=new[]{"Run","Utf16Le"}, maxResultsPerQuery=4}),
-            Case("read","read_symbols",new {ids=new[]{fixture.Member,fixture.Section}}),
-            Case("links","relations",new {ids=new[]{fixture.Member},direction="incoming"}),
-            Case("docs","check_docs",new {pathPrefix="docs/"}),
-            Case("budget","read_symbols",new {ids=new[]{fixture.Huge},maxChars=1})]);
-        Assert.All(results,r => Assert.Equal(0,r.ExitCode));
-        var groups = results[0].Payload.GetProperty("results");
-        Assert.Equal(2,groups.GetArrayLength());
-        Assert.All(groups.EnumerateArray(),group=>Assert.NotEmpty(group.GetProperty("matches").EnumerateArray()));
-        var declarations = results[1].Payload.GetProperty("results");
-        Assert.Equal(ReplayFixture.RunInt,declarations[0].GetProperty("declarations")[0].GetProperty("text").GetString());
-        Assert.Contains("Usage",declarations[1].GetProperty("declarations")[0].GetProperty("text").GetString());
-        Assert.Contains("SOURCE_BUDGET",results[4].Payload.GetRawText());
-        fixture.ChangeSource();
-        var dirty = Assert.Single(await RunAsync(fixture,"dirty",[Case("dirty","read_symbols",new { ids=new[]{fixture.Member} })]));
-        Assert.True(dirty.IsError);
-        Assert.Contains("SOURCE_CHANGED_SINCE_SNAPSHOT",dirty.Payload.GetRawText());
-        var denied = Assert.Single(await RunAsync(fixture,"untrusted",[Case("read","read_symbols",new { ids=new[]{fixture.Member} })],false));
+        using var fixture = new ReplayFixture();
+        var results = await RunAsync(fixture, "graph-v2", [
+            Case("find", "locate", new { queries = new[] { "Run", "Utf16Le" }, limit = 4 }),
+            Case("read", "read", new { targets = new[] { "Utf16Le" } }),
+            Case("inspect", "inspect", new { queries = new[] { "Utf8" } }),
+            Case("links", "relations", new { symbol = "Utf8", direction = "incoming" })]);
+        Assert.All(results, r => Assert.Equal(0, r.ExitCode));
+        Assert.Contains("Run", results[0].Payload);
+        Assert.Contains("class Utf16Le", results[1].Payload);
+        Assert.Contains("Utf8", results[2].Payload);
+        Assert.Contains("facets", results[3].Payload);
+        var denied = Assert.Single(await RunAsync(fixture, "untrusted",
+            [Case("read", "read", new { targets = new[] { "Utf8" } })], false));
         Assert.True(denied.IsError);
-        Assert.Contains("WORKSPACE_UNTRUSTED",denied.Payload.GetRawText());
+        Assert.Contains("WORKSPACE_UNTRUSTED", denied.Payload);
     }
+
     private static ReplayCase Case(string id,string op,object args) => new(id,op,JsonSerializer.SerializeToElement(args));
 
     [Theory]
@@ -248,7 +242,7 @@ public sealed class FixedQueryReplayTests(ITestOutputHelper output)
         Assert.True(File.Exists(Path.Combine(repository, "analyzer", "SharpDeps.Analyzer.slnx")));
         // The test project's executable references copy complete same-build hosts here, including isolated artifact builds.
         var cli = Path.Combine(AppContext.BaseDirectory, "SharpDeps.Cli.dll");
-        var mcp = Path.Combine(AppContext.BaseDirectory, "SharpDeps.Mcp.dll");
+        var mcp = cli;
         Assert.True(File.Exists(cli), cli);
         Assert.True(File.Exists(mcp), mcp);
         return new(fixture.Root, cli, mcp, repository, cases, trusted);

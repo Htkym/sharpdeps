@@ -130,8 +130,7 @@ public sealed class CliPromptContextTests
         using var outer = JsonDocument.Parse(result.Output);
         var evidence = Evidence(outer.RootElement.GetProperty("hookSpecificOutput").GetProperty("additionalContext").GetString()!);
         Assert.Contains("public class Service", evidence);
-        using var payload = JsonDocument.Parse(evidence);
-        Assert.Equal(1,payload.RootElement.GetProperty("generation").GetInt32());
+        Assert.DoesNotContain("hocc_", evidence);
         Assert.True(Encoding.UTF8.GetByteCount(result.Output) <= CliPromptContext.OutputBytes);
         var missing = await Run(fixture, Payload(fixture, "Explain dependencies of `DoesNotExist`"));
         Assert.Empty(missing.Output);

@@ -28,6 +28,11 @@ public static class SemanticEnvironment
 {
     private static Microsoft.Build.Locator.VisualStudioInstance? registeredInstance;
 
+    internal static string? RegisteredSdkPath => registeredInstance?.MSBuildPath;
+    internal static string? RegisteredSdkVersion => registeredInstance?.Version.ToString();
+
+    internal static bool SupportsThreadedBuild => registeredInstance?.Version.Major >= 11;
+
     /// <summary>
     /// Locates and registers an MSBuild instance. Returns false with a reason when
     /// no usable instance exists; the caller must then report a diagnosable
@@ -83,10 +88,10 @@ public static class SemanticEnvironment
     {
         var notes = new List<string>();
 
-        var msBuildPath = registeredInstance?.MSBuildPath;
+        var msBuildPath = RegisteredSdkPath;
         var msBuildVersion = ReadMsBuildVersion(msBuildPath);
 
-        var sdkVersion = registeredInstance?.Version.ToString();
+        var sdkVersion = RegisteredSdkVersion;
         var roslynVersion = typeof(Microsoft.CodeAnalysis.Compilation).Assembly.GetName().Version?.ToString();
 
         var globalJsonPath = FindGlobalJson(workingDirectory);

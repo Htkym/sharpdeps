@@ -61,16 +61,7 @@ exports.run = async function () {
       fs.writeFileSync(path.join(root, name + '.cs'), encode(text));
     }
     await invoke(['restore', 'Input.csproj', '--verbosity', 'quiet']);
-    await invoke([
-      cli,
-      'index',
-      '--root',
-      root,
-      '--target',
-      'Input.csproj',
-      '--trusted',
-      '--quiet'
-    ]);
+    await invoke([cli, 'sync', '--root', root, '--target', 'Input.csproj', '--trusted', '--quiet']);
 
     extension = vscode.extensions.getExtension('htkym.sharpdeps');
     assert(extension);

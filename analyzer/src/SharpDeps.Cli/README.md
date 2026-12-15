@@ -1,37 +1,73 @@
-# SharpDeps.Cli
+# SharpDeps — C# code search and dependency analysis for .NET
 
-Search C# symbols and trace .NET dependencies from your terminal. SharpDeps saves a local index of your solution so you can look up a method, find its callers and inspect the source. AI assistants can explore the same index through [SharpDeps.Mcp](https://www.nuget.org/packages/SharpDeps.Mcp).
+[GitHub](https://github.com/Htkym/sharpdeps) · [日本語](https://github.com/Htkym/sharpdeps/blob/main/README.ja.md) · [Release notes](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.0)
 
-## Index a solution
+SharpDeps is a local **Model Context Protocol (MCP) server and CLI for C#**. It uses Roslyn to index a .NET solution in SQLite. You and your AI coding assistant can search the same index for method callers, interface implementations, dependency injection (DI) registrations, HTTP routes and related Markdown.
 
-Install 0.7.0 from a directory that selects the .NET 11 SDK. On Windows x64, `dotnet tool install` selects the Native AOT package (`SharpDeps.Cli.win-x64`) for graph queries and uses the bundled managed helper with the .NET 11 runtime on `PATH` for indexing, updates and administration. Other platforms use the portable CoreCLR package (`SharpDeps.Cli.any`), which requires the .NET 11 runtime. Indexing .NET 10 or .NET 11 projects also requires the SDK selected for the target and its restored dependencies. The target can select SDK 10 even though the CLI runs on Runtime 11.
+**What happens when a user clicks Save?** In the [sample Blazor app](https://github.com/Htkym/sharpdeps/tree/main/comparison/fixture-v1), `sharpdeps inspect IDraftService` connects four pieces of evidence in one result.
+
+| Question | What SharpDeps finds |
+| --- | --- |
+| Who calls `SaveAsync`? | `LayoutEditor.SaveDraft` in `LayoutEditor.razor.cs:5` |
+| Which class implements the interface? | `BrowserDraftService` in `Drafts.cs:10`, registered as scoped in `Endpoints.cs:14` |
+| Which ASP.NET Core endpoint does it call? | `POST /api/drafts` in `Drafts.cs:12` |
+| Where is the feature documented? | The Japanese section “下書き保存” in `drafts.md:8` |
+
+## What's new in SharpDeps 1.0.0
+
+- **Incremental indexing.** Run `sharpdeps sync --trusted` after an edit or use `sharpdeps watch --trusted`. SharpDeps reuses compiler inputs and checks public API hashes to limit reanalysis. Markdown-only edits can update links and search results without loading the full code graph.
+- **One .NET tool for CLI and MCP.** Search Japanese and English text, trace a path from Razor to SignalR, or open the source lines behind a result. A linked Git worktree can read the main checkout’s index.
+- **Skills over MCP.** The server ships the `sharpdeps-query` skill with its six tools. Compatible clients fetch the instructions on demand. A standalone skill ZIP is available for other clients.
+
+### How long does it take to index a .NET solution?
+
+| .NET solution with 41 projects and 2,436 inputs | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| First sync after restore | 15.02 s | 16.04 s |
+| No changes | 112 ms | 109 ms |
+| Markdown edit | 155 ms | 161 ms |
+| C# method body edit | 431 ms | 419 ms |
+| Add a public property | 1.72 s | 1.92 s |
+
+These are two local Windows runs during 1.0 development with .NET SDK 11.0.101. Edit history matters. Adding the property after a body edit that changed the text length took 17.59 s. [Measurement details](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md#incremental-indexing-performance)
+
+## Install and index a .NET solution
+
+Install the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0). Run these commands from the workspace root. Replace `Shop.slnx` with your solution or project. Use `--trusted` only for code you trust. Sync can run MSBuild targets and source generators.
 
 ```sh
-dotnet tool install --global SharpDeps.Cli --version 0.7.0
-cd /absolute/path/to/Shop
-dotnet restore Shop.sln
-sharpdeps index --root /absolute/path/to/Shop --target Shop.sln --configuration Release --trusted
+dotnet tool install --global SharpDeps --version 1.0.0
+dotnet restore Shop.slnx
+sharpdeps sync --trusted --target Shop.slnx
+sharpdeps status
 ```
 
-Replace the path and solution name with your own. Index workspaces you trust because indexing can run build logic and source generators. The default index is `.sharpdeps/index.sqlite` inside the workspace. Use `--target` with a `.slnf` to index a solution filter, and use `--tfm` to choose a target framework for a multi-targeted project. A filtered index has `unverified` freshness and cannot satisfy `require-fresh`.
+**Upgrading from 0.x?** The new `SharpDeps` package replaces `SharpDeps.Cli` and `SharpDeps.Mcp`. Check for a command conflict before installation and rebuild the index for Schema 5. [Migration guide](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md#upgrade-from-sharpdeps-0x)
 
-## Find a declaration and its callers
+## Connect an AI coding assistant over MCP
 
-Search once and reuse the returned ID for source or callers across projects.
+Start the client in your workspace. For clients that use `mcpServers`, add this stdio configuration.
+
+```json
+{"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
+```
+
+**With [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview)**, try `/sharpdeps:sharpdeps-query Trace implementations and callers of IDraftService` in Claude Code. No separate skill installation is required.
+
+**Without Skills over MCP**, keep the same server configuration. Ask your assistant to use `inspect` with `{"queries":["IDraftService"]}`, then `relations` with `{"symbol":"IDraftService.SaveAsync","direction":"incoming","edgeKinds":["calls"]}`. For a reusable local skill, extract `sharpdeps-query-1.0.0.zip` from [GitHub Releases](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.0) into your client’s skills directory. [Setup for Codex and Claude Code](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md#use-sharpdeps-without-skills-over-mcp)
+
+The default server can query a saved index. Add `--trusted` for source reads and Markdown refreshes. To permit builds through MCP, also add `--allow-mutations`.
+
+## Search C# without an MCP client
+
+Use these commands in the indexed [sample](https://github.com/Htkym/sharpdeps/tree/main/comparison/fixture-v1) or substitute names from your own code.
 
 ```sh
-sharpdeps find-symbols --root /absolute/path/to/Shop --term OrderStore.Save
-sharpdeps relations --root /absolute/path/to/Shop --ids ID_FROM_SEARCH --direction incoming --edge-kind calls
-sharpdeps read-symbols --root /absolute/path/to/Shop --ids ID_FROM_SEARCH --trusted
-sharpdeps check-docs --root /absolute/path/to/Shop
+sharpdeps locate 保存 --scope docs
+sharpdeps inspect IDraftService
+sharpdeps relations IDraftService.SaveAsync --direction incoming --edge-kind calls
+sharpdeps relations LayoutEditor --to DisplayHub
+sharpdeps sync --check-only --json
 ```
 
-After changing code, refresh the index with the same target and configuration:
-
-```sh
-sharpdeps update --root /absolute/path/to/Shop --target Shop.sln --configuration Release --trusted
-```
-
-Schema 4 requires a newly built index. Keep the old file and select a fresh path with `--index` when rebuilding.
-
-[CLI and MCP guide](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md) · [Dependency map for VS Code](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps)
+Use `--include-tests` to include test callers. Follow the arrows in a path. A path can cross an implementation or registration in either direction. [CLI and MCP guide](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md)

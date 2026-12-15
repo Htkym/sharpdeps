@@ -1,6 +1,6 @@
 # SharpDeps member graph v1
 
-既存RoslynのSymbolIndexと宣言・IOperation収集結果をHarnessGraphEnvelopeへ投影します。入口はSharpDeps.Analysis.Roslyn.HarnessGraphProjector.Projectです。UUID、永続project ID、loader variant keyとTFM/Configuration、snapshot ID、世代、loader coverageはownerから明示的に受け取ります。投影自体はファイルを読まず、UUIDを割り当てず、解析hostを起動せず、保存しません。現行CLIの索引作成がこの投影を使い、[索引保存層](index-storage-v1.ja.md)と[共通Query](query-context-v1.ja.md)へ接続します。旧report v2の入口とは分けます。
+既存RoslynのSymbolIndexと宣言・IOperation収集結果をHarnessGraphEnvelopeへ投影します。入口はSharpDeps.Analysis.Roslyn.HarnessGraphProjector.Projectです。UUID、永続project ID、loader variant keyとTFM/Configuration、snapshot ID、世代、loader coverageはownerから明示的に受け取ります。投影自体はファイルを読まず、UUIDを割り当てず、解析hostを起動せず、保存しません。現行CLIの索引作成がこの投影を使い、[索引保存層](index-storage-v2.ja.md)と[共通Query](query-context-v1.ja.md)へ接続します。旧report v2の入口とは分けます。
 
 ## 論理symbolとoccurrence
 

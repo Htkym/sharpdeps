@@ -1,0 +1,75 @@
+namespace SharpDeps.Cli.Tests;
+
+using SharpDeps.Analysis.Core.Diagnostics;
+using SharpDeps.Index;
+using System.Text.Json;
+using Xunit;
+
+public sealed partial class IncrementalSyncTests
+{
+    [Fact]
+    public async Task BodyEditReusesUnchangedTreesButPrivateOverloadRebindsUnchangedCallSite()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var file = Path.Combine(fixture.Root, "App/App.cs");
+        const string source = "partial class App { static int Pick(int value) => System.Math.Max(value, 1); }";
+        File.WriteAllText(file, source);
+        File.WriteAllText(Path.Combine(fixture.Root, "App/Stable.cs"), "#warning notice\npublic class Stable { }");
+        var other = Path.Combine(fixture.Root, "App/Caller.cs");
+        File.WriteAllText(other, """
+            using System.Linq;
+            using Microsoft.AspNetCore.SignalR;
+            namespace Microsoft.AspNetCore.SignalR { interface IHubContext<T> { } }
+            partial class App
+            {
+                int Read(short s, int[] values) => Pick(s) + values.First();
+                int Invoke(dynamic other) => other.Read();
+                object Hub() => typeof(IHubContext<App>);
+            }
+            """);
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+
+        await Verify(file, source.Replace("Max", "Min"), true, true);
+        await Verify(other, File.ReadAllText(other).Replace("First", "Last"), true, false);
+        await Verify(other, File.ReadAllText(other).Replace("IHubContext<App>", "IHubContext<int>"), true, false);
+        await Verify(file, source.Replace("}", "static int Pick(short value) => value; }"), false, false);
+
+        async Task Verify(string edited, string text, bool operations, bool declarations)
+        {
+            File.WriteAllText(edited, text);
+            using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            var previous = reader.Snapshot(token);
+            var metrics = Path.Combine(fixture.Root, ".sharpdeps", Guid.NewGuid().ToString("N"));
+            CliIndexBuild delta;
+            using (var run = PhaseMetrics.Start(metrics, "fixture")!)
+            {
+                delta = await CliIndexer.BuildForPublicationAsync(options, previous, token);
+                run.Complete();
+            }
+            var counts = PositiveCounters(metrics);
+            Assert.Equal(operations, counts.Contains("operations.trees-reused"));
+            Assert.Equal(operations, counts.Contains("semantic.api-hash-reused"));
+            Assert.Equal(declarations, counts.Contains("declarations.projects-reused"));
+            delta.Publish(writer, token);
+            using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false },
+                previous, token, null, () => Guid.ParseExact(delta.Snapshot.Graph.SnapshotId, "N"));
+            Assert.Equal(cold.Snapshot.Projects.OrderBy(p => p.Path).Select(p => Convert.ToHexString(p.ApiHash)),
+                actual.Snapshot(token).Projects.OrderBy(p => p.Path).Select(p => Convert.ToHexString(p.ApiHash)));
+            var differences = FullBuildOracle.Differences(new(cold.Snapshot, [], [], Environment.ProcessId),
+                new(actual.Snapshot(token), [], [], Environment.ProcessId));
+            Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(10)));
+        }
+    }
+
+    private static HashSet<string> PositiveCounters(string metrics)
+        => File.ReadLines(Assert.Single(Directory.GetFiles(metrics, "*.jsonl")))
+            .Select(line => JsonElement.Parse(line).GetProperty("payload"))
+            .Where(p => p.TryGetProperty("name", out _) && p.TryGetProperty("value", out var value)
+                && value.ValueKind == JsonValueKind.Number && value.GetInt64() > 0)
+            .Select(p => p.GetProperty("name").GetString()!).ToHashSet();
+}

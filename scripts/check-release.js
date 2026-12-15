@@ -6,17 +6,10 @@ const crypto = require('node:crypto');
 
 const root = path.resolve(__dirname, '..');
 const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const toolRuntimeIdentifiers = ['win-x64', 'any'];
-const expectedToolRids = toolRuntimeIdentifiers.join(';');
-const mcpExtraManagedFiles = [
-  'SharpDeps.Cli.dll',
-  'SharpDeps.Cli.runtimeconfig.json',
-  'SharpDeps.Cli.deps.json',
-  'ModelContextProtocol.Core.dll'
-];
+const os = require('node:os');
+const { execFileSync } = require('node:child_process');
 const hash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
-const escapeRegExp = (text) => text.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const xmlValue = (xml, name) => {
   const matches = [...xml.matchAll(new RegExp(`<${name}>([^<]+)</${name}>`, 'g'))];
   assert.equal(matches.length, 1, `Expected one ${name}`);
@@ -33,34 +26,13 @@ function checkDefinitions(tag) {
   const manifest = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const cli = read('analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj');
-  const mcp = read('analyzer/src/SharpDeps.Mcp/SharpDeps.Mcp.csproj');
-  const cliNative = read('analyzer/src/SharpDeps.Cli.Native/SharpDeps.Cli.Native.csproj');
-  const mcpNative = read('analyzer/src/SharpDeps.Mcp.Native/SharpDeps.Mcp.Native.csproj');
-  const nativeTargets = read('analyzer/NativeTool.targets');
   assert.match(manifest.version, stable, 'VSIX version must be a stable-shaped candidate base');
   assert.equal(lock.version, manifest.version, 'Lock version');
   assert.equal(lock.packages[''].version, manifest.version, 'Lock root version');
-  assert.equal(xmlValue(cli, 'PackageId'), 'SharpDeps.Cli');
+  assert.equal(xmlValue(cli, 'PackageId'), 'SharpDeps');
   assert.equal(xmlValue(cli, 'Version'), manifest.version, 'CLI/VSIX candidate base');
   assert.equal(xmlValue(cli, 'ToolCommandName'), 'sharpdeps');
-  assert.equal(xmlValue(cli, 'ToolPackageRuntimeIdentifiers'), expectedToolRids, 'CLI tool RIDs');
-  assert.equal(xmlValue(mcp, 'PackageId'), 'SharpDeps.Mcp');
-  assert.equal(xmlValue(mcp, 'Version'), manifest.version, 'MCP/CLI candidate base');
-  assert.equal(xmlValue(mcp, 'ToolCommandName'), 'sharpdeps-mcp');
-  assert.equal(xmlValue(mcp, 'ToolPackageRuntimeIdentifiers'), expectedToolRids, 'MCP tool RIDs');
-  assert.equal(xmlValue(cliNative, 'ToolPackageId'), 'SharpDeps.Cli');
-  assert.equal(xmlValue(cliNative, 'Version'), manifest.version, 'Native CLI candidate base');
-  assert.equal(xmlValue(cliNative, 'ToolCommandName'), 'sharpdeps');
-  assert.equal(xmlValue(cliNative, 'AssemblyName'), 'sharpdeps');
-  assert.equal(xmlValue(mcpNative, 'ToolPackageId'), 'SharpDeps.Mcp');
-  assert.equal(xmlValue(mcpNative, 'Version'), manifest.version, 'Native MCP candidate base');
-  assert.equal(xmlValue(mcpNative, 'ToolCommandName'), 'sharpdeps-mcp');
-  assert.equal(xmlValue(mcpNative, 'AssemblyName'), 'sharpdeps-mcp');
-  assert.equal(
-    xmlValue(nativeTargets, 'ToolPackageRuntimeIdentifiers'),
-    expectedToolRids,
-    'Native tool RIDs'
-  );
+  assert.equal(xmlValue(cli, 'PackAsTool'), 'true');
   const pin = JSON.parse(read('docs/contracts/markdown-runtime-pin.json'));
   const markdown = read(
     'analyzer/src/SharpDeps.Analysis.Markdown/SharpDeps.Analysis.Markdown.csproj'
@@ -91,9 +63,7 @@ function checkDefinitions(tag) {
     extensionId: `${manifest.publisher}.${manifest.name}`,
     releaseTag: `v${manifest.version}`,
     vsixFileName: `${manifest.name}-${manifest.version}.vsix`,
-    cliPackageId: 'SharpDeps.Cli',
-    mcpPackageId: 'SharpDeps.Mcp',
-    toolRuntimeIdentifiers,
+    cliPackageId: 'SharpDeps',
     pairVersion: pin.componentVersion,
     stablePublicationAllowed: stable.test(pin.componentVersion),
     manifest,
@@ -182,6 +152,8 @@ function checkCommonToolMetadata(entries, file, expectedPackageId, version, defi
   return spec;
 }
 
+const isSyntamarkAssembly = (name) => /(^|\/)Syntamark\.dll$/i.test(name);
+
 function checkSyntamarkPayload(entries, managedPrefix, packageId, definition, framework) {
   const deps = JSON.parse(entries[managedPrefix + `${packageId}.deps.json`].toString('utf8'));
   assert.ok(
@@ -189,11 +161,10 @@ function checkSyntamarkPayload(entries, managedPrefix, packageId, definition, fr
     `${packageId} selected runtime dependency`
   );
   const assemblySha256 = definition.pin.artifacts.runtime.assemblySha256;
-  assert.equal(
-    hash(entries[managedPrefix + 'Syntamark.dll']),
-    typeof assemblySha256 === 'string' ? assemblySha256 : assemblySha256[framework],
-    `${packageId} fixed runtime bytes`
-  );
+  const expected = typeof assemblySha256 === 'string' ? assemblySha256 : assemblySha256[framework];
+  for (const name of Object.keys(entries).filter(isSyntamarkAssembly)) {
+    assert.equal(hash(entries[name]), expected, `${packageId} fixed runtime bytes for ${name}`);
+  }
 }
 
 async function checkVsix(file, definition = checkDefinitions()) {
@@ -215,162 +186,96 @@ async function checkVsix(file, definition = checkDefinitions()) {
   return { ...artifactIdentity(file), version: manifest.version };
 }
 
-async function checkToolPointer(file, version, definition, packageId, command) {
+async function checkCli(file, version, definition = checkDefinitions()) {
   version = assertToolVersion(version, definition);
-  const settingsPath = 'tools/any/any/DotnetToolSettings.xml';
-  const entries = await readArchive(
-    file,
-    (name) =>
-      name === 'icon.png' ||
-      name === 'README.md' ||
-      name === '.mcp/server.json' ||
-      name === settingsPath ||
-      /^[^/]+\.nuspec$/.test(name)
-  );
-  const spec = checkCommonToolMetadata(entries, file, packageId, version, definition);
-  assert.match(spec, /<packageType\s+name="DotnetTool"/);
-  if (packageId === definition.mcpPackageId) {
-    assert.match(spec, /<packageType\s+name="McpServer"/);
-    assert.ok(entries['.mcp/server.json'], 'Missing NuGet MCP server manifest');
-    const server = JSON.parse(entries['.mcp/server.json'].toString('utf8'));
-    assert.equal(server.version, version, 'MCP server version');
-    const nuget = server.packages.find(
-      (item) => item.registryType === 'nuget' && item.identifier === packageId
-    );
-    assert.equal(nuget?.version, version, 'MCP package reference');
-  } else {
-    assert.equal(entries['.mcp/server.json'], undefined, 'CLI package must not carry MCP manifest');
-  }
-  assert.ok(entries[settingsPath], `${packageId} ${settingsPath}`);
-  const settings = entries[settingsPath].toString('utf8');
-  assert.match(settings, new RegExp(`<Command\\s+Name="${escapeRegExp(command)}"\\s*\\/>`));
-  for (const rid of toolRuntimeIdentifiers) {
-    assert.match(
-      settings,
-      new RegExp(
-        `<RuntimeIdentifierPackage\\s+RuntimeIdentifier="${escapeRegExp(rid)}"\\s+Id="${escapeRegExp(`${packageId}.${rid}`)}"\\s*\\/>`
-      )
-    );
-  }
-  return { ...artifactIdentity(file), version };
-}
-
-async function checkToolAny(file, version, definition, packageId, command, extraRequired) {
-  version = assertToolVersion(version, definition);
-  const ridPackageId = `${packageId}.any`;
   const framework = analyzerTargetFramework();
   const prefix = `tools/${framework}/any/`;
   const required = [
     'DotnetToolSettings.xml',
-    `${packageId}.dll`,
-    `${packageId}.runtimeconfig.json`,
-    `${packageId}.deps.json`,
+    'SharpDeps.Cli.dll',
+    'SharpDeps.Cli.runtimeconfig.json',
+    'SharpDeps.Cli.deps.json',
+    'SharpDeps.Mcp.dll',
+    'SharpDeps.Index.dll',
     'Syntamark.dll',
-    ...extraRequired
+    ...['x64', 'arm64'].flatMap((arch) => [
+      `runtimes/win-${arch}/native/e_sqlite3.dll`,
+      `runtimes/linux-${arch}/native/libe_sqlite3.so`,
+      `runtimes/linux-musl-${arch}/native/libe_sqlite3.so`,
+      `runtimes/osx-${arch}/native/libe_sqlite3.dylib`
+    ])
   ];
   const entries = await readArchive(
     file,
     (name) =>
-      name === 'icon.png' ||
-      name === 'README.md' ||
-      name === '.mcp/server.json' ||
+      ['icon.png', 'README.md'].includes(name) ||
       /^[^/]+\.nuspec$/.test(name) ||
+      isSyntamarkAssembly(name) ||
       required.some((item) => name === prefix + item)
   );
-  const spec = checkCommonToolMetadata(entries, file, ridPackageId, version, definition);
-  assert.match(spec, /<packageType\s+name="DotnetToolRidPackage"/);
-  assert.equal(entries['.mcp/server.json'], undefined, `${ridPackageId} must not carry manifest`);
-  for (const name of required) assert.ok(entries[prefix + name], `${ridPackageId} ${name}`);
+  const spec = checkCommonToolMetadata(entries, file, definition.cliPackageId, version, definition);
+  assert.match(spec, /<packageType\s+name="DotnetTool"/);
+  for (const name of required) assert.ok(entries[prefix + name], name);
   assert.match(
     entries[prefix + 'DotnetToolSettings.xml'].toString('utf8'),
-    new RegExp(
-      `<Command Name="${escapeRegExp(command)}" EntryPoint="${escapeRegExp(`${packageId}.dll`)}" Runner="dotnet"\\s*\\/>`
-    )
+    /<Command Name="sharpdeps" EntryPoint="SharpDeps\.Cli\.dll" Runner="dotnet"\s*\/>/
   );
-  checkSyntamarkPayload(entries, prefix, packageId, definition, framework);
+  checkSyntamarkPayload(entries, prefix, 'SharpDeps.Cli', definition, framework);
   return { ...artifactIdentity(file), version };
 }
 
-async function checkToolNative(file, version, definition, packageId, command, extraRequired) {
-  version = assertToolVersion(version, definition);
-  const ridPackageId = `${packageId}.win-x64`;
-  const framework = analyzerTargetFramework();
-  const prefix = 'tools/any/win-x64/';
-  const managedPrefix = `${prefix}managed/`;
-  const rootRequired = ['DotnetToolSettings.xml', `${command}.exe`, 'e_sqlite3.dll'];
-  const managedRequired = [
-    `${packageId}.dll`,
-    `${packageId}.runtimeconfig.json`,
-    `${packageId}.deps.json`,
-    'Syntamark.dll',
-    'e_sqlite3.dll',
-    ...extraRequired
-  ];
-  const wantedPaths = new Set([
-    ...rootRequired.map((item) => prefix + item),
-    ...managedRequired.map((item) => managedPrefix + item)
-  ]);
-  const entries = await readArchive(
-    file,
-    (name) =>
-      name === 'icon.png' ||
-      name === 'README.md' ||
-      name === '.mcp/server.json' ||
-      /^[^/]+\.nuspec$/.test(name) ||
-      wantedPaths.has(name)
-  );
-  const spec = checkCommonToolMetadata(entries, file, ridPackageId, version, definition);
-  assert.match(spec, /<packageType\s+name="DotnetToolRidPackage"/);
-  assert.equal(entries['.mcp/server.json'], undefined, `${ridPackageId} must not carry manifest`);
-  for (const fullPath of wantedPaths) {
-    assert.ok(entries[fullPath]?.length, `${ridPackageId} ${fullPath}`);
+async function withTool(file, version, verify) {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sharpdeps-tool-')));
+  const run = (argv) =>
+    execFileSync('dotnet', argv, { cwd: root, timeout: 240000, windowsHide: true });
+  try {
+    const feed = path.join(scratch, 'feed');
+    fs.mkdirSync(feed);
+    if (file) fs.copyFileSync(file, path.join(feed, path.basename(file)));
+    else run(['pack', 'analyzer/src/SharpDeps.Cli', '-c', 'Release', '-o', feed]);
+    const packages = fs.readdirSync(feed).filter((name) => name.endsWith('.nupkg'));
+    assert.equal(packages.length, 1);
+    const identity = await checkCli(path.join(feed, packages[0]), version);
+    const tool = path.join(scratch, 'tool');
+    run([
+      'tool',
+      'install',
+      'SharpDeps',
+      '--tool-path',
+      tool,
+      '--version',
+      identity.version,
+      '--source',
+      feed,
+      '--no-cache'
+    ]);
+    const executable = path.join(
+      tool,
+      process.platform === 'win32' ? 'sharpdeps.exe' : 'sharpdeps'
+    );
+    if (process.platform === 'win32') {
+      const bytes = fs.readFileSync(executable);
+      assert.equal(bytes.readUInt16LE(), 0x5a4d);
+      assert.equal(bytes.readUInt32LE(bytes.readUInt32LE(0x3c)), 0x4550);
+      assert.ok(!fs.existsSync(path.join(tool, 'sharpdeps.cmd')));
+    }
+    const files = fs
+      .readdirSync(tool, { recursive: true })
+      .map((name) => path.join(tool, name))
+      .filter((name) => fs.statSync(name).isFile());
+    assert.ok(
+      files.some(
+        (name) => name.endsWith('.nupkg') && hash(fs.readFileSync(name)) === identity.sha256
+      ),
+      'Wrong package installed'
+    );
+    const installedBytes = files.reduce((total, name) => total + fs.statSync(name).size, 0);
+    assert.ok(installedBytes <= 40_000_000, `SharpDeps installed payload: ${installedBytes} bytes`);
+    return { ...identity, installedBytes, ...(await verify(executable, scratch)) };
+  } finally {
+    assert.equal(path.dirname(scratch), fs.realpathSync(os.tmpdir()));
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
-  assert.match(
-    entries[prefix + 'DotnetToolSettings.xml'].toString('utf8'),
-    new RegExp(
-      `<Command Name="${escapeRegExp(command)}" EntryPoint="${escapeRegExp(`${command}.exe`)}" Runner="executable"\\s*\\/>`
-    )
-  );
-  checkSyntamarkPayload(entries, managedPrefix, packageId, definition, framework);
-  return { ...artifactIdentity(file), version };
-}
-
-async function checkCli(file, version, definition = checkDefinitions()) {
-  return checkToolPointer(file, version, definition, definition.cliPackageId, 'sharpdeps');
-}
-
-async function checkCliAny(file, version, definition = checkDefinitions()) {
-  return checkToolAny(file, version, definition, definition.cliPackageId, 'sharpdeps', []);
-}
-
-async function checkCliNative(file, version, definition = checkDefinitions()) {
-  return checkToolNative(file, version, definition, definition.cliPackageId, 'sharpdeps', []);
-}
-
-async function checkMcp(file, version, definition = checkDefinitions()) {
-  return checkToolPointer(file, version, definition, definition.mcpPackageId, 'sharpdeps-mcp');
-}
-
-async function checkMcpAny(file, version, definition = checkDefinitions()) {
-  return checkToolAny(
-    file,
-    version,
-    definition,
-    definition.mcpPackageId,
-    'sharpdeps-mcp',
-    mcpExtraManagedFiles
-  );
-}
-
-async function checkMcpNative(file, version, definition = checkDefinitions()) {
-  return checkToolNative(
-    file,
-    version,
-    definition,
-    definition.mcpPackageId,
-    'sharpdeps-mcp',
-    mcpExtraManagedFiles
-  );
 }
 
 async function main() {
@@ -379,13 +284,7 @@ async function main() {
     '--tag',
     '--vsix',
     '--cli-package',
-    '--cli-any-package',
-    '--cli-native-package',
     '--cli-version',
-    '--mcp-package',
-    '--mcp-any-package',
-    '--mcp-native-package',
-    '--mcp-version',
     '--sealed-package',
     '--published-package'
   ];
@@ -397,20 +296,7 @@ async function main() {
     );
     options[name] = process.argv[i + 1];
   }
-  assert.ok(
-    !options['--cli-version'] ||
-      options['--cli-package'] ||
-      options['--cli-any-package'] ||
-      options['--cli-native-package'],
-    '--cli-version requires a CLI package option'
-  );
-  assert.ok(
-    !options['--mcp-version'] ||
-      options['--mcp-package'] ||
-      options['--mcp-any-package'] ||
-      options['--mcp-native-package'],
-    '--mcp-version requires an MCP package option'
-  );
+  assert.ok(!options['--cli-version'] || options['--cli-package']);
   const definition = checkDefinitions(options['--tag']);
   assert.equal(Boolean(options['--sealed-package']), Boolean(options['--published-package']));
   const { manifest, pin, ...report } = definition;
@@ -419,32 +305,17 @@ async function main() {
   if (options['--vsix']) report.vsix = await checkVsix(options['--vsix'], definition);
   if (options['--cli-package'])
     report.cli = await checkCli(options['--cli-package'], options['--cli-version'], definition);
-  if (options['--cli-any-package'])
-    report.cliAny = await checkCliAny(
-      options['--cli-any-package'],
-      options['--cli-version'],
-      definition
-    );
-  if (options['--cli-native-package'])
-    report.cliNative = await checkCliNative(
-      options['--cli-native-package'],
-      options['--cli-version'],
-      definition
-    );
-  if (options['--mcp-package'])
-    report.mcp = await checkMcp(options['--mcp-package'], options['--mcp-version'], definition);
-  if (options['--mcp-any-package'])
-    report.mcpAny = await checkMcpAny(
-      options['--mcp-any-package'],
-      options['--mcp-version'],
-      definition
-    );
-  if (options['--mcp-native-package'])
-    report.mcpNative = await checkMcpNative(
-      options['--mcp-native-package'],
-      options['--mcp-version'],
-      definition
-    );
+  if (process.argv.length === 2) {
+    report.cli = await withTool(undefined, undefined, async (executable) => {
+      const stdout = execFileSync(executable, ['help', '--json'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15000
+      });
+      assert.match(JSON.parse(stdout).usage, /sharpdeps mcp/);
+      return { launch: 'ok' };
+    });
+  }
   if (options['--sealed-package']) {
     await checkPublishedTool(options['--sealed-package'], options['--published-package']);
     report.publishedToolMatches = true;
@@ -457,11 +328,7 @@ module.exports = {
   checkDefinitions,
   checkVsix,
   checkCli,
-  checkCliAny,
-  checkCliNative,
-  checkMcp,
-  checkMcpAny,
-  checkMcpNative,
+  withTool,
   checkPublishedTool
 };
 if (require.main === module)

@@ -14,6 +14,20 @@ public sealed class MarkdownSymbolResolverTests
     private static readonly string Net10 = HarnessIdentity.VariantId(Workspace, ProjectId, "net10.0", "Debug");
     private static readonly string Net9 = HarnessIdentity.VariantId(Workspace, ProjectId, "net9.0", "Debug");
 
+    [Fact(DisplayName = "Unmatched prose stays searchable and only broken explicit metadata survives projection")]
+    public void ProseDoesNotCreateUnmatchedMentions()
+    {
+        const string raw = "---\nsharpdeps:\n  symbols: [App.Missing]\n---\n# 設定\n下書き保存と配信。Unmatched prose and `Missing`.\n";
+        var projection = Parse(raw);
+        var resolution = MarkdownSymbolResolver.Resolve(projection, raw, Catalog(projection));
+        var graph = MarkdownSymbolResolver.ProjectGraph(projection.Graph, resolution);
+        var broken = Assert.Single(graph.Nodes, n => n.Kind == HarnessNodeKind.SymbolMention);
+        Assert.Equal("App.Missing", broken.Name);
+        Assert.Equal("hmdf_5d0d6c42f681bf3c30aeb6795ce0ce7c6392b29d92a045e778c8fda7171ccc47", broken.Id);
+        Assert.Single(graph.Edges, e => e.TargetNodeId == broken.Id && e.Origin == "ExplicitMetadata");
+        Assert.Contains(projection.SearchFields, field => field.Content.Text?.Contains("下書き保存", StringComparison.Ordinal) == true);
+    }
+
     [Fact]
     public void InvalidMetadataCannotLeakThroughPreparedCacheTransitionsOrSymbolResolution()
     {
@@ -452,7 +466,9 @@ public sealed class MarkdownSymbolResolverTests
             var deleted = MarkdownSymbolResolver.ReResolve(downgraded, Catalog(projection));
             var cleared = MarkdownSymbolResolver.ProjectGraph(projected, deleted);
             Assert.DoesNotContain(cleared.Edges, e => deleted.Mentions.Any(m => m.Id == e.SourceNodeId));
-            Assert.Equal(projected.Edges.Where(e => e.Kind == "contains").OrderBy(e => e.Id),
+            Assert.Equal(metadata.Id, Assert.Single(cleared.Nodes, node => node.Kind == HarnessNodeKind.SymbolMention).Id);
+            Assert.Equal(projected.Edges.Where(e => e.Kind == "contains"
+                && (e.Producer != "markdown-symbol-resolver" || e.TargetNodeId == metadata.Id)).OrderBy(e => e.Id),
                 cleared.Edges.OrderBy(e => e.Id));
             var restored = MarkdownSymbolResolver.ReResolve(downgraded, catalog, noSymbolChanges);
             Assert.Equal(HarnessCoverage.CompleteWithinScope, restored.CatalogCoverage);

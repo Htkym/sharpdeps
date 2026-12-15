@@ -49,7 +49,8 @@ public sealed record IndexedType(
     int Arity,
     IReadOnlyList<SymbolDeclarationLocation> Declarations,
     string? AssemblyIdentity,
-    string SymbolKey);
+    string SymbolKey,
+    string? Outline = null);
 
 public sealed record IndexedMember(
     string Id,
@@ -85,7 +86,17 @@ public sealed record SymbolIndex(
     SymbolIndexSummary Summary);
 
 /// <summary>One project variant and the compilation that represents it.</summary>
-public sealed record SymbolIndexInput(string VariantId, string ProjectName, Compilation Compilation);
+public sealed record SymbolIndexInput(string VariantId, string ProjectName, Compilation Compilation)
+{
+    internal SyntaxTree[] EvidenceTrees(SourceDocumentRegistry documents)
+    {
+        var trees = Compilation.SyntaxTrees.ToArray();
+        var first = trees.Length;
+        while (first > 0 && documents.IsGeneratedTree(VariantId, trees[first - 1])) first--;
+        trees.AsSpan(first).Sort(static (left, right) => string.CompareOrdinal(left.FilePath, right.FilePath));
+        return trees;
+    }
+}
 
 public static class SymbolIndexBuilder
 {
@@ -112,6 +123,10 @@ public static class SymbolIndexBuilder
         SourceDocumentRegistry documents,
         IReadOnlyList<SymbolIndexInput> inputs,
         CancellationToken cancellationToken = default)
+        => Build(documents, inputs, null, cancellationToken);
+
+    internal static SymbolIndex Build(SourceDocumentRegistry documents, IReadOnlyList<SymbolIndexInput> inputs,
+        INamedTypeSymbol? selected, CancellationToken cancellationToken)
     {
         var namespaces = new List<IndexedNamespace>();
         var types = new List<IndexedType>();
@@ -130,7 +145,7 @@ public static class SymbolIndexBuilder
                 hasTopLevelStatements = true;
             }
 
-            foreach (var typeSymbol in EnumerateTypes(input.Compilation.Assembly.GlobalNamespace))
+            foreach (var typeSymbol in selected is null ? EnumerateTypes(input.Compilation.Assembly.GlobalNamespace) : [selected])
             {
                 // Implicit types stay out of the model, except the synthesized entry
                 // point that owns top-level statements: those statements are real code
@@ -159,8 +174,9 @@ public static class SymbolIndexBuilder
                     : Identity.TypeId(input.VariantId, TypeKeyOf(containingType));
                 var declarations = CollectDeclarations(typeSymbol, documents, input.VariantId, cancellationToken);
                 var isFileLocal = typeSymbol.IsFileLocal;
+                var typeKey = TypeKeyOf(typeSymbol);
                 var type = new IndexedType(
-                    Id: Identity.TypeId(input.VariantId, TypeKeyOf(typeSymbol)),
+                    Id: Identity.TypeId(input.VariantId, typeKey),
                     ProjectVariantId: input.VariantId,
                     NamespaceId: namespaceId,
                     ContainingTypeId: containingTypeId,
@@ -177,7 +193,8 @@ public static class SymbolIndexBuilder
                     Arity: typeSymbol.Arity,
                     Declarations: declarations,
                     AssemblyIdentity: typeSymbol.ContainingAssembly?.Identity.ToString(),
-                    SymbolKey: TypeKeyOf(typeSymbol));
+                    SymbolKey: typeKey,
+                    Outline: SymbolOutlineExtractor.Extract(typeSymbol, declarations, cancellationToken));
 
                 types.Add(type);
 
@@ -206,7 +223,8 @@ public static class SymbolIndexBuilder
                         ? CollectDeclarations(member, documents, input.VariantId, cancellationToken, includeFieldDeclaration: true)
                         : memberDeclarations;
 
-                    var parameterTypes = member is IMethodSymbol method
+                    var documentationId = member.GetDocumentationCommentId();
+                    var parameterTypes = string.IsNullOrWhiteSpace(documentationId) && member is IMethodSymbol method
                         ? ParameterTypeKeys(method)
                         : [];
 
@@ -214,8 +232,8 @@ public static class SymbolIndexBuilder
                         Id: Identity.MemberId(
                             input.VariantId,
                             Identity.MemberKey(
-                                member.GetDocumentationCommentId(),
-                                TypeKeyOf(typeSymbol),
+                                documentationId,
+                                typeKey,
                                 member.Name,
                                 parameterTypes)),
                         ProjectVariantId: input.VariantId,
@@ -223,7 +241,7 @@ public static class SymbolIndexBuilder
                         Kind: MemberKindOf(member),
                         Name: member.Name,
                         Accessibility: AccessibilityOf(member),
-                        DocumentationId: member.GetDocumentationCommentId(),
+                        DocumentationId: documentationId,
                         Arity: member is IMethodSymbol named ? named.Arity : 0,
                         Signature: MemberSignatureOf(member),
                         Declarations: memberDeclarations,
@@ -280,10 +298,12 @@ public static class SymbolIndexBuilder
     public static string TypeKeyOf(INamedTypeSymbol type)
     {
         type = SymbolResolver.OwningReportType(type);
+        var documentationId = type.GetDocumentationCommentId();
+        var fallback = string.IsNullOrWhiteSpace(documentationId);
         var key = Identity.TypeKey(
-            type.GetDocumentationCommentId(),
-            NamespaceOf(type),
-            ContainingTypeNames(type),
+            documentationId,
+            fallback ? NamespaceOf(type) : null,
+            fallback ? ContainingTypeNames(type) : null,
             type.Name,
             type.Arity);
         for (var owner = type; owner is not null; owner = owner.ContainingType)
@@ -308,7 +328,7 @@ public static class SymbolIndexBuilder
         return names;
     }
 
-    private static IEnumerable<INamedTypeSymbol> EnumerateTypes(INamespaceSymbol root)
+    internal static IEnumerable<INamedTypeSymbol> EnumerateTypes(INamespaceSymbol root)
     {
         foreach (var namespaceSymbol in root.GetNamespaceMembers().OrderBy(node => node.Name, StringComparer.Ordinal))
         {
@@ -363,6 +383,8 @@ public static class SymbolIndexBuilder
             if (includeFieldDeclaration && reference.GetSyntax(cancellationToken) is VariableDeclaratorSyntax
                 { Parent: VariableDeclarationSyntax { Parent: BaseFieldDeclarationSyntax field } })
                 span = field.Span;
+            if (documents.RazorLocation(tree, span, symbol is INamedTypeSymbol ? null : symbol.Name) is { } razor)
+                locations.Add(razor);
             var lineSpan = tree.GetLineSpan(span);
             locations.Add(new SymbolDeclarationLocation(
                 document.Id,

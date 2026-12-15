@@ -1,12 +1,12 @@
 <Project>
 
   <ItemGroup>
+    <PackageVersion Include="CsCheck" Version="2.14.1" />
     <PackageVersion Include="NuGet.Packaging" Version="8.0.0" />
     <PackageVersion Include="NuGet.Frameworks" Version="8.0.0" />
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Build.Locator" Version="1.11.2" />
-    <PackageVersion Include="ModelContextProtocol.Core" Version="2.4.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="[5.12.0]" />
     <!--
       Microsoft.Build.Framework must be referenced with ExcludeAssets="runtime"

@@ -3,26 +3,87 @@ namespace SharpDeps.Cli;
 using Microsoft.Build.Construction;
 using Microsoft.Build.Evaluation;
 using Microsoft.Build.Exceptions;
+using SharpDeps.Analysis.Roslyn;
 
 internal static class CliOutputDirectories
 {
-    internal static (HashSet<string> Paths, bool Complete) Evaluate(string root, string target, IReadOnlySet<string> selection,
-        CliIndexOptions options, CancellationToken token)
+    internal static DesignTimeSolution.Evaluation? TryPrepare(string root, string target, CliIndexOptions options,
+        CancellationToken token)
+    {
+        if (!SemanticEnvironment.SupportsThreadedBuild || options.TargetFramework is not null) return null;
+        var properties = Properties(options);
+        var evaluation = DesignTimeSolution.TryEvaluate(properties, target, token, path => CliPaths.InRoot(root, path));
+        if (evaluation is null) return null;
+        var keep = false;
+        try
+        {
+            var additional = evaluation.Collection.GlobalProperties.Keys.Except(properties.Keys, StringComparer.OrdinalIgnoreCase).ToArray();
+            var files = new List<string>();
+            foreach (var project in evaluation.Projects)
+            {
+                var sdk = Path.TrimEndingDirectorySeparator(project.GetPropertyValue("MSBuildToolsPath"));
+                if (!Path.IsPathFullyQualified(sdk)) return null;
+                var manifests = Path.GetFullPath("../../sdk-manifests", sdk);
+                var packs = Path.GetFullPath("../../packs", sdk);
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                foreach (var file in project.ImportPaths.Prepend(project.FullPath))
+                {
+                    if (file.StartsWith(sdk + Path.DirectorySeparatorChar, comparison)
+                        || file.StartsWith(manifests + Path.DirectorySeparatorChar, comparison)
+                        || file.StartsWith(packs + Path.DirectorySeparatorChar, comparison))
+                        continue;
+                    var xml = ProjectRootElement.TryOpen(file, evaluation.Collection);
+                    if (xml == null || xml.Targets.Count != 0 || xml.UsingTasks.Count != 0) return null;
+                    var source = xml.RawXml;
+                    if (additional.Any(name => source.Contains(name, StringComparison.OrdinalIgnoreCase)))
+                        return null;
+                    files.Add(xml.FullPath);
+                }
+            }
+            evaluation.TrackInputs(files);
+            keep = true;
+            return evaluation;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        finally
+        {
+            if (!keep) evaluation.Dispose();
+        }
+    }
+
+    private static Dictionary<string, string> Properties(CliIndexOptions options)
+    {
+        var properties = new Dictionary<string, string> { ["Configuration"] = options.Configuration, ["DesignTimeBuild"] = "true" };
+        if (options.Platform is { } platform) properties["Platform"] = platform;
+        return properties;
+    }
+
+    internal static (HashSet<string> Paths, bool Complete, HashSet<string> Imports) Evaluate(string root, string target, IReadOnlySet<string> selection,
+        CliIndexOptions options, CancellationToken token, DesignTimeSolution.Evaluation? prepared = null)
     {
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var directories = new HashSet<string>(comparer);
+        var imports = new HashSet<string>(comparer);
         var complete = true;
-        Queue<string> projects;
+        Queue<string> projects = new();
+        if (prepared is not null)
+        {
+            foreach (var project in prepared.Projects)
+                CollectOutputs(project.Directory, project.ImportPaths, project.GetPropertyValue);
+            return (directories, true, imports);
+        }
         try
         {
             projects = new(selection.Count > 0 ? selection : target.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
                 ? [target] : SolutionFile.Parse(target).ProjectsInOrder.Select(project => NormalizeSeparator(project.AbsolutePath))
                     .Where(path => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)));
         }
-        catch (InvalidProjectFileException) { return (directories, false); }
+        catch (InvalidProjectFileException) { return (directories, false, imports); }
         var seen = new HashSet<string>(comparer);
-        var properties = new Dictionary<string, string> { ["Configuration"] = options.Configuration, ["DesignTimeBuild"] = "true" };
-        if (options.Platform is { } platform) properties["Platform"] = platform;
+        var properties = Properties(options);
         using var collection = new ProjectCollection(properties);
         while (projects.TryDequeue(out var path))
         {
@@ -41,7 +102,7 @@ internal static class CliOutputDirectories
                 if (Load(path, variant) is { } evaluated) Collect(evaluated);
             }
         }
-        return (directories, complete);
+        return (directories, complete, imports);
 
         Project? Load(string path, Dictionary<string, string> globals)
         {
@@ -51,18 +112,30 @@ internal static class CliOutputDirectories
 
         void Collect(Project project)
         {
-            foreach (var name in new[] { "BaseIntermediateOutputPath", "IntermediateOutputPath", "BaseOutputPath", "OutputPath", "ArtifactsPath" })
-            {
-                if (project.GetPropertyValue(name) is not { Length: > 0 } value) continue;
-                var output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(NormalizeSeparator(value), project.DirectoryPath));
-                var relative = Path.GetRelativePath(root, output);
-                if (IsCustomOutputRelativePath(relative))
-                    directories.Add(output);
-            }
+            CollectOutputs(project.DirectoryPath, project.Imports.Select(import => import.ImportedProject.FullPath), project.GetPropertyValue);
             foreach (var reference in project.GetItems("ProjectReference"))
             {
                 var path = Path.GetFullPath(NormalizeSeparator(reference.EvaluatedInclude), project.DirectoryPath);
                 if (path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) projects.Enqueue(path);
+            }
+        }
+
+        void CollectOutputs(string directory, IEnumerable<string> paths, Func<string, string> getProperty)
+        {
+            foreach (var path in paths)
+            {
+                var relative = Path.GetRelativePath(root,path);
+                if (IsCustomOutputRelativePath(relative) && !relative.Split(Path.DirectorySeparatorChar)
+                    .Any(part => comparer.Equals(part,".git") || comparer.Equals(part,".sharpdeps")))
+                    imports.Add(path);
+            }
+            foreach (var name in new[] { "BaseIntermediateOutputPath", "IntermediateOutputPath", "BaseOutputPath", "OutputPath", "ArtifactsPath" })
+            {
+                if (getProperty(name) is not { Length: > 0 } value) continue;
+                var output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(NormalizeSeparator(value), directory));
+                var relative = Path.GetRelativePath(root, output);
+                if (IsCustomOutputRelativePath(relative))
+                    directories.Add(output);
             }
         }
     }

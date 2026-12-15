@@ -106,34 +106,27 @@ public sealed class SemanticEncodingCliTests(ITestOutputHelper output)
             var metrics = Path.Combine(root, ".sharpdeps", "metrics", label);
             using var stdout = new StringWriter();
             using var stderr = new StringWriter();
-            string[] arguments = [previous is null ? "index" : "update", "--root", root, "--target", "Oracle.slnx", "--trusted",
+            string[] arguments = ["sync", "--json", "--root", root, "--target", "Oracle.slnx", "--trusted",
                 "--metrics-directory", metrics, "--timeout-seconds", "300"];
-            var environmentBefore = Environment.GetEnvironmentVariables();
+            if (!warm || preserveTime) arguments = [.. arguments, "--full"];
             var exit = await CliApplication.RunAsync(arguments, stdout, stderr, deadline.Token);
-            OracleProcess.WriteProofDiagnostic(Path.Combine(runRoot, label + ".proof-diagnostic.json"), root, environmentBefore, []);
             File.WriteAllText(Path.Combine(runRoot, label + ".cli.stdout.json"), stdout.ToString());
             File.WriteAllText(Path.Combine(runRoot, label + ".cli.stderr.log"), stderr.ToString());
             Assert.True(exit == 0, label + ": CLI exit " + exit + ": " + stdout + "\n" + stderr);
             var actual = OracleProcess.Observe(index, state.WorkspaceUuid, terms);
             File.WriteAllText(Path.Combine(runRoot, label + ".warm.json"), JsonSerializer.Serialize(actual, QueryJson.Options));
             Assert.Equal((previous?.Snapshot.Graph.Generation ?? 0) + 1, actual.Snapshot.Graph.Generation);
-            Assert.Equal(warm ? 1 : 0, Count(actual.Snapshot, "cli.semanticWorkspaceReused"));
+            Assert.Equal(warm && !preserveTime ? 1 : 0, Count(actual.Snapshot, "cli.semanticWorkspaceReused"));
             Assert.Equal(0, Count(actual.Snapshot, "cli.semanticGraphReused"));
             Assert.Equal(2, Count(actual.Snapshot, "cli.projectCollectorsExtracted"));
             Assert.Equal(0, Count(actual.Snapshot, "cli.projectCollectorsReused"));
             Assert.Equal(0, Count(actual.Snapshot, "cli.compilerErrors"));
-            Assert.NotNull(Assert.Single(actual.Snapshot.Files, file => file.RelativePath == "Oracle.slnx").Reuse);
+            Assert.Equal(2, actual.Snapshot.Projects.Count);
             var events = File.ReadLines(Assert.Single(Directory.GetFiles(metrics, "*.jsonl")))
                 .Select(line => JsonSerializer.Deserialize<JsonElement>(line).GetProperty("payload")).ToArray();
             var opens = events.Count(item => item.GetProperty("type").GetString() == "phase"
                 && item.GetProperty("phase").GetString() == "semantic.msbuild-open");
-            Assert.Equal(warm ? 0 : 1, opens);
-            var updates = events.Where(item => item.GetProperty("type").GetString() == "count"
-                && item.GetProperty("name").GetString() == "semantic.syntax-updates-attempted").ToArray();
-            if (warm)
-                Assert.Equal(2, Assert.Single(updates).GetProperty("value").GetInt32());
-            else
-                Assert.Empty(updates);
+            Assert.Equal(warm && !preserveTime ? 0 : 1, opens);
             AssertSavedSource(actual.Snapshot, body, bytes);
             var fullOptions = options with { IndexPath = Path.Combine(root, ".sharpdeps", label + ".full.sqlite"), AllowSemanticReuse = false };
             var full = await OracleProcess.RunAsync(new(fullOptions, previous?.Snapshot, terms), runRoot, label + "-full", deadline.Token);

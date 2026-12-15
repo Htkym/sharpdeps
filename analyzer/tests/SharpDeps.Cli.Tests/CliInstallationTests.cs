@@ -85,6 +85,7 @@ public sealed class CliInstallationTests(ITestOutputHelper output)
         var receipt = JsonNode.Parse(current[prefix.Length..current.IndexOf(" -->\n", StringComparison.Ordinal)])!;
         receipt["fingerprint"] = "";
         var legacyConfig = JsonNode.Parse(File.ReadAllText(fixture.ConfigFile, Utf8))!;
+        legacyConfig["mcpServers"]!["sharpdeps"]!["args"]!.AsArray().RemoveAt(0);
         legacyConfig["mcpServers"]!["sharpdeps"]!["tools"] = version == 12
             ? new JsonArray("find_symbols", "read_symbols", "relations", "check_docs") : version == 11
             ? new JsonArray("find_symbols", "read_symbols", "relations", "explore") : new JsonArray("explore");
@@ -180,7 +181,7 @@ public sealed class CliInstallationTests(ITestOutputHelper output)
             Assert.True(result.GetProperty("dryRun").GetBoolean());
             AssertRegistration(result.GetProperty("configuration").GetString()!, fixture, trusted: false);
             var guidance = result.GetProperty("instructions").GetString()!;
-            foreach (var tool in new[] { "lookup", "find_symbols", "read_symbols", "relations", "check_docs" })
+            foreach (var tool in new[] { "locate", "inspect", "relations", "read", "check_docs", "sync" })
                 Assert.Contains(tool,guidance,StringComparison.Ordinal);
             Assert.DoesNotContain("split-v1",guidance,StringComparison.Ordinal);
         }
@@ -459,9 +460,9 @@ public sealed class CliInstallationTests(ITestOutputHelper output)
         var server = registration.Value;
         Assert.Equal("stdio", server.GetProperty("type").GetString());
         Assert.Equal(fixture.Command, server.GetProperty("command").GetString());
-        Assert.Equal(new[] { "lookup", "find_symbols", "read_symbols", "relations", "check_docs" }, server.GetProperty("tools").EnumerateArray().Select(item => item.GetString()));
+        Assert.Equal(new[] { "locate", "inspect", "relations", "read", "check_docs", "sync" }, server.GetProperty("tools").EnumerateArray().Select(item => item.GetString()));
         var arguments = server.GetProperty("args").EnumerateArray().Select(item => item.GetString()).ToArray();
-        Assert.Equal(new[] { "--root", fixture.Root, "--index", Path.Combine(fixture.Root, ".sharpdeps", "index.sqlite") }
+        Assert.Equal(new[] { "mcp", "--root", fixture.Root, "--index", Path.Combine(fixture.Root, ".sharpdeps", "index.sqlite") }
             .Concat(trusted ? ["--trusted"] : Array.Empty<string>()), arguments);
         Assert.DoesNotContain("--allow-mutations", arguments);
     }
@@ -503,7 +504,7 @@ public sealed class CliInstallationTests(ITestOutputHelper output)
     {
         var output = new StringWriter();
         var progress = new StringWriter();
-        var exit = await CliApplication.RunAsync(arguments, output, progress);
+        var exit = await CliApplication.RunAsync([.. arguments, "--json"], output, progress);
         return (exit, output.ToString(), progress.ToString());
     }
 

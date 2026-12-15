@@ -2,7 +2,6 @@ namespace SharpDeps.Cli;
 
 using SharpDeps.Analysis.Core.Diagnostics;
 
-using System.Diagnostics;
 using System.IO.Pipes;
 using SharpDeps.Index;
 using SharpDeps.Query;
@@ -33,6 +32,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
     private bool disposed;
     private CoordinatorWatch? watch;
     private string? watchError;
+    internal WatchWindow? Window { get; }
     internal CoordinatorOwner Owner { get; }
     internal Task Stopped => Task.WhenAll(listener, runner);
     // A test observer controls admission interleavings while exercising the actual IPC and writer.
@@ -46,22 +46,25 @@ internal sealed class CliCoordinator : IAsyncDisposable
     }
     private sealed class Batch(CoordinatorUpdate update, Action<CancellationToken>? verifyWatchInputs)
     {
-        internal CoordinatorUpdate Update { get; } = update;
+        internal CoordinatorUpdate Update { get; set; } = update;
         internal Action<CancellationToken>? VerifyWatchInputs { get; } = verifyWatchInputs;
         internal List<Waiter> Waiters { get; } = [];
         internal int Attempts { get; set; }
     }
 
     internal CliCoordinator(IndexWriter writer,
-        Func<CoordinatorUpdate, CancellationToken, Task<CliIndexBuild>>? build = null)
+        Func<CoordinatorUpdate, CancellationToken, Task<CliIndexBuild>>? build = null,
+        WatchWindow? window = null)
     {
         this.writer = writer;
         executor = build is null ? new CoordinatorExecutor(writer) : null;
         this.build = build ?? executor!.BuildAsync;
-        using var process = Process.GetCurrentProcess();
         var instance = Guid.NewGuid();
-        Owner = new(CoordinatorProtocol.Version, instance, writer.WorkspaceUuid, writer.CanonicalRoot,
-            writer.IndexPath, "sharpdeps-" + instance.ToString("N"), process.Id, process.StartTime.ToUniversalTime().ToString("o"));
+        Window = window;
+        committed = window?.Resumed;
+        desiredRevision = committedRevision = window?.Revision ?? 0;
+        Owner = window?.Owner ?? new(CoordinatorProtocol.Version, instance, writer.WorkspaceUuid, writer.CanonicalRoot,
+            writer.IndexPath, "sharpdeps-" + instance.ToString("N"), Environment.ProcessId, writer.LeaseStartUtc);
         // Prepare the actual listener before publishing its endpoint. Ownership still comes only from writer.
         var first = NewPipe();
         try { CoordinatorProtocol.Publish(Owner); }
@@ -147,7 +150,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
             {
                 batch = new(update, verifyWatchInputs);
                 pending.Add(batch);
-                desiredRevision = checked(desiredRevision + 1);
+                if (verifyWatchInputs == null) desiredRevision = checked(desiredRevision + 1);
                 signal.Release();
             }
             batch.Waiters.Add(waiter);
@@ -158,6 +161,12 @@ internal sealed class CliCoordinator : IAsyncDisposable
         return await waiter.Completion.Task.WaitAsync(clientToken);
     }
 
+    private bool Current(CoordinatorResult previous, CancellationToken token)
+    {
+        using var reader = IndexReader.Open(writer.IndexPath, writer.WorkspaceUuid, token);
+        return reader.Generation == previous.Generation && reader.ReadSummary().Snapshot == previous.SnapshotId;
+    }
+
     private async Task RunBatchesAsync()
     {
         try
@@ -165,7 +174,6 @@ internal sealed class CliCoordinator : IAsyncDisposable
             while (true)
             {
                 await signal.WaitAsync(lifetime.Token);
-                await Task.Delay(40, lifetime.Token); // bounded admission window, not a filesystem watcher
                 Batch batch;
                 long captured;
                 lock (gate)
@@ -173,6 +181,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                     if (pending.Count == 0) continue;
                     batch = pending[0];
                     pending.RemoveAt(0);
+                    if (batch.VerifyWatchInputs != null) desiredRevision = checked(desiredRevision + 1);
                     captured = desiredRevision;
                     state = "updating";
                 }
@@ -191,39 +200,37 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 CliIndexBuild? built = null;
                 try
                 {
-                    built = await build(batch.Update, operation.Token);
-                    CoordinatorResult result;
+                    if (batch.VerifyWatchInputs != null || executor != null && !batch.Update.Full && Watch != null)
+                        batch.Update = IncrementalSyncPlanner.Plan(batch.Update, operation.Token);
+                    var unchanged = executor != null && batch.Update.Noop is { } previous
+                        && Current(previous, operation.Token);
+                    if (!unchanged) built = await build(batch.Update, operation.Token);
                     lock (gate)
                     {
                         if (stopping) throw new CliFailure("COORDINATOR_STOPPING", 6);
                         if (captured != desiredRevision) throw new CliFailure("COORDINATOR_SUPERSEDED", 3);
                         operation.Token.ThrowIfCancellationRequested();
                         // Keep revision admission locked through the entire transaction/publication.
-                        writer.Commit(IndexStage.Create(built.Snapshot), operation.Token, () =>
-                        {
+                        if (built == null)
                             batch.VerifyWatchInputs?.Invoke(operation.Token);
-                            built.VerifySelection();
-                            batch.VerifyWatchInputs?.Invoke(operation.Token);
-                        });
+                        else
+                            built.Publish(writer, operation.Token, () => batch.VerifyWatchInputs?.Invoke(operation.Token));
                         // Acceleration-cache failures cannot turn a durable publication into a failed update.
                         try
                         {
-                            built.AdoptCommittedState?.Invoke();
+                            built?.AdoptCommittedState?.Invoke();
                         }
                         catch (Exception)
                         {
                             PhaseMetrics.Decision("index.prepared-state", "adoption-failed");
                         }
-                        var snapshot = built.Snapshot;
-                        result = new(snapshot.Graph.WorkspaceId, snapshot.Graph.SnapshotId, snapshot.Graph.Generation,
-                            snapshot.Graph.Coverage.ToString(), snapshot.Graph.Diagnostics?.Any(d =>
-                                d.Code == "cli.semanticGraphReused" && d.Count == 1) == true ? "markdown-incremental"
-                                : snapshot.Graph.Diagnostics?.Any(d => d.Code == "cli.projectCollectorsReused" && d.Count > 0) == true
-                                    ? "project-incremental" : "full-rebuild",
-                            snapshot.Files.Count, snapshot.Graph.Nodes.Count, snapshot.Graph.Edges.Count);
+                        var result = built?.Result() ?? batch.Update.Noop!;
                         metrics?.Complete();
-                        committed = result;
-                        verifyQueryInputs = built.VerifyQueryInputs;
+                        if (result.UpdateMode != "noop") Window?.Used();
+                        committed = Window?.Resumed is { } resumed && result == resumed with { UpdateMode = "noop" }
+                            ? resumed : result;
+                        if (Window != null && batch.VerifyWatchInputs != null) Window.Resumed = null;
+                        verifyQueryInputs = built?.VerifyQueryInputs;
                         committedRevision = captured;
                         if (batch.VerifyWatchInputs is not null) watchError = null;
                         state = pending.Count == 0 ? "idle" : "dirty";
@@ -246,13 +253,15 @@ internal sealed class CliCoordinator : IAsyncDisposable
                                 && ReferenceEquals(queued.VerifyWatchInputs, batch.VerifyWatchInputs));
                             if (matching is null)
                             {
+                                batch.Update = batch.Update.RecheckInputs();
                                 pending.Add(batch);
                                 desiredRevision = checked(desiredRevision + 1);
                             }
                             else
                             {
+                                if (code == "SOURCE_CHANGED_SINCE_STAGING")
+                                    matching.Update = matching.Update.RecheckInputs();
                                 matching.Waiters.AddRange(batch.Waiters);
-                                matching.Attempts = Math.Max(matching.Attempts, batch.Attempts);
                             }
                             state = "dirty";
                             signal.Release();

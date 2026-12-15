@@ -388,7 +388,7 @@ public sealed class QueryTests
             || node.Signature?.Contains(bodyOnlyJapanese, StringComparison.Ordinal) == true);
         var nativeHit = Assert.Single(reader.Search(bodyOnlyJapanese));
         Assert.Equal(fixture.SectionId, nativeHit.NodeId);
-        Assert.Equal("literal-substring", nativeHit.MatchMethod);
+        Assert.Equal("fts5-unicode61", nativeHit.MatchMethod);
         var detail = query.Execute(new("declarations", QueryKind.Symbol, NodeId: fixture.A,
             Scope: new(VariantIds: [fixture.Variant]), Budget: Generous));
         Assert.Equal(fixture.Occurrence(fixture.A), Assert.Single(detail.Envelope.Items, i => i.Occurrence is not null).Id);

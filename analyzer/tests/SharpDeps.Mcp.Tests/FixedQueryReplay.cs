@@ -15,7 +15,7 @@ using Xunit.Runner.InProc.SystemConsole;
 internal sealed record ReplayCase(string Id, string Operation, JsonElement Arguments);
 internal sealed record ReplayInput(string Root, string CliDll, string McpDll, string RepositoryRoot,
     IReadOnlyList<ReplayCase> Cases, bool Trusted = true, string Index = ".sharpdeps/index.sqlite");
-internal sealed record ReplayObservation(string Id, JsonElement Payload, int ExitCode, bool IsError,
+internal sealed record ReplayObservation(string Id, string Payload, int ExitCode, bool IsError,
     int ResponseBytes, double CliWallMilliseconds, double McpWallMilliseconds);
 
 internal static class FixedQueryReplay
@@ -186,7 +186,7 @@ internal static class FixedQueryReplay
         });
         Require(sharedEngine.All(file => file.status == "identical"),
             "CLI/MCP shared engine DLLs are missing or different; identity.json retains the payload comparison. No query host was started.");
-        var hostArguments = new List<string> { input.McpDll, "--root", input.Root, "--index", input.Index };
+        var hostArguments = new List<string> { input.McpDll, "mcp", "--root", input.Root, "--index", input.Index };
         if (input.Trusted)
         {
             hostArguments.Add("--trusted");
@@ -210,7 +210,7 @@ internal static class FixedQueryReplay
             {
                 var names = tools.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray()
                     .Select(tool => tool.GetProperty("name").GetString()).ToHashSet(StringComparer.Ordinal);
-                Require(names.SetEquals(["lookup","find_symbols","read_symbols","relations","check_docs"]), "Expected the read-only graph tools.");
+                Require(names.SetEquals(["locate","inspect","relations","read","check_docs","sync"]), "Expected the six graph tools.");
             }
             foreach (var item in input.Cases)
             {
@@ -230,7 +230,7 @@ internal static class FixedQueryReplay
                 var isError = result.TryGetProperty("isError",out var flag) && flag.GetBoolean();
                 var cliText = Utf8.GetString(cli.Stdout).TrimEnd('\r','\n');
                 Require(cliText == text && isError == (cli.ExitCode != 0), "CLI/MCP payloads differ for " + item.Id);
-                var observation = new ReplayObservation(item.Id,JsonSerializer.Deserialize<JsonElement>(text),
+                var observation = new ReplayObservation(item.Id,text,
                     cli.ExitCode,isError,rpc.Bytes.Length,cli.WallMilliseconds,rpc.WallMilliseconds);
                 observations.Add(observation);
                 WriteJson(Path.Combine(caseDirectory,"receipt.json"),new { observation, cli.CpuMilliseconds,
@@ -278,7 +278,7 @@ internal static class FixedQueryReplay
 
     private static List<string> Arguments(ReplayInput input, ReplayCase item)
     {
-        if (item.Operation is not ("lookup" or "find_symbols" or "read_symbols" or "relations" or "check_docs"))
+        if (item.Operation is not ("locate" or "inspect" or "read" or "relations" or "check_docs"))
             throw new InvalidDataException("Unknown graph operation.");
         var arguments = new List<string>{input.CliDll,item.Operation.Replace('_','-'),"--root",input.Root,"--index",input.Index};
         if (input.Trusted) arguments.Add("--trusted");
@@ -286,11 +286,11 @@ internal static class FixedQueryReplay
         {
             var flag = property.Name switch
             {
-                "query" => "term", "queries" => "query-term", "kinds" => "node-kind", "variantId" => "variant",
+                "queries" => "query", "targets" => "target",
                 "edgeKinds" => "edge-kind", _ => JsonNamingPolicy.KebabCaseLower.ConvertName(property.Name)
             };
-            if (property.Name == "ids")
-                arguments.AddRange(["--ids",string.Join(',',property.Value.EnumerateArray().Select(v=>v.GetString()))]);
+            if (property.Value.ValueKind == JsonValueKind.False) continue;
+            if (property.Value.ValueKind == JsonValueKind.True) arguments.Add("--" + flag);
             else if (property.Value.ValueKind == JsonValueKind.Array)
                 foreach (var value in property.Value.EnumerateArray()) arguments.AddRange(["--"+flag,value.GetString()!]);
             else arguments.AddRange(["--"+flag,property.Value.ValueKind == JsonValueKind.String

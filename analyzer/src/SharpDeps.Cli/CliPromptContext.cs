@@ -82,20 +82,19 @@ public static class CliPromptContext
                 maxMilliseconds = queryBudget, omittedCandidates }));
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(queryBudget);
-            var names = CliApplication.GraphQuery("find_symbols", JsonSerializer.SerializeToElement(new { query,
-                maxResultsPerQuery = 1, maxMilliseconds = queryBudget }), root, index, true, deadline.Token);
-            productExitCode = names.ExitCode;
-            if (names.ExitCode != 0) return await Finish("error", "search-failed");
-            var ids = names.Json.GetProperty("results").EnumerateArray().SelectMany(group => group.GetProperty("matches").EnumerateArray())
-                .Select(hit => hit.GetProperty("id").GetString()).Distinct().ToArray();
-            if (ids.Length == 0) return await Finish("skipped", "no-match");
-            var declarations = CliApplication.GraphQuery("read_symbols", JsonSerializer.SerializeToElement(new { ids,
-                maxChars = 4096, maxMilliseconds = queryBudget }), root, index, true, deadline.Token);
-            productExitCode = declarations.ExitCode;
-            if (declarations.ExitCode != 0) return await Finish("error", "read-failed");
-            if (!declarations.Json.GetProperty("results").EnumerateArray().SelectMany(item => item.GetProperty("declarations").EnumerateArray())
-                .Any(declaration => declaration.TryGetProperty("text", out _))) return await Finish("skipped", "source-unavailable");
-            var context = WrapSource(declarations.Json.GetRawText(), omittedCandidates);
+            var workspaceUuid = CliWorkspaceState.Open(root, false).WorkspaceUuid;
+            var names = JsonElement.Parse(SharpDeps.Index.IndexTools.Query(root, index, "locate",
+                JsonSerializer.SerializeToElement(new { workspaceUuid, queries = query.Split(' '), scope = "code", limit = 1 }), true, deadline.Token));
+            productExitCode = 0;
+            if (names.GetProperty("results").GetArrayLength() == 0) return await Finish("skipped", "no-match");
+            var sid = names.GetProperty("results")[0].GetProperty("sid").GetInt32();
+            var declarations = JsonElement.Parse(SharpDeps.Index.IndexTools.Query(root, index, "read",
+                JsonSerializer.SerializeToElement(new { workspaceUuid, targets = new[] { $"#{sid}" }, trusted = true, maxChars = 4096 }),
+                true, deadline.Token));
+            if (names.GetProperty("epoch").GetInt64() != declarations.GetProperty("epoch").GetInt64()
+                || !declarations.TryGetProperty("text", out var text) || string.IsNullOrWhiteSpace(text.GetString()))
+                return await Finish("skipped", "source-unavailable");
+            var context = WrapSource(text.GetString()!, omittedCandidates);
             if (context is null) return await Finish("skipped", "no-source-or-output-bound");
             await output.WriteAsync(context);
             return await Finish("injected", "source-returned");
@@ -107,6 +106,16 @@ public static class CliPromptContext
                     throw new ArgumentException("Invalid budget.");
                 return number;
             }
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException)
+        {
+            productExitCode = 6;
+            return await Finish("error", "search-failed");
+        }
+        catch (SharpDeps.Index.IndexStoreException ex)
+        {
+            productExitCode = CliApplication.ExitFor(ex.Code);
+            return await Finish("error", "search-failed");
         }
         catch (OperationCanceledException) { return await Finish("error", token.IsCancellationRequested ? "cancelled" : "input-deadline", token.IsCancellationRequested ? 130 : 0); }
         catch (Exception ex) when (ex is JsonException or DecoderFallbackException or ArgumentException or IOException

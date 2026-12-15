@@ -30,7 +30,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         File.WriteAllBytes(fixture.SourcePath, bytes);
         await fixture.Restore(deadline.Token);
         var output = new StringWriter();
-        Assert.Equal(0, await CliApplication.RunAsync(["index", "--root", fixture.Root, "--target", "App.csproj", "--trusted"],
+        Assert.Equal(0, await CliApplication.RunAsync(["sync", "--root", fixture.Root, "--target", "App.csproj", "--trusted"],
             output, new StringWriter(), deadline.Token));
         using var reader = fixture.Open();
         var snapshot = reader.Snapshot();
@@ -41,8 +41,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         Assert.Equal(bytes, new QueryWorkspace(fixture.Root).Read(file));
         var count = Member(snapshot, "count");
         Assert.Contains(reader.Search("count"), hit => hit.NodeId == count);
-        var declarations = fixture.Read(reader,count);
-        Assert.Equal(Fixture.OriginalField,Assert.Single(declarations.EnumerateArray()).GetProperty("text").GetString());
+        Assert.Equal(Fixture.OriginalField, Assert.Single(fixture.Read(reader, count)).Text);
         var query = new QueryService(new PinnedQueryIndex(reader), new QueryWorkspace(fixture.Root), true);
         var context = query.Execute(new("encoded", QueryKind.Context, NodeId: count, Budget: Budget)).Envelope;
         Assert.DoesNotContain(context.Errors, error => error.Code == "INVALID_SOURCE_ENCODING");
@@ -71,21 +70,22 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         await fixture.Restore(cancellation.Token);
         long generation = 0;
-        foreach (var command in new[] { "index", "update" })
+        foreach (var command in new[] { "full", "change" })
         {
+            File.AppendAllText(fixture.SourcePath, "\n");
             var output = new StringWriter();
-            var arguments = new[] { command, "--root", fixture.Root, "--target", "App.csproj",
+            var arguments = new[] { "sync", "--json", "--root", fixture.Root, "--target", "App.csproj",
                 "--trusted", "--timeout-seconds", "0", "--quiet" };
             Assert.Equal(0, await CliApplication.RunAsync(arguments, output, new StringWriter(), cancellation.Token));
             using var response = System.Text.Json.JsonDocument.Parse(output.ToString());
-            var result = response.RootElement.GetProperty("result");
-            Assert.Equal("exclusive", result.GetProperty("coordinatorState").GetString());
+            var result = response.RootElement;
             using var reader = fixture.Open();
             Assert.Equal(++generation, reader.Snapshot().Graph.Generation);
-            Assert.Equal(generation, result.GetProperty("generation").GetInt64());
+            Assert.Equal(generation, result.GetProperty("epoch").GetInt64());
             Assert.Null(CoordinatorProtocol.Discover(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid));
             using var cancelled = new CancellationTokenSource();
             var progress = new CancelOnExtractionWriter(cancelled);
+            File.AppendAllText(fixture.SourcePath, "\n");
             Assert.Equal(130, await CliApplication.RunAsync(arguments.Where(argument => argument != "--quiet").ToArray(),
                 new StringWriter(), progress, cancelled.Token));
             Assert.True(progress.Started);
@@ -103,18 +103,19 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         await fixture.Restore(cancellation.Token);
         var directory = Path.Combine(fixture.Root, ".sharpdeps", "metrics");
         string[]? responseFields = null;
-        foreach (var command in new[] { "index", "update" })
+        foreach (var command in new[] { "full", "change" })
         {
+            File.AppendAllText(fixture.SourcePath, "\n");
             using var stdout = new StringWriter();
-            Assert.Equal(0, await CliApplication.RunAsync([command, "--root", fixture.Root, "--target", "App.csproj",
+            Assert.Equal(0, await CliApplication.RunAsync(["sync", "--json", "--root", fixture.Root, "--target", "App.csproj",
                 "--trusted", "--quiet", "--metrics-directory", directory], stdout, new StringWriter(), cancellation.Token));
             using var response = System.Text.Json.JsonDocument.Parse(stdout.ToString());
-            var result = response.RootElement.GetProperty("result");
+            var result = response.RootElement;
             var fields = result.EnumerateObject().Select(p => p.Name).ToArray();
             responseFields ??= fields;
             Assert.Equal(responseFields, fields);
             Assert.DoesNotContain(fields, name => name.Contains("metrics", StringComparison.OrdinalIgnoreCase));
-            output.WriteLine($"{command}: updateMode={result.GetProperty("updateMode").GetString()}");
+            output.WriteLine($"{command}: updateMode={result.GetProperty("syncMode").GetString()}");
         }
         var paths = Directory.GetFiles(directory, "*.jsonl");
         Assert.Equal(2, paths.Length);
@@ -126,7 +127,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
                 return document.RootElement.GetProperty("payload").Clone();
             }).ToArray();
             Assert.Equal("completed", events.Last().GetProperty("outcome").GetString());
-            foreach (var phase in new[] { "index.build", "stage.create", "writer.commit", "writer.durable-commit" })
+            foreach (var phase in new[] { "index.build", "writer.verify-before-transaction" })
                 Assert.Contains(events, e => e.GetProperty("type").GetString() == "phase" && e.GetProperty("phase").GetString() == phase);
             output.WriteLine("raw-metrics-start");
             output.WriteLine(File.ReadAllText(path));
@@ -134,7 +135,8 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         }
         // A refused diagnostics destination must not prevent the next durable update.
         using var refused = new StringWriter();
-        Assert.Equal(0, await CliApplication.RunAsync(["update", "--root", fixture.Root, "--target", "App.csproj",
+        File.AppendAllText(fixture.SourcePath, "\n");
+        Assert.Equal(0, await CliApplication.RunAsync(["sync", "--root", fixture.Root, "--target", "App.csproj",
             "--trusted", "--quiet", "--metrics-directory", fixture.Root], refused, new StringWriter(), cancellation.Token));
         Assert.Equal(2, Directory.GetFiles(directory, "*.jsonl").Length);
         using var reader = fixture.Open();
@@ -161,7 +163,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
     {
         using var fixture = new Fixture();
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"),
-            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>"
             + "<ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>", Fixture.Utf8);
         const string source = """
             using Microsoft.AspNetCore.Mvc;
@@ -248,7 +250,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
     {
         using var fixture = new Fixture();
         File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"),
-            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>"
             + "<ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>", Fixture.Utf8);
         const string site = "services.AddScoped<IWork, Worker>()";
         File.WriteAllText(fixture.SourcePath, """
@@ -259,16 +261,19 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             {
                 public void Configure(IServiceCollection services) { services.AddScoped<IWork, Worker>(); } // 😀
             }
-            """, Fixture.Utf8);
+            """, new UTF8Encoding(true, true));
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         await fixture.Restore(deadline.Token);
         var built = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token);
         using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
-        writer.Commit(IndexStage.Create(built.Snapshot), deadline.Token, built.VerifySelection);
+        built.Publish(writer, deadline.Token);
         using var reader = fixture.Open();
         var saved = reader.Snapshot();
         var roles = saved.Graph.Edges.Where(edge => edge.Producer == "roslyn-di-registration").ToArray();
-        Assert.Equal(2, roles.Length);
+        var registration = Assert.Single(roles);
+        Assert.Equal("registers_scoped", registration.Kind);
+        Assert.Equal("IWork", saved.Graph.Nodes.Single(node => node.Id == registration.SourceNodeId).Name);
+        Assert.Equal("Worker", saved.Graph.Nodes.Single(node => node.Id == registration.TargetNodeId).Name);
         foreach (var edge in roles)
         {
             Assert.Equal(Assert.Single(built.Snapshot.Graph.Edges, before => before.Id == edge.Id), edge);
@@ -309,7 +314,8 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         using var reader = fixture.Open();
         var saved = reader.Snapshot();
         var overridden = Assert.Single(saved.Graph.Edges, edge => edge.Kind == "overrides");
-        var implemented = Assert.Single(saved.Graph.Edges, edge => edge.Kind == "implements_explicitly");
+        var implemented = Assert.Single(saved.Graph.Edges, edge => edge.Kind == "implements"
+            && saved.Graph.Nodes.Any(node => node.Id == edge.TargetNodeId && node.Kind == HarnessNodeKind.Member));
         foreach (var edge in new[] { overridden, implemented })
         {
             Assert.Equal(Assert.Single(built.Snapshot.Graph.Edges, before => before.Id == edge.Id), edge);
@@ -336,10 +342,10 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         Assert.Contains(context.Envelope.Items, item => item.Edge?.Id == overridden.Id);
         var callers = query.Execute(new("callers", QueryKind.Callers, NodeId: overridden.TargetNodeId,
             Scope: scope, Budget: Budget));
-        Assert.DoesNotContain(callers.Envelope.Items, item => item.Edge?.Kind is "overrides" or "implements_explicitly");
+        Assert.DoesNotContain(callers.Envelope.Items, item => item.Edge?.Kind is "overrides" or "implements");
 
         var output = new StringWriter();
-        var exit = await CliApplication.RunAsync(["relations", "--root", fixture.Root, "--ids", overridden.SourceOccurrenceId!,
+        var exit = await CliApplication.RunAsync(["relations", "--root", fixture.Root, "--symbol", "Demo.Cell.Run",
             "--edge-kind","overrides"],output,TextWriter.Null,deadline.Token);
         Assert.Equal(0,exit);
         Assert.Contains("overrides",output.ToString());
@@ -386,7 +392,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         AssertRange(renamedPin, count, Fixture.EditedField, Fixture.RenamedPath);
         AssertRange(renamedPin, updated, Fixture.EditedEvent, Fixture.RenamedPath);
         Assert.DoesNotContain(renamedPin.Search(Fixture.SearchTerm), hit => hit.NodeId == count || hit.NodeId == updated);
-        Assert.Equal("SOURCE_CHANGED_SINCE_SNAPSHOT", Assert.Throws<IndexStoreException>(() => fixture.Read(editedPin, count)).Code);
+        Assert.Equal("SOURCE_CHANGED_SINCE_SNAPSHOT", Assert.Throws<QuerySourceException>(() => fixture.Read(editedPin, count)).Code);
 
         File.Delete(Path.Combine(fixture.Root, Fixture.RenamedPath));
         var deleted = await Publish(renamed);
@@ -394,8 +400,8 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         Assert.DoesNotContain(deletedPin.Snapshot().Files, file => !file.Deleted
             && file.RelativePath is Fixture.OriginalPath or Fixture.RenamedPath);
         Assert.DoesNotContain(deletedPin.Snapshot().Graph.Nodes, node => node.Id == count || node.Id == updated);
-        Assert.Empty(fixture.Read(deletedPin,count).EnumerateArray());
-        Assert.Equal("SOURCE_CHANGED_SINCE_SNAPSHOT", Assert.Throws<IndexStoreException>(() => fixture.Read(renamedPin, count)).Code);
+        Assert.Empty(fixture.Read(deletedPin, count));
+        Assert.Equal("SOURCE_CHANGED_SINCE_SNAPSHOT", Assert.Throws<QuerySourceException>(() => fixture.Read(renamedPin, count)).Code);
         Assert.Equal(1, originalPin.Snapshot().Graph.Generation);
         Assert.Equal(2, editedPin.Snapshot().Graph.Generation);
         Assert.Equal(3, renamedPin.Snapshot().Graph.Generation);
@@ -412,9 +418,9 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
 
         void AssertRange(IndexReader reader,string id,string expected,string path)
         {
-            var declaration = Assert.Single(fixture.Read(reader,id).EnumerateArray());
-            Assert.Equal(expected,declaration.GetProperty("text").GetString());
-            Assert.Equal(path,declaration.GetProperty("location").GetProperty("path").GetString());
+            var declaration = Assert.Single(fixture.Read(reader, id));
+            Assert.Equal(expected,declaration.Text);
+            Assert.Equal(path,declaration.Path);
         }
     }
 
@@ -441,7 +447,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             Directory.CreateDirectory(Root);
             CliTests.PinRegisteredSdk(Root);
             File.WriteAllText(Path.Combine(Root, "App.csproj"),
-                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>", Utf8);
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>", Utf8);
             File.WriteAllText(Path.Combine(Root, "Anchor.cs"), "public sealed class Anchor { }", Utf8);
             File.WriteAllText(RestoreConfig, "<configuration><packageSources><clear /></packageSources></configuration>", Utf8);
             Write(OriginalField, OriginalEvent, "Changed");
@@ -455,9 +461,18 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
                 + field + "\r\n" + declaredEvent + "\r\npublic void Raise() => " + eventName + "?.Invoke();\r\n}\r\n", Utf8);
 
         public IndexReader Open() => IndexReader.Open(Options.IndexPath, Options.WorkspaceUuid);
-        public JsonElement Read(IndexReader reader,string id) => reader.QueryGraph("read_symbols",
-            JsonSerializer.SerializeToElement(new { ids=new[]{id} }),Root,true,TestContext.Current.CancellationToken)
-            .GetProperty("results")[0].GetProperty("declarations");
+        public (string Text, string Path)[] Read(IndexReader reader, string id)
+        {
+            var snapshot = reader.Snapshot();
+            return snapshot.Graph.SymbolOccurrences.Where(o => o.LogicalSymbolId == id)
+                .SelectMany(o => o.Declarations ?? []).Select(location =>
+                {
+                    var file = snapshot.Files.Single(f => f.SourceId == location.SourceId);
+                    var text = SharpDeps.Analysis.Core.Text.SourceTextEncoding.Decode(new QueryWorkspace(Root).Read(file));
+                    var span = location.RawSpan!.Value;
+                    return (text.Substring(span.Start, span.Length), file.RelativePath);
+                }).ToArray();
+        }
 
         public async Task Restore(CancellationToken token)
         {

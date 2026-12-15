@@ -53,7 +53,7 @@ describe('review regressions through the published analyzers', () => {
     );
     write(
       'extension-owner/global.json',
-      JSON.stringify({ sdk: { version: '11.0.100', rollForward: 'disable' } })
+      JSON.stringify({ sdk: { version: '11.0.101', rollForward: 'disable' } })
     );
     write(
       'extension-owner/Cases.cs',
@@ -140,8 +140,8 @@ describe('review regressions through the published analyzers', () => {
     });
     const { snapshot, output } = run(solution, 'semantic');
     const report = JSON.parse(fs.readFileSync(output, 'utf8'));
-    expect(report.environment.sdkVersion).toBe('11.0.100');
-    expect(path.basename(report.environment.msBuildPath)).toBe('11.0.100');
+    expect(report.environment.sdkVersion).toBe('11.0.101');
+    expect(path.basename(report.environment.msBuildPath)).toBe('11.0.101');
     expect(snapshot.completeness).toBe('completeWithinScope');
     const consumerVariants = snapshot.projects
       .filter((item) => item.relativePath === 'Consumer/Consumer.csproj')

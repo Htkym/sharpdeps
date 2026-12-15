@@ -45,7 +45,7 @@ or an end-to-end speed improvement.
 
 ## Saved queries
 
-Schema 4 reads the committed SQL projection directly. The comparison runner measures process startup, the first MCP request and a repeated request independently and verifies that the CLI and MCP responses match. See [measure_graph_queries.py](../comparison/measure_graph_queries.py).
+SharpDeps 1.0 uses Schema 5. See [incremental indexing performance](mcp.md#incremental-indexing-performance) for sync timings and the commands to identify each update mode. The [Schema 4 comparison runner](../comparison/measure_graph_queries.py) uses the older CLI and MCP names and response format. Use it only with the matching 0.x tools.
 
 ## Read attribution and MSBuild progress
 

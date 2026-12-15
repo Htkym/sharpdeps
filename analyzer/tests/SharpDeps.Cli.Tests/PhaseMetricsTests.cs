@@ -118,39 +118,6 @@ public sealed class PhaseMetricsTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void ProjectDecisionsDistinguishCleanDirtySelectionAndBudgetWithoutChangingResults()
-    {
-        using var fixture = new MetricsFixture();
-        using (var run = PhaseMetrics.Start(fixture.Directory, "fixture")!)
-        {
-            var files = new[] { new IndexFile("a", "a.cs", "source", new string('a', 64), 1, 1),
-                new IndexFile("b", "b.cs", "source", new string('a', 64), 1, 1) };
-            var selections = new CliProjectSelection[] { new("A", "vA", "pA", ["a"], []), new("B", "vB", "pB", ["b"], []) };
-            var data = JsonSerializer.SerializeToElement(new CliProjectReuse.Extraction(new([], [], [], false), [], new OperationCollectionStats(0, 0, 0, 0)));
-            var proof = new IndexProjectReuse(CliProjectReuse.Version, new string('f', 64), selections.Select(s =>
-                new IndexProjectExtraction(s.Key, s.VariantId, s.ProjectId, s.SourceIds, s.References, data)).ToArray());
-            var snapshot = new IndexSnapshot(null!, files, [], [], []);
-            var current = files.ToDictionary(f => f.SourceId);
-            Assert.Null(CliProjectReuse.Select(snapshot, proof, proof.StructureHash, selections, current, default));
-            current["a"] = current["a"] with { ContentHash = new string('b', 64) };
-            Assert.NotNull(CliProjectReuse.Select(snapshot, proof, proof.StructureHash, selections, current, default));
-            current["b"] = current["b"] with { ContentHash = new string('b', 64) };
-            Assert.Null(CliProjectReuse.Select(snapshot, proof, proof.StructureHash, selections, current, default));
-            Assert.Null(CliProjectReuse.Select(snapshot, proof, proof.StructureHash, selections[..1], current, default));
-            var budget = new CliReuseProof.ProofBudget(default);
-            Assert.Throws<IOException>(() => budget.Bytes(IndexSnapshotValidator.MaximumInputFileBytes + 1));
-            run.Complete();
-        }
-        var events = Read(Assert.Single(System.IO.Directory.GetFiles(fixture.Directory, "*.jsonl")));
-        var reasons = events.Where(e => Payload(e, "decision")).Select(e => e.GetProperty("payload").GetProperty("reason").GetString()).ToArray();
-        Assert.Contains("no-dirty-project", reasons);
-        Assert.Contains("partial-reuse", reasons);
-        Assert.Contains("no-clean-project", reasons);
-        Assert.Contains("selection-changed", reasons);
-        Assert.Contains("bytes", reasons);
-    }
-
-    [Fact]
     public void MetricsDestinationRoundTripsWithoutChangingTheSemanticSelection()
     {
         using var fixture = new MetricsFixture();
@@ -158,7 +125,7 @@ public sealed class PhaseMetricsTests(ITestOutputHelper output)
         var root = fixture.Directory;
         var index = Path.Combine(root, ".sharpdeps", "index.sqlite");
         var uuid = Guid.NewGuid();
-        var baseline = CoordinatorUpdate.Parse(CliArguments.Parse(["update", "--root", root,
+        var baseline = CoordinatorUpdate.Parse(CliArguments.Parse(["sync", "--root", root,
             "--target", "App.csproj", "--trusted"]), root, index, uuid);
         var directory = Path.Combine(root, ".sharpdeps", "metrics");
         var measured = CoordinatorUpdate.Parse(CliArguments.Parse([.. baseline.Arguments(), "--metrics-directory", directory]), root, index, uuid);
@@ -195,58 +162,6 @@ public sealed class PhaseMetricsTests(ITestOutputHelper output)
         Assert.False(PhaseMetrics.Enabled);
     }
 
-    [Theory]
-    [InlineData(0, "workspace")]
-    [InlineData(1, "sdk")]
-    [InlineData(2, "git")]
-    [InlineData(3, "package")]
-    [InlineData(4, "tool")]
-    public void ReadCategoriesPreserveTheExistingOrderedProof(int categoryValue, string label)
-    {
-        using var fixture = new MetricsFixture();
-        var category = (PhaseMetrics.ReadCategory)categoryValue;
-        var inputs = Path.Combine(fixture.Directory, "inputs");
-        System.IO.Directory.CreateDirectory(inputs);
-        File.WriteAllBytes(Path.Combine(inputs, "first"), [1, 2, 3]);
-        File.WriteAllBytes(Path.Combine(inputs, "second"), [4, 5, 6, 7]);
-        using var expected = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        CliReuseProof.AddTree(inputs, "fixture", expected, new(default), category);
-        using var actual = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        using var repeated = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        using (var run = PhaseMetrics.Start(Path.Combine(fixture.Directory, "metrics"), "fixture")!)
-        {
-            using (PhaseMetrics.Measure("proof.first"))
-                CliReuseProof.AddTree(inputs, "fixture", actual, new(default), category);
-            using (PhaseMetrics.Measure("proof.second"))
-                CliReuseProof.AddTree(inputs, "fixture", repeated, new(default), category);
-            run.Complete();
-        }
-        var expectedDigest = expected.GetHashAndReset();
-        Assert.Equal(expectedDigest, actual.GetHashAndReset());
-        Assert.Equal(expectedDigest, repeated.GetHashAndReset());
-        var events = Read(Assert.Single(System.IO.Directory.GetFiles(Path.Combine(fixture.Directory, "metrics"), "*.jsonl")));
-        var reads = events.Where(e => Payload(e, "read")).Select(e => e.GetProperty("payload")).ToArray();
-        var phases = events.Where(e => Payload(e, "phase")).Select(e => e.GetProperty("payload")).ToArray();
-        Assert.Equal(4, reads.Length);
-        Assert.All(reads, read => Assert.Equal(label, read.GetProperty("category").GetString()));
-        Assert.Equal(14, reads.Sum(read => read.GetProperty("bytes").GetInt64()));
-        Assert.All(reads, read =>
-        {
-            Assert.Equal(JsonValueKind.Null, read.GetProperty("reason").ValueKind);
-            var phase = Assert.Single(phases, phase => phase.GetProperty("spanId").GetInt64() == read.GetProperty("spanId").GetInt64());
-            Assert.Equal(read.GetProperty("phase").GetString(), phase.GetProperty("phase").GetString());
-            Assert.Equal(read.GetProperty("parentSpanId").GetInt64(), phase.GetProperty("parentSpanId").GetInt64());
-        });
-        Assert.Equal(4, reads.Select(read => read.GetProperty("spanId").GetInt64()).Distinct().Count());
-        foreach (var pass in new[] { "proof.first", "proof.second" })
-        {
-            var parent = Assert.Single(phases, phase => phase.GetProperty("phase").GetString() == pass);
-            var passReads = reads.Where(read => read.GetProperty("parentSpanId").GetInt64() == parent.GetProperty("spanId").GetInt64()).ToArray();
-            Assert.Equal(2, passReads.Length);
-            Assert.Equal(7, passReads.Sum(read => read.GetProperty("bytes").GetInt64()));
-        }
-        Assert.False(PhaseMetrics.Enabled);
-    }
     [Fact]
     public void ReadsObserveExistingBytesDuringCancellationAndDoNotReadForDiagnostics()
     {

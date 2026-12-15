@@ -9,6 +9,9 @@
 
 namespace SharpDeps.Analysis.Roslyn.Evidence;
 
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -29,17 +32,37 @@ public sealed record OperationCollectionStats(
 public sealed record OperationCollectionResult(
     IReadOnlyList<CollectedEvidence> Evidence,
     OperationCollectionStats Stats,
-    IReadOnlyList<CollectedEvidence>? HarnessEvidence = null);
+    IReadOnlyList<CollectedEvidence>? HarnessEvidence = null)
+{
+    internal CallSite[]? Calls { get; init; }
+    internal OperationPartition? Partition { get; init; }
+    internal int ReusedTrees { get; init; }
+    internal CollectedEvidence[]? ReusedDeclarations { get; init; }
+}
+
+internal enum CallSiteKind : byte { Existing, Argument, Return, ReturnWithComparison }
+internal sealed record CallSite(int Start, int ReceiverLength, int Index, string? Method, CallSiteKind Kind)
+{
+    internal bool IsReturn => Kind is CallSiteKind.Return or CallSiteKind.ReturnWithComparison;
+}
+
+internal sealed record OperationSlice(int Primary, int Additional, OperationCollectionStats Stats, CallSite[]? Calls = null,
+    byte[]? DeclarationHash = null);
+internal sealed record OperationPartition(string Declarations, OperationSlice[] Trees, string? Layout = null,
+    HarnessTargetSymbol[]? StringMethods = null);
 
 public sealed class OperationDependencyCollector
 {
     private const string DiAssembly = "Microsoft.Extensions.DependencyInjection.Abstractions";
     private static readonly byte[] DiPublicKeyToken = [0xad, 0xb9, 0x79, 0x38, 0x29, 0xdd, 0xae, 0x60];
+    private readonly EndpointFacts _endpoints;
+    private readonly EvidenceTree _tree = new();
     private readonly SymbolResolver _resolver;
     private readonly SourceDocumentRegistry _documents;
     private readonly Dictionary<string, IndexedType> _typesById;
     private readonly string _profileHash;
     private readonly HashSet<string> _seen = [];
+    private readonly Dictionary<(string Source, string Target), string> _relations = [];
 
     private readonly ExternalTypeRegistry? _externalTypes;
 
@@ -51,20 +74,210 @@ public sealed class OperationDependencyCollector
         ExternalTypeRegistry? externalTypes = null)
     {
         _externalTypes = externalTypes;
+        _endpoints = new(resolver, documents, profileHash);
         _resolver = resolver;
         _documents = documents;
-        _typesById = index.Types.ToDictionary(type => type.Id, StringComparer.Ordinal);
+        _typesById = resolver.Lookup(index).Types;
         _profileHash = profileHash;
+    }
+
+    private OperationDependencyCollector(OperationDependencyCollector source)
+    {
+        _resolver = source._resolver;
+        _documents = source._documents;
+        _typesById = source._typesById;
+        _profileHash = source._profileHash;
+        _endpoints = source._endpoints;
+    }
+
+    internal OperationCollectionResult CollectProject(SymbolIndexInput input, CancellationToken token,
+        OperationPartition? prior = null, CollectedEvidence[]? saved = null,
+        IReadOnlyDictionary<string, string>? hashes = null)
+    {
+        var trees = input.EvidenceTrees(_documents);
+        if (_externalTypes is not null || trees.Length < 2)
+            return Collect([input], token);
+
+        var documents = new SourceDocument[trees.Length];
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var retainedSourcesMatch = true;
+        for (var i = 0; i < trees.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_documents.ResolveTreeDocument(input.VariantId, trees[i]) is not { } document || !ids.Add(document.Id))
+                return Collect([input], token);
+            documents[i] = document;
+            if (document.Origin != "userSource" && hashes?.GetValueOrDefault(document.Id) != document.ContentHash)
+                retainedSourcesMatch = false;
+        }
+
+        string? layout = null;
+        var declarationsByFile = new byte[]?[trees.Length];
+        var shape = _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true
+            ? DeclarationHash(trees, documents, declarationsByFile, token, out layout) : null;
+        CollectedEvidence[]? declarations = null;
+        var parts = new OperationCollectionResult[trees.Length];
+        var retained = 0;
+        if (retainedSourcesMatch && shape != null && prior?.Declarations == shape && prior.Trees.Length == trees.Length &&
+            saved != null && hashes != null)
+        {
+            var extra = saved.Length - prior.Trees.Sum(s => s.Additional);
+            var first = extra - prior.Trees.Sum(s => s.Primary);
+            if (first < 0) throw new InvalidDataException();
+            if (layout != null && layout == prior.Layout)
+            {
+                declarations = saved[..first];
+                var current = documents.ToDictionary(d => d.Id, d => d.ContentHash);
+                for (var i = 0; i < declarations.Length; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var row = declarations[i];
+                    if (current.TryGetValue(row.Evidence.DocumentId, out var hash) && hash != row.Evidence.SourceContentHash)
+                        declarations[i] = row with { Evidence = row.Evidence with { SourceContentHash = hash } };
+                }
+            }
+            for (var i = 0; i < trees.Length; i++)
+            {
+                var slice = prior.Trees[i];
+                var doc = documents[i];
+                if (hashes.TryGetValue(doc.Id, out var hash) && hash == doc.ContentHash)
+                {
+                    var primary = new ArraySegment<CollectedEvidence>(saved, first, slice.Primary);
+                    var rest = new ArraySegment<CollectedEvidence>(saved, extra, slice.Additional);
+                    parts[i] = new(primary, slice.Stats, rest.Count == 0 ? primary : [.. primary, .. rest]) { Calls = slice.Calls };
+                    retained++;
+                }
+                first += slice.Primary;
+                extra += slice.Additional;
+            }
+        }
+
+        void CollectTree(int i)
+            => parts[i] ??= new OperationDependencyCollector(this).CollectCore([input], [trees[i]], token,
+                trackCalls: documents[i].Origin == "userSource");
+        if (trees.Length - retained < 32 || Environment.ProcessorCount == 1)
+        {
+            for (var i = 0; i < trees.Length; i++) CollectTree(i);
+        }
+        else
+        {
+            var pending = Enumerable.Range(0, trees.Length).Where(i => parts[i] == null)
+                .OrderByDescending(i => trees[i].Length);
+            var parallel = new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount, CancellationToken = token };
+            Parallel.ForEach(Partitioner.Create(pending, EnumerablePartitionerOptions.NoBuffering), parallel, CollectTree);
+        }
+        var partition = shape == null ? null : new OperationPartition(shape, parts.Select((p, i) => new OperationSlice(
+            p.Evidence.Count, (p.HarnessEvidence?.Count ?? p.Evidence.Count) - p.Evidence.Count, p.Stats, p.Calls, declarationsByFile[i])).ToArray(),
+            layout, parts.Any(p => p.Calls != null) ? StringMethods(input) : null);
+        var stats = new OperationCollectionStats(parts.Sum(p => p.Stats.BodiesScanned), parts.Sum(p => p.Stats.UnresolvedOperations),
+            parts.Sum(p => p.Stats.DynamicReferences), parts.Sum(p => p.Stats.CandidateOnlySymbols));
+        var legacy = parts.SelectMany(p => p.Evidence).ToArray();
+        var result = new OperationCollectionResult(legacy, stats)
+            { Partition = partition, ReusedTrees = retained, ReusedDeclarations = declarations };
+        if (parts.All(p => p.HarnessEvidence is null)) return result;
+
+        var output = new List<CollectedEvidence>(legacy.Length);
+        var displayChars = 0;
+        foreach (var part in parts)
+        {
+            token.ThrowIfCancellationRequested();
+            var rows = part.HarnessEvidence ?? part.Evidence;
+            for (var i = 0; i < part.Evidence.Count; i++)
+            {
+                if (rows[i].ExtensionBinding is { } binding)
+                {
+                    displayChars += (binding.ReceiverTypeDisplay?.Length ?? 0) + (binding.ConstructedMethodDisplay?.Length ?? 0);
+                    if (displayChars > HarnessExtensionBinding.MaximumSnapshotDisplayUtf16 || binding.OmissionReason == "metadata-budget")
+                        return Collect([input], token);
+                }
+                output.Add(rows[i]);
+            }
+        }
+        foreach (var part in parts)
+            if (part.HarnessEvidence is { } rows) output.AddRange(rows.Skip(part.Evidence.Count));
+        return result with { HarnessEvidence = output.AsReadOnly() };
+    }
+
+    private string DeclarationHash(SyntaxTree[] trees, SourceDocument[] documents, byte[]?[] declarations,
+        CancellationToken token, out string? layout)
+    {
+        using var positions = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Append(digest, _profileHash);
+        for (var i = 0; i < trees.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            Append(digest, documents[i].Id);
+            Append(digest, trees[i].FilePath);
+            if (documents[i].Origin != "userSource") continue;
+            var hash = DeclarationHash(trees[i], token, positions);
+            declarations[i] = hash;
+            digest.AppendData(hash);
+        }
+        layout = Convert.ToHexString(positions.GetHashAndReset());
+        return Convert.ToHexString(digest.GetHashAndReset());
+    }
+
+    internal static byte[] DeclarationHash(SyntaxTree tree, CancellationToken token, IncrementalHash? positions = null)
+    {
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Append(digest, tree.FilePath);
+        Span<int> location = stackalloc int[3];
+        var root = tree.GetRoot(token);
+        var text = tree.GetText(token).ToString();
+        if (root.ContainsDiagnostics)
+        {
+            digest.AppendData(BitConverter.GetBytes(-1));
+            Append(digest, text);
+            return digest.GetHashAndReset();
+        }
+        var start = 0;
+        foreach (var method in root.DescendantNodes(n => n is not MethodDeclarationSyntax).OfType<MethodDeclarationSyntax>())
+        {
+            var body = (SyntaxNode?)method.Body ?? method.ExpressionBody;
+            if (body == null || body.ContainsDirectives) continue;
+            Append(digest, text.AsSpan(start, body.SpanStart - start));
+            start = body.Span.End;
+            if (positions == null) continue;
+            var content = text.AsSpan(body.SpanStart, body.Span.Length);
+            var generic = content.Contains('<');
+            location.Clear();
+            if (generic || text.AsSpan(start).IndexOfAnyExcept(" \t\r\n};") >= 0)
+            {
+                var end = tree.GetLineSpan(body.Span, token).EndLinePosition;
+                location[0] = start;
+                location[1] = end.Line;
+                location[2] = end.Character;
+            }
+            positions.AppendData(MemoryMarshal.AsBytes(location));
+            positions.AppendData(BitConverter.GetBytes(generic ? content.Length : 0));
+            if (generic) positions.AppendData(MemoryMarshal.AsBytes(content));
+        }
+        Append(digest, text.AsSpan(start));
+        return digest.GetHashAndReset();
+    }
+
+    private static void Append(IncrementalHash digest, ReadOnlySpan<char> part)
+    {
+        Span<byte> size = stackalloc byte[sizeof(int)];
+        BitConverter.TryWriteBytes(size, part.Length);
+        digest.AppendData(size);
+        digest.AppendData(MemoryMarshal.AsBytes(part));
     }
 
     public OperationCollectionResult Collect(
         IReadOnlyList<SymbolIndexInput> inputs,
         CancellationToken cancellationToken = default)
+        => CollectCore(inputs, null, cancellationToken);
+
+    private OperationCollectionResult CollectCore(IReadOnlyList<SymbolIndexInput> inputs,
+        SyntaxTree[]? selectedTrees, CancellationToken cancellationToken, bool trackCalls = false)
     {
         var results = new List<CollectedEvidence>();
         var harnessOnlyEvidence = new List<CollectedEvidence>();
-        var extensionBindings = new Dictionary<string, HarnessExtensionBinding>(StringComparer.Ordinal);
+        var extensionBindings = new List<(int Index, HarnessExtensionBinding Binding)>();
         var extensionDisplayChars = 0;
+        List<CallSite>? calls = null;
         var bodies = 0;
         var unresolved = 0;
         var dynamic = 0;
@@ -74,10 +287,12 @@ public sealed class OperationDependencyCollector
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            foreach (var tree in input.Compilation.SyntaxTrees)
+            foreach (var tree in selectedTrees ?? input.Compilation.SyntaxTrees)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var model = input.Compilation.GetSemanticModel(tree);
+                var errorFree = _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true;
+                _tree.Begin(tree, errorFree);
 
                 foreach (var root in BodyRoots(tree))
                 {
@@ -90,10 +305,12 @@ public sealed class OperationDependencyCollector
                     var owner = model.GetEnclosingSymbol(root.SpanStart);
                     bodies++;
 
-                    foreach (var node in new[] { operation }.Concat(operation.Descendants()))
+                    foreach (var node in operation.DescendantsAndSelf())
                     {
+                        var prior = results.Count;
                         CollectOperation(
                             model,
+                            errorFree,
                             node,
                             input,
                             owner,
@@ -105,42 +322,112 @@ public sealed class OperationDependencyCollector
                             ref dynamic,
                             ref candidateOnly,
                             cancellationToken);
+                        if (errorFree && trackCalls && (prior < results.Count || node is IParameterReferenceOperation) &&
+                            StringCall(node, prior, model, cancellationToken) is { } site)
+                            (calls ??= []).Add(site);
                     }
 
                     // These written types have no dedicated operation (for example a
                     // generic method's type arguments or a local declaration's type).
                     foreach (var syntax in root.DescendantNodesAndSelf())
                     {
-                        IEnumerable<TypeSyntax> writtenTypes = syntax switch
+                        if (syntax is TypeArgumentListSyntax arguments)
                         {
-                            TypeArgumentListSyntax arguments => arguments.Arguments,
-                            VariableDeclarationSyntax local when local.Parent is not FieldDeclarationSyntax
-                                and not EventFieldDeclarationSyntax && !local.Type.IsVar => [local.Type],
-                            DeclarationPatternSyntax pattern => [pattern.Type],
-                            TypePatternSyntax pattern => [pattern.Type],
-                            RecursivePatternSyntax { Type: not null } pattern => [pattern.Type],
-                            _ => []
-                        };
-                        foreach (var written in writtenTypes)
-                        {
-                            var type = model.GetTypeInfo(written, cancellationToken).Type;
-                            if (type is not null)
-                            {
-                                AddEvidence(input, owner, type, written, "typeUse", results);
-                            }
+                            foreach (var argument in arguments.Arguments) RecordType(argument);
+                            continue;
                         }
+                        var written = syntax switch
+                        {
+                            VariableDeclarationSyntax local when local.Parent is not FieldDeclarationSyntax
+                                and not EventFieldDeclarationSyntax && !local.Type.IsVar => local.Type,
+                            DeclarationPatternSyntax pattern => pattern.Type,
+                            TypePatternSyntax pattern => pattern.Type,
+                            RecursivePatternSyntax pattern => pattern.Type,
+                            _ => null
+                        };
+                        if (written is not null) RecordType(written);
+                    }
+
+                    void RecordType(TypeSyntax written)
+                    {
+                        if (model.GetTypeInfo(written, cancellationToken).Type is { } type)
+                            AddEvidence(input, owner, type, written, "typeUse", results);
                     }
                 }
             }
         }
 
-        return new OperationCollectionResult(
-            results,
-            new OperationCollectionStats(bodies, unresolved, dynamic, candidateOnly),
-            harnessOnlyEvidence.Count == 0 && extensionBindings.Count == 0 ? null : Array.AsReadOnly(results
-                .Select(entry => extensionBindings.TryGetValue(entry.Evidence.Id, out var binding)
-                    ? entry with { ExtensionBinding = binding } : entry)
-                .Concat(harnessOnlyEvidence).ToArray()));
+        var stats = new OperationCollectionStats(bodies, unresolved, dynamic, candidateOnly);
+        var sites = calls?.Where((s, i) => !s.IsReturn ||
+            i + 1 == calls.Count || calls[i + 1].Start >= s.Start + s.ReceiverLength).ToArray();
+        if (harnessOnlyEvidence.Count == 0 && extensionBindings.Count == 0)
+            return new(results, stats) { Calls = sites };
+        var harness = new CollectedEvidence[results.Count + harnessOnlyEvidence.Count];
+        results.CopyTo(harness);
+        foreach (var (index, binding) in extensionBindings)
+            harness[index] = harness[index] with { ExtensionBinding = binding };
+        harnessOnlyEvidence.CopyTo(harness, results.Count);
+        return new(results, stats, Array.AsReadOnly(harness)) { Calls = sites };
+    }
+
+    private HarnessTargetSymbol[]? StringMethods(SymbolIndexInput input)
+    {
+        var type = input.Compilation.GetSpecialType(SpecialType.System_String);
+        if (!type.IsSealed || type.ContainingAssembly?.Identity is not { Name: "System.Runtime", Version.Major: 10 or 11 } assembly ||
+            Convert.ToHexString(assembly.PublicKeyToken.AsSpan()) != "B03F5F7F11D50A3A" ||
+            !_resolver.IsExternal(type, input.VariantId)) return null;
+        return type.GetMembers().OfType<IMethodSymbol>().Where(m => m is
+            {
+                IsStatic: false, MethodKind: MethodKind.Ordinary, Arity: 0,
+                DeclaredAccessibility: Accessibility.Public, RefKind: RefKind.None,
+                ReturnType.SpecialType: SpecialType.System_String, ReturnNullableAnnotation: not NullableAnnotation.Annotated
+            } && m.GetAttributes().IsEmpty && m.GetReturnTypeAttributes().IsEmpty &&
+                m.Parameters.All(p => p is { RefKind: RefKind.None, IsOptional: false, IsParams: false } &&
+                    (p.Type.SpecialType is SpecialType.System_String or SpecialType.System_Int32 or SpecialType.System_Char ||
+                     p.Type is { TypeKind: TypeKind.Enum, Name: nameof(StringComparison) })))
+            .Select(m => _resolver.DescribeHarnessTarget(type, m, input.VariantId)).OfType<HarnessTargetSymbol>().ToArray();
+    }
+
+    private static CallSite? StringCall(IOperation operation, int index, SemanticModel model, CancellationToken token)
+    {
+        if (operation.Type?.SpecialType != SpecialType.System_String) return null;
+        var receiver = operation;
+        string? name = null;
+        if (operation is IInvocationOperation
+            {
+                TargetMethod: { IsStatic: false, Arity: 0, Parameters.Length: 0, ContainingType.SpecialType: SpecialType.System_String } method,
+                Instance: { Type.SpecialType: SpecialType.System_String } instance,
+                Syntax: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax member }
+            } && member.IsKind(SyntaxKind.SimpleMemberAccessExpression) && instance.Syntax == member.Expression &&
+            member.Expression.Span.End + method.Name.Length + 3 == operation.Syntax.Span.End)
+        {
+            receiver = instance;
+            name = method.Name;
+        }
+        else if (operation is not IParameterReferenceOperation &&
+            (operation is not IInvocationOperation { Syntax: InvocationExpressionSyntax, TargetMethod.RefKind: RefKind.None } ||
+             operation.Syntax.Parent is not (ArrowExpressionClauseSyntax or ReturnStatementSyntax))) return null;
+        var argument = receiver is IParameterReferenceOperation { Syntax: IdentifierNameSyntax, Parameter.RefKind: RefKind.None }
+            && operation.Parent is IArgumentOperation { ArgumentKind: ArgumentKind.Explicit, Parameter.RefKind: RefKind.None,
+                Parent: IInvocationOperation, Syntax: ArgumentSyntax arg }
+            && arg.Expression == operation.Syntax && model.GetTypeInfo(receiver.Syntax, token).Nullability.FlowState == NullableFlowState.NotNull;
+        if (!argument && name == null && operation is not IInvocationOperation) return null;
+        var syntax = operation.Syntax;
+        if (syntax.FirstAncestorOrSelf<MethodDeclarationSyntax>() is not { } declaration) return null;
+        var body = (SyntaxNode?)declaration.Body ?? declaration.ExpressionBody;
+        if (body == null || !body.Span.Contains(syntax.Span) || !ProjectBuildRecipe.CanIgnoreBody(body) ||
+            syntax.Ancestors().TakeWhile(n => n != declaration).Any(n => n is AnonymousFunctionExpressionSyntax or
+                LocalFunctionStatementSyntax or AttributeSyntax or QueryExpressionSyntax)) return null;
+        if (name != null || argument)
+            return new(receiver.Syntax.SpanStart, receiver.Syntax.Span.Length, index, name,
+                argument ? CallSiteKind.Argument : CallSiteKind.Existing);
+        if (declaration.ReturnType is not PredefinedTypeSyntax type || !type.Keyword.IsKind(SyntaxKind.StringKeyword) ||
+            model.GetTypeInfo(syntax, token).Nullability.FlowState == NullableFlowState.MaybeNull) return null;
+        var comparison = operation.Type.ContainingAssembly.GetTypeByMetadataName("System.StringComparison");
+        var bound = comparison != null && model.LookupSymbols(syntax.Span.End - 1, name: nameof(StringComparison)) is [var symbol] &&
+            SymbolEqualityComparer.Default.Equals(symbol, comparison);
+        return new(syntax.SpanStart, syntax.Span.Length, index, null,
+            bound ? CallSiteKind.ReturnWithComparison : CallSiteKind.Return);
     }
 
     /// <summary>
@@ -217,12 +504,13 @@ public sealed class OperationDependencyCollector
 
     private void CollectOperation(
         SemanticModel model,
+        bool errorFree,
         IOperation operation,
         SymbolIndexInput input,
         ISymbol? owner,
         List<CollectedEvidence> results,
         List<CollectedEvidence> harnessOnlyEvidence,
-        Dictionary<string, HarnessExtensionBinding> extensionBindings,
+        List<(int Index, HarnessExtensionBinding Binding)> extensionBindings,
         ref int extensionDisplayChars,
         ref int unresolved,
         ref int dynamic,
@@ -253,7 +541,9 @@ public sealed class OperationDependencyCollector
 
                 // Virtual and interface calls are recorded against the declaration that
                 // the compiler bound to; the runtime implementation is not guessed.
-                if (HasCandidatesOnly(model, invocation.Syntax))
+                var info = !errorFree || target.IsExtensionMethod || Registrations.ContainsKey(target.Name)
+                    ? model.GetSymbolInfo(invocation.Syntax, cancellationToken) : default;
+                if (info.Symbol is null && info.CandidateSymbols.Length > 0)
                 {
                     candidateOnly++;
                     return;
@@ -269,7 +559,7 @@ public sealed class OperationDependencyCollector
                     results,
                     member: target);
                 if (results.Count > previousCount
-                    && ExtensionBinding(model, invocation, cancellationToken) is { } binding)
+                    && ExtensionBinding(model, invocation, info, cancellationToken) is { } binding)
                 {
                     if (binding.State == HarnessExtensionBindingState.Saved)
                     {
@@ -278,9 +568,10 @@ public sealed class OperationDependencyCollector
                             binding = OmittedBinding("metadata-budget");
                         else extensionDisplayChars += chars;
                     }
-                    extensionBindings.Add(results[^1].Evidence.Id, binding);
+                    extensionBindings.Add((previousCount, binding));
                 }
-                CollectScopedRegistration(model, invocation, input, owner, harnessOnlyEvidence, cancellationToken);
+                _endpoints.CollectInvocation(model, invocation, input, owner, harnessOnlyEvidence, cancellationToken);
+                CollectRegistration(model, invocation, info, input, owner, harnessOnlyEvidence, cancellationToken);
                 return;
             }
 
@@ -293,7 +584,7 @@ public sealed class OperationDependencyCollector
                     unresolved++;
                     return;
                 }
-                if (HasCandidatesOnly(model, methodReference.Syntax))
+                if (!errorFree && HasCandidatesOnly(model, methodReference.Syntax))
                 {
                     candidateOnly++;
                     return;
@@ -315,7 +606,8 @@ public sealed class OperationDependencyCollector
                     return;
                 }
 
-                var info = model.GetSymbolInfo(property.Syntax, cancellationToken);
+                var info = !errorFree || target is { IsIndexer: true, ContainingType.IsExtension: true }
+                    ? model.GetSymbolInfo(property.Syntax, cancellationToken) : default;
                 if (info.Symbol is null && info.CandidateSymbols.Length > 0)
                 {
                     candidateOnly++;
@@ -351,7 +643,7 @@ public sealed class OperationDependencyCollector
                     return;
                 }
 
-                if (HasCandidatesOnly(model, field.Syntax))
+                if (!errorFree && HasCandidatesOnly(model, field.Syntax))
                 {
                     candidateOnly++;
                     return;
@@ -465,19 +757,30 @@ public sealed class OperationDependencyCollector
         }
     }
 
-    private static HarnessExtensionBinding? ExtensionBinding(SemanticModel model, IInvocationOperation invocation,
+    private static readonly SymbolDisplayFormat ReceiverFormat = SymbolIndexBuilder.DisplayFormat.WithMiscellaneousOptions(
+        SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions
+            | SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers
+            | SymbolDisplayMiscellaneousOptions.UseSpecialTypes
+            | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+    private static readonly SymbolDisplayFormat MethodFormat = ReceiverFormat
+        .WithMemberOptions(SymbolDisplayMemberOptions.IncludeContainingType | SymbolDisplayMemberOptions.IncludeType
+            | SymbolDisplayMemberOptions.IncludeParameters | SymbolDisplayMemberOptions.IncludeRef | SymbolDisplayMemberOptions.IncludeModifiers)
+        .WithParameterOptions(SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeParamsRefOut
+            | SymbolDisplayParameterOptions.IncludeName | SymbolDisplayParameterOptions.IncludeExtensionThis)
+        .WithGenericsOptions(SymbolDisplayGenericsOptions.IncludeTypeParameters);
+
+    private HarnessExtensionBinding? ExtensionBinding(SemanticModel model, IInvocationOperation invocation, SymbolInfo info,
         CancellationToken cancellationToken)
     {
         if (!invocation.TargetMethod.IsExtensionMethod
             || invocation.Syntax is not InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax member }
             || !member.IsKind(SyntaxKind.SimpleMemberAccessExpression)) return null;
-        var info = model.GetSymbolInfo(invocation.Syntax, cancellationToken);
         if (info.Symbol is not IMethodSymbol { ReducedFrom: not null } reduced
             || reduced.MethodKind != MethodKind.ReducedExtension || info.CandidateReason != CandidateReason.None
             || !info.CandidateSymbols.IsEmpty) return null;
         var definition = (invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod).OriginalDefinition;
         if (!SymbolEqualityComparer.Default.Equals(reduced.ReducedFrom.OriginalDefinition, definition)
-            || model.GetDiagnostics(invocation.Syntax.Span, cancellationToken).Any(d => d.Severity == DiagnosticSeverity.Error))
+            || _tree.HasErrors(model, invocation.Syntax, cancellationToken))
             return OmittedBinding("semantic-unavailable");
         var constructed = reduced.GetConstructedReducedFrom();
         if (constructed is null || !constructed.IsStatic || !constructed.IsExtensionMethod || constructed.Parameters.IsEmpty
@@ -493,18 +796,8 @@ public sealed class OperationDependencyCollector
         foreach (var parameter in constructed.Parameters)
             if (!ClosedDisplayType(parameter.Type, 0, ref nodes)) return OmittedBinding("unsupported-type");
 
-        var format = SymbolIndexBuilder.DisplayFormat.WithMiscellaneousOptions(
-            SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions
-                | SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers
-                | SymbolDisplayMiscellaneousOptions.UseSpecialTypes
-                | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
-        var receiverDisplay = receiver!.ToDisplayString(format);
-        var methodDisplay = constructed.ToDisplayString(format
-            .WithMemberOptions(SymbolDisplayMemberOptions.IncludeContainingType | SymbolDisplayMemberOptions.IncludeType
-                | SymbolDisplayMemberOptions.IncludeParameters | SymbolDisplayMemberOptions.IncludeRef | SymbolDisplayMemberOptions.IncludeModifiers)
-            .WithParameterOptions(SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeParamsRefOut
-                | SymbolDisplayParameterOptions.IncludeName | SymbolDisplayParameterOptions.IncludeExtensionThis)
-            .WithGenericsOptions(SymbolDisplayGenericsOptions.IncludeTypeParameters));
+        var receiverDisplay = receiver!.ToDisplayString(ReceiverFormat);
+        var methodDisplay = constructed.ToDisplayString(MethodFormat);
         if (receiverDisplay.Length > HarnessExtensionBinding.MaximumReceiverDisplayUtf16
             || methodDisplay.Length > HarnessExtensionBinding.MaximumMethodDisplayUtf16)
             return OmittedBinding("metadata-budget");
@@ -530,48 +823,40 @@ public sealed class OperationDependencyCollector
     private static HarnessExtensionBinding OmittedBinding(string reason)
         => new(HarnessExtensionBindingState.Omitted, OmissionReason: reason);
 
-    private void CollectScopedRegistration(SemanticModel model, IInvocationOperation invocation,
+    private static readonly Dictionary<string, string> Registrations = new(StringComparer.Ordinal)
+    {
+        ["AddScoped"] = "registers_scoped", ["TryAddScoped"] = "registers_scoped", ["AddKeyedScoped"] = "registers_scoped",
+        ["AddTransient"] = "registers_transient", ["TryAddTransient"] = "registers_transient", ["AddKeyedTransient"] = "registers_transient",
+        ["AddSingleton"] = "registers_singleton", ["TryAddSingleton"] = "registers_singleton", ["AddKeyedSingleton"] = "registers_singleton",
+        ["AddHostedService"] = "registers_hosted", ["AddHttpClient"] = "registers_http_client"
+    };
+
+    private void CollectRegistration(SemanticModel model, IInvocationOperation invocation, SymbolInfo info,
         SymbolIndexInput input, ISymbol? owner, List<CollectedEvidence> results, CancellationToken cancellationToken)
     {
-        if (invocation.TargetMethod.Name != "AddScoped") return;
-        var info = model.GetSymbolInfo(invocation.Syntax, cancellationToken);
+        if (!Registrations.TryGetValue(invocation.TargetMethod.Name, out var kind)) return;
         if (info.Symbol is not IMethodSymbol bound || info.CandidateReason != CandidateReason.None
-            || !info.CandidateSymbols.IsEmpty || bound.TypeArguments.Length != 2) return;
+            || !info.CandidateSymbols.IsEmpty || bound.TypeArguments.Length is < 1 or > 2) return;
         var definition = (bound.ReducedFrom ?? bound).OriginalDefinition;
         var assembly = definition.ContainingAssembly;
-        if (definition.Name != "AddScoped" || !definition.IsStatic || !definition.IsExtensionMethod
-            || definition.MethodKind != MethodKind.Ordinary || definition.Arity != 2
-            || definition.DeclaredAccessibility != Accessibility.Public || definition.Locations.IsEmpty
-            || definition.Locations.Any(location => !location.IsInMetadata || location.IsInSource)
-            || definition.Parameters.Length != 1 || definition.Parameters[0].RefKind != RefKind.None
-            || definition.ContainingType is not { } declaringType
-            || declaringType.DeclaredAccessibility != Accessibility.Public
-            || declaringType.MetadataName != "ServiceCollectionServiceExtensions"
-            || declaringType.ContainingType is not null
-            || definition.ContainingNamespace.ToDisplayString() != "Microsoft.Extensions.DependencyInjection"
-            || assembly is null || assembly.Name != DiAssembly || !assembly.Identity.PublicKeyToken.SequenceEqual(DiPublicKeyToken)
-            || !SymbolEqualityComparer.Default.Equals(definition,
-                (invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod).OriginalDefinition)
-            || definition.Parameters[0].Type is not INamedTypeSymbol collection
-            || collection.MetadataName != "IServiceCollection" || collection.Arity != 0
-            || collection.ContainingType is not null
-            || collection.ContainingNamespace.ToDisplayString() != "Microsoft.Extensions.DependencyInjection"
-            || !SymbolEqualityComparer.Default.Equals(collection.ContainingAssembly, assembly)
-            || !SymbolEqualityComparer.Default.Equals(definition.ReturnType, collection)
-            || _resolver.ResolveCanonicalMemberId(owner, input.VariantId) is null) return;
-
-        if (!ConcreteNamedType(bound.TypeArguments[0], out var service)
-            || !ConcreteNamedType(bound.TypeArguments[1], out var implementation)
-            || _resolver.ResolveTypeId(service, input.VariantId) is null
-            || _resolver.ResolveTypeId(implementation, input.VariantId) is null
+        if (!definition.IsExtensionMethod || definition.Locations.Any(location => !location.IsInMetadata)
+            || definition.ContainingNamespace.ToDisplayString() is not ("Microsoft.Extensions.DependencyInjection"
+                or "Microsoft.Extensions.DependencyInjection.Extensions")
+            || assembly.Name is not (DiAssembly or "Microsoft.Extensions.Hosting.Abstractions" or "Microsoft.Extensions.Http")
+            || !assembly.Identity.PublicKeyToken.SequenceEqual(DiPublicKeyToken)
+            || definition.Parameters[0].Type.ToDisplayString() != "Microsoft.Extensions.DependencyInjection.IServiceCollection"
+            || definition.Parameters.Any(p => p.Type.TypeKind == TypeKind.Delegate && kind != "registers_http_client")
+            || !ConcreteNamedType(bound.TypeArguments[0], out var service)
+            || !ConcreteNamedType(bound.TypeArguments[^1], out var implementation)
             || _resolver.DescribeHarnessTarget(service, null, input.VariantId) is not { } serviceTarget
             || _resolver.DescribeHarnessTarget(implementation, null, input.VariantId) is not { } implementationTarget
-            || model.GetDiagnostics(invocation.Syntax.Span, cancellationToken).Any(d => d.Severity == DiagnosticSeverity.Error))
+            || _tree.HasErrors(model, invocation.Syntax, cancellationToken))
             return;
 
+        if (owner is IMethodSymbol { IsImplicitlyDeclared: true, Name: "<Main>$" }) owner = owner.ContainingType;
         var pair = new List<CollectedEvidence>(2);
-        AddEvidence(input, owner, service, invocation.Syntax, "registers_scoped_service", pair, harnessOnly: true);
-        AddEvidence(input, owner, implementation, invocation.Syntax, "registers_scoped_implementation", pair, harnessOnly: true);
+        AddEvidence(input, owner, service, invocation.Syntax, kind + "_service", pair, harnessOnly: true);
+        AddEvidence(input, owner, implementation, invocation.Syntax, kind + "_implementation", pair, harnessOnly: true);
         if (pair.Count != 2)
         {
             foreach (var entry in pair) _seen.Remove(entry.Evidence.Id);
@@ -690,9 +975,10 @@ public sealed class OperationDependencyCollector
             return;
         }
 
-        if (!harnessOnly && !_typesById.ContainsKey(targetTypeId))
+        var external = !_typesById.TryGetValue(targetTypeId, out var targetType);
+        if (!harnessOnly && external)
         {
-            _externalTypes?.Register(targetTypeId, SymbolResolver.ReportDisplayName(target));
+            _externalTypes?.Register(targetTypeId, target);
         }
 
         var tree = syntax.SyntaxTree;
@@ -701,7 +987,7 @@ public sealed class OperationDependencyCollector
             return;
         }
 
-        var document = _documents.ResolveTreeDocument(input.VariantId, tree)
+        var document = _tree.Resolve(_documents, input.VariantId, tree)
             ?? throw new InvalidOperationException("An evidence tree with a file path must resolve to a document.");
         var span = tree.GetLineSpan(syntax.Span);
         var physicalSpan = new PhysicalSpan(
@@ -713,14 +999,22 @@ public sealed class OperationDependencyCollector
             span.EndLinePosition.Character);
         var spanKey = $"{physicalSpan.StartLine}:{physicalSpan.StartCharacter}:{physicalSpan.Length}";
 
-        var relationId = Identity.RelationId("symbolResolved", sourceTypeId, targetTypeId, _profileHash);
+        if (!_relations.TryGetValue((sourceTypeId, targetTypeId), out var relationId))
+            _relations[(sourceTypeId, targetTypeId)] = relationId = Identity.RelationId("symbolResolved", sourceTypeId, targetTypeId, _profileHash);
         var evidenceId = Identity.EvidenceId(relationId, kind, document.Id, spanKey);
         if (!_seen.Add(evidenceId))
         {
             return;
         }
 
-        var sourceMemberId = _resolver.ResolveMemberId(owner, input.VariantId);
+        if (!ReferenceEquals(_lastOwner, owner) || _ownerVariant != input.VariantId)
+        {
+            _lastMemberId = _resolver.ResolveMemberId(owner, input.VariantId);
+            _lastCanonicalId = _resolver.ResolveCanonicalMemberId(owner, input.VariantId);
+            _lastPublic = PublicSurface.IsExternallyVisible(owner);
+            _lastOwner = owner;
+            _ownerVariant = input.VariantId;
+        }
         var targetMemberId = member is null ? null : _resolver.ResolveMemberId(member, input.VariantId);
         var contentHash = document.ContentHash;
 
@@ -731,27 +1025,27 @@ public sealed class OperationDependencyCollector
                 sourceTypeId,
                 targetTypeId,
                 sourceTypeId,
-                sourceMemberId,
+                _lastMemberId,
                 targetTypeId,
                 targetMemberId,
                 kind,
                 document.Origin,
                 document.Id,
                 physicalSpan,
-                _documents.MappedLocationFor(syntax),
+                _documents.MappedLocationFor(syntax, span),
                 contentHash,
                 "resolved",
-                PublicSurface.IsExternallyVisible(owner),
+                _lastPublic,
                 null),
             SourceVariantId: input.VariantId,
-            SourceNamespaceId: NamespaceOf(sourceTypeId),
-            TargetVariantId: TargetVariantOf(targetTypeId),
-            TargetNamespaceId: NamespaceOf(targetTypeId),
-            TargetIsExternal: !_typesById.ContainsKey(targetTypeId),
-            CanonicalSourceMemberId: _resolver.ResolveCanonicalMemberId(owner, input.VariantId),
+            SourceNamespaceId: _lastNamespaceId,
+            TargetVariantId: targetType?.ProjectVariantId,
+            TargetNamespaceId: targetType?.NamespaceId,
+            TargetIsExternal: external,
+            CanonicalSourceMemberId: _lastCanonicalId,
             CanonicalTargetMemberId: _resolver.ResolveCanonicalTargetMemberId(member, input.VariantId),
             Access: access,
-            TargetSymbol: !_typesById.ContainsKey(targetTypeId)
+            TargetSymbol: external
                 ? _resolver.DescribeHarnessTarget(target, member, input.VariantId) : null,
             Producer: "roslyn-operation"));
 
@@ -761,7 +1055,17 @@ public sealed class OperationDependencyCollector
     /// Owner of the reference: accessors are attributed to the property or event they
     /// belong to, lambdas and local functions to the member that contains them.
     /// </summary>
-    private static string? SourceTypeIdOf(ISymbol? owner, SymbolIndexInput input)
+    private ISymbol? _lastOwner;
+    private string? _ownerVariant;
+    private string? _lastMemberId;
+    private string? _lastCanonicalId;
+    private bool _lastPublic;
+    private INamedTypeSymbol? _lastType;
+    private string? _lastVariant;
+    private string? _lastTypeId;
+    private string? _lastNamespaceId;
+
+    private string? SourceTypeIdOf(ISymbol? owner, SymbolIndexInput input)
     {
         var containingType = owner switch
         {
@@ -770,14 +1074,14 @@ public sealed class OperationDependencyCollector
             _ => owner?.ContainingType
         };
 
-        return containingType is null
-            ? null
-            : Identity.TypeId(input.VariantId, SymbolIndexBuilder.TypeKeyOf(containingType));
+        if (containingType is null) return null;
+        if (!ReferenceEquals(containingType, _lastType) || _lastVariant != input.VariantId)
+        {
+            _lastTypeId = Identity.TypeId(input.VariantId, SymbolIndexBuilder.TypeKeyOf(containingType));
+            _lastNamespaceId = _typesById.GetValueOrDefault(_lastTypeId)?.NamespaceId;
+            _lastType = containingType;
+            _lastVariant = input.VariantId;
+        }
+        return _lastTypeId;
     }
-
-    private string? NamespaceOf(string typeId)
-        => _typesById.TryGetValue(typeId, out var type) ? type.NamespaceId : null;
-
-    private string? TargetVariantOf(string typeId)
-        => _typesById.TryGetValue(typeId, out var type) ? type.ProjectVariantId : null;
 }

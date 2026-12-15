@@ -1,370 +1,201 @@
 namespace SharpDeps.Index;
 
-using SharpDeps.Analysis.Core.Diagnostics;
+using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
 using Microsoft.Data.Sqlite;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 
-/// <summary>One reader transaction pins one committed, recursively read-only snapshot. Dispose promptly; not thread-safe.</summary>
 public sealed partial class IndexReader : IDisposable
 {
     private readonly SqliteConnection connection;
     private readonly SqliteTransaction transaction;
-    private readonly HarnessGraphEnvelope header;
-    private readonly int schemaVersion;
-    private bool? utf8Rows;
-    private bool? singleGeneration;
-    private bool Utf8Rows => utf8Rows ??= string.Equals((string?)IndexDatabase.Scalar(connection, transaction,
-        "PRAGMA encoding;"), "UTF-8", StringComparison.OrdinalIgnoreCase);
-    private bool SingleGeneration => singleGeneration ??= Convert.ToInt64(IndexDatabase.Scalar(connection, transaction,
-        "SELECT NOT EXISTS(SELECT 1 FROM generations WHERE generation<>$g)", ("$g", header.Generation))) != 0;
-    private readonly bool ownsConnection;
-    private IndexSnapshot? cachedSnapshot;
+    private IndexSnapshot? snapshot;
+    private IReadOnlyList<IndexFile>? manifest;
     private bool disposed;
-    private Action? onDisposed;
-    private IndexReader(SqliteConnection connection,SqliteTransaction transaction,HarnessGraphEnvelope header,string hash,int schemaVersion,string indexPath,bool ownsConnection)
-    { this.connection=connection;this.transaction=transaction;this.header=header;ManifestHash=hash;this.schemaVersion=schemaVersion;IndexPath=indexPath;this.ownsConnection=ownsConnection; }
+    private IndexReader(SqliteConnection connection, SqliteTransaction transaction, string path)
+    {
+        this.connection = connection;
+        this.transaction = transaction;
+        IndexPath = path;
+        Generation = Convert.ToInt64(Meta("state_epoch"));
+        if (Generation == 0) throw new IndexStoreException("INDEX_NO_SNAPSHOT", "No committed snapshot. Run 'sharpdeps sync'.");
+    }
+
+    public string IndexPath { get; }
+    public int SchemaVersion => IndexDatabase.CurrentSchemaVersion;
+    public long Generation { get; }
+    public string ManifestHash => (string)Meta("manifest");
+    public string? OptionsHash => (string)Meta("options_hash") is { Length: > 0 } hash ? hash : null;
+    public int NodeCount => Convert.ToInt32(Meta("node_count"));
+    public int EdgeCount => Convert.ToInt32(Meta("edge_count"));
+    public IReadOnlyDictionary<string,long> ExternalInputs => SyncInputs.External((byte[])Meta("inputs"));
+    internal IReadOnlyList<HarnessGraphDiagnostic> Diagnostics => Snapshot().Graph.Diagnostics ?? [];
+    internal SQLitePCL.sqlite3 Handle => connection.Handle ?? throw new ObjectDisposedException(nameof(IndexReader));
+    internal SqliteCommand Command(string sql, params (string Name, object? Value)[] args)
+        => IndexDatabase.Command(connection, transaction, sql, args);
+    internal object Meta(string key) => IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key=$key", ("$key",key))
+        ?? throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", $"Missing {key}.");
+    private T Unpack<T>(string key) => JsonSerializer.Deserialize<T>(IndexDatabase.Expand((byte[])Meta(key)))!;
     public (string Workspace, string Snapshot, long Generation, HarnessCoverage Coverage, string[] Variants, int Count) ReadSummary()
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        using var command = IndexDatabase.Command(connection, transaction,
-            "SELECT id, COUNT(*) OVER() FROM variants WHERE generation=$g ORDER BY id LIMIT 64", ("$g", header.Generation));
-        using var rows = command.ExecuteReader();
-        var variants = new List<string>();
-        var count = 0;
-        while (rows.Read())
-        {
-            variants.Add(rows.GetString(0));
-            count = rows.GetInt32(1);
-        }
-        return (header.WorkspaceId, header.SnapshotId, header.Generation, header.Coverage, variants.ToArray(), count);
+        var variants = JsonSerializer.Deserialize<string[]>((string)Meta("variant_ids"))!;
+        return ((string)Meta("workspace_id"), (string)Meta("snapshot_id"), Generation, (HarnessCoverage)Convert.ToInt32(Meta("coverage")), variants.Take(64).ToArray(), variants.Length);
     }
 
-    internal IReadOnlyList<HarnessGraphDiagnostic> Diagnostics => header.Diagnostics ?? [];
-    public string ManifestHash { get; }
-    public string IndexPath { get; }
-    public int SchemaVersion => schemaVersion;
-    internal IReadOnlyDictionary<string, HarnessNode> ValidatedNodes { get; private set; } = null!;
-    internal IReadOnlyDictionary<string, HarnessSymbolOccurrence> ValidatedOccurrences { get; private set; } = null!;
-    internal IReadOnlyDictionary<string, IndexFile> ValidatedFiles { get; private set; } = null!;
-    internal bool LeaseClosedCleanly { get; private set; }
-    internal SqliteTransaction Transaction => transaction;
-    internal sealed record ValidatedState(IndexSnapshot Snapshot, string ManifestHash, int SchemaVersion,
-        IReadOnlyDictionary<string, HarnessNode> Nodes,
-        IReadOnlyDictionary<string, HarnessSymbolOccurrence> Occurrences,
-        IReadOnlyDictionary<string, IndexFile> Files);
+    public static IndexReader Open(string indexPath, Guid workspaceUuid, CancellationToken token = default)
+        => OpenSaved(indexPath, HarnessIdentity.WorkspaceId(workspaceUuid), token);
 
-    internal ValidatedState CaptureValidatedState()
-        => new(cachedSnapshot ?? throw new InvalidOperationException("Snapshot validation has not completed."),
-            ManifestHash, schemaVersion, ValidatedNodes, ValidatedOccurrences, ValidatedFiles);
-
-    internal bool RestoreValidatedState(ValidatedState state)
+    internal static IndexReader OpenSaved(string indexPath, string? workspace, CancellationToken token)
     {
-        var saved = state.Snapshot.Graph;
-        if (state.SchemaVersion != schemaVersion || state.ManifestHash != ManifestHash
-            || saved.WorkspaceId != header.WorkspaceId || saved.SnapshotId != header.SnapshotId
-            || saved.Generation != header.Generation || saved.Format != header.Format
-            || saved.SchemaVersion != header.SchemaVersion || saved.IdentityVersion != header.IdentityVersion
-            || saved.Coverage != header.Coverage || saved.Markdown != header.Markdown)
-            return false;
-        cachedSnapshot = state.Snapshot;
-        ValidatedNodes = state.Nodes;
-        ValidatedOccurrences = state.Occurrences;
-        ValidatedFiles = state.Files;
-        return true;
-    }
-
-    internal void ReleaseLeaseWith(Action callback)
-    {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        if (onDisposed is not null) throw new InvalidOperationException("Reader already has a lease owner.");
-        onDisposed = callback;
-    }
-
-    public static IndexReader Open(string indexPath,Guid workspaceUuid,CancellationToken token=default)
-    {
-        using var metricsScope = PhaseMetrics.Measure("reader.open");
         token.ThrowIfCancellationRequested();
-        var path=IndexPaths.Absolute(indexPath);
-        if(!File.Exists(path))throw new IndexStoreException("INDEX_NOT_FOUND", "No saved index exists.");
+        var path = IndexPaths.Absolute(indexPath);
+        if (!File.Exists(path)) throw new IndexStoreException("INDEX_NOT_FOUND", "No local index. Run 'sharpdeps sync'.");
         IndexDatabase.InspectHeader(path);
-        token.ThrowIfCancellationRequested();
-        var connection=IndexDatabase.Open(path,readOnly:true);
-        IndexReader? result = null;
+        var connection = IndexDatabase.Open(path, true);
         try
         {
-            result = Begin(connection, path, workspaceUuid, ownsConnection: true, token);
-            token.ThrowIfCancellationRequested();
-            return result;
+            var transaction = connection.BeginTransaction(deferred:true);
+            IndexDatabase.CheckMetadata(connection, transaction, workspace);
+            return new(connection, transaction, path);
         }
-        catch
-        {
-            if (result is not null) result.Dispose();
-            else connection.Dispose();
-            throw;
-        }
+        catch { connection.Dispose(); throw; }
     }
 
-    internal static IndexReader Begin(SqliteConnection connection, string path, Guid workspaceUuid,
-        bool ownsConnection, CancellationToken token)
+    public IReadOnlyList<IndexFile> Files(CancellationToken token = default)
     {
-        var workspace = HarnessIdentity.WorkspaceId(workspaceUuid);
-        SqliteTransaction? transaction = null;
-        try
-        {
-            using var progress=new ReadCancellation(connection,token);
-            token.ThrowIfCancellationRequested();
-            transaction=connection.BeginTransaction(deferred:true);
-            var schemaVersion=IndexDatabase.CheckMetadata(connection,transaction,workspace);
-            token.ThrowIfCancellationRequested();
-            using var command=IndexDatabase.Command(connection,transaction,"""
-                SELECT g.generation,g.snapshot_id,g.manifest_hash,g.graph_json
-                FROM generations g JOIN metadata m ON m.active_generation=g.generation
-                WHERE m.singleton=1 AND g.status='committed'
-                """);
-            using var row=command.ExecuteReader();
-            token.ThrowIfCancellationRequested();
-            if(!ReadRow(row,token))throw new IndexStoreException("INDEX_NO_SNAPSHOT", "No committed generation exists.");
-            var header=IndexGraphHeader.Read(row.GetString(3));
-            token.ThrowIfCancellationRequested();
-            if(header.Generation!=row.GetInt64(0)||header.SnapshotId!=row.GetString(1)||header.WorkspaceId!=workspace)
-                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Saved generation metadata disagrees with the graph.");
-            var manifestHash=row.GetString(2);row.Close();
-            token.ThrowIfCancellationRequested();
-            return new IndexReader(connection,transaction,header,manifestHash,schemaVersion,path,ownsConnection);
-        }
-        catch(SqliteException error) when(token.IsCancellationRequested && error.SqliteErrorCode==SQLitePCL.raw.SQLITE_INTERRUPT)
-        {transaction?.Dispose();throw new OperationCanceledException("Saved index read was cancelled.",error,token);}
-        catch{transaction?.Dispose();throw;}
+        token.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(disposed, this);
+        return manifest ??= Array.AsReadOnly(SyncInputs.Manifest((byte[])Meta("manifest_files"), () => (byte[])Meta("manifest_documents")).ToArray());
     }
-    public IndexSnapshot Snapshot(CancellationToken token=default)
+
+    public IndexSnapshot Snapshot(CancellationToken token = default)
     {
-        using var metricsScope = PhaseMetrics.Measure("reader.snapshot");
+        token.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(disposed, this);
+        return snapshot ??= ReadSnapshot(false, false, token);
+    }
+
+    internal IndexSnapshot ForCodeUpdate(CancellationToken token, string? project = null)
+    {
+        if (IndexDatabase.Scalar(connection, transaction, $"""
+            SELECT count(*) FROM meta WHERE key IN ('markdown_unscoped','code_terms_recoverable') AND value='1'
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('member_insertion','member_replacement'))
+                AND (SELECT count(*) FROM meta WHERE key GLOB 'body:*') < {SourceDelta.MaxChanges}
+                AND (SELECT coalesce(sum(length(value)),0) FROM meta WHERE key GLOB 'body:*') < 131072
+            """) is not 2L)
+            return ForUpdate(false, token);
+
+        var header = ReadSourceHeader(token);
+        var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token);
+        if (docs.Graph.WorkspaceId != header.Graph.WorkspaceId || docs.Graph.SnapshotId != (string)Meta("markdown_snapshot_id")
+            || docs.Graph.Generation > Generation || docs.Graph.Generation != Generation && ReadMap("rebound_sources") == null)
+            throw Invalid();
+        var prior = header with
+        {
+            Graph = header.Graph with
+            {
+                Nodes = header.Graph.Nodes.Concat(docs.Graph.Nodes).ToArray(), Markdown = docs.Graph.Markdown
+            },
+            DocumentGraph = docs.Graph, Documents = docs.Documents, SearchText = docs.SearchText,
+            HasSourceDeltas = IndexDatabase.Scalar(connection, transaction, "SELECT 1 FROM meta WHERE key GLOB 'body:*'") != null,
+            ReboundSources = ReadMap("rebound_sources")
+        };
+        return ReadSnapshot(true, false, token, selected: prior, project: project);
+    }
+
+    internal IndexSnapshot ForUpdate(bool markdownOnly, CancellationToken token)
+        => ReadSnapshot(true, markdownOnly, token);
+
+    private IndexSnapshot ReadSnapshot(bool forUpdate, bool markdownOnly, CancellationToken token, bool sourceOnly = false,
+        IndexSnapshot? selected = null, string? project = null)
+    {
+        token.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(disposed,this);
+        var saved = selected ?? (sourceOnly ? ReadSourceHeader(token) : ReadEvidence(forUpdate, markdownOnly, token));
+        var projects = new List<IndexProject>();
+        var remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
+        if (!markdownOnly || saved.DeferredCodeEdges is null)
+        {
+            const string fields = "SELECT name,path,tfm,csproj_hash,assets_hash,api_hash,build_cache_blob FROM projects";
+            using var command = Command(fields + (project == null ? " ORDER BY project_id" : " WHERE path=$path"));
+            if (project != null) command.Parameters.AddWithValue("$path", project);
+            using (var rows = command.ExecuteReader())
+                while (ReadRow(rows,token))
+                {
+                    var bytes = IndexDatabase.Expand((byte[])rows[6],remaining);
+                    remaining -= bytes.Length;
+                    projects.Add(new(rows.GetString(0),rows.GetString(1),rows.GetString(2),(byte[])rows[3],(byte[])rows[4],
+                        (byte[])rows[5],bytes));
+                }
+        }
+        var files = Files(token);
+        var generated = new List<IndexGeneratedBody>();
+        var packages = new List<IndexPackageBody>();
+        foreach (var file in files.Where(f => !f.Deleted && f.Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource))
+        {
+            token.ThrowIfCancellationRequested();
+            var body = StoredBody(Convert.FromHexString(file.ContentHash),file.ByteLength);
+            if (file.Kind == IndexFileKinds.GeneratedSource) generated.Add(new(file.SourceId,body));
+            else packages.Add(new(file.SourceId,body));
+        }
+        var graph = saved.Graph;
+        saved = saved with { Files = files, Projects = projects, ExternalInputs = ExternalInputs,
+            GeneratedBodies = generated.Count == 0 ? null : generated, PackageBodies = packages.Count == 0 ? null : packages };
+        IndexSnapshotValidator.Validate(saved,token);
+        if (graph.Generation != Generation || graph.WorkspaceId != (string)Meta("workspace_id") ||
+            graph.SnapshotId != (string)Meta("snapshot_id") || IndexStage.ComputeManifestHash(files) != ManifestHash) throw Invalid();
+        if (forUpdate) return saved;
+        return saved with
+        {
+            Graph = graph with
+            {
+                Nodes = graph.Nodes.ToList().AsReadOnly(), Edges = graph.Edges.ToList().AsReadOnly(),
+                Variants = graph.Variants.ToList().AsReadOnly(), LegacyReferences = graph.LegacyReferences.ToList().AsReadOnly(),
+                SymbolOccurrences = graph.SymbolOccurrences.Select(o => o with { Declarations = o.Declarations?.ToList().AsReadOnly() }).ToList().AsReadOnly(),
+                Diagnostics = graph.Diagnostics?.ToList().AsReadOnly()
+            },
+            Files = files.ToList().AsReadOnly(), Aliases = saved.Aliases.ToList().AsReadOnly(),
+            SearchText = saved.SearchText.ToList().AsReadOnly(),
+            Documents = saved.Documents.Select(d => d with { Sections = d.Sections.ToList().AsReadOnly() }).ToList().AsReadOnly(),
+            GeneratedBodies = saved.GeneratedBodies?.ToList().AsReadOnly(), PackageBodies = saved.PackageBodies?.ToList().AsReadOnly()
+        };
+    }
+
+    internal string StoredBody(byte[] hash, long size)
+    {
+        var bytes = IndexDatabase.Scalar(connection,transaction,"SELECT body_compressed FROM generated_bodies WHERE content_hash=$hash",("$hash",hash));
+        if (bytes is not byte[] compressed || size > IndexSnapshotValidator.MaximumInputFileBytes) throw Invalid();
+        var body = IndexDatabase.Expand(compressed,size);
+        if (!System.Security.Cryptography.SHA256.HashData(body).AsSpan().SequenceEqual(hash)) throw Invalid();
+        return Encoding.UTF8.GetString(body);
+    }
+
+    private static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT","Saved evidence does not match the index.");
+
+    public IReadOnlyList<IndexSearchHit> Search(string term, int limit = 100, CancellationToken token = default)
+    {
         ObjectDisposedException.ThrowIf(disposed,this);
         token.ThrowIfCancellationRequested();
-        if (cachedSnapshot is not null)
-        {
-            PhaseMetrics.Decision("reader.snapshot", "cache-hit");
-            return cachedSnapshot;
-        }
-        using var progress=new ReadCancellation(connection,token);
-        try
-        {
-            var graph=header with {Nodes=Read<HarnessNode>("nodes",token),Variants=Read<HarnessVariant>("variants",token),
-                SymbolOccurrences=Read<HarnessSymbolOccurrence>("occurrences",token),Edges=Read<HarnessEdge>("edges",token),LegacyReferences=Read<HarnessLegacyReference>("legacy_references",token)};
-            var search=new List<IndexSearchText>();
-            using(var command=IndexDatabase.Command(connection,transaction,"SELECT node_id,name,signature,heading,body,path,is_test,is_interface,is_public FROM search_text WHERE generation=$g ORDER BY node_id",("$g",header.Generation)))
-            using(var rows=command.ExecuteReader())
-                while(ReadRow(rows,token))search.Add(new IndexSearchText(rows.GetString(0),rows.GetString(1),rows.GetString(2),rows.GetString(3),rows.GetString(4),rows.GetString(5)) { IsTest=rows.GetBoolean(6),IsInterface=rows.GetBoolean(7),IsPublic=rows.GetBoolean(8) });
-            var bodies = ReadGeneratedBodies(token);
-            var packages = ReadPackageBodies(token);
-            var snapshot=new IndexSnapshot(graph,Read<IndexFile>("files",token),Read<IndexDocumentIdentity>("document_identities",token),Read<IndexAlias>("aliases",token),search.AsReadOnly(),bodies,packages);
-            IndexValidationLookups validated;
-            using (PhaseMetrics.Measure("reader.validate"))
-                validated = IndexSnapshotValidator.ValidateWithLookups(snapshot,token);
-            token.ThrowIfCancellationRequested();
-            var manifestHash=IndexStage.ComputeManifestHash(snapshot.Files);
-            token.ThrowIfCancellationRequested();
-            if(manifestHash!=ManifestHash)
-                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Saved input manifest hash differs.");
-            snapshot = snapshot with
-            {
-                Graph = graph with
-                {
-                    SymbolOccurrences = Copy(graph.SymbolOccurrences, token, occurrence => occurrence with
-                        { Declarations = occurrence.Declarations is null ? null : Copy(occurrence.Declarations, token) }),
-                    Diagnostics = graph.Diagnostics is null ? null : Copy(graph.Diagnostics, token)
-                },
-                Files = Copy(snapshot.Files, token, file => Freeze(file, token)),
-                Documents = Copy(snapshot.Documents, token, document => document with
-                    { Sections = Copy(document.Sections, token) })
-            };
-            token.ThrowIfCancellationRequested();
-            // Rebind cloned nested records before making the validated maps available to the query assembly.
-            foreach (var occurrence in snapshot.Graph.SymbolOccurrences)
-            { token.ThrowIfCancellationRequested(); validated.Occurrences[occurrence.Id] = occurrence; }
-            foreach (var file in snapshot.Files)
-            { token.ThrowIfCancellationRequested(); validated.Files[file.SourceId] = file; }
-            ValidatedNodes = new System.Collections.ObjectModel.ReadOnlyDictionary<string, HarnessNode>(validated.Nodes);
-            ValidatedOccurrences = new System.Collections.ObjectModel.ReadOnlyDictionary<string, HarnessSymbolOccurrence>(validated.Occurrences);
-            ValidatedFiles = new System.Collections.ObjectModel.ReadOnlyDictionary<string, IndexFile>(validated.Files);
-            token.ThrowIfCancellationRequested();
-            return cachedSnapshot=snapshot;
-        }
-        catch(SqliteException error) when(token.IsCancellationRequested && error.SqliteErrorCode==SQLitePCL.raw.SQLITE_INTERRUPT)
-        {throw new OperationCanceledException("Saved index read was cancelled.",error,token);}
-    }
-    private IReadOnlyList<IndexGeneratedBody> ReadGeneratedBodies(CancellationToken token)
-    {
-        using var metricsScope = PhaseMetrics.Measure("reader.generated-bodies");
-        token.ThrowIfCancellationRequested();
-        var result=new List<IndexGeneratedBody>();
-        using var command=IndexDatabase.Command(connection,transaction,"SELECT source_id,body FROM generated_bodies WHERE generation=$g ORDER BY source_id",("$g",header.Generation));
-        using var rows=command.ExecuteReader();
-        while(ReadRow(rows,token)) result.Add(new IndexGeneratedBody(rows.GetString(0),rows.GetString(1)));
-        return result.AsReadOnly();
-    }
-    private IReadOnlyList<IndexPackageBody> ReadPackageBodies(CancellationToken token)
-    {
-        using var metricsScope = PhaseMetrics.Measure("reader.package-bodies");
-        token.ThrowIfCancellationRequested();
-        var result=new List<IndexPackageBody>();
-        using var command=IndexDatabase.Command(connection,transaction,"SELECT source_id,body FROM package_bodies WHERE generation=$g ORDER BY source_id",("$g",header.Generation));
-        using var rows=command.ExecuteReader();
-        while(ReadRow(rows,token)) result.Add(new IndexPackageBody(rows.GetString(0),rows.GetString(1)));
-        return result.AsReadOnly();
-    }
-    private static IndexFile Freeze(IndexFile file, CancellationToken token)
-    {
-        if (file.Reuse is not { } reuse) return file;
-        return file with { Reuse = reuse with
-        {
-            Catalog = Copy(reuse.Catalog, token),
-            Projects = reuse.Projects is not { } projects ? null : projects with
-            {
-                Variants = Copy(projects.Variants, token, project => project with
-                {
-                    SourceIds = Copy(project.SourceIds, token),
-                    References = Copy(project.References, token)
-                })
-            }
-        } };
-    }
-
-    private static IReadOnlyList<T> Copy<T>(IReadOnlyList<T> items, CancellationToken token, Func<T,T>? freeze = null)
-    {
-        var copy = new T[items.Count];
-        for (var i = 0; i < copy.Length; i++)
-        {
-            token.ThrowIfCancellationRequested();
-            copy[i] = freeze is null ? items[i] : freeze(items[i]);
-        }
-        return Array.AsReadOnly(copy);
-    }
-
-    private IReadOnlyList<T> Read<T>(string table,CancellationToken token)
-    {
-        using var metricsScope = PhaseMetrics.Measure("reader.rows-" + table.Replace('_', '-'));
-        token.ThrowIfCancellationRequested();
-        if(Utf8Rows)return ReadUtf8Batches<T>(table,token);
-        var result=new List<T>();
-        var typeInfo=IndexReadJsonContext.Default.Options.GetTypeInfo<T>();
-        using var command=IndexDatabase.Command(connection,transaction,$"SELECT json FROM {table}{(SingleGeneration ? " NOT INDEXED" : "")} WHERE generation=$g ORDER BY rowid",("$g",header.Generation));
-        using var rows=command.ExecuteReader();
-        while(ReadRow(rows,token))
-        {
-            var item=JsonSerializer.Deserialize(rows.GetString(0),typeInfo);
-            if(item is null)throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Saved rows cannot be null.");
-            token.ThrowIfCancellationRequested();
-            result.Add(item);
-        }
-        return result.AsReadOnly();
-    }
-    private IReadOnlyList<T> ReadUtf8Batches<T>(string table,CancellationToken token)
-    {
-        const int maximumRows = 4096;
-        const long maximumBatchBytes = 4 * 1024 * 1024;
-        var result = new List<T>();
-        var typeInfo = IndexReadJsonContext.Default.Options.GetTypeInfo<T>();
-        using var command = IndexDatabase.Command(connection, transaction,
-            $"SELECT CAST(json AS BLOB) FROM {table}{(SingleGeneration ? " NOT INDEXED" : "")} WHERE generation=$g ORDER BY rowid", ("$g", header.Generation));
-        using var rows = command.ExecuteReader();
-        var exhausted = false;
-        List<byte[]> Fetch()
-        {
-            var batch = new List<byte[]>();
-            var bytes = 0L;
-            while (batch.Count < maximumRows && bytes < maximumBatchBytes)
-            {
-                if (!ReadRow(rows, token)) { exhausted = true; break; }
-                var value = rows.GetFieldValue<byte[]>(0);
-                batch.Add(value);
-                bytes += value.Length;
-            }
-            return batch;
-        }
-        var current = Fetch();
-        while (current.Count > 0)
-        {
-            T[] restored;
-            List<byte[]> next;
-            if (!exhausted && current.Count >= 128)
-            {
-                // Only the owning thread touches SQLite; at most two bounded byte batches are retained.
-                var captured = current;
-                var pending = Task.Run(() => DeserializeRows(captured, typeInfo, token), CancellationToken.None);
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo? readFailure = null;
-                next = [];
-                try { next = Fetch(); }
-                catch (Exception error) { readFailure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error); }
-                // Always join the owned decoding work, including cancellation and a failing next fetch.
-                restored = pending.GetAwaiter().GetResult();
-                readFailure?.Throw();
-            }
-            else
-            {
-                restored = DeserializeRows(current, typeInfo, token);
-                next = exhausted ? [] : Fetch();
-            }
-            foreach (var value in restored) { token.ThrowIfCancellationRequested(); result.Add(value); }
-            current = next;
-        }
-        return result.AsReadOnly();
-    }
-    internal static T[] DeserializeRows<T>(IReadOnlyList<byte[]> batch, JsonTypeInfo<T> typeInfo, CancellationToken token)
-    {
-        var restored = new T[batch.Count];
-        var failures = new System.Runtime.ExceptionServices.ExceptionDispatchInfo?[batch.Count];
-        void Decode(int i)
-        {
-            try
-            {
-                token.ThrowIfCancellationRequested();
-                restored[i] = JsonSerializer.Deserialize(batch[i], typeInfo)
-                    ?? throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Saved rows cannot be null.");
-            }
-            catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
-            { failures[i] = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error); }
-        }
-        var parallel = new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = Math.Min(8, Environment.ProcessorCount) };
-        if (batch.Count < 128 || parallel.MaxDegreeOfParallelism == 1)
-            for (var i = 0; i < batch.Count; i++) Decode(i);
-        else Parallel.For(0, batch.Count, parallel, Decode);
-        token.ThrowIfCancellationRequested();
-        // Preserve database order and the first corrupt row's original exception contract.
-        foreach (var failure in failures) { token.ThrowIfCancellationRequested(); failure?.Throw(); }
-        return restored;
-    }
-    public IReadOnlyList<IndexSearchHit> Search(string term,int limit=100,CancellationToken token=default)
-    {
-        using var metricsScope = PhaseMetrics.Measure("reader.search");
-        ObjectDisposedException.ThrowIf(disposed,this);
-        token.ThrowIfCancellationRequested();
-        if(string.IsNullOrWhiteSpace(term)||term.Length>128||term.Any(char.IsControl)||limit<1||limit>500)
+        if (string.IsNullOrWhiteSpace(term) || term.Length > 128 || term.Any(char.IsControl) || limit is < 1 or > 500)
             throw new ArgumentException("Search requires a short literal term and 1..500 results.");
-        using var progress=new ReadCancellation(connection,token);
+        var query = SearchTokenizer.Match(term);
+        if (query.Length == 0) return [];
+        using var progress = new ReadCancellation(connection,token);
+        var ids = IndexDatabase.SymbolIds(connection,transaction,out _).ToDictionary(k => k.Value, k => k.Key);
+        var results = new List<IndexSearchHit>();
+        using var command = Command("""
+            SELECT rowid,bm25(search_fts,0,0,0,10,1) FROM search_fts WHERE search_fts MATCH $query
+            ORDER BY 2,rowid LIMIT $limit
+            """, ("$query",query), ("$limit",limit));
         try
         {
-            var results=new List<IndexSearchHit>();
-            var query="\""+term.Replace("\"","\"\"",StringComparison.Ordinal)+"\"";
-            var searchTable=IndexDatabase.SearchTable(header.Generation);
-            using(var command=IndexDatabase.Command(connection,transaction,$"SELECT t.node_id,bm25({searchTable},10,5,8,1,2) FROM {searchTable} JOIN search_text t ON t.rowid={searchTable}.rowid WHERE {searchTable} MATCH $query AND t.generation=$g ORDER BY 2,t.node_id LIMIT $limit",("$query",query),("$g",header.Generation),("$limit",limit)))
-            using(var rows=command.ExecuteReader())
-                while(ReadRow(rows,token))results.Add(new IndexSearchHit(rows.GetString(0),rows.GetDouble(1),"fts5-unicode61"));
-            // Literal substring handles Japanese segmentation and identifier substrings without another tokenizer.
-            if(results.Count<limit)
-            {
-                using var command=IndexDatabase.Command(connection,transaction,"SELECT node_id FROM search_text WHERE generation=$g AND (instr(lower(name),lower($term))>0 OR instr(lower(signature),lower($term))>0 OR instr(lower(heading),lower($term))>0 OR instr(lower(body),lower($term))>0 OR instr(lower(path),lower($term))>0) ORDER BY node_id LIMIT $limit",("$g",header.Generation),("$term",term),("$limit",limit));
-                using var rows=command.ExecuteReader();var ids=results.Select(h=>h.NodeId).ToHashSet(StringComparer.Ordinal);
-                while(results.Count<limit && ReadRow(rows,token))if(ids.Add(rows.GetString(0)))results.Add(new IndexSearchHit(rows.GetString(0),0,"literal-substring"));
-            }
-            token.ThrowIfCancellationRequested();
-            return results.AsReadOnly();
+            using var rows = command.ExecuteReader();
+            while (ReadRow(rows,token)) results.Add(new(ids[rows.GetInt32(0)],rows.GetDouble(1),"fts5-unicode61"));
+            return results;
         }
-        catch(SqliteException error) when(token.IsCancellationRequested && error.SqliteErrorCode==SQLitePCL.raw.SQLITE_INTERRUPT)
-        {throw new OperationCanceledException("Saved index search was cancelled.",error,token);}
+        catch (SqliteException e) when (token.IsCancellationRequested && e.SqliteErrorCode == SQLitePCL.raw.SQLITE_INTERRUPT)
+        { throw new OperationCanceledException("Saved index search was cancelled.",e,token); }
     }
     private static bool ReadRow(SqliteDataReader rows,CancellationToken token)
     {
@@ -392,11 +223,6 @@ public sealed partial class IndexReader : IDisposable
     {
         if (disposed) return;
         disposed = true;
-        try { transaction.Dispose(); LeaseClosedCleanly = true; }
-        finally
-        {
-            try { if (ownsConnection) connection.Dispose(); }
-            finally { onDisposed?.Invoke(); }
-        }
+        try { transaction.Dispose(); } finally { connection.Dispose(); }
     }
 }

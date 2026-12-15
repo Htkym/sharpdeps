@@ -10,12 +10,35 @@ using SharpDeps.Index;
 
 internal sealed record CoordinatorUpdate(CliIndexOptions Options, bool Full)
 {
+    internal CoordinatorResult? Noop { get; init; }
+
+    internal CoordinatorUpdate RecheckInputs()
+        => this with { Options = Options with { Plan = null, RecheckContentHashes = true }, Noop = null };
+
+    private static string Discover(string root)
+    {
+        foreach (var pattern in new[] { "*.slnx", "*.sln", "*.csproj" })
+        {
+            var files = Directory.EnumerateFiles(root, pattern).Take(2).ToArray();
+            if (files.Length == 1) return files[0];
+            if (files.Length > 1) throw new CliFailure("TARGET_AMBIGUOUS", 2);
+        }
+        var candidates = Directory.EnumerateDirectories(root)
+            .Where(path => !Path.GetFileName(path).StartsWith('.') && Path.GetFileName(path) is not ("node_modules" or "bin" or "obj"))
+            .Where(path => (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
+            .SelectMany(path => Directory.EnumerateFiles(path, "*.slnx").Concat(Directory.EnumerateFiles(path, "*.sln")))
+            .Take(2).ToArray();
+        if (candidates.Length != 1)
+            throw new CliFailure(candidates.Length == 0 ? "TARGET_INVALID" : "TARGET_AMBIGUOUS", 2);
+        return candidates[0];
+    }
+
     internal static CoordinatorUpdate Parse(CliArguments arguments, string root, string indexPath, Guid uuid)
     {
-        if (!(arguments.Command is "index" or "update" || arguments.Command == "serve" && arguments.Has("watch"))
+        if (arguments.Command is not ("sync" or "watch")
             || !arguments.Has("trusted"))
             throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
-        var target = CliPaths.InRoot(root, arguments.Require("target"));
+        var target = CliPaths.InRoot(root, arguments.Get("target") ?? Discover(root));
         if (!File.Exists(target) || Path.GetExtension(target).ToLowerInvariant() is not (".sln" or ".slnx" or ".slnf" or ".csproj"))
             throw new CliFailure("TARGET_INVALID", 2);
         var projects = arguments.Many("project")?.Select(path => CliPaths.InRoot(root, path))
@@ -25,10 +48,10 @@ internal sealed record CoordinatorUpdate(CliIndexOptions Options, bool Full)
             throw new CliFailure("PROJECT_SELECTION_INVALID", 2);
         var timeout = arguments.Number("timeout-seconds", CliIndexOptions.DefaultTimeoutSeconds, 0,
             CliIndexOptions.MaximumTimeoutSeconds);
-        if (timeout == 0 && arguments.Command == "serve") throw new CliFailure("ARGUMENT_UNSUPPORTED", 2);
+        if (timeout == 0 && arguments.Command == "watch") throw new CliFailure("ARGUMENT_UNSUPPORTED", 2);
         return new(new(root, target, indexPath, uuid, arguments.Get("configuration") ?? "Debug", arguments.Get("platform"),
             projects, arguments.Get("tfm"), timeout,
-            AllowSemanticReuse: arguments.Command == "update") { MetricsDirectory = arguments.Get("metrics-directory") }, arguments.Command == "index");
+            AllowSemanticReuse: !arguments.Has("full")) { MetricsDirectory = arguments.Get("metrics-directory") }, arguments.Has("full"));
     }
 
     // Client timeout/request ID/quiet do not affect the requested extraction. The owner imposes its own deadline.
@@ -39,8 +62,9 @@ internal sealed record CoordinatorUpdate(CliIndexOptions Options, bool Full)
 
     internal string[] Arguments()
     {
-        var args = new List<string> { Full ? "index" : "update", "--root", Options.Root, "--index", Options.IndexPath,
+        var args = new List<string> { "sync", "--root", Options.Root, "--index", Options.IndexPath,
             "--trusted", "--target", Options.Target, "--configuration", Options.Configuration };
+        if (Full) args.Add("--full");
         if (Options.Platform is { } platform) args.AddRange(["--platform", platform]);
         foreach (var project in Options.ProjectPaths ?? []) args.AddRange(["--project", project]);
         if (Options.TargetFramework is { } framework) args.AddRange(["--tfm", framework]);
@@ -81,6 +105,14 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async Task<CliIndexBuild> BuildCoreAsync(CliIndexOptions options, bool full, CancellationToken token)
     {
+        if (options.Plan is { Confirmation: { } checking } candidate)
+        {
+            if (candidate.Previous?.PendingDocument is { } reading) await Task.WhenAll(checking, reading);
+            options = options with
+            {
+                Plan = (await checking) with { Previous = candidate.Previous, PreparedDocument = candidate.PreparedDocument }
+            };
+        }
         token.ThrowIfCancellationRequested();
         var directory = Path.GetDirectoryName(options.Target)!;
         if (SolutionFilterTarget.IsFilter(options.Target))
@@ -97,72 +129,96 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
             options = options with { FilterSdkDirectory = directory };
         }
 
-        CliSdkSelection selected;
-        try { selected = CliSdkSelection.Capture(directory); }
-        catch (CliFailure failure) when (selection is not null && failure.Code == "CLI_SDK_UNAVAILABLE")
-        { throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6); }
-        if (selection is not null && !selection.SameSdk(selected))
-            throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6);
-        selected.VerifyRegistered(directory);
-        // Locator initializes MSBuild environment variables. Capture the publication stamp after that
-        // initialization, and bind the owner to SDK identity rather than a target's ancestor path list.
-        var current = CliSdkSelection.Capture(directory);
-        if (!selected.SameSdk(current)) throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6);
-        selection ??= current;
+        if (!full && options.AllowSemanticReuse && CliIndexer.TryBuildAppend(options, writer, token) is { } fast)
+            return fast with
+            {
+                AdoptCommittedState = () => semanticSession.Adopt(fast.Snapshot.Graph.Generation, fast.SyncMode),
+                DiscardPreparedState = () => { }
+            };
         IndexSnapshot? previous = null;
-        try
+        if (writer.CanReadSnapshot)
         {
-            using var reader = IndexReader.Open(writer.IndexPath, writer.WorkspaceUuid, token);
-            previous = reader.Snapshot(token);
+            try
+            {
+                using var reader = IndexReader.Open(writer.IndexPath, writer.WorkspaceUuid, token);
+                if (!full && options.AllowSemanticReuse && options.Plan is { MarkdownOnly: true } plan
+                    && plan.Generation == reader.Generation)
+                    return await BuildCandidateAsync(options, null, null, directory, token, reader);
+                if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } sourcePlan
+                    && sourcePlan.Generation == reader.Generation
+                    && (await CliIndexer.TryReuseSourceAsync(options, reader, sourcePlan, token)
+                        ?? await CliIndexer.TryApplyCallAsync(options, reader, sourcePlan, token)) is { } reused)
+                {
+                    semanticSession.Clear();
+                    return reused;
+                }
+                previous = !full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } codePlan
+                    && codePlan.Generation == reader.Generation ? reader.ForCodeUpdate(token) : reader.ForUpdate(false, token);
+                if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false } edit &&
+                    edit.Generation == reader.Generation && await CliIndexer.TryInsertMemberAsync(options, edit, previous, token) is { } added)
+                {
+                    semanticSession.Clear();
+                    return added;
+                }
+            }
+            catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { }
         }
-        catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT" && full) { }
+        if (full)
+            options = options with { AllowSemanticReuse = false, Plan = null };
+        else if (previous is not null && options.Plan?.Generation != previous.Graph.Generation)
+            options = options with { AllowSemanticReuse = true, Plan = IncrementalSyncPlanner.Scan(options,
+                previous.Files, previous.Graph.Generation, previous.OptionsHash, previous.ExternalInputs, token) };
+        CliSdkSelection? current = null;
+        if (full || previous is null || options.Plan?.Rebuild == true)
+        {
+            CliSdkSelection selected;
+            try { selected = CliSdkSelection.Capture(directory); }
+            catch (CliFailure failure) when (selection is not null && failure.Code == "CLI_SDK_UNAVAILABLE")
+            { throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6); }
+            if (selection is not null && !selection.SameSdk(selected))
+                throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6);
+            selected.VerifyRegistered(directory);
+            current = CliSdkSelection.Capture(directory);
+            if (!selected.SameSdk(current)) throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6);
+            selection ??= current;
+        }
+
+        return await BuildCandidateAsync(options, previous, current, directory, token);
+    }
+
+    private async Task<CliIndexBuild> BuildCandidateAsync(CliIndexOptions options, IndexSnapshot? previous,
+        CliSdkSelection? current, string directory, CancellationToken token, IndexReader? markdownReader = null)
+    {
         var candidate = preparedCache.BeginUpdate();
         try
         {
-            using var semantic = semanticSession.BeginUpdate(full);
-            if (full)
-                options = options with { AllowSemanticReuse = false };
-            var build = await CliIndexer.BuildForPublicationAsync(options, previous, token, null, null, null, candidate, semantic);
-            var prepared = build with
+            var build = markdownReader is null
+                ? await CliIndexer.BuildForPublicationAsync(options, previous, token, null, null, candidate, semanticSession)
+                : await CliIndexer.BuildForPublicationAsync(options, null, token, null, preparedCache: candidate, markdownReader: markdownReader);
+            var adopted = false;
+            return build with
             {
-                VerifySelection = PublicationGuard(current, directory, build.VerifySelection),
+                VerifySelection = current is null ? build.VerifySelection : PublicationGuard(current, directory, build.VerifySelection),
                 AdoptCommittedState = () =>
                 {
-                    semantic.Adopt(build.Snapshot.Graph.Generation);
+                    semanticSession.Adopt(build.Snapshot.Graph.Generation, build.SyncMode);
                     candidate.Adopt();
+                    adopted = true;
                 },
                 DiscardPreparedState = () =>
                 {
-                    try
-                    {
-                        semantic.Discard();
-                    }
-                    finally
-                    {
-                        candidate.Dispose();
-                    }
-                },
-                VerifyQueryInputs = build.VerifyQueryInputs is not { } verify ? null : QueryGuard(current, directory, verify)
+                    if (!adopted) semanticSession.Clear();
+                    candidate.Dispose();
+                }
             };
-            semantic.Detach();
-            return prepared;
         }
         catch
         {
+            semanticSession.Clear();
             candidate.Dispose();
             throw;
         }
     }
-
-    private static Func<CancellationToken, SharpDeps.Query.QueryInputInventory> QueryGuard(CliSdkSelection current,
-        string directory, Func<CancellationToken, SharpDeps.Query.QueryInputInventory> verify) => token =>
-    {
-        token.ThrowIfCancellationRequested();
-        PublicationGuard(current, directory, () => { })();
-        var inventory = verify(token);
-        PublicationGuard(current, directory, () => { })();
-        return inventory;
-    };
 
     internal static Action PublicationGuard(CliSdkSelection current, string directory, Action verifyBuildSelection)
         => () =>
@@ -223,8 +279,7 @@ internal sealed record CliSdkSelection(string SdkPath, string Version, string In
     internal void VerifyRegistered(string directory)
     {
         if (!SemanticEnvironment.TryRegister(directory, out _)) throw new CliFailure("CLI_SDK_UNAVAILABLE", 4);
-        var actual = SemanticEnvironment.Describe(directory);
-        if (!CliPaths.SamePath(actual.MsBuildPath, SdkPath) || actual.SdkVersion != Version)
+        if (!CliPaths.SamePath(SemanticEnvironment.RegisteredSdkPath, SdkPath) || SemanticEnvironment.RegisteredSdkVersion != Version)
             throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6);
     }
 }

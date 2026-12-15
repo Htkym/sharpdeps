@@ -18,11 +18,32 @@ public static class Identity
 
     private const int HashLength = 16;
 
-    private static string Hash(string prefix, params string[] parts)
+    private static string Hash(string prefix, params ReadOnlySpan<string> parts)
     {
-        var input = string.Join(UnitSeparator, parts);
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(input));
-        return prefix + "_" + Convert.ToHexString(digest)[..HashLength].ToLowerInvariant();
+        var capacity = 0;
+        foreach (var part in parts)
+        {
+            var value = part.AsSpan();
+            capacity = checked(capacity + 1 + (value.Length < 256
+                ? Encoding.UTF8.GetMaxByteCount(value.Length) : Encoding.UTF8.GetByteCount(value)));
+        }
+        Span<byte> buffer = capacity <= 2048 ? stackalloc byte[capacity] : new byte[capacity];
+        var length = 0;
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (i != 0) buffer[length++] = (byte)UnitSeparator;
+            length += Encoding.UTF8.GetBytes(parts[i].AsSpan(), buffer[length..]);
+        }
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(buffer[..length], digest);
+        return FormatId(prefix, digest[..(HashLength / 2)]);
+    }
+
+    internal static string FormatId(string prefix, ReadOnlySpan<byte> digest)
+    {
+        Span<char> hex = stackalloc char[SHA256.HashSizeInBytes * 2];
+        if (!Convert.TryToHexStringLower(digest, hex, out var length)) throw new ArgumentOutOfRangeException(nameof(digest));
+        return string.Concat(prefix.AsSpan(), "_", hex[..length]);
     }
 
     public static string NormalizeRelativePath(string relativePath)

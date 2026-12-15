@@ -2,7 +2,7 @@
 
 この文書は v0.6.0 以前の契約を記録しています。Schema 4 の照会と再索引は[現行の操作ガイド](../mcp.ja.md)を参照してください。
 
-`SharpDeps.Query`はsearch、symbol、callers、callees、impact、context、statusを提供する。`QueryService.Execute(QueryRequest)`が個別Queryの共通入口であり、CLI、保存QueryHost、MCPのtyped `explore`が同じ保存graphを使う。旧report v2とは別の契約で、現在のSQLite schemaと再索引条件は[保存契約](index-storage-v1.ja.md)、各hostの入口は[CLI](cli-skill-v1.ja.md)と[MCP](mcp-stdio-v1.ja.md)を参照する。
+`SharpDeps.Query`はsearch、symbol、callers、callees、impact、context、statusを提供する。`QueryService.Execute(QueryRequest)`が個別Queryの共通入口であり、保存 QueryHost はこの API を使う。CLI と MCP は Schema 5 の索引を直接照会する。旧report v2とは別の契約で、現在のSQLite schemaと再索引条件は[保存契約](index-storage-v2.ja.md)、各hostの入口は[CLI](cli-skill-v1.ja.md)と[MCP](mcp-stdio-v2.ja.md)を参照する。
 
 `PinnedQueryIndex`は呼出し側が所有する一つの`IndexReader`を使う。graphとFTSは同じcommitted世代に固定される。呼出し側はQueryを終えた後にreaderをdisposeする。QueryServiceはthread-safeではなく、保存graphとrequestの配列を複製・検証して使う。QueryService自体にwriter、解析器、restore、network、processの入口はない。
 
@@ -26,7 +26,7 @@ Resolved、Candidate、Unresolvedはそれぞれ`items`、`candidates`、`unreso
 
 Search/Browseでは分類をページング前に適用する。探索では非表示の文書構造を経由でき、返却時にnode/occurrenceを絞る。返却edgeは両端が表示条件に合う場合だけ残し、非表示区間を短絡する辺は作らない。探索予算、候補leaf、variant/occurrence接続条件は従来どおりで、非表示nodeを含む探索の打切りも記録する。分類集合は重複除去・整列してcursorへ結び付ける。応答のnode/occurrenceにはresultKind、snapshotにはresultFilterVersion=1を付ける。この機能は同markerを持つQueryHostでのみ利用でき、index schemaやsource読取り権限を変更しない。
 
-全応答はapiVersion、requestId、workspace/snapshot/generation/variant/coverage、freshness、budget、truncated/reasons、nextCursor、diagnostics、errorsを持つ。Partial/FailedをCompleteへ補完しない。空結果、coverage不足、打切りを区別する。requireCompleteはcoverage不足やtruncationで`INCOMPLETE_RESULT`となり、QueryReply.Succeededはfalseになる。CLIのexit番号は[CLI契約](cli-skill-v1.ja.md#jsonと終了コード)に従う。
+全応答はapiVersion、requestId、workspace/snapshot/generation/variant/coverage、freshness、budget、truncated/reasons、nextCursor、diagnostics、errorsを持つ。Partial/FailedをCompleteへ補完しない。空結果、coverage不足、打切りを区別する。requireCompleteはcoverage不足やtruncationで`INCOMPLETE_RESULT`となり、QueryReply.Succeededはfalseになる。CLIのexit番号は[CLI契約](cli-skill-v1.ja.md)に従う。
 
 現行snapshotは`namespaceBrowseVersion=1`と`symbolDeclarationRowsVersion=1`を返す。Browseの`scope.parentId`は選択project内のNamespace直下のTypeを対象とし、Symbolの`includeDeclarationRows=true`はoccurrenceの宣言を一行ずつ返す。後者はSymbol以外で拒否し、各行の位置・occurrence・variantと件数／出力予算を維持する。宣言行のResolvedは宣言の存在を表し、文書からsymbolへのCandidate関係を確定しない。providerは対応markerを確認してから使う。
 

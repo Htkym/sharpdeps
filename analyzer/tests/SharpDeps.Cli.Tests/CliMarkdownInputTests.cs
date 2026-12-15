@@ -34,32 +34,32 @@ public sealed class CliMarkdownInputTests
     }
 
     [Fact]
+    public async Task CompilerInputUnderLinkedIntermediateDirectoryIsRejected()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var directory = Directory.CreateDirectory(Path.Combine(fixture.Root, "obj", "source"));
+        File.WriteAllText(Path.Combine(directory.FullName, "Generated.cs"), "public class FromBuild { }");
+        Directory.CreateSymbolicLink(Path.Combine(fixture.Root, "obj", "linked"), directory.FullName);
+        File.WriteAllText(Path.Combine(fixture.Root, "Directory.Build.targets"),
+            """<Project><ItemGroup><Compile Include="obj/linked/Generated.cs" /></ItemGroup></Project>""");
+        await fixture.Restore(deadline.Token);
+
+        var failure = await Assert.ThrowsAsync<CliFailure>(() =>
+            CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token));
+        Assert.Equal("PATH_LINK_FORBIDDEN", failure.Code);
+    }
+
+    [Fact]
     public async Task GitignoredSubdirectoryFallsBackToNonGitWorkspaceScan()
     {
         var baseDir = Path.Combine(Path.GetTempPath(), "sharpdeps-gitignored-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(baseDir);
         try
         {
-            static async Task RunGit(string cwd, params string[] args)
-            {
-                var start = new ProcessStartInfo("git")
-                {
-                    WorkingDirectory = cwd,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                };
-                foreach (var arg in args) start.ArgumentList.Add(arg);
-                using var p = Process.Start(start) ?? throw new InvalidOperationException("git failed to start.");
-                var ct = TestContext.Current.CancellationToken;
-                var stdout = p.StandardOutput.ReadToEndAsync(ct);
-                var stderr = p.StandardError.ReadToEndAsync(ct);
-                await p.WaitForExitAsync(ct);
-                Assert.True(p.ExitCode == 0, await stdout + await stderr);
-            }
             await RunGit(baseDir, "init");
             File.WriteAllText(Path.Combine(baseDir, ".gitignore"), ".local/\n");
+            await RunGit(baseDir, "update-index", "--add", "--info-only", "--", ".gitignore");
             var trackedSubdir = Path.Combine(baseDir, "src");
             var ignoredWorkspace = Path.Combine(baseDir, ".local", "workspace");
             Directory.CreateDirectory(trackedSubdir);
@@ -67,11 +67,113 @@ public sealed class CliMarkdownInputTests
             Assert.True(CliIndexer.IsGitWorkspace(baseDir));
             Assert.True(CliIndexer.IsGitWorkspace(trackedSubdir));
             Assert.False(CliIndexer.IsGitWorkspace(ignoredWorkspace));
+
+            await RunGit(baseDir, "config", "--local", "core.worktree", "../.local");
+            Assert.True(CliIndexer.IsGitWorkspace(ignoredWorkspace));
         }
         finally
         {
             Directory.Delete(baseDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task TrackedInputsRespectGitRemovalAndDiscoverNewDocuments()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await RunGit(fixture.Root, "init");
+        File.WriteAllText(Path.Combine(fixture.Root, ".gitignore"), "README.md\nignored/\n");
+        await RunGit(fixture.Root, "update-index", "--add", "--info-only", "--", "README.md", "global.json", "App.csproj", "Example.cs");
+        await RunGit(fixture.Root, "update-index", "--index-version=2");
+        var baseline = await Discover(null);
+        Assert.Contains("README.md", baseline.Paths);
+        Assert.NotNull(baseline.TrackedKey);
+        File.SetLastWriteTimeUtc(Path.Combine(fixture.Root, "README.md"), DateTime.UtcNow.AddMinutes(-2));
+        await RunGit(fixture.Root, "update-index", "--info-only", "--", "README.md");
+        var refreshed = await Discover(baseline.TrackedKey);
+        Assert.Contains("README.md", refreshed.Paths);
+        Assert.Equal(baseline.TrackedKey, refreshed.TrackedKey);
+        await RunGit(fixture.Root, "update-index", "--force-remove", "--", "README.md");
+        Assert.DoesNotContain("README.md", (await Discover(baseline.TrackedKey)).Paths);
+        SdkProfileTestData.Write(fixture.Root, "ignored/Private.md", "# Private");
+        SdkProfileTestData.Write(fixture.Root, "docs/Guide.md", "# Guide");
+        var changed = await Discover(baseline.TrackedKey);
+        Assert.Contains("docs/Guide.md", changed.Paths);
+        Assert.DoesNotContain("ignored/Private.md", changed.Paths);
+        var discovered = await CliIndexer.DiscoverInputs(fixture.Root, fixture.Options.IndexPath, token);
+        var markdown = discovered.MarkdownPaths(fixture.Root, fixture.Options.IndexPath, baseline.TrackedKey, token);
+        Assert.Equal(Path.Combine(fixture.Root, "docs", "Guide.md"), Assert.Single(markdown));
+
+        async Task<CliIndexer.Inventory> Discover(string? key)
+            => (await CliIndexer.DiscoverInputs(fixture.Root, fixture.Options.IndexPath, token))
+                .Confirm(fixture.Root, key, token);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MarkdownAppendDoesNotHideAMethodEditWithUnchangedFileStats(bool tracked)
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var code = Path.Combine(fixture.Root, "Example.cs");
+        File.WriteAllText(code, "public class Example { public int Read() => 1; }");
+        File.WriteAllText(fixture.MarkdownPath, "# Guide\n\nExisting text.\n");
+        await fixture.Restore(token);
+        if (tracked)
+        {
+            for (var i = 0; i < 128; i++)
+                File.WriteAllText(Path.Combine(fixture.Root, $"Part{i}.cs"), $"class Part{i} {{ }}");
+            await RunGit(fixture.Root, "init");
+            await RunGit(fixture.Root, ["update-index", "--add", "--info-only", "--",
+                .. Directory.GetFiles(fixture.Root).Select(file => Path.GetFileName(file)!)]);
+        }
+        Assert.Equal("tier2-full", await Sync());
+        File.AppendAllText(fixture.MarkdownPath, "\n## Reading\n");
+        Assert.Equal("markdown-delta", await Sync());
+
+        var timestamp = File.GetLastWriteTimeUtc(code);
+        File.WriteAllText(code, "public class Example { public int Read() => 2; }");
+        File.SetLastWriteTimeUtc(code, timestamp);
+        File.AppendAllText(fixture.MarkdownPath, "\n## Writing\n");
+        await Sync();
+        using var saved = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, token);
+        var snapshot = saved.Snapshot(token);
+        Assert.Equal(3, saved.Generation);
+        foreach (var path in new[] { code, fixture.MarkdownPath })
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))),
+                snapshot.Files.Single(f => f.RelativePath == Path.GetFileName(path)).ContentHash);
+
+        async Task<string?> Sync()
+        {
+            var output = new StringWriter();
+            var error = new StringWriter();
+            var exit = await CliApplication.RunAsync(["sync", "--root", fixture.Root, "--target",
+                fixture.Options.Target, "--trusted", "--json"], output, error, token);
+            Assert.True(exit == 0, output.ToString() + error);
+            using var result = JsonDocument.Parse(output.ToString());
+            return result.RootElement.GetProperty("syncMode").GetString();
+        }
+    }
+
+    private static async Task RunGit(string cwd, params string[] args)
+    {
+        var start = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = cwd,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        using var p = Process.Start(start) ?? throw new InvalidOperationException("git failed to start.");
+        var ct = TestContext.Current.CancellationToken;
+        var stdout = p.StandardOutput.ReadToEndAsync(ct);
+        var stderr = p.StandardError.ReadToEndAsync(ct);
+        await p.WaitForExitAsync(ct);
+        Assert.True(p.ExitCode == 0, await stdout + await stderr);
     }
 
     [Fact]
@@ -101,7 +203,7 @@ public sealed class CliMarkdownInputTests
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
         Directory.CreateDirectory(Path.Combine(fixture.Root, "Contracts"));
         Directory.CreateDirectory(Path.Combine(fixture.Root, "Command"));
-        const string sdk = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>""";
+        const string sdk = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>""";
         File.WriteAllText(Path.Combine(fixture.Root, "Contracts/Contracts.csproj"), sdk + "</Project>");
         File.WriteAllText(Path.Combine(fixture.Root, "Command/Command.csproj"),
             sdk + """<ItemGroup><ProjectReference Include="../Contracts/Contracts.csproj"/></ItemGroup></Project>""");
@@ -118,24 +220,23 @@ public sealed class CliMarkdownInputTests
         using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
         var build = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token);
         writer.Commit(IndexStage.Create(build.Snapshot), deadline.Token, build.VerifySelection);
-        var found = await Query(0, "find-symbols", "--term", "PublishCsv");
-        var id = found.GetProperty("results")[0].GetProperty("matches").EnumerateArray()
-            .Single(row => row.GetProperty("fullName").GetString() == "IPublisher.PublishCsv").GetProperty("id").GetString()!;
-        var incoming = await Query(0, "relations", "--ids", id, "--direction", "incoming", "--include-candidates");
-        var edges = incoming.GetProperty("results")[0].GetProperty("relations").EnumerateArray()
-            .Select(row => (row.GetProperty("kind").GetString(), row.GetProperty("path").GetString(), row.GetProperty("startLine").GetInt32())).ToArray();
-        Assert.Contains(("calls", "Example.cs", 1), edges);
-        Assert.Contains(("implements_explicitly", "Command/Publisher.cs", 1), edges);
-        Assert.Contains(("documents_symbol", "README.md", 4), edges);
-        var issues = await Query(1, "check-docs");
-        Assert.Equal("RemovedSymbol", issues.GetProperty("unresolvedSymbols")[0].GetProperty("target").GetString());
-        Assert.Equal("absent.md", issues.GetProperty("brokenLinks")[0].GetProperty("target").GetString());
+        var found = await Query("locate", "PublishCsv");
+        var id = found.GetProperty("results").EnumerateArray()
+            .Single(row => row.GetProperty("fullName").GetString() == "IPublisher.PublishCsv").GetProperty("sid").GetInt32();
+        var incoming = await Query("relations", $"#{id}", "--direction", "incoming");
+        var text = incoming.GetProperty("text").GetString();
+        Assert.Contains("Example.cs:1", text);
+        Assert.Contains("Command/Publisher.cs:1", text);
+        Assert.Contains("README.md:4", text);
+        var issues = (await Query("check-docs")).GetProperty("text").GetString();
+        Assert.Contains("RemovedSymbol", issues);
+        Assert.Contains("absent.md", issues);
 
-        async Task<JsonElement> Query(int expectedExit, string command, params string[] arguments)
+        async Task<JsonElement> Query(string command, params string[] arguments)
         {
             using var output = new StringWriter();
-            var exit = await CliApplication.RunAsync([command, "--root", fixture.Root, .. arguments], output, TextWriter.Null, deadline.Token);
-            Assert.True(exit == expectedExit, output.ToString());
+            var exit = await CliApplication.RunAsync([command, "--json", "--root", fixture.Root, .. arguments], output, TextWriter.Null, deadline.Token);
+            Assert.True(exit == 0, output.ToString());
             return JsonSerializer.Deserialize<JsonElement>(output.ToString());
         }
     }
@@ -219,7 +320,7 @@ public sealed class CliMarkdownInputTests
         var committed = JsonSerializer.Serialize(current.Snapshot(), QueryJson.Options);
         var unchanged = await Build();
         Assert.Equal(0, unchanged.MarkdownPrepareCalls);
-        Assert.Equal(1, unchanged.MarkdownPreparedCacheHits);
+        Assert.Equal("noop", unchanged.SyncMode);
         Assert.Equal(Assert.Single(partial.Snapshot.Documents).Sections, Assert.Single(unchanged.Snapshot.Documents).Sections);
         const string duplicateId = "---\nsharpdeps:\n  id: duplicate\n---\n# Duplicate\n";
         File.WriteAllText(fixture.MarkdownPath, duplicateId);
@@ -255,14 +356,14 @@ public sealed class CliMarkdownInputTests
             var cached = await owner.UpdateAsync(update, "retain-committed-prepared", deadline.Token);
             Assert.Null(cached.ErrorCode);
             Assert.Equal(0, ownerBuild!.MarkdownPrepareCalls);
-            Assert.Equal(1, ownerBuild.MarkdownPreparedCacheHits);
+            Assert.Equal("noop", ownerBuild.SyncMode);
             // A successful publication must adopt its new facts before the next owner update.
             File.WriteAllText(fixture.MarkdownPath, "# Replacement\n[Example](Example.cs)\nChanged paragraph.\n");
             Assert.Null((await owner.UpdateAsync(update, "adopt-new-prepared", deadline.Token)).ErrorCode);
             Assert.Equal(1, ownerBuild!.MarkdownPrepareCalls);
             Assert.Null((await owner.UpdateAsync(update, "reuse-new-prepared", deadline.Token)).ErrorCode);
             Assert.Equal(0, ownerBuild!.MarkdownPrepareCalls);
-            Assert.Equal(1, ownerBuild.MarkdownPreparedCacheHits);
+            Assert.Equal("noop", ownerBuild.SyncMode);
             Assert.Equal(original, JsonSerializer.Serialize(pinned.Snapshot(), QueryJson.Options));
 
             var beforeCatalogEdit = ownerBuild.Snapshot;
@@ -350,13 +451,13 @@ public sealed class CliMarkdownInputTests
         using var output = new StringWriter();
         using var stderr = new StringWriter();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var exit = await CliApplication.RunAsync(["update", "--root", fixture.Root, "--target", "App.csproj",
+        var exit = await CliApplication.RunAsync(["sync", "--json", "--root", fixture.Root, "--target", "App.csproj",
             "--trusted", "--quiet"], output, stderr, deadline.Token);
         Assert.Equal(4, exit);
         using var json = JsonDocument.Parse(output.ToString());
         var error = Assert.Single(json.RootElement.GetProperty("errors").EnumerateArray());
         Assert.Equal("CLI_MARKDOWN_FACTS_INCOMPLETE", error.GetProperty("code").GetString());
-        Assert.Contains("no new generation", error.GetProperty("message").GetString());
+        Assert.Contains("CLI_MARKDOWN_FACTS_INCOMPLETE", error.GetProperty("message").GetString());
         Assert.DoesNotContain(fixture.Root, output.ToString());
         Assert.Empty(stderr.ToString());
         Assert.Same(original, pinned.Snapshot());
@@ -383,7 +484,7 @@ public sealed class CliMarkdownInputTests
         using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
         var oraclePath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite");
         using var oracleWriter = IndexWriter.Open(fixture.Root, oraclePath, fixture.Options.WorkspaceUuid, true);
-        var executor = new CoordinatorExecutor(writer);
+        using var executor = new CoordinatorExecutor(writer);
         var initial = await Build("full", full: true);
         Commit(initial);
         using var pinned = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid);
@@ -426,16 +527,27 @@ public sealed class CliMarkdownInputTests
         var rejected = await Build("session-delta");
         Assert.Throws<CliFailure>(() => writer.Commit(IndexStage.Create(rejected.Snapshot), deadline.Token,
             () => throw new CliFailure("TEST_PUBLICATION_REJECTED", 4)));
+        rejected.DiscardPreparedState!();
         using (var afterRejection = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid))
             Assert.Equal(undo.Snapshot.Graph.SnapshotId, afterRejection.Snapshot().Graph.SnapshotId);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executor.BuildAsync(new(fixture.Options, false), new(true)));
         File.WriteAllText(fixture.MarkdownPath, editedRaw);
+        var unchanged = await executor.BuildAsync(new(fixture.Options, false), deadline.Token);
+        Assert.Equal("noop", unchanged.SyncMode);
+        Assert.Equal(undo.Snapshot.Graph.SnapshotId, unchanged.Snapshot.Graph.SnapshotId);
+        Assert.Equal(0, unchanged.MarkdownPrepareCalls);
+        unchanged.DiscardPreparedState!();
+
+        var source = Path.Combine(fixture.Root, "Example.cs");
+        File.WriteAllText(source, "public sealed class Example { }");
         var retained = await Build("cache");
+        Assert.Equal(1, retained.MarkdownPreparedCacheHits);
         Commit(retained);
         await AssertColdEquivalent(undo.Snapshot, retained.Snapshot);
         Assert.Equal(pinnedJson, JsonSerializer.Serialize(pinned.Snapshot(), QueryJson.Options));
 
-        var restarted = new CoordinatorExecutor(writer);
+        File.WriteAllText(source, "public sealed class Renamed { }");
+        using var restarted = new CoordinatorExecutor(writer);
         var rebuilt = await restarted.BuildAsync(new(fixture.Options, false), deadline.Token);
         Assert.Equal(1, rebuilt.MarkdownPrepareCalls);
         Assert.Equal(0, rebuilt.MarkdownPreparedCacheHits);
@@ -505,7 +617,7 @@ public sealed class CliMarkdownInputTests
         {
             Directory.CreateDirectory(Root);
             CliTests.PinRegisteredSdk(Root);
-            File.WriteAllText(Path.Combine(Root, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+            File.WriteAllText(Path.Combine(Root, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>");
             File.WriteAllText(Path.Combine(Root, "Example.cs"), "public sealed class Example { }");
             File.WriteAllText(MarkdownPath, "`IReadOnlyState<T>`");
             var state = CliWorkspaceState.Open(Root, create: true);

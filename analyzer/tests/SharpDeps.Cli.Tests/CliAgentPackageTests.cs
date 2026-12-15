@@ -24,7 +24,7 @@ public sealed class CliAgentPackageTests
             Assert.DoesNotContain(preview.Files.Keys, path => path.StartsWith("skills/", StringComparison.Ordinal));
         else Assert.Contains("skills/sharpdeps-routing/SKILL.md", preview.Files.Keys);
         Assert.DoesNotContain(preview.Files.Keys, path => path is "mcp.json" or ".mcp.json");
-        foreach (var tool in new[] { "lookup", "find_symbols", "read_symbols", "relations", "check_docs" })
+        foreach (var tool in new[] { "locate", "inspect", "relations", "read", "check_docs", "sync" })
             Assert.Contains(tool,preview.Files["routing.md"]);
         Assert.DoesNotContain("split-v1",preview.Files["routing.md"]);
         Assert.DoesNotContain("AGENTS.md", preview.Files.Keys);
@@ -82,7 +82,7 @@ public sealed class CliAgentPackageTests
     public void McpBundlingAndSourceTrustAreSeparateExplicitChoices(string client, bool trusted)
     {
         using var f = new Fixture();
-        var command = client == "portable" ? "sharpdeps-mcp" : f.Command;
+        var command = client == "portable" ? "sharpdeps" : f.Command;
         var extras = new List<string> { "--mcp-command", command, "--index", "saved.sqlite", "--dry-run" };
         if (trusted) extras.Add("--trusted");
         var result = CliAgentPackage.Run(f.Options(client, extras.ToArray()));
@@ -109,6 +109,7 @@ public sealed class CliAgentPackageTests
         var values = args.Select(node => (string?)node).ToArray();
         Assert.Contains(f.Root, values);
         Assert.Contains(Path.Combine(f.Root, "saved.sqlite"), values);
+        Assert.Equal("mcp", values[client == "opencode-v2" ? 1 : 0]);
         Assert.Equal(trusted, values.Contains("--trusted"));
         Assert.DoesNotContain("--allow-mutations", values);
     }
@@ -153,7 +154,7 @@ public sealed class CliAgentPackageTests
         if (change == "unknown-guidance")
         {
             var p = Path.Combine(f.Output, "sharpdeps-package.json");
-            File.WriteAllText(p, File.ReadAllText(p).Replace("routing-v7", "routing-v99"));
+            File.WriteAllText(p, File.ReadAllText(p).Replace("routing-v8", "routing-v99"));
         }
         Assert.Throws<CliFailure>(() => CliAgentPackage.Run(f.Options("portable")));
         Assert.Throws<CliFailure>(() => CliAgentPackage.Run(f.Remove()));
@@ -317,8 +318,8 @@ public sealed class CliAgentPackageTests
         Assert.All(previous, item => Assert.Equal(item.Value, File.ReadAllText(Path.Combine(backup, item.Key))));
         var current = CliAgentPackage.Run(f.Options(client));
         Assert.Equal("exported", current.Status);
-        Assert.Equal("routing-v7", (string?)JsonNode.Parse(current.Files["sharpdeps-package.json"])!["registration"]!["guidanceVersion"]);
-        Assert.Contains("cross-project C# declarations", current.Files["routing.md"]);
+        Assert.Equal("routing-v8", (string?)JsonNode.Parse(current.Files["sharpdeps-package.json"])!["registration"]!["guidanceVersion"]);
+        Assert.Contains("implementation bridges", current.Files["routing.md"]);
         Assert.All(previous, item => Assert.Equal(item.Value, File.ReadAllText(Path.Combine(backup, item.Key))));
     }
 
@@ -345,6 +346,7 @@ public sealed class CliAgentPackageTests
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(CliAgentPackage.RoutingV1))).ToLowerInvariant());
         var current = CliAgentPackage.Run(f.Options(client));
         var files = current.Files.ToDictionary(item => item.Key, item => item.Value);
+        files["README.md"] = files["README.md"].Replace("--mcp-command sharpdeps)", "--mcp-command sharpdeps-mcp)");
         files["routing.md"] = CliAgentPackage.RoutingV1 + "\n";
         if (client != "opencode-v2")
             files["skills/sharpdeps-routing/SKILL.md"] = "---\nname: sharpdeps-routing\ndescription: Resolve missing indexed .NET caller, callee, implementation and cross-project structure with focused SharpDeps evidence before broad structural text searches. Skip self-contained single-file/literal lookups, unavailable indexes and opt-out.\n---\n\n" + CliAgentPackage.RoutingV1 + "\n";
@@ -376,8 +378,8 @@ public sealed class CliAgentPackageTests
         Assert.All(previous, item => Assert.Equal(item.Value, File.ReadAllText(Path.Combine(backup, item.Key))));
         var current = CliAgentPackage.Run(f.Options(client));
         Assert.Equal("exported", current.Status);
-        Assert.Equal("routing-v7", (string?)JsonNode.Parse(current.Files["sharpdeps-package.json"])!["registration"]!["guidanceVersion"]);
-        Assert.Contains("cross-project C# declarations", current.Files["routing.md"]);
+        Assert.Equal("routing-v8", (string?)JsonNode.Parse(current.Files["sharpdeps-package.json"])!["registration"]!["guidanceVersion"]);
+        Assert.Contains("implementation bridges", current.Files["routing.md"]);
         Assert.All(previous, item => Assert.Equal(item.Value, File.ReadAllText(Path.Combine(backup, item.Key))));
     }
 
@@ -404,6 +406,7 @@ public sealed class CliAgentPackageTests
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(CliAgentPackage.RoutingV2))).ToLowerInvariant());
         var current = CliAgentPackage.Run(f.Options(client));
         var files = current.Files.ToDictionary(item => item.Key, item => item.Value);
+        files["README.md"] = files["README.md"].Replace("--mcp-command sharpdeps)", "--mcp-command sharpdeps-mcp)");
         files["routing.md"] = CliAgentPackage.RoutingV2 + "\n";
         if (client != "opencode-v2")
             files["skills/sharpdeps-routing/SKILL.md"] = "---\nname: sharpdeps-routing\ndescription: Use the smallest sufficient evidence with direct reads for known files, focused SharpDeps for missing indexed structure, and overview only for unfamiliar broad types/files. Preserve scope, uncertainty and opt-out.\n---\n\n" + CliAgentPackage.RoutingV2 + "\n";
@@ -435,8 +438,8 @@ public sealed class CliAgentPackageTests
         Assert.All(previous, item => Assert.Equal(item.Value, File.ReadAllText(Path.Combine(backup, item.Key))));
         var current = CliAgentPackage.Run(f.Options(client));
         Assert.Equal("exported", current.Status);
-        Assert.Equal("routing-v7", (string?)JsonNode.Parse(current.Files["sharpdeps-package.json"])!["registration"]!["guidanceVersion"]);
-        Assert.Contains("cross-project C# declarations", current.Files["routing.md"]);
+        Assert.Equal("routing-v8", (string?)JsonNode.Parse(current.Files["sharpdeps-package.json"])!["registration"]!["guidanceVersion"]);
+        Assert.Contains("implementation bridges", current.Files["routing.md"]);
         Assert.All(previous, item => Assert.Equal(item.Value, File.ReadAllText(Path.Combine(backup, item.Key))));
     }
 
@@ -463,6 +466,7 @@ public sealed class CliAgentPackageTests
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(CliAgentPackage.RoutingV3))).ToLowerInvariant());
         var current = CliAgentPackage.Run(f.Options(client));
         var files = current.Files.ToDictionary(item => item.Key, item => item.Value);
+        files["README.md"] = files["README.md"].Replace("--mcp-command sharpdeps)", "--mcp-command sharpdeps-mcp)");
         files["routing.md"] = CliAgentPackage.RoutingV3 + "\n";
         if (client != "opencode-v2")
             files["skills/sharpdeps-routing/SKILL.md"] = "---\nname: sharpdeps-routing\ndescription: Use the smallest sufficient evidence with direct reads for known files, focused SharpDeps for missing indexed structure, and overview only for unfamiliar broad types/files. Preserve scope, uncertainty and opt-out.\n---\n\n" + CliAgentPackage.RoutingV3 + "\n";
@@ -494,8 +498,8 @@ public sealed class CliAgentPackageTests
         Assert.All(previous, item => Assert.Equal(item.Value, File.ReadAllText(Path.Combine(backup, item.Key))));
         var current = CliAgentPackage.Run(f.Options(client));
         Assert.Equal("exported", current.Status);
-        Assert.Equal("routing-v7", (string?)JsonNode.Parse(current.Files["sharpdeps-package.json"])!["registration"]!["guidanceVersion"]);
-        Assert.Contains("cross-project C# declarations", current.Files["routing.md"]);
+        Assert.Equal("routing-v8", (string?)JsonNode.Parse(current.Files["sharpdeps-package.json"])!["registration"]!["guidanceVersion"]);
+        Assert.Contains("implementation bridges", current.Files["routing.md"]);
         Assert.All(previous, item => Assert.Equal(item.Value, File.ReadAllText(Path.Combine(backup, item.Key))));
     }
 
@@ -522,6 +526,7 @@ public sealed class CliAgentPackageTests
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(CliAgentPackage.RoutingV4))).ToLowerInvariant());
         var current = CliAgentPackage.Run(f.Options(client));
         var files = current.Files.ToDictionary(item => item.Key, item => item.Value);
+        files["README.md"] = files["README.md"].Replace("--mcp-command sharpdeps)", "--mcp-command sharpdeps-mcp)");
         files["routing.md"] = CliAgentPackage.RoutingV4 + "\n";
         if (client != "opencode-v2")
             files["skills/sharpdeps-routing/SKILL.md"] = "---\nname: sharpdeps-routing\ndescription: Prefer typed symbol discovery, exact reads and one-hop relations; escalate to explore for multi-step or unresolved investigations. Preserve evidence, scope and opt-out.\n---\n\n" + CliAgentPackage.RoutingV4 + "\n";

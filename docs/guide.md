@@ -2,7 +2,7 @@
 
 English · [日本語](guide.ja.md) · [README](https://github.com/Htkym/sharpdeps/blob/main/README.md)
 
-Install the extension from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) or select a downloaded VSIX with **Extensions: Install from VSIX…**. This guide describes 0.7.0, which requires VS Code 1.149 or later. Check the Marketplace or release page for availability. Quick does not require a separate CLI installation. Use the [tagged 0.6.0 guide](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/guide.md) for that release.
+Install the extension from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) or select a downloaded VSIX with **Extensions: Install from VSIX…**. This guide describes 1.0.0, which requires VS Code 1.149 or later. Check the Marketplace or release page for availability. Quick does not require a separate CLI installation. Use the [tagged 0.6.0 guide](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/guide.md) for that release.
 
 The screenshots show the 0.1.0 workbench with external types hidden. They illustrate navigation and graph controls; saved-index compatibility depends on the installed reader version.
 
@@ -46,20 +46,20 @@ If a type is missing, check the target, search conditions, and Analysis limitati
 
 ## Re-analyze report v2 after upgrading
 
-The 0.7.0 extension uses report v3 for Quick and Semantic and does not load report v2. Reopen the original solution, solution filter or project, select the intended mode and profile, and choose **Analyze**. For Semantic, restore the target first. Do not rename the old report or edit its schema number. This change does not convert or invalidate a SQLite saved index.
+The 1.0.0 extension uses report v3 for Quick and Semantic and does not load report v2. Reopen the original solution, solution filter or project, select the intended mode and profile, and choose **Analyze**. For Semantic, restore the target first. Do not rename the old report or edit its schema number. This change does not convert or invalidate a SQLite saved index.
 
 ## Read a saved index
 
 Set `sharpdeps.resultProvider` to `savedIndex` to read the workspace's `.sharpdeps/index.sqlite` with the bundled QueryHost. The extension currently uses that default path; it has no custom index-path setting. This is separate from choosing Quick or Semantic. Reading requires an existing .NET 11 runtime; this path does not acquire one automatically. With multiple variants, set `sharpdeps.savedIndexVariant` to the exact `hvar_` ID to display. A blank value selects a variant only when exactly one exists; variants are never merged implicitly.
 
-The 0.7.0 VSIX and tools use SQLite index Schema 4 and do not convert older schemas in place. Rebuild existing Schema 1–3 indexes with 0.7.0 tools before reading them. Updating the NuGet CLI or changing `sharpdeps.savedIndexCliPath` does not replace the bundled reader. See [Create a saved index](mcp.md#create-a-saved-index) for rebuilding and separate-path examples; to try a new default index in VS Code while preserving an older workspace and index, use a separate source checkout and create its default index.
+The 1.0.0 VSIX and tools use SQLite index Schema 5 and do not convert older schemas in place. Rebuild existing Schema 1–4 indexes with 1.0.0 tools before reading them. Updating the NuGet CLI or changing `sharpdeps.savedIndexCliPath` does not replace the bundled reader. See [Upgrade from SharpDeps 0.x](mcp.md#upgrade-from-sharpdeps-0x) for rebuilding and separate-path examples; to try a new default index in VS Code while preserving an older workspace and index, use a separate source checkout and create its default index.
 
-**Refresh** rereads stored results. To create or update an index, set `sharpdeps.savedIndexCliPath` to the absolute path of a compatible `SharpDeps.Cli.dll`, then explicitly run **SharpDeps: Update Saved Index** in a trusted workspace. This external CLI supplies explicit writes and owner-status observation; the bundled QueryHost still supplies reads. Updating requires the target SDK and restored dependencies. Running the 0.7.0 CLI DLL directly and querying stored results require the .NET 11 runtime. Use the .NET 11 SDK for local tool installation/restore, `dotnet tool run`, or `dnx`. See the [CLI/MCP guide](mcp.md) for supported capabilities and the [CLI contract](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/cli-skill-v1.ja.md) for trust and source requirements.
+**Refresh** rereads stored results. To create or update an index, set `sharpdeps.savedIndexCliPath` to the absolute path of a compatible `SharpDeps.Cli.dll`, then explicitly run **SharpDeps: Update Saved Index** in a trusted workspace. This external CLI supplies explicit writes and owner-status observation; the bundled QueryHost still supplies reads. Updating requires the target SDK and restored dependencies. Running the 1.0.0 CLI DLL directly and querying stored results require the .NET 11 runtime. Use the .NET 11 SDK for local tool installation/restore, `dotnet tool run`, or `dnx`. See the [CLI/MCP guide](mcp.md) for supported capabilities and the [CLI contract](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/cli-skill-v1.ja.md) for trust and source requirements.
 
 `sharpdeps.savedIndexAutoRefresh` defaults to `false`. To enable it, use savedIndex in one trusted workspace folder, configure the same compatible CLI, and explicitly start its watch with a chosen target. Replace the paths in this PowerShell example with your prepared paths. This starts analysis and index writes.
 
 ```powershell
-dotnet 'D:\tools\SharpDeps.Cli.dll' serve --root 'D:\work\repo' --target 'D:\work\repo\App.sln' --trusted --watch
+dotnet 'D:\tools\SharpDeps.Cli.dll' watch --root 'D:\work\repo' --target 'D:\work\repo\App.sln' --trusted
 ```
 
 The extension adopts committed generations from the existing owner; it does not start watch or analysis. If watch stops or reading fails, it retains the last view as stale. Unsaved edits are not indexed. `Partial` means coverage is incomplete; `unverified` means correspondence with current inputs and configuration has not been verified. A saved index limited to selected projects or a `.slnf` remains `unverified`, even when its selected projects loaded successfully. Automatic adoption or a running owner does not make it fresh. See [watch scope and limitations](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/saved-input-watch-v1.ja.md).

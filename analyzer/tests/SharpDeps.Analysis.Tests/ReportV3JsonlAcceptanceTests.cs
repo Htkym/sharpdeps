@@ -125,7 +125,7 @@ public sealed class ReportV3JsonlAcceptanceTests : IDisposable
     private string CreateFixture()
     {
         var target = Path.Combine(root, "Fixture.csproj");
-        File.WriteAllText(Path.Combine(root, "global.json"), """{"sdk":{"version":"11.0.100","rollForward":"disable"}}""");
+        File.WriteAllText(Path.Combine(root, "global.json"), """{"sdk":{"version":"11.0.101","rollForward":"disable"}}""");
         File.WriteAllText(target, """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>""");
         File.WriteAllText(Path.Combine(root, "型.cs"), """
             namespace Sample;
