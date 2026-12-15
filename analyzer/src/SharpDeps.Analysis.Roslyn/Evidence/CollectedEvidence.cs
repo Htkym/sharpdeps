@@ -73,7 +73,10 @@ public sealed record HarnessTargetSymbol(
     string CanonicalSignature,
     string AssemblyIdentity,
     string TypeCanonicalSignature,
-    string TypeName);
+    string TypeName)
+{
+    public override int GetHashCode() => (LegacyMemberId ?? LegacyTypeId)?.GetHashCode(StringComparison.Ordinal) ?? 0;
+}
 
 /// <summary>Effective accessibility, including the containing types.</summary>
 public static class PublicSurface

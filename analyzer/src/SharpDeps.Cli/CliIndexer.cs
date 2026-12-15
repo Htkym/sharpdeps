@@ -1576,20 +1576,32 @@ public static partial class CliIndexer
             Add(member.Id, type.FullName + "." + member.Name, member.Name, member.DocumentationId,
                 type.NamespaceId is { } ns ? namespaces.GetValueOrDefault(ns) : null);
         }
-        foreach (var symbol in evidence.Where(e => e.TargetIsExternal && e.TargetSymbol is not null).Select(e => e.TargetSymbol!).Distinct()
-            .OrderBy(s => s.LegacyTypeId, StringComparer.Ordinal).ThenBy(s => s.LegacyMemberId, StringComparer.Ordinal))
+
+        (string Legacy, string Assembly, string Signature, string Name)? previous = null;
+        var external = evidence.Where(e => e.TargetIsExternal && e.TargetSymbol is not null)
+            .Select(e => e.TargetSymbol!)
+            .Distinct<HarnessTargetSymbol>(ReferenceEqualityComparer.Instance)
+            .Distinct();
+        foreach (var symbol in external.OrderBy(s => s.LegacyTypeId, StringComparer.Ordinal).ThenBy(s => s.LegacyMemberId, StringComparer.Ordinal))
         {
             var typeName = symbol.TypeName.StartsWith("global::", StringComparison.Ordinal) ? symbol.TypeName[8..] : symbol.TypeName;
-            var shortName = typeName.Split('.').Last().Split('<')[0];
-            // A member call also creates a proven type node, even without its own occurrence/legacy row.
-            var typeId = HarnessIdentity.ExternalSymbolId(workspaceUuid,
-                symbol.AssemblyIdentity, "type", symbol.TypeCanonicalSignature);
-            if (externalIds.Contains(typeId)
-                && !legacy.Contains(symbol.LegacyTypeId))
-                result.Add(new(typeId, typeName, shortName,
-                    symbol.TypeCanonicalSignature.StartsWith("doc:", StringComparison.Ordinal) ? symbol.TypeCanonicalSignature[4..] : null));
-            Add(symbol.LegacyTypeId, typeName, shortName,
-                symbol.TypeCanonicalSignature.StartsWith("doc:", StringComparison.Ordinal) ? symbol.TypeCanonicalSignature[4..] : null, null);
+            var identity = (symbol.LegacyTypeId, symbol.AssemblyIdentity, symbol.TypeCanonicalSignature, typeName);
+            if (previous != identity)
+            {
+                previous = identity;
+                var shortName = typeName.Split('.').Last().Split('<')[0];
+                var docId = symbol.TypeCanonicalSignature.StartsWith("doc:", StringComparison.Ordinal)
+                    ? symbol.TypeCanonicalSignature[4..] : null;
+                if (legacy.Contains(symbol.LegacyTypeId))
+                    Add(symbol.LegacyTypeId, typeName, shortName, docId, null);
+                else
+                {
+                    var typeId = HarnessIdentity.ExternalSymbolId(workspaceUuid,
+                        symbol.AssemblyIdentity, "type", symbol.TypeCanonicalSignature);
+                    if (externalIds.Contains(typeId))
+                        result.Add(new(typeId, typeName, shortName, docId));
+                }
+            }
             if (symbol.LegacyMemberId is { } member)
             {
                 // HarnessSignatureOf keeps the real documentation ID as its first field.

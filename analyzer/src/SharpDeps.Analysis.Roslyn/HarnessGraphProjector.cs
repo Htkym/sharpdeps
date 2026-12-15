@@ -42,10 +42,7 @@ public static class HarnessGraphProjector
         var methodSymbols = new HashSet<string>(StringComparer.Ordinal);
         var legacy = new HashSet<HarnessLegacyReference>();
         var edges = new List<HarnessEdge>(evidence.Count);
-        var externalOccurrences = new Dictionary<(string Variant, HarnessTargetSymbol Target), HarnessSymbolOccurrence>(
-            EqualityComparer<(string Variant, HarnessTargetSymbol Target)>.Create(
-                static (left, right) => left == right,
-                static key => HashCode.Combine(key.Variant, key.Target.LegacyMemberId ?? key.Target.LegacyTypeId)));
+        var externalOccurrences = new Dictionary<(string Variant, HarnessTargetSymbol Target), HarnessSymbolOccurrence>();
         var diagnostics = new Dictionary<string, int>(StringComparer.Ordinal);
         Count("roslyn.unresolvedReferences", stats.UnresolvedOperations);
         Count("roslyn.dynamicReferences", stats.DynamicReferences);

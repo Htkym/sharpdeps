@@ -12,7 +12,11 @@ using SharpDeps.Analysis.Core.Identity;
 /// <summary>The trusted owner supplies aliases from actual nodes/occurrences in Graph; no files are opened.</summary>
 public sealed record MarkdownSymbolCandidate(string NodeId, string FullName, string ShortName,
     string? DocumentationId = null, string? Project = null, string? Namespace = null, string? VariantId = null,
-    string? SourceId = null);
+    string? SourceId = null)
+{
+    public override int GetHashCode() => NodeId?.GetHashCode(StringComparison.Ordinal) ?? 0;
+}
+
 public sealed record MarkdownSymbolCatalog(HarnessGraphEnvelope Graph, IReadOnlyList<MarkdownSymbolCandidate> Symbols,
     IReadOnlyDictionary<string, string>? CodeFileAliases = null);
 public sealed record MarkdownSymbolScope(string? Project = null, string? Namespace = null, string? VariantId = null);
