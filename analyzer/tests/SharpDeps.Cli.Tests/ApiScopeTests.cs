@@ -59,12 +59,17 @@ public sealed partial class IncrementalSyncTests
         if (largeGraph)
         {
             using var cached = db.CreateCommand();
-            cached.CommandText = "SELECT count(*) FROM meta WHERE key IN ('csr_rows','csr_children')";
-            Assert.Equal(2L, cached.ExecuteScalar());
-            var relations = IndexTools.Query(fixture.Root, options.IndexPath, "relations",
+            cached.CommandText = "SELECT count(*) FROM meta WHERE key IN ('csr_rows','csr_children','csr_tests')";
+            Assert.Equal(3L, cached.ExecuteScalar());
+            string Members() => IndexTools.Query(fixture.Root, options.IndexPath, "relations",
                 System.Text.Json.JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid,
                     symbol = "Library", direction = "outgoing", edgeKinds = new[] { "contains" } }), false, token);
-            Assert.Contains("Library.Threshold", relations);
+            Assert.Contains("Library.Threshold", Members());
+            cached.CommandText = "UPDATE symbols SET is_test=1-is_test WHERE full_name='Library.Threshold'";
+            Assert.Equal(1, cached.ExecuteNonQuery());
+            Assert.DoesNotContain("Library.Threshold", Members());
+            Assert.Equal(1, cached.ExecuteNonQuery());
+            Assert.Contains("Library.Threshold", Members());
         }
 
         var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };

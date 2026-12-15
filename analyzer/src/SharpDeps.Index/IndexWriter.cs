@@ -338,8 +338,7 @@ public sealed partial class IndexWriter : IDisposable
                     GraphProjection.Write(snapshot, lookups, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
                         contentless, RemoveTerms, previous?.Projects, retainedNames, markdownOnly ? priorDocuments : null,
                         loaded == null ? 0 : Convert.ToInt32(Scalar("SELECT coalesce(max(sid),0) FROM symbols")),
-                        () => IndexDatabase.Command(connection, transaction,
-                            "SELECT src_sid,dst_sid,kind_id,site_file_id,first_line,hit_count,certainty FROM edges"));
+                        sql => IndexDatabase.Command(connection, transaction, sql));
 
                     bool RemoveTerms(string nodeId, int sid, (string Title, string Body)? nextTerms)
                     {

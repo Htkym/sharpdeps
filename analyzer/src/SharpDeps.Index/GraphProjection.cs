@@ -56,7 +56,7 @@ internal static class GraphProjection
     internal static void Write(IndexSnapshot snapshot, IndexValidationLookups lookups, string root, IReadOnlyDictionary<string, int[]> sourceLines, Insert insert,
         HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token,
         bool contentless, Func<string, int, (string Title, string Body)?, bool> removeTerms, IReadOnlyList<IndexProject>? priorProjects,
-        SortedDictionary<string,List<int>>? retainedNames, Dictionary<string,int>? priorDocuments, int maxSid, Func<SqliteCommand> readEdges)
+        SortedDictionary<string,List<int>>? retainedNames, Dictionary<string,int>? priorDocuments, int maxSid, Func<string,SqliteCommand> query)
     {
         var markdownOnly = snapshot.DeferredCodeEdges.HasValue;
         if (markdownOnly)
@@ -397,7 +397,7 @@ internal static class GraphProjection
         if (!markdownOnly && changed != null)
         {
             var removed = new List<(int Source, int Target, int Kind)>();
-            using (var command = readEdges())
+            using (var command = query("SELECT src_sid,dst_sid,kind_id,site_file_id,first_line,hit_count,certainty FROM edges"))
             using (var rows = command.ExecuteReader())
             {
                 while (rows.Read())
@@ -434,12 +434,31 @@ internal static class GraphProjection
                 CREATE TRIGGER IF NOT EXISTS csr_children_insert AFTER INSERT ON edges BEGIN DELETE FROM meta WHERE key='csr_children'; END;
                 CREATE TRIGGER IF NOT EXISTS csr_children_update AFTER UPDATE ON edges BEGIN DELETE FROM meta WHERE key='csr_children'; END;
                 CREATE TRIGGER IF NOT EXISTS csr_children_delete AFTER DELETE ON edges BEGIN DELETE FROM meta WHERE key='csr_children'; END;
+                CREATE TRIGGER IF NOT EXISTS csr_tests_insert BEFORE INSERT ON symbols
+                    WHEN NEW.is_test=1 OR EXISTS(SELECT 1 FROM symbols WHERE sid=NEW.sid AND is_test=1)
+                    BEGIN DELETE FROM meta WHERE key='csr_tests'; END;
+                CREATE TRIGGER IF NOT EXISTS csr_tests_update AFTER UPDATE OF is_test,sid ON symbols
+                    BEGIN DELETE FROM meta WHERE key='csr_tests'; END;
+                CREATE TRIGGER IF NOT EXISTS csr_tests_delete AFTER DELETE ON symbols WHEN OLD.is_test=1
+                    BEGIN DELETE FROM meta WHERE key='csr_tests'; END;
                 """);
             var packed = CsrGraphCache.PackOrdered(ordered.Length, ordered.Select(pair => new CsrGraphCache.Edge(
                 pair.Key.Source, pair.Key.Target, pair.Key.Kind, pair.Value.Hits, pair.Value.Certainty)));
-            insert("INSERT OR REPLACE INTO meta VALUES('csr_rows',$data),('csr_children',x'00000000')", ("$data",packed));
+            var tests = new System.Collections.BitArray(Math.Min(next, CsrGraphCache.MaximumSid) + 1);
+            using (var command = query("SELECT sid FROM symbols WHERE is_test=1"))
+            using (var rows = command.ExecuteReader())
+                while (rows.Read())
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (rows.GetInt64(0) is > 0 and <= CsrGraphCache.MaximumSid and var sid)
+                        tests[(int)sid] = true;
+                }
+            var flags = new byte[(tests.Length + 7) / 8];
+            tests.CopyTo(flags, 0);
+            insert("INSERT OR REPLACE INTO meta VALUES('csr_rows',$data),('csr_children',x'00000000'),('csr_tests',$tests)",
+                ("$data",packed), ("$tests",flags));
         }
-        else insert("DELETE FROM meta WHERE key IN ('csr_rows','csr_children')");
+        else insert("DELETE FROM meta WHERE key IN ('csr_rows','csr_children','csr_tests')");
         insert("""
             WITH degree AS MATERIALIZED (
               SELECT dst_sid, COUNT(*) AS n FROM edges e JOIN symbols s ON s.sid=e.src_sid

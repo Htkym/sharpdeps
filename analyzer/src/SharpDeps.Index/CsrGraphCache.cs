@@ -15,6 +15,7 @@ internal sealed class CsrGraphCache
 
     private const int IdBits = 23;
     private const int IdMask = (1 << IdBits) - 1;
+    internal const int MaximumSid = 8_000_000;
     private const int KindShift = IdBits * 2;
     private const int KindMask = 31;
     private const int CertaintyShift = KindShift + 5;
@@ -31,7 +32,11 @@ internal sealed class CsrGraphCache
     {
         token.ThrowIfCancellationRequested();
         var db = reader.Handle;
-        var graph = new CsrGraphCache(ReadCache() ?? ReadRows(), token);
+        var capacity = 0;
+        BitArray? flags = null;
+        var data = ReadCache() ?? ReadRows();
+        var graph = new CsrGraphCache(data, token, capacity, flags);
+        if (flags != null) return graph;
         using var tests = Prepare("SELECT sid FROM symbols WHERE is_test=1"u8);
         int rc;
         while ((rc = raw.sqlite3_step(tests)) == raw.SQLITE_ROW)
@@ -56,9 +61,13 @@ internal sealed class CsrGraphCache
             var result = raw.sqlite3_step(stmt);
             token.ThrowIfCancellationRequested();
             SqliteException.ThrowExceptionForRC(result, db);
-            return result == raw.SQLITE_ROW && raw.sqlite3_column_type(stmt, 0) == raw.SQLITE_BLOB &&
-                raw.sqlite3_column_type(stmt, 1) == raw.SQLITE_BLOB
-                ? MergeChildren(raw.sqlite3_column_blob(stmt, 0), raw.sqlite3_column_blob(stmt, 1)) : null;
+            if (result != raw.SQLITE_ROW || raw.sqlite3_column_type(stmt, 0) != raw.SQLITE_BLOB ||
+                raw.sqlite3_column_type(stmt, 1) != raw.SQLITE_BLOB) return null;
+            if (raw.sqlite3_column_int64(stmt, 2) is > 0 and <= MaximumSid and var last)
+                capacity = (int)last;
+            if (raw.sqlite3_column_type(stmt, 3) == raw.SQLITE_BLOB)
+                flags = new(raw.sqlite3_column_blob(stmt, 3).ToArray());
+            return MergeChildren(raw.sqlite3_column_blob(stmt, 0), raw.sqlite3_column_blob(stmt, 1));
         }
 
         byte[] ReadRows()
@@ -82,7 +91,10 @@ internal sealed class CsrGraphCache
     }
 
     private static readonly byte[] CacheSql = System.Text.Encoding.UTF8.GetBytes($"""
-        SELECT graph.value, children.value FROM meta graph, meta children
+        SELECT graph.value, children.value, (SELECT max(sid) FROM symbols),
+            (SELECT value FROM meta WHERE key='csr_tests' AND length(value)
+                BETWEEN (SELECT coalesce(max(sid),0)/8 + 1 FROM symbols WHERE is_test=1) AND {MaximumSid / 8 + 1})
+        FROM meta graph, meta children
         WHERE graph.key='csr_rows' AND children.key='csr_children'
             AND length(graph.value) + length(children.value) <= {MaximumEdges * 12 + 2 * sizeof(int)}
         """);
@@ -117,7 +129,7 @@ internal sealed class CsrGraphCache
     private static ulong Encode(Edge edge, ref List<int>? large)
     {
         if (edge.Kind < 1 || edge.Kind > KindMask || edge.Kind >= GraphProjection.Kinds.Length ||
-            edge.Source is < 1 or > 8_000_000 || edge.Target is < 1 or > 8_000_000 ||
+            edge.Source is < 1 or > MaximumSid || edge.Target is < 1 or > MaximumSid ||
             edge.Hits < 1 || edge.Certainty is not (1 or 2))
             throw Invalid();
         var hits = edge.Hits;
@@ -190,7 +202,7 @@ internal sealed class CsrGraphCache
         return result;
     }
 
-    internal CsrGraphCache(byte[] data, CancellationToken token)
+    internal CsrGraphCache(byte[] data, CancellationToken token, int capacity = 0, BitArray? flags = null)
     {
         this.data = data;
         if (data.Length < sizeof(int) || data.Length % sizeof(int) != 0) throw Invalid();
@@ -199,7 +211,16 @@ internal sealed class CsrGraphCache
         incoming = new int[length];
         var edges = Edges;
         var extra = MemoryMarshal.Cast<byte,int>(data.AsSpan(sizeof(int) + sizeof(ulong) * length));
-        var max = 0;
+        if (capacity == 0 || capacity > Math.Max(1024, length * 4))
+        {
+            capacity = 0;
+            foreach (var edge in edges)
+                capacity = Math.Max(capacity, Math.Max(Source(edge), Target(edge)));
+            if (capacity > MaximumSid) throw Invalid();
+        }
+        tests = flags ?? new BitArray(capacity + 1);
+        forward = new int[capacity + 2];
+        reverse = new int[capacity + 2];
         var previous = 1;
         var kindCount = GraphProjection.Kinds.Length;
         for (var i = 0; i < length; i++)
@@ -209,7 +230,7 @@ internal sealed class CsrGraphCache
             var source = Source(edge);
             var target = Target(edge);
             var kind = (int)(edge >> KindShift) & KindMask;
-            if (source < previous || source > 8_000_000 || target is < 1 or > 8_000_000 ||
+            if (source < previous || source > capacity || target < 1 || target > capacity ||
                 kind < 1 || kind >= kindCount) throw Invalid();
             if ((edge >> HitsShift) == 0)
             {
@@ -218,17 +239,10 @@ internal sealed class CsrGraphCache
                 extra = extra[1..];
             }
             previous = source;
-            max = Math.Max(max, Math.Max(source, target));
+            forward[source + 1]++;
+            reverse[target]++;
         }
         if (!extra.IsEmpty) throw Invalid();
-        tests = new BitArray(max + 1);
-        forward = new int[max + 2];
-        reverse = new int[max + 2];
-        foreach (var edge in edges)
-        {
-            forward[Source(edge) + 1]++;
-            reverse[Target(edge)]++;
-        }
         for (var i = 1; i < forward.Length; i++)
         {
             forward[i] += forward[i - 1];
@@ -250,7 +264,7 @@ internal sealed class CsrGraphCache
 
     internal IEnumerable<Edge> Adjacent(int sid, string direction = "both")
     {
-        if (sid < 1 || sid + 1 >= forward.Length) yield break;
+        if (sid < 1 || sid >= forward.Length - 1) yield break;
         if (direction != "incoming")
             for (var i = forward[sid]; i < forward[sid+1]; i++) yield return Get(i);
         if (direction != "outgoing")
