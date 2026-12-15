@@ -48,6 +48,30 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task TextResizeRebuildsWhenTheProjectCacheIsObsolete()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        var app = Path.Combine(fixture.Root, "App", "App.cs");
+        File.WriteAllText(app, """class App { string Name() => "first"; }""");
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var initial = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        var obsolete = initial.Snapshot.Projects.Select(p => p with { BuildCache = [1] }).ToArray();
+        (initial with { Snapshot = initial.Snapshot with { Projects = obsolete } }).Publish(writer, token);
+        File.WriteAllText(app, """class App { string Name() => "second"; }""");
+        using var executor = new CoordinatorExecutor(writer);
+        var update = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        try
+        {
+            Assert.Equal("tier2-full", update.SyncMode);
+            update.Publish(writer, token);
+        }
+        finally { update.DiscardPreparedState?.Invoke(); }
+    }
+
+    [Fact]
     public async Task RepeatedTextEditsReuseAnalysisUntilAnExpressionChanges()
     {
         using var fixture = new Fixture();
@@ -77,13 +101,19 @@ public sealed partial class IncrementalSyncTests
         await Verify(true);
         Edit("保存先名称", "Read()", "// 保存方法");
         await Verify(true);
+        Edit("保存先のファイル名", "Read()", "// 保存方法");
+        await Verify(true);
+        Edit("名前", "Read()", "// 保存方法");
+        await Verify(true);
+        Edit("名前", "Read()", "// 使い方と保存方法");
+        await Verify(true);
         File.AppendAllText(Path.Combine(fixture.Root, "Guide.md"), "\nMore information\n");
         await Verify(true);
         fixture.WriteLibrary("System.Math.Abs(2)", 0);
         await Verify(false);
         fixture.WriteLibrary("0", 0);
         await Verify(false);
-        Edit("保存先名称", "Number", "// 保存方法");
+        Edit("名前", "Number", "// 使い方と保存方法");
         await Verify(false);
 
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -94,7 +124,7 @@ public sealed partial class IncrementalSyncTests
         using var command = db.CreateCommand();
         command.CommandText = "DELETE FROM meta WHERE key='markdown_snapshot_id'";
         Assert.Equal(1, command.ExecuteNonQuery());
-        Edit("次のラベル", "Number", "// 保存方法");
+        Edit("変更", "Number", "// 使い方と保存方法");
         var update = IncrementalSyncPlanner.Plan(new(options, false), token);
         var error = await Assert.ThrowsAsync<IndexStoreException>(() => executor.BuildAsync(update, token));
         Assert.Equal("INDEX_INVALID_SNAPSHOT", error.Code);

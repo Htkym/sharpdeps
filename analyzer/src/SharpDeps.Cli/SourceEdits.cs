@@ -10,6 +10,7 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Roslyn;
+using SharpDeps.Analysis.Roslyn.Evidence;
 using SharpDeps.Index;
 
 public static partial class CliIndexer
@@ -102,7 +103,9 @@ public static partial class CliIndexer
                 }
                 if (ranges.Count == 0) continue;
                 var spans = ranges.ToArray();
-                if (MaskedHash(source.Text, spans) is { } hash) result.Add(source.File.SourceId, new(hash, spans));
+                if (MaskedHash(source.Text, spans) is { } hash)
+                    result.Add(source.File.SourceId, new(hash, spans,
+                        source.HasBom || root.ContainsDirectives ? null : projects.GetValueOrDefault(recipe.Variant.ProjectPath)));
 
                 void Collect(ExpressionSyntax expression)
                 {
@@ -167,10 +170,21 @@ public static partial class CliIndexer
             var absolute = InsideRoot(options.Root, path);
             var stamp = IncrementalSyncPlanner.Timestamp(absolute);
             var input = await ReadInput(absolute, token);
-            if (input.EncodingName != "utf8" || input.Text.Length != file.Utf16Length
-                || MaskedHash(input.Text, proof.Ranges) != proof.Hash) return null;
+            if (input.EncodingName != "utf8" || file.Utf16Length is not int size) return null;
             hashes.Add(file.SourceId, input.Hash);
-            files[index] = file with { ContentHash = input.Hash, MtimeNs = stamp, ByteLength = input.Bytes };
+            var updated = files[index] = file with
+            {
+                ContentHash = input.Hash, MtimeNs = stamp, ByteLength = input.Bytes, Utf16Length = input.Text.Length
+            };
+            if (input.Text.Length != size)
+            {
+                if (plan.Changed.Length != 1 || proof.Project == null || input.HasBom ||
+                    FindResize(input.Text, size, proof) is not { } edit) return null;
+                var selected = reader.ForCodeUpdate(token, proof.Project);
+                return ResizeText(options, plan, selected, files, hashes, new(absolute, updated, input.Text, false),
+                    edit, proof, token);
+            }
+            if (MaskedHash(input.Text, proof.Ranges) != proof.Hash) return null;
         }
         var previous = reader.ForSourceEdit(token);
         if (previous.DeferredCodeEdges == null || previous.SourceLayouts is not { } layouts ||
@@ -178,9 +192,83 @@ public static partial class CliIndexer
         return ReuseSource(options, plan, previous, files, hashes, token);
     }
 
+    private static TextResize? FindResize(string text, int size, SourceEditProof proof)
+    {
+        var ranges = proof.Ranges;
+        var change = text.Length - size;
+        if (ranges.Length % 2 != 0 || size < 1 || change is > 512 or < -512 ||
+            (long)size * ranges.Length > 2 * 1024 * 1024) return null;
+        for (int i = 0; i < ranges.Length; i += 2)
+        {
+            int start = ranges[i], width = ranges[i + 1];
+            if (start < 0 || width < 1 || start > size - width || width + change <= 0 ||
+                !PlainText(text.AsSpan(start, width + change))) continue;
+            var prior = string.Concat(text.AsSpan(0, start), new string(' ', width), text.AsSpan(start + width + change));
+            if (MaskedHash(prior, ranges) == proof.Hash) return new(start, width, change);
+        }
+        return null;
+    }
+
+    private static (IndexProject Project, CliProjectReuse.Cached Build)? SourceProject(IndexSnapshot previous,
+        string root, string source, CancellationToken token)
+    {
+        if (previous.DeferredNodeCount == null || previous.SourceLayouts?.ContainsKey(source) != true ||
+            previous.Projects is not [var project]) return null;
+        try
+        {
+            if (ProjectCache.Decode(project.BuildCache, token) is not [var cached] || !CanReuseSourceEdits(cached) ||
+                !PathComparer.Equals(cached.Recipe.Variant.ProjectPath, InsideRoot(root, project.Path))) return null;
+            return (project, previous.ReboundSources == null ? cached : CliProjectReuse.Rebind(cached, previous.ReboundSources));
+        }
+        catch (Exception error) when (UnusableEdit(error))
+        {
+            token.ThrowIfCancellationRequested();
+            PhaseMetrics.Decision("sync.recipe", "unusable");
+            return null;
+        }
+    }
+
+    private static bool UnusableEdit(Exception error) => error is InvalidDataException or JsonException or ArgumentException
+        or InvalidOperationException or KeyNotFoundException or OverflowException or EndOfStreamException;
+
+    private static CliIndexBuild? ResizeText(CliIndexOptions options, SyncPlan plan, IndexSnapshot previous,
+        IndexFile[] files, Dictionary<string,string> hashes, InputText input, TextResize edit,
+        SourceEditProof proof, CancellationToken token)
+    {
+        var file = input.File;
+        if (SourceProject(previous, options.Root, file.SourceId, token) is not (var project, var cached)) return null;
+        var old = cached.Extraction;
+        var tree = Array.FindIndex(cached.Recipe.Sources, path => PathComparer.Equals(path, input.AbsolutePath));
+        if (old.Operations is not { } op || (uint)tree >= (uint)op.Trees.Length) return null;
+        var slice = op.Trees[tree];
+        if (slice.Calls?.Any(c => c.Start < edit.End && c.Start + c.ReceiverLength > edit.Start) == true) return null;
+        var lines = GraphProjection.LineStarts(input.Text);
+        var line = Array.BinarySearch(lines, edit.Start);
+        if (line < 0) line = ~line - 1;
+        var evidence = new List<CollectedEvidence>(old.Evidence.Length);
+        if (line < 0 || Relocate(old, file, edit, line, evidence) is not { } table) return null;
+        var parts = op.Trees.ToArray();
+        parts[tree] = slice with { Calls = slice.Calls?.Select(c => c.Start >= edit.End
+            ? c with { Start = c.Start + edit.Change } : c).ToArray() };
+        var build = cached with
+        {
+            Extraction = old with { Symbols = table, Evidence = evidence.ToArray(), Operations = op with { Trees = parts, Layout = null } }
+        };
+        var spans = proof.Ranges.ToArray();
+        for (var i = 0; i < spans.Length; i += 2)
+        {
+            if (spans[i] == edit.Start) spans[i + 1] += edit.Change;
+            else if (spans[i] >= edit.End) spans[i] += edit.Change;
+        }
+        if (MaskedHash(input.Text, spans) is not { } hash) return null;
+        var delta = new SourceDelta(file.SourceId, input.Text.Length, 0, [], [], [], []) { Resize = edit };
+        return ReuseSource(options, plan, previous, files, hashes, token, delta, lines,
+            project with { BuildCache = ProjectCache.Encode([build]) }, new(hash, spans, proof.Project));
+    }
+
     private static CliIndexBuild? ReuseSource(CliIndexOptions options, SyncPlan plan, IndexSnapshot previous,
         IndexFile[] files, Dictionary<string,string> hashes, CancellationToken token, SourceDelta? delta = null,
-        int[]? lines = null, IndexProject? project = null)
+        int[]? lines = null, IndexProject? project = null, SourceEditProof? resized = null)
     {
         var edits = previous.EditProofs!;
         var headers = JsonSerializer.Deserialize<PackageCheck[]>(edits.PackageInputs);
@@ -189,15 +277,17 @@ public static partial class CliIndexer
         var graph = previous.Graph;
         var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
             && d.Code != "cli.semanticGraphReused").ToList();
-        if (delta == null) diagnostics.Add(new("cli.semanticGraphReused", 1));
+        if (delta == null || delta.Resize != null) diagnostics.Add(new("cli.semanticGraphReused", 1));
         else PhaseMetrics.Count("graph.files-replaced", 1);
         diagnostics.Add(new("cli.projectCollectorsReused", graph.Variants.Count));
         foreach (var variant in graph.Variants) diagnostics.Add(new("cli.projectReused." + variant.Id, 1));
+        var next = delta == null ? edits : edits.After(hashes, delta);
+        if (resized != null) next.Files.Add(delta!.SourceId, resized);
         var snapshot = RebindContent(previous, files, hashes, Guid.NewGuid().ToString("N"),
             checked(graph.Generation + 1), diagnostics, delta, lines) with
         {
             Projects = project == null ? previous.Projects : [project],
-            EditProofs = delta == null ? edits : edits.After(hashes, delta)
+            EditProofs = next
         };
         PhaseMetrics.Count("projects.reused", graph.Variants.Count);
         return new(snapshot, () => VerifyRetained(options, plan, snapshot, headers, token))

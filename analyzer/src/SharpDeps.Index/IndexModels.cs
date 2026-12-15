@@ -105,7 +105,7 @@ internal sealed record SourceEdits(Dictionary<string, SourceEditProof> Files, by
         return this with { Files = Files.Where(p => !hashes.ContainsKey(p.Key)).ToDictionary(), Calls = calls };
     }
 }
-internal sealed record SourceEditProof(string Hash, int[] Ranges);
+internal sealed record SourceEditProof(string Hash, int[] Ranges, string? Project = null);
 public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<IndexFile> Files,
     IReadOnlyList<IndexDocumentIdentity> Documents, IReadOnlyList<IndexAlias> Aliases,
     IReadOnlyList<IndexSearchText> SearchText,

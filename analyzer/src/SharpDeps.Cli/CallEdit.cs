@@ -2,7 +2,6 @@ namespace SharpDeps.Cli;
 
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Diagnostics;
@@ -29,8 +28,7 @@ public static partial class CliIndexer
             change is > 128 or < -128 || current.Hash == old.ContentHash) return null;
         using var timing = PhaseMetrics.Measure("sync.call");
         try { return MatchCall(); }
-        catch (Exception error) when (error is InvalidDataException or JsonException or ArgumentException
-            or InvalidOperationException or KeyNotFoundException or OverflowException or EndOfStreamException)
+        catch (Exception error) when (UnusableEdit(error))
         {
             token.ThrowIfCancellationRequested();
             PhaseMetrics.Decision("sync.call", "unusable");
@@ -40,16 +38,12 @@ public static partial class CliIndexer
         CliIndexBuild? MatchCall()
         {
             var previous = reader.ForCodeUpdate(token, owner.Project);
-            if (previous.DeferredNodeCount == null || previous.SourceLayouts?.ContainsKey(old.SourceId) != true ||
-                previous.Projects is not [var project]) return null;
+            if (SourceProject(previous, options.Root, old.SourceId, token) is not (var project, var cached)) return null;
             var tree = owner.Tree;
-            if (ProjectCache.Decode(project.BuildCache, token) is not [var cached] || !CanReuseSourceEdits(cached)) return null;
             var recipe = cached.Recipe;
-            if (!PathComparer.Equals(recipe.Variant.ProjectPath, InsideRoot(options.Root, project.Path)) ||
-                cached.Extraction.Operations is not { StringMethods: { Length: > 0 } methods } op ||
+            if (cached.Extraction.Operations is not { StringMethods: { Length: > 0 } methods } op ||
                 (uint)tree >= (uint)op.Trees.Length || tree >= recipe.Sources.Length || !PathComparer.Equals(recipe.Sources[tree], absolute) ||
                 op.Trees[tree].Calls is not { } sites) return null;
-            if (previous.ReboundSources != null) cached = CliProjectReuse.Rebind(cached, previous.ReboundSources);
             var file = old with { ContentHash = current.Hash, Utf16Length = current.Text.Length, ByteLength = current.Bytes, MtimeNs = stamp };
             var input = new InputText(absolute, file, current.Text, false);
             for (int i = 0; i < sites.Length; i++)
@@ -129,19 +123,8 @@ public static partial class CliIndexer
             .LastOrDefault(r => r.Producer == "roslyn-operation" && r.Evidence.DocumentId == source &&
                 r.Evidence.Kind == "calls" && r.Evidence.PhysicalSpan is { } span && span.Start < start && span.Start + span.Length > limit);
         if (owner?.Evidence.SourceTypeId is not { } type) return null;
-        for (int i = 0; i < old.Evidence.Length; i++)
-        {
-            var row = old.Evidence[i];
-            var e = row.Evidence;
-            if (e.DocumentId != source) { edits.Add(row); continue; }
-            if (e.PhysicalSpan is not { } p || e.MappedLocation != null || row.HttpGetDeclaration != null ||
-                row.Producer is not ("roslyn-declaration" or "roslyn-operation" or "roslyn-endpoint")) return null;
-            var span = Move(p);
-            var id = Identity.EvidenceId(e.RelationId, e.Kind, source, row.Producer == "roslyn-endpoint"
-                ? $"{span.Start}:{span.Length}" : $"{span.StartLine}:{span.StartCharacter}:{span.Length}");
-            if (i != index || site.Method == null)
-                edits.Add(row with { Evidence = e with { Id = id, PhysicalSpan = span, SourceContentHash = file.ContentHash } });
-        }
+        var moved = Relocate(old, file, new(cut, limit - cut, change), line, edits, site.Method == null ? -1 : index);
+        if (moved == null) return null;
         if (target != null)
         {
             var length = limit + change - start;
@@ -157,7 +140,6 @@ public static partial class CliIndexer
             edits.Insert(index, new(record, owner.SourceVariantId, owner.SourceNamespaceId, null, null, true,
                 owner.CanonicalSourceMemberId, target.LegacyMemberId, TargetSymbol: target, Producer: "roslyn-operation"));
         }
-        var tables = old.Symbols;
         var calls = sites.Select((s, i) => i == siteIndex ? s with { Method = target?.Name } : s with
         {
             Start = s.Start >= limit ? s.Start + change : s.Start, Index = i > siteIndex ? s.Index + diff : s.Index
@@ -169,31 +151,49 @@ public static partial class CliIndexer
         return cached with
         {
             Recipe = cached.Recipe with { BindingFilter = bits },
-            Extraction = old with
+            Extraction = old with { Symbols = moved, Evidence = edits.ToArray(), Operations = op with { Trees = parts, Layout = null } }
+        };
+    }
+
+    private static CliProjectReuse.Symbols? Relocate(CliProjectReuse.Extraction old, IndexFile file, TextResize edit,
+        int line, List<CollectedEvidence> edits, int removedIndex = -1)
+    {
+        var source = file.SourceId;
+        for (int i = 0; i < old.Evidence.Length; i++)
+        {
+            var row = old.Evidence[i];
+            var e = row.Evidence;
+            if (e.DocumentId != source) { edits.Add(row); continue; }
+            if (e.PhysicalSpan is not { } p || e.MappedLocation != null || row.HttpGetDeclaration != null ||
+                row.Producer is not ("roslyn-declaration" or "roslyn-operation" or "roslyn-endpoint")) return null;
+            var span = Move(p);
+            var id = Identity.EvidenceId(e.RelationId, e.Kind, source, row.Producer == "roslyn-endpoint"
+                ? $"{span.Start}:{span.Length}" : $"{span.StartLine}:{span.StartCharacter}:{span.Length}");
+            if (i != removedIndex)
+                edits.Add(row with { Evidence = e with { Id = id, PhysicalSpan = span, SourceContentHash = file.ContentHash } });
+        }
+        var tables = old.Symbols;
+        return tables with
+        {
+            Types = tables.Types.Select(t => t with { Declarations = Shift(t.Declarations) }).ToArray(),
+            Members = tables.Members.Select(m => m with
             {
-                Symbols = tables with
-                {
-                    Types = tables.Types.Select(t => t with { Declarations = Shift(t.Declarations) }).ToArray(),
-                    Members = tables.Members.Select(m => m with
-                    {
-                        Declarations = Shift(m.Declarations),
-                        HarnessDeclarations = m.HarnessDeclarations == null ? null : Shift(m.HarnessDeclarations)
-                    }).ToArray()
-                },
-                Evidence = edits.ToArray(), Operations = op with { Trees = parts, Layout = null }
-            }
+                Declarations = Shift(m.Declarations),
+                HarnessDeclarations = m.HarnessDeclarations == null ? null : Shift(m.HarnessDeclarations)
+            }).ToArray()
         };
 
         PhysicalSpan Move(PhysicalSpan p)
         {
-            if (p.Start >= limit) return p with
+            var next = edit.Move(new(p.Start, p.Length));
+            if (next.Start == p.Start && next.Length == p.Length) return p;
+            var displacement = next.Start - p.Start;
+            return p with
             {
-                Start = p.Start + change,
-                StartCharacter = p.StartLine == line ? p.StartCharacter + change : p.StartCharacter,
-                EndCharacter = p.EndLine == line ? p.EndCharacter + change : p.EndCharacter
+                Start = next.Start, Length = next.Length,
+                StartCharacter = p.StartCharacter + (p.StartLine == line ? displacement : 0),
+                EndCharacter = p.EndCharacter + (p.EndLine == line ? displacement + next.Length - p.Length : 0)
             };
-            if (p.Start + p.Length <= cut) return p;
-            return p with { Length = p.Length + change, EndCharacter = p.EndLine == line ? p.EndCharacter + change : p.EndCharacter };
         }
 
         SymbolDeclarationLocation[] Shift(IReadOnlyList<SymbolDeclarationLocation> declarations) => declarations.Select(d =>

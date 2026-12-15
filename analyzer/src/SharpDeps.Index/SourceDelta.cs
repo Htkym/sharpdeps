@@ -11,9 +11,20 @@ internal sealed record ExternalReference(HarnessNode Node, HarnessSymbolOccurren
     internal long Size => Unique ? (long)Node.Name.Length + (Node.Signature?.Length ?? 0) : 0;
 }
 
+internal readonly record struct TextResize(int Start, int Width, int Change)
+{
+    internal int End => Start + Width;
+
+    internal HarnessRawSpan Move(HarnessRawSpan span) =>
+        span.Start >= End ? new(checked(span.Start + Change), span.Length)
+        : span.End <= Start ? span : new(span.Start, checked(span.Length + Change));
+}
+
 internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdges, HarnessEdge[] Edges,
     HarnessSymbolOccurrence[] Declarations, ExternalReference[] Added, ExternalReference[] Removed)
 {
+    public TextResize? Resize { get; init; }
+
     private const int MaxAdded = 16;
     private const int MaxText = 64 * 1024;
     internal const int MaxChanges = 16;
@@ -30,9 +41,15 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
         (symbol.DocumentationId?.Length ?? 0) + (symbol.Project?.Length ?? 0) + (symbol.Namespace?.Length ?? 0) +
         (symbol.VariantId?.Length ?? 0) + (symbol.SourceId?.Length ?? 0);
 
-    internal bool Fits => Added.Length <= MaxAdded && Added.Sum(a => CatalogSize(a.Binding)) <= MaxText &&
-        Added.All(a => a.Node.Name.Length <= IndexSnapshotValidator.MaximumSearchFieldUtf16 &&
-            a.Node.Signature?.Length is not > IndexSnapshotValidator.MaximumSearchFieldUtf16);
+    internal bool Fits => Resize is { } edit
+        ? PreviousEdges == 0 && Edges.Length == 0 && Declarations.Length == 0 && Added.Length == 0 && Removed.Length == 0
+            && Length >= 0 && Length <= IndexSnapshotValidator.MaximumInputFileBytes
+            && edit.Start >= 0 && edit.Width > 0 && edit.Width + (long)edit.Change > 0
+            && edit.Start + (long)edit.Width <= IndexSnapshotValidator.MaximumInputFileBytes
+            && edit.Start + (long)edit.Width + edit.Change <= Length
+        : Added.Length <= MaxAdded && Added.Sum(a => CatalogSize(a.Binding)) <= MaxText &&
+            Added.All(a => a.Node.Name.Length <= IndexSnapshotValidator.MaximumSearchFieldUtf16 &&
+                a.Node.Signature?.Length is not > IndexSnapshotValidator.MaximumSearchFieldUtf16);
     internal IEnumerable<string> ReferenceNames() => Added.Concat(Removed).SelectMany(a => new[]
         { a.Node.Id, a.Binding.FullName, a.Binding.ShortName, a.Binding.DocumentationId }).OfType<string>();
 
@@ -60,7 +77,12 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
 
     internal SourceDelta? Then(SourceDelta next)
     {
-        if (SourceId != next.SourceId || Edges.Length != next.PreviousEdges) return null;
+        if (SourceId != next.SourceId) return null;
+        if (Resize is { } first)
+            return next.Resize is { } second && Fits && next.Fits && first.Start == second.Start &&
+                first.Width + first.Change == second.Width && Length + second.Change == next.Length
+                ? next with { Resize = first with { Change = first.Change + second.Change } } : null;
+        if (next.Resize != null || Edges.Length != next.PreviousEdges) return null;
         var result = next with
         {
             PreviousEdges = PreviousEdges,
@@ -92,6 +114,7 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
     {
         if (!Fits || hashes == null || !hashes.TryGetValue(SourceId, out var hash) || Length < 0 ||
             PreviousEdges < 0 || Edges.Any(e => e.Evidence?.SourceId != SourceId)) throw Invalid();
+        if (Resize is { } resize) return ApplyResize(saved, edges, hash, resize);
         var graph = saved.Graph;
         var workspace = Guid.ParseExact(graph.WorkspaceId[3..], "N");
         var updates = Declarations.ToDictionary(o => o.Id);
@@ -136,6 +159,41 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
             },
             Catalog = IndexReuseSymbol.Ordered(saved.Catalog.Except(Removed.Select(a => a.Binding)).Concat(Added.Select(a => a.Binding))),
             SearchText = deferred ? [] : saved.SearchText.Where(t => !drop.Contains(t.NodeId)).Concat(added.Select(a => a.Search)).ToArray()
+        };
+    }
+
+    private IndexSnapshot ApplyResize(IndexSnapshot saved, IReadOnlyList<HarnessEdge>? edges, string hash, TextResize edit)
+    {
+        var graph = saved.Graph;
+        if (edit.Change == 0) return saved with { Graph = graph with { Edges = edges ?? [] } };
+        var workspace = Guid.ParseExact(graph.WorkspaceId[3..], "N");
+
+        HarnessLocation Shift(HarnessLocation location) => location.SourceId != SourceId ? location : location with
+        {
+            ContentHash = hash, RawSpan = location.RawSpan is { } span ? edit.Move(span) : null
+        };
+
+        HarnessEdge MoveEdge(HarnessEdge item)
+        {
+            if (item.Evidence?.SourceId != SourceId) return item;
+            var edge = item with { Evidence = Shift(item.Evidence) };
+            return edge with { Id = SavedEvidence.EdgeId(workspace, edge) ?? throw Invalid() };
+        }
+
+        return saved with
+        {
+            Graph = graph with
+            {
+                Nodes = graph.Nodes.Select(n => n.Location?.SourceId == SourceId
+                    ? n with { Location = Shift(n.Location) } : n).ToArray(),
+                SymbolOccurrences = graph.SymbolOccurrences.Select(o =>
+                    o.Location?.SourceId != SourceId && o.Declarations?.Any(v => v.SourceId == SourceId) != true ? o : o with
+                    {
+                        Location = o.Location == null ? null : Shift(o.Location),
+                        Declarations = o.Declarations?.Select(Shift).ToArray()
+                    }).ToArray(),
+                Edges = edges?.Select(MoveEdge).ToArray() ?? []
+            }
         };
     }
 
