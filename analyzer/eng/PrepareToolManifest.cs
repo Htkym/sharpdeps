@@ -1,7 +1,17 @@
+using System;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.Loader;
 using System.Text.Json.Nodes;
+
+if (args is ["--profile", var image, var sdk, var profile])
+{
+    CreateStartupProfile(image, sdk, profile);
+    return;
+}
 
 if (args is ["--compress", var packagePath])
 {
@@ -45,3 +55,65 @@ foreach (var name in args.Skip(4))
     assets[path] = new JsonObject { ["rid"] = rid, ["assetType"] = "runtime", ["localPath"] = path };
 }
 File.WriteAllText(args[1], manifest.ToJsonString());
+
+static void CreateStartupProfile(string image, string sdk, string output)
+{
+    string[] paths = [Path.GetDirectoryName(image)!, Path.Combine(sdk, "DotnetTools", "dotnet-format"), sdk];
+    AssemblyLoadContext.Default.Resolving += (context, name) =>
+    {
+        foreach (var directory in paths)
+        {
+            var path = Path.Combine(directory, name.Name + ".dll");
+            if (File.Exists(path)) return context.LoadFromAssemblyPath(path);
+        }
+        return null;
+    };
+
+    var assembly = Assembly.LoadFrom(image);
+    var profile = new PersistedAssemblyBuilder(new AssemblyName("Startup"), typeof(object).Assembly);
+    var module = profile.DefineDynamicModule("Startup");
+    const MethodAttributes global = MethodAttributes.Public | MethodAttributes.Static;
+    var groups = module.DefineGlobalMethod("AssemblyDictionary", global, typeof(void), Type.EmptyTypes).GetILGenerator();
+    var methods = module.DefineGlobalMethod("StartupMethods", global, typeof(void), Type.EmptyTypes);
+    groups.Emit(OpCodes.Ldstr, assembly.GetName().Name + ";");
+    groups.Emit(OpCodes.Ldtoken, methods);
+    groups.Emit(OpCodes.Pop);
+    groups.Emit(OpCodes.Ret);
+
+    var body = methods.GetILGenerator();
+    const BindingFlags declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static |
+        BindingFlags.Instance | BindingFlags.DeclaredOnly;
+    foreach (var type in assembly.GetTypes())
+    {
+        var owner = type;
+        while (owner.DeclaringType is { } parent) owner = parent;
+        foreach (var method in type.GetMethods(declared).Cast<MethodBase>().Concat(type.GetConstructors(declared)))
+        {
+            if (method.IsAbstract || method.ContainsGenericParameters || !OnStartupPath(owner, method) ||
+                method.GetMethodBody() is null) continue;
+            if (method is ConstructorInfo ctor) body.Emit(OpCodes.Ldtoken, module.GetMethodMetadataToken(ctor));
+            else body.Emit(OpCodes.Ldtoken, (MethodInfo)method);
+            body.Emit(OpCodes.Pop);
+        }
+    }
+    if (body.ILOffset == 0) throw new InvalidDataException($"No startup methods in {image}.");
+    body.Emit(OpCodes.Ret);
+    module.CreateGlobalFunctions();
+    profile.Save(output);
+}
+
+static bool OnStartupPath(Type owner, MethodBase method) => owner.Name switch
+{
+    "Program" or "CliApplication" or "CliArguments" or "CliPaths" or "CliIndexOptions" or "CliIndexBuild"
+        or "CliWorkspace" or "CliWorkspaceState" or "SyncPlan" or "IncrementalSyncPlanner" or "SdkRoslyn"
+        or "CoordinatorProtocol" or "CoordinatorUpdate" or "CoordinatorOwner" or "CoordinatorResult"
+        or "SyncInputs" or "IndexDatabase" or "IndexPaths" or "MarkdownTransaction" or "MarkdownBindings"
+        or "DocumentPartition" or "IndexStage" or "IndexFile" or "IndexSnapshot" or "IndexDocumentIdentity"
+        or "IndexSectionIdentity" or "IndexSearchText" or "ParagraphProof" or "DocumentKeys" or "SearchTokenizer"
+        or "EvidenceParts" or "SavedEvidence" or "SnapshotEncoder" or "SnapshotDecoder" or "FreshnessChecker"
+        or "HarnessIdentity" or "MarkdownIdentity" or "PhaseMetrics" or "SourceTextEncoding" => true,
+    "CliIndexer" => !method.DeclaringType!.Name.Contains("BuildCoreAsync") && !method.Name.Contains("BuildCoreAsync"),
+    "IndexWriter" => method.IsConstructor || method.Name == "Dispose" || method.Name.StartsWith("Open", StringComparison.Ordinal)
+        || method.Name.Contains("Markdown") || method.Name.Contains("Append"),
+    _ => false
+};

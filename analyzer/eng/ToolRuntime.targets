@@ -19,21 +19,25 @@
       <_Crossgen Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(_Crossgen).exe</_Crossgen>
     </PropertyGroup>
     <ItemGroup>
-      <_SharedStartup Include="$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll" />
-      <_WindowsStartup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Analysis.Core.dll;@(_SharedStartup)" />
+      <_Profiled Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Analysis.Core.dll" />
+      <_Startup Include="@(_Profiled)">
+        <ProfileOptions>--partial --mibc &quot;$(_StartupDir)%(_Profiled.Filename).mibc&quot;</ProfileOptions>
+      </_Startup>
+      <_Startup Include="$(PublishDir)SharpDeps.Mcp.dll" />
     </ItemGroup>
     <MakeDir Directories="$(_StartupDir);$(_StartupDir)linux-x64" />
-    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_SharedStartup.FullPath)&quot; -r:&quot;$(_LinuxReferences)*.dll&quot; --targetos linux $(_StartupOptions) -o &quot;$(_StartupDir)linux-x64/%(_SharedStartup.Filename).dll&quot;" />
-    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_WindowsStartup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; --targetos windows $(_StartupOptions) -o &quot;$(_StartupDir)%(_WindowsStartup.Filename).dll&quot;" />
     <Csc Sources="$(MSBuildThisFileDirectory)PrepareToolManifest.cs" References="@(ReferencePath)" TargetType="Exe" NoStandardLib="true" NoConfig="true"
          OutputAssembly="$(_StartupDir)PrepareToolManifest.dll" />
-    <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; &quot;$(PublishDir)$(AssemblyName).deps.json&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; $(_StartupRid) $(TargetFramework) @(_WindowsStartup->'%(Filename).dll', ' ')" />
-    <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; linux-x64 $(TargetFramework) @(_SharedStartup->'%(Filename).dll', ' ')" />
+    <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; --profile &quot;%(_Profiled.FullPath)&quot; &quot;$(MSBuildBinPath)&quot; &quot;$(_StartupDir)%(_Profiled.Filename).mibc&quot;" />
+    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_LinuxReferences)*.dll&quot; --targetos linux $(_StartupOptions) %(_Startup.ProfileOptions) -o &quot;$(_StartupDir)linux-x64/%(_Startup.Filename).dll&quot;" />
+    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; --targetos windows $(_StartupOptions) %(_Startup.ProfileOptions) -o &quot;$(_StartupDir)%(_Startup.Filename).dll&quot;" />
+    <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; &quot;$(PublishDir)$(AssemblyName).deps.json&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; $(_StartupRid) $(TargetFramework) @(_Startup->'%(Filename).dll', ' ')" />
+    <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; linux-x64 $(TargetFramework) @(_Startup->'%(Filename).dll', ' ')" />
     <ItemGroup>
-      <TfmSpecificPackageFile Include="@(_SharedStartup->'$(_StartupDir)linux-x64/%(Filename).dll')" PackagePath="tools/$(TargetFramework)/any/runtimes/linux-x64/lib/$(TargetFramework)/" />
+      <TfmSpecificPackageFile Include="@(_Startup->'$(_StartupDir)linux-x64/%(Filename).dll')" PackagePath="tools/$(TargetFramework)/any/runtimes/linux-x64/lib/$(TargetFramework)/" />
       <TfmSpecificPackageFile Remove="$(PublishDir)$(AssemblyName).deps.json" />
       <TfmSpecificPackageFile Include="$(_StartupDir)$(AssemblyName).deps.json" PackagePath="tools/$(TargetFramework)/any/" />
-      <TfmSpecificPackageFile Include="@(_WindowsStartup->'$(_StartupDir)%(Filename).dll')" PackagePath="tools/$(TargetFramework)/any/$(_RuntimeDir)" />
+      <TfmSpecificPackageFile Include="@(_Startup->'$(_StartupDir)%(Filename).dll')" PackagePath="tools/$(TargetFramework)/any/$(_RuntimeDir)" />
     </ItemGroup>
   </Target>
   <Target Name="CompressToolPackage" AfterTargets="Pack" Condition="'$(Configuration)' == 'Release'">
