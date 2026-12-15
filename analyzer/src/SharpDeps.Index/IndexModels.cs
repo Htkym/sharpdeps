@@ -23,11 +23,12 @@ public sealed record IndexProject(string Name, string Path, string Tfm, byte[] C
     }
 
     internal IndexProject(string name, string path, string tfm, byte[] csprojHash, byte[] assetsHash, byte[] apiHash,
-        ReadOnlySpan<byte> cache) : this(name, path, tfm, csprojHash, assetsHash, apiHash, IndexDatabase.CompressCache(cache))
+        ReadOnlySpan<byte> cache) : this(name, path, tfm, csprojHash, assetsHash, apiHash, Compress(cache))
         => expandedLength = cache.Length;
 
     internal int CacheLength => expandedLength ?? bytes.Length;
-    internal byte[] EncodeCache() => expandedLength.HasValue ? bytes : IndexDatabase.CompressCache(bytes);
+    internal byte[] EncodeCache() => expandedLength.HasValue ? bytes : Compress(bytes);
+    private static byte[] Compress(ReadOnlySpan<byte> cache) => IndexDatabase.CompressCache(cache, quality: 3);
 }
 
 public sealed record DeltaPatch(IndexSnapshot Snapshot, IReadOnlyList<string> ChangedPaths)

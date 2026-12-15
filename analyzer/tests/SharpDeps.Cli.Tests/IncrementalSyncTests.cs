@@ -45,6 +45,42 @@ public sealed partial class IncrementalSyncTests
         Assert.Equal(full.Snapshot.Graph.Generation + 1, reader.Generation);
     }
 
+    [Fact(DisplayName = "Project caches distinguish endpoints with the same member ID and preserve source spans")]
+    public async Task CachePreservesReusedMemberIdentities()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var build = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, token);
+        var app = build.Snapshot.Projects.Single(p => p.Name == "App");
+        var project = Assert.Single(ProjectCache.Decode(app.BuildCache, token));
+        var template = project.Extraction.Evidence.First(x => x.Evidence.TargetMemberId != null);
+        Gen.Int[0, 15].Array[32].Sample(values =>
+        {
+            var facts = values.Select((value, index) => template with
+            {
+                Producer = "custom",
+                HarnessDeclarationOwners = null,
+                CanonicalTargetMemberId = value % 2 == 0 ? null : "overload",
+                SourceNamespaceId = value < 8 ? null : "nested",
+                Evidence = template.Evidence with
+                {
+                    Id = $"fact-{index}",
+                    PhysicalSpan = (value % 4) switch
+                    {
+                        0 => null,
+                        1 => new(index, value, 0, index, 0, index + value),
+                        2 => new(index, value, 0, index, 1, 0),
+                        _ => new(index, value, 0, index, 0, index + 1)
+                    }
+                }
+            }).ToArray();
+            var variant = project with { Extraction = project.Extraction with { Evidence = facts } };
+            var decoded = ProjectCache.Decode(ProjectCache.Encode([variant]), token);
+            Assert.Equal(facts, Assert.Single(decoded).Extraction.Evidence);
+        }, iter: 32, threads: 1);
+    }
+
     [Fact(DisplayName = "Generated C# body, public API and Markdown edits preserve the full graph")]
     public async Task IncrementalGraphMatchesColdAfterEdits()
     {

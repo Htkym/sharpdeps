@@ -1,5 +1,6 @@
 namespace SharpDeps.Cli;
 
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -26,7 +27,7 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var reader = new SnapshotDecoder(input, token);
         var version = reader.ReadByte();
-        if (version is not (2 or 3 or 4 or 5 or 6)) throw new InvalidDataException();
+        if (version is < 2 or > 7) throw new InvalidDataException();
         if (reader.Read7BitEncodedInt() != 2)
             return Decode(bytes, token).Select(Header.From).ToArray();
         return [version >= 3 ? ReadHeader(reader, version) : LegacyHeader(reader, bytes)];
@@ -157,6 +158,9 @@ internal static class ProjectCache
         return new(recipe, api, generated, restore, packages, operations);
     }
 
+    private readonly record struct Endpoint(string Entity, string? Type, string? Member, string? CanonicalMember,
+        string? Variant, string? Namespace, bool External = false, HarnessTargetSymbol? Symbol = null);
+
     internal static byte[] Encode(Cached[] projects)
     {
         using var output = new MemoryStream();
@@ -167,7 +171,9 @@ internal static class ProjectCache
     {
         output.SetLength(0);
         using var w = new SnapshotEncoder(output);
-        w.Write((byte)6);
+        var endpoints = new Dictionary<string, (int Id, Endpoint Value)>(StringComparer.Ordinal);
+        var nextEndpoint = 0;
+        w.Write((byte)7);
         w.Items(projects, project =>
         {
             WriteHeader(w, project);
@@ -209,25 +215,50 @@ internal static class ProjectCache
             w.Write7BitEncodedInt(start); w.Write7BitEncodedInt(length); w.Write7BitEncodedInt(line);
             w.Write7BitEncodedInt(column); w.Write7BitEncodedInt(endLine); w.Write7BitEncodedInt(endColumn);
         }
+        void WriteEndpoint(Endpoint endpoint)
+        {
+            ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(endpoints, endpoint.Member ?? endpoint.Entity, out var found);
+            if (found && slot.Value == endpoint)
+            {
+                w.Write7BitEncodedInt(slot.Id);
+                return;
+            }
+            slot = (++nextEndpoint, endpoint);
+            w.Write7BitEncodedInt(0);
+            w.Text(endpoint.Entity); w.Text(endpoint.Type); w.Text(endpoint.Member); w.Text(endpoint.CanonicalMember);
+            w.Text(endpoint.Variant); w.Text(endpoint.Namespace); w.Write(endpoint.External);
+            if (w.Present(endpoint.Symbol)) WriteTarget(w, endpoint.Symbol!);
+        }
+
         void Evidence(CollectedEvidence x)
         {
             var e = x.Evidence;
             var derived = e.PhysicalSpan != null && x.Producer is "roslyn-operation" or "roslyn-declaration" or "roslyn-di-registration";
             w.Text(derived ? null : e.Id);
-            w.Text(e.RelationId); w.Text(e.SourceEntityId); w.Text(e.TargetEntityId);
-            w.Text(e.SourceTypeId); w.Text(e.SourceMemberId); w.Text(e.TargetTypeId); w.Text(e.TargetMemberId);
+            w.Text(e.RelationId);
+            WriteEndpoint(new(e.SourceEntityId, e.SourceTypeId, e.SourceMemberId, x.CanonicalSourceMemberId,
+                x.SourceVariantId, x.SourceNamespaceId));
+            WriteEndpoint(new(e.TargetEntityId, e.TargetTypeId, e.TargetMemberId, x.CanonicalTargetMemberId,
+                x.TargetVariantId, x.TargetNamespaceId, x.TargetIsExternal, x.TargetSymbol));
             w.Text(e.Kind); w.Text(e.Origin); w.Text(e.DocumentId);
-            if (w.Present(e.PhysicalSpan) && e.PhysicalSpan is { } p)
+            if (e.PhysicalSpan is not { } p) w.Write((byte)0);
+            else if (p.StartLine == p.EndLine && p.StartCharacter + (long)p.Length == p.EndCharacter)
+            {
+                w.Write((byte)2);
+                w.Write7BitEncodedInt(p.Start); w.Write7BitEncodedInt(p.Length);
+                w.Write7BitEncodedInt(p.StartLine); w.Write7BitEncodedInt(p.StartCharacter);
+            }
+            else
+            {
+                w.Write((byte)1);
                 Position(p.Start, p.Length, p.StartLine, p.StartCharacter, p.EndLine, p.EndCharacter);
+            }
             if (w.Present(e.MappedLocation) && e.MappedLocation is { } m)
             {
                 w.Text(m.RelativePath); w.Write7BitEncodedInt(m.Line); w.Write7BitEncodedInt(m.Character);
             }
             w.Text(e.SourceContentHash); w.Text(e.Confidence); w.Write(e.PublicSurface); w.Text(e.Snippet);
-            w.Text(x.SourceVariantId); w.Text(x.SourceNamespaceId); w.Text(x.TargetVariantId); w.Text(x.TargetNamespaceId);
-            w.Write(x.TargetIsExternal); w.Text(x.CanonicalSourceMemberId); w.Text(x.CanonicalTargetMemberId); w.Text(x.Access);
-            if (w.Present(x.TargetSymbol) && x.TargetSymbol is { } s) WriteTarget(w, s);
-            w.Text(x.Producer);
+            w.Text(x.Access); w.Text(x.Producer);
             w.Items(x.HarnessDeclarationOwners, o => { w.Text(o.SourceMemberId); w.Write(o.PublicSurface); });
             w.Binding(x.ExtensionBinding); w.Http(x.HttpGetDeclaration); w.Text(x.Route);
         }
@@ -250,7 +281,8 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var r = new SnapshotDecoder(input, token);
         var version = r.ReadByte();
-        if (version is not (2 or 3 or 4 or 5 or 6)) throw new InvalidDataException();
+        if (version is < 2 or > 7) throw new InvalidDataException();
+        var endpoints = new List<Endpoint>();
         var projects = r.RequiredItems(() =>
         {
             var header = version >= 3 ? ReadHeader(r, version) : LegacyHeader(r, bytes);
@@ -271,19 +303,53 @@ internal static class ProjectCache
 
         int N() => r.Read7BitEncodedInt();
         SymbolDeclarationLocation Declaration() => new(r.Required(), r.Required(), N(), N(), N(), N(), N(), N());
+        Endpoint ReadEndpoint()
+        {
+            var id = N();
+            if (id != 0)
+                return (uint)(id - 1) < endpoints.Count ? endpoints[id - 1] : throw new InvalidDataException();
+            var endpoint = new Endpoint(r.Required(), r.Text(), r.Text(), r.Text(), r.Text(), r.Text(),
+                r.ReadBoolean(), r.ReadBoolean() ? ReadTarget(r) : null);
+            endpoints.Add(endpoint);
+            return endpoint;
+        }
+
+        PhysicalSpan? ReadPosition()
+        {
+            var kind = r.ReadByte();
+            if (kind == 0) return null;
+            if (kind == 1) return new(N(), N(), N(), N(), N(), N());
+            if (kind != 2 || version < 7) throw new InvalidDataException();
+            var start = N();
+            var length = N();
+            var line = N();
+            var column = N();
+            return new(start, length, line, column, line, checked(column + length));
+        }
+
         CollectedEvidence Evidence()
         {
             var savedId = r.Text();
-            var record = new EvidenceRecord(savedId ?? "", r.Required(), r.Required(), r.Required(),
-                r.Text(), r.Text(), r.Text(), r.Text(), r.Required(), r.Required(), r.Required(),
-                r.ReadBoolean() ? new PhysicalSpan(N(), N(), N(), N(), N(), N()) : null,
+            var relation = r.Required();
+            var source = version >= 7 ? ReadEndpoint() : default;
+            var target = version >= 7 ? ReadEndpoint() : default;
+            var record = new EvidenceRecord(savedId ?? "", relation,
+                version >= 7 ? source.Entity : r.Required(), version >= 7 ? target.Entity : r.Required(),
+                version >= 7 ? source.Type : r.Text(), version >= 7 ? source.Member : r.Text(),
+                version >= 7 ? target.Type : r.Text(), version >= 7 ? target.Member : r.Text(),
+                r.Required(), r.Required(), r.Required(), ReadPosition(),
                 r.ReadBoolean() ? new MappedLocation(r.Required(), N(), N()) : null,
                 r.Required(), r.Required(), r.ReadBoolean(), r.Text());
             if (record.RelationId.Length > 2048 || record.Kind.Length > 128 || record.DocumentId.Length > 2048)
                 throw new InvalidDataException();
             if (savedId is null) record = record with { Id = EvidenceId(record) ?? throw new InvalidDataException() };
-            return new(record, r.Required(), r.Text(), r.Text(), r.Text(), r.ReadBoolean(), r.Text(), r.Text(), r.Text(),
-                r.ReadBoolean() ? ReadTarget(r) : null, r.Text(),
+            if (version < 7)
+                return new(record, r.Required(), r.Text(), r.Text(), r.Text(), r.ReadBoolean(), r.Text(), r.Text(), r.Text(),
+                    r.ReadBoolean() ? ReadTarget(r) : null, r.Text(),
+                    r.Items(() => new HarnessDeclarationOwner(r.Text(), r.ReadBoolean())), r.Binding(), r.Http(), r.Text());
+            if (source.Variant == null || source.External || source.Symbol != null) throw new InvalidDataException();
+            return new(record, source.Variant, source.Namespace, target.Variant, target.Namespace, target.External,
+                source.CanonicalMember, target.CanonicalMember, r.Text(), target.Symbol, r.Text(),
                 r.Items(() => new HarnessDeclarationOwner(r.Text(), r.ReadBoolean())), r.Binding(), r.Http(), r.Text());
         }
     }
