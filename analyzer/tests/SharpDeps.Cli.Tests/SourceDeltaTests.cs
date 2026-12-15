@@ -7,6 +7,60 @@ using Xunit;
 public sealed partial class IncrementalSyncTests
 {
     [Fact]
+    public async Task RepeatedBodyEditsKeepTheOtherPartialDeclarationAndUnaffectedCalls()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        var source = Path.Combine(fixture.Root, "App/App.cs");
+        File.WriteAllText(Path.Combine(fixture.Root, "App/Other.cs"), "partial class App { int Read() => Calculate(1); }");
+        var calls = string.Concat(Enumerable.Repeat("n = System.Math.Abs(n);\n", 540));
+        void Edit(string expression) => File.WriteAllText(source, $$"""
+            partial class App
+            {
+                int Calculate(int n)
+                {
+                    n = System.Math.Abs(n);
+                    n = {{expression}};
+                    {{calls}}
+                    return n;
+                }
+            }
+            """);
+        Edit("System.Math.Abs(n)");
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        using var executor = new CoordinatorExecutor(writer);
+        var initial = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        initial.Publish(writer, token);
+
+        foreach (var expression in new[] { "System.Math.Abs(System.Math.Abs(n))", "n", "System.Math.Abs(n)" })
+        {
+            Edit(expression);
+            var metrics = Path.Combine(fixture.Root, ".sharpdeps", Guid.NewGuid().ToString("N"));
+            using (var run = SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Start(metrics, "fixture")!)
+            {
+                var update = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+                try
+                {
+                    update.Publish(writer, token);
+                    update.AdoptCommittedState?.Invoke();
+                }
+                finally { update.DiscardPreparedState?.Invoke(); }
+                run.Complete();
+            }
+            Assert.Contains("graph.files-replaced", PositiveCounters(metrics));
+            using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            var saved = reader.Snapshot(token);
+            var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false },
+                initial.Snapshot, token, null, () => Guid.ParseExact(saved.Graph.SnapshotId, "N"));
+            var differences = FullBuildOracle.Differences(new(cold.Snapshot, [], [], Environment.ProcessId),
+                new(saved, [], [], Environment.ProcessId));
+            Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(10)));
+        }
+    }
+
+    [Fact]
     public async Task SourceEditsPreservePhysicalSpansAndRebindMarkdownDocumentationIds()
     {
         using var fixture = new Fixture();

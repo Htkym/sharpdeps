@@ -25,7 +25,7 @@ public static partial class CliIndexer
         var before = old.Evidence.Where(Here).ToArray();
         var after = next.Evidence.Where(Here).ToArray();
         var local = before.Concat(after).ToArray();
-        if (local.Length > 1024 || local.Any(e => e.Evidence.Kind == "maps_route" || e.Evidence.MappedLocation != null ||
+        if (local.Length > SourceDelta.MaxComparedEdges || local.Any(e => e.Evidence.Kind == "maps_route" || e.Evidence.MappedLocation != null ||
             e.Evidence.PhysicalSpan == null || e.Producer == "roslyn-di-registration")) return null;
         var difference = before.Select(e => e.TargetSymbol).OfType<HarnessTargetSymbol>().ToHashSet();
         difference.SymmetricExceptWith(after.Select(e => e.TargetSymbol).OfType<HarnessTargetSymbol>().Distinct());
@@ -88,7 +88,6 @@ public static partial class CliIndexer
         static long DisplaySize(HarnessEdge edge) => (long)(edge.ExtensionBinding?.ReceiverTypeDisplay?.Length ?? 0)
             + (edge.ExtensionBinding?.ConstructedMethodDisplay?.Length ?? 0);
         var declarations = last.SymbolOccurrences.Where(o => o.Declarations?.Any(d => d.SourceId == source) == true).ToArray();
-        if (declarations.Any(o => o.Declarations!.Any(d => d.SourceId != source))) return null;
         var paths = previous.Files.Where(f => f.Kind == "project").ToDictionary(f => f.SourceId, f => f.RelativePath);
         var added = Changes(last, first, after);
         var removed = Changes(first, last, before);
@@ -96,7 +95,10 @@ public static partial class CliIndexer
         var delta = new SourceDelta(source, input.Text.Length, prior.Length, edges, declarations, added, removed);
         var names = delta.ReferenceNames().ToHashSet();
         if (names.Count != 0 && previous.Documents.Any(d => d.BindingNames == null || d.BindingNames.Any(names.Contains))) return null;
-        return delta.Fits ? delta : null;
+        if (!delta.Fits) return null;
+        if (prior.Length + edges.Length <= SourceDelta.MaxReplacedEdges) return delta;
+        return previous.Files.Single(f => f.SourceId == source).Utf16Length is int length
+            ? delta.Compact(prior, length) : null;
 
         bool InFile(SymbolDeclarationLocation d) => d.DocumentId == source;
         bool Here(CollectedEvidence e) => e.Evidence.DocumentId == source;

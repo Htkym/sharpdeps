@@ -20,10 +20,24 @@ internal readonly record struct TextResize(int Start, int Width, int Change)
         : span.End <= Start ? span : new(span.Start, checked(span.Length + Change));
 }
 
+internal readonly record struct EdgeWindow(int Start, int End, int Shift)
+{
+    internal bool Fits(int length)
+    {
+        var previous = (long)length - Shift;
+        return Start >= 0 && End >= Start && End + (long)Shift >= 0 && End <= previous + 1 &&
+            previous >= 0 && previous <= IndexSnapshotValidator.MaximumInputFileBytes;
+    }
+}
+
 internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdges, HarnessEdge[] Edges,
     HarnessSymbolOccurrence[] Declarations, ExternalReference[] Added, ExternalReference[] Removed)
 {
     public TextResize? Resize { get; init; }
+    public EdgeWindow? Window { get; init; }
+
+    internal const int MaxComparedEdges = 16 * 1024;
+    internal const int MaxReplacedEdges = 1024;
 
     private const int MaxAdded = 16;
     private const int MaxText = 64 * 1024;
@@ -41,15 +55,24 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
         (symbol.DocumentationId?.Length ?? 0) + (symbol.Project?.Length ?? 0) + (symbol.Namespace?.Length ?? 0) +
         (symbol.VariantId?.Length ?? 0) + (symbol.SourceId?.Length ?? 0);
 
-    internal bool Fits => Resize is { } edit
-        ? PreviousEdges == 0 && Edges.Length == 0 && Declarations.Length == 0 && Added.Length == 0 && Removed.Length == 0
-            && Length >= 0 && Length <= IndexSnapshotValidator.MaximumInputFileBytes
-            && edit.Start >= 0 && edit.Width > 0 && edit.Width + (long)edit.Change > 0
-            && edit.Start + (long)edit.Width <= IndexSnapshotValidator.MaximumInputFileBytes
-            && edit.Start + (long)edit.Width + edit.Change <= Length
-        : Added.Length <= MaxAdded && Added.Sum(a => CatalogSize(a.Binding)) <= MaxText &&
-            Added.All(a => a.Node.Name.Length <= IndexSnapshotValidator.MaximumSearchFieldUtf16 &&
-                a.Node.Signature?.Length is not > IndexSnapshotValidator.MaximumSearchFieldUtf16);
+    internal bool Fits
+    {
+        get
+        {
+            if (Length < 0 || Length > IndexSnapshotValidator.MaximumInputFileBytes || PreviousEdges < 0) return false;
+            if (Resize is { } edit)
+                return Window == null && PreviousEdges == 0 && Edges.Length == 0 && Declarations.Length == 0 &&
+                    Added.Length == 0 && Removed.Length == 0 && edit.Start >= 0 && edit.Width > 0 &&
+                    edit.Width + (long)edit.Change > 0 && edit.Start + (long)edit.Width <= IndexSnapshotValidator.MaximumInputFileBytes &&
+                    edit.Start + (long)edit.Width + edit.Change <= Length;
+            if (Window is { } window && (!window.Fits(Length) || PreviousEdges + (long)Edges.Length > MaxReplacedEdges))
+                return false;
+            return Added.Length <= MaxAdded && Added.Sum(a => CatalogSize(a.Binding)) <= MaxText &&
+                Added.All(a => a.Node.Name.Length <= IndexSnapshotValidator.MaximumSearchFieldUtf16 &&
+                    a.Node.Signature?.Length is not > IndexSnapshotValidator.MaximumSearchFieldUtf16);
+        }
+    }
+
     internal IEnumerable<string> ReferenceNames() => Added.Concat(Removed).SelectMany(a => new[]
         { a.Node.Id, a.Binding.FullName, a.Binding.ShortName, a.Binding.DocumentationId }).OfType<string>();
 
@@ -75,9 +98,47 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
     internal int EdgeChange => Edges.Length - PreviousEdges;
     internal long SearchChange => Added.Sum(a => a.Size) - Removed.Sum(a => a.Size);
 
+    internal SourceDelta? Compact(HarnessEdge[] prior, int oldLength)
+    {
+        var shift = Length - oldLength;
+        if (Edges.Any(e => e.Evidence?.RawSpan == null) || prior.Any(e => e.Evidence?.RawSpan == null)) return null;
+        var pending = new Dictionary<HarnessEdge, HarnessEdge>(Edges.Length);
+        foreach (var edge in Edges)
+            if (!pending.TryAdd(Key(edge, 0), edge)) return null;
+
+        var start = oldLength;
+        foreach (var edge in prior)
+            if (!pending.ContainsKey(Key(edge, 0))) start = Math.Min(start, Position(edge));
+        var end = Math.Max(start, -shift);
+        foreach (var edge in prior)
+        {
+            var offset = Position(edge);
+            if (offset >= end && !pending.ContainsKey(Key(edge, shift))) end = offset + 1;
+        }
+        var removed = 0;
+        foreach (var edge in prior)
+        {
+            var offset = Position(edge);
+            if (offset >= start && offset < end) removed++;
+            else if (!pending.Remove(Key(edge, offset < start ? 0 : shift))) return null;
+        }
+        var result = this with { Window = new(start, end, shift), PreviousEdges = removed, Edges = pending.Values.ToArray() };
+        return result.Fits ? result : null;
+
+        static int Position(HarnessEdge e) => e.Evidence!.RawSpan!.Value.Start;
+        static HarnessEdge Key(HarnessEdge e, int offset)
+            => e with { Id = "", Evidence = Translate(e.Evidence!, offset) };
+    }
+
+    private static HarnessLocation Translate(HarnessLocation location, int offset)
+    {
+        var span = location.RawSpan ?? throw Invalid();
+        return location with { ContentHash = null, RawSpan = new(checked(span.Start + offset), span.Length) };
+    }
+
     internal SourceDelta? Then(SourceDelta next)
     {
-        if (SourceId != next.SourceId) return null;
+        if (SourceId != next.SourceId || Window != null || next.Window != null) return null;
         if (Resize is { } first)
             return next.Resize is { } second && Fits && next.Fits && first.Start == second.Start &&
                 first.Width + first.Change == second.Width && Length + second.Change == next.Length
@@ -112,8 +173,8 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
     internal IndexSnapshot Apply(IndexSnapshot saved, IReadOnlyDictionary<string,string>? hashes,
         IReadOnlyList<HarnessEdge>? edges)
     {
-        if (!Fits || hashes == null || !hashes.TryGetValue(SourceId, out var hash) || Length < 0 ||
-            PreviousEdges < 0 || Edges.Any(e => e.Evidence?.SourceId != SourceId)) throw Invalid();
+        if (!Fits || hashes == null || !hashes.TryGetValue(SourceId, out var hash) ||
+            Edges.Any(e => e.Evidence?.SourceId != SourceId)) throw Invalid();
         if (Resize is { } resize) return ApplyResize(saved, edges, hash, resize);
         var graph = saved.Graph;
         var workspace = Guid.ParseExact(graph.WorkspaceId[3..], "N");
@@ -128,8 +189,10 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
         {
             if (!updates.Remove(prior.Id, out var next)) return prior;
             if (prior.LogicalSymbolId != next.LogicalSymbolId || prior.VariantId != next.VariantId ||
-                next.Location == null || next.Declarations == null || next.Declarations.Any(d => d.SourceId != SourceId) ||
-                prior.Declarations == null || prior.Declarations.Any(d => d.SourceId != SourceId))
+                next.Location == null || next.Declarations == null || prior.Declarations == null ||
+                !next.Declarations.Any(d => d.SourceId == SourceId) || !prior.Declarations.Any(d => d.SourceId == SourceId) ||
+                !next.Declarations.Where(d => d.SourceId != SourceId).Select(Bind).SequenceEqual(
+                    prior.Declarations.Where(d => d.SourceId != SourceId).Select(Bind)))
                 throw Invalid();
             return next with { Location = Bind(next.Location), Declarations = next.Declarations.Select(Bind).ToArray() };
         }
@@ -141,7 +204,23 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
         }
         var occurrences = graph.SymbolOccurrences.Where(o => !removed.Contains(o.Id)).Select(Update)
             .Concat(Added.Select(a => a.Occurrence)).OrderBy(o => o.Id, StringComparer.Ordinal).ToArray();
-        var relations = edges?.Where(e => e.Evidence?.SourceId != SourceId).Concat(Edges.Select(Rebind)).ToArray();
+
+        IEnumerable<HarnessEdge> Retained(IReadOnlyList<HarnessEdge> items)
+        {
+            foreach (var edge in items)
+            {
+                if (edge.Evidence?.SourceId != SourceId) yield return edge;
+                else if (Window is { } window)
+                {
+                    var start = edge.Evidence.RawSpan?.Start ?? throw Invalid();
+                    if (start < window.Start) yield return Rebind(edge);
+                    else if (start >= window.End)
+                        yield return Rebind(edge with { Evidence = Translate(edge.Evidence, window.Shift) });
+                }
+            }
+        }
+
+        var relations = edges == null ? null : Retained(edges).Concat(Edges.Select(Rebind)).ToArray();
         if (updates.Count != 0 || relations != null && relations.Length != edges!.Count + EdgeChange) throw Invalid();
         return saved with
         {
