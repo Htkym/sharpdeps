@@ -1,5 +1,17 @@
 # Change Log
 
+## 1.0.1
+
+### English
+
+- Restore MCP discovery for the unified `SharpDeps` NuGet package. It now declares both `DotnetTool` and `McpServer` and includes `.mcp/server.json` to launch `sharpdeps mcp` over stdio with the selected workspace.
+- Update with `dotnet tool update --global SharpDeps --version 1.0.1`. Existing `sharpdeps mcp` configurations and Schema 5 indexes still work.
+
+### 日本語
+
+- 統合版の `SharpDeps` を NuGet で MCP サーバーとして検索できるようにしました。`DotnetTool` と `McpServer` の両方を宣言し、指定した作業ディレクトリで `sharpdeps mcp` を起動する `.mcp/server.json` を同梱しました。
+- `dotnet tool update --global SharpDeps --version 1.0.1` で更新できます。既存の `sharpdeps mcp` の設定と Schema 5 の索引はそのまま使えます。
+
 ## 1.0.0
 
 ### English

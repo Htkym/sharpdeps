@@ -13,7 +13,7 @@ SharpDeps is a local **Model Context Protocol (MCP) server and CLI for C#**. It 
 | Which ASP.NET Core endpoint does it call? | `POST /api/drafts` in `Drafts.cs:12` |
 | Where is the feature documented? | The Japanese section “下書き保存” in `drafts.md:8` |
 
-## What's new in SharpDeps 1.0.0
+## What's new in SharpDeps 1.0
 
 - **Incremental indexing.** Run `sharpdeps sync --trusted` after an edit or use `sharpdeps watch --trusted`. SharpDeps reuses compiler inputs and checks public API hashes to limit reanalysis. Markdown-only edits can update links and search results without loading the full code graph.
 - **One .NET tool for CLI and MCP.** Search Japanese and English text, trace a path from Razor to SignalR, or open the source lines behind a result. A linked Git worktree can read the main checkout’s index.
@@ -36,7 +36,7 @@ These are two local Windows runs during 1.0 development with .NET SDK 11.0.101. 
 Install the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0). Run these commands from the workspace root. Replace `Shop.slnx` with your solution or project. Use `--trusted` only for code you trust. Sync can run MSBuild targets and source generators.
 
 ```sh
-dotnet tool install --global SharpDeps --version 1.0.0
+dotnet tool install --global SharpDeps --version 1.0.1
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps status
@@ -52,9 +52,11 @@ Start the client in your workspace. For clients that use `mcpServers`, add this 
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
 ```
 
+You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. Version 1.0.1 includes the launch manifest. To start the server without a global install, use `dnx SharpDeps@1.0.1 --yes -- mcp --root "/path/to/workspace"`.
+
 **With [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview)**, try `/sharpdeps:sharpdeps-query Trace implementations and callers of IDraftService` in Claude Code. No separate skill installation is required.
 
-**Without Skills over MCP**, keep the same server configuration. Ask your assistant to use `inspect` with `{"queries":["IDraftService"]}`, then `relations` with `{"symbol":"IDraftService.SaveAsync","direction":"incoming","edgeKinds":["calls"]}`. For a reusable local skill, extract `sharpdeps-query-1.0.0.zip` from [GitHub Releases](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.0) into your client’s skills directory. [Setup for Codex and Claude Code](docs/mcp.md#use-sharpdeps-without-skills-over-mcp)
+**Without Skills over MCP**, keep the same server configuration. Ask your assistant to use `inspect` with `{"queries":["IDraftService"]}`, then `relations` with `{"symbol":"IDraftService.SaveAsync","direction":"incoming","edgeKinds":["calls"]}`. For a reusable local skill, extract `sharpdeps-query-1.0.1.zip` from [GitHub Releases](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.1) into your client’s skills directory. [Setup for Codex and Claude Code](docs/mcp.md#use-sharpdeps-without-skills-over-mcp)
 
 The default server can query a saved index. Add `--trusted` for source reads and Markdown refreshes. To permit builds through MCP, also add `--allow-mutations`.
 

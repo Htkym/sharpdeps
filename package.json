@@ -2,7 +2,7 @@
   "name": "sharpdeps",
   "displayName": "SharpDeps — .NET Dependency Map",
   "description": "Explore C# and .NET dependency graphs in VS Code. Find cycles, trace method calls, jump to source lines and copy evidence for AI coding assistants.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "htkym",
   "license": "MIT",
   "repository": {

@@ -7,12 +7,14 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>sharpdeps</ToolCommandName>
     <PackageId>SharpDeps</PackageId>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
+    <PackageType>McpServer</PackageType>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackMcpServerManifest</TargetsForTfmSpecificContentInPackage>
     <PackageIcon>icon.png</PackageIcon>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>Local C# code search and dependency analysis for AI coding agents. Use the SharpDeps CLI or Model Context Protocol (MCP) server to find callers, interface implementations, dependency injection registrations, ASP.NET Core routes and linked Markdown. Includes incremental Roslyn indexing and Skills over MCP.</Description>
     <PackageTags>dotnet;csharp;roslyn;mcp;mcp-server;skills-over-mcp;agent-skills;code-search;call-graph;dependency-analysis;static-analysis;dependency-injection;aspnetcore;razor;markdown;cli</PackageTags>
-    <PackageReleaseNotes>https://github.com/Htkym/sharpdeps/releases/tag/v1.0.0</PackageReleaseNotes>
+    <PackageReleaseNotes>https://github.com/Htkym/sharpdeps/releases/tag/v$(Version)</PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/Htkym/sharpdeps</PackageProjectUrl>
     <UseAppHost>false</UseAppHost>
     <ServerGarbageCollection>true</ServerGarbageCollection>
@@ -34,6 +36,14 @@
     <ProjectReference Include="..\SharpDeps.Analysis.Roslyn\SharpDeps.Analysis.Roslyn.csproj" />
     <ProjectReference Include="..\SharpDeps.Analysis.Markdown\SharpDeps.Analysis.Markdown.csproj" />
   </ItemGroup>
+  <Target Name="PackMcpServerManifest">
+    <WriteLinesToFile File="$(IntermediateOutputPath)server.json"
+                      Lines="$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/.mcp/server.template.json').Replace('@PACKAGE_VERSION@', '$(PackageVersion)'))"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="$(IntermediateOutputPath)server.json" PackagePath=".mcp/server.json" />
+    </ItemGroup>
+  </Target>
   <Target Name="SelectToolPayload" AfterTargets="PackTool">
     <ItemGroup>
       <TfmSpecificPackageFile Remove="$(PublishDir)/**/*.pdb;$(PublishDir)/BuildHost-*/**;$(PublishDir)/**/Microsoft.CodeAnalysis*.dll" />

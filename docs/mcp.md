@@ -9,7 +9,7 @@ Install the tool with the .NET 11 SDK. Restore your solution with its target SDK
 C# and Razor indexing loads Roslyn from `dotnet-format` in the .NET 11 SDK. Keep that SDK available to the same `dotnet` host even if the solution pins another SDK. The tool supports x64 and Arm64 on Windows, Linux (including musl), and macOS.
 
 ```sh
-dotnet tool install --global SharpDeps --version 1.0.0
+dotnet tool install --global SharpDeps --version 1.0.1
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps locate OrderStore Save
@@ -28,6 +28,8 @@ Start the client in the indexed workspace. For [Codex](https://developers.openai
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
 ```
 
+You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. Version 1.0.1 includes the launch manifest. To start the server without a global install, use `dnx SharpDeps@1.0.1 --yes -- mcp --root "/path/to/workspace"`.
+
 Clients that support [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) can load `sharpdeps-query` directly from the server. With the configuration above, try `/sharpdeps:sharpdeps-query Trace implementations and callers of IDraftService` in Claude Code.
 
 `skills/list` and `skills/get` return the description and each file’s URI, byte count and SHA-256 digest. Use `resources/read` to fetch `skill://sharpdeps-query/SKILL.md` or the English and Japanese references. The server only serves bundled files. Loading the skill requires no index or `--trusted` flag.
@@ -42,7 +44,7 @@ The first tool call starts a local query process. After eight seconds of inactiv
 
 **Local Agent Skills.** If your client loads skills from disk, install the same instructions locally.
 
-1. Download `sharpdeps-query-1.0.0.zip` and `SHA256SUMS` from [SharpDeps v1.0.0](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.0). Check the ZIP’s SHA-256 against its entry. You can also copy [the skill directory](https://github.com/Htkym/sharpdeps/tree/v1.0.0/skills/sharpdeps-query) from the matching source release.
+1. Download `sharpdeps-query-1.0.1.zip` and `SHA256SUMS` from [SharpDeps v1.0.1](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.1). Check the ZIP’s SHA-256 against its entry. You can also copy [the skill directory](https://github.com/Htkym/sharpdeps/tree/v1.0.1/skills/sharpdeps-query) from the matching source release.
 2. Inspect the files. Extract the ZIP into the skills directory for your client. Keep `references/` beside `SKILL.md`. Back up an existing skill of the same name before replacing it.
 3. Reopen the client in the indexed workspace. Check the skill picker and try the example below.
 
