@@ -26,6 +26,8 @@ Start your client in the workspace and add this stdio entry.
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
 ```
 
+Clients that support [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) can load `sharpdeps-query` directly from the server. With the configuration above, try `/sharpdeps:sharpdeps-query Trace implementations and callers of IOrderStore` in Claude Code.
+
 Use `locate` for a concept or route. Ask `inspect` about an interface to see its `impl_bridge`. Pass `{"symbol":"OrderStore","to":"SharedLog"}` to `relations` for a shortest path. To allow source reads and Markdown refreshes, append `--trusted` to the server arguments. To allow builds, also append `--allow-mutations`.
 
 Schema 5 requires a new index. To keep an earlier database, use `--index .sharpdeps/v5.sqlite` for both sync and queries. See the [CLI and MCP guide](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md).

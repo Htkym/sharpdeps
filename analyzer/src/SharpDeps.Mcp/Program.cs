@@ -7,7 +7,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
-public sealed class McpHost
+public sealed partial class McpHost
 {
     internal const string Instructions = """
         読み取り専用の環境でも、このサーバーから接続先のリポジトリを検索できます。
@@ -148,6 +148,9 @@ public sealed class McpHost
                         McpQueryAdapter.Tools.WriteTo(w);
                         if (modern) WriteCache(w);
                     });
+                else if (method is "skills/list" or "skills/get" or "resources/read" or "resources/list"
+                    or "resources/templates/list" or "resources/directory/read")
+                    ServeSkill(method, args, id, modern);
                 else if (method == "server/discover" || !modern && method == "initialize" && Text(args,"protocolVersion") != Modern)
                     Reply(id,modern,w =>
                     {
@@ -170,6 +173,13 @@ public sealed class McpHost
                         w.WriteStartObject("capabilities");
                         w.WriteStartObject("tools");
                         w.WriteBoolean("listChanged",false);
+                        w.WriteEndObject();
+                        w.WriteStartObject("resources");
+                        w.WriteEndObject();
+                        w.WriteStartObject("extensions");
+                        w.WriteStartObject("io.modelcontextprotocol/skills");
+                        w.WriteBoolean("directoryRead", true);
+                        w.WriteEndObject();
                         w.WriteEndObject();
                         w.WriteEndObject();
                         w.WriteString("instructions",Instructions);

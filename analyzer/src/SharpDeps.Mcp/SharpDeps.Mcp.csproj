@@ -2,5 +2,9 @@
   <ItemGroup>
     <InternalsVisibleTo Include="SharpDeps.Cli" />
     <InternalsVisibleTo Include="SharpDeps.Mcp.Tests" />
+    <EmbeddedResource Include="../../../skills/sharpdeps-query/SKILL.md;../../../skills/sharpdeps-query/SKILL.ja.md"
+                      WithCulture="false" LogicalName="skill://sharpdeps-query/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../../skills/sharpdeps-query/references/interface-contracts.md;../../../skills/sharpdeps-query/references/interface-contracts.ja.md"
+                      WithCulture="false" LogicalName="skill://sharpdeps-query/references/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

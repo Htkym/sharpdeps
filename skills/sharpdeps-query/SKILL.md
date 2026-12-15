@@ -5,6 +5,8 @@ description: Trace C# implementations, callers and related Markdown across proje
 
 # SharpDeps query
 
+For a worked example, see [Trace an interface](references/interface-contracts.md). For Japanese guidance, see [SharpDeps の照会](SKILL.ja.md) and [インターフェイスの追跡](references/interface-contracts.ja.md).
+
 Use `inspect` with `{"queries":["IOrderStore"]}` for a known symbol. Check `impl_bridge` for concrete types, DI registration and outgoing calls. For a concrete class, check `calls_via_interface` before concluding that it has no callers.
 
 For unfamiliar code, pass up to 16 names, routes or Japanese terms to `locate`. Use `scope: "docs"` for Markdown and follow linked symbols. Resolve ambiguous names with a returned `#sid` in the same epoch.
