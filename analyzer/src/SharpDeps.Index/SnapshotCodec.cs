@@ -8,6 +8,8 @@ internal sealed class SnapshotEncoder(Stream output) : BinaryWriter(output, new 
 {
     private readonly Dictionary<string, int> strings = new(StringComparer.Ordinal);
 
+    internal bool TryIntern(string value) => strings.TryAdd(value, strings.Count + 2);
+
     internal void Text(string? value)
     {
         if (value is null) { Write7BitEncodedInt(0); return; }
@@ -54,6 +56,8 @@ internal sealed class SnapshotEncoder(Stream output) : BinaryWriter(output, new 
 internal sealed class SnapshotDecoder(Stream input, CancellationToken token) : BinaryReader(input, new UTF8Encoding(false, true), true)
 {
     private readonly List<string> strings = [];
+
+    internal void Intern(string value) => strings.Add(value);
 
     internal string Required() => Text() ?? throw new InvalidDataException();
 

@@ -49,6 +49,36 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void SavedSymbolsKeepForwardParentReferencesAndCustomIdentities()
+    {
+        using var fixture = new StoreFixture();
+        var token = TestContext.Current.CancellationToken;
+        var snapshot = fixture.Snapshot(1, "Before");
+        var graph = snapshot.Graph;
+        var variant = graph.Variants.Single();
+        var parent = HarnessIdentity.LogicalSymbolId(fixture.Workspace, variant.ProjectId, "type", "App.Service");
+        var nodes = graph.Nodes.Take(2).ToList();
+        var declarations = new List<HarnessSymbolOccurrence>();
+        for (var i = 0; i < 512; i++)
+        {
+            var signature = $"Run{i}()";
+            var id = HarnessIdentity.LogicalSymbolId(fixture.Workspace, variant.ProjectId, "method", signature);
+            nodes.Add(new(id, HarnessNodeKind.Member, $"Run{i}", parent, null, i == 1 ? "Custom()" : signature, "method"));
+            Declare(id);
+        }
+        nodes.Add(new(parent, HarnessNodeKind.Type, "App.Service", variant.ProjectId, null, "App.Service", "class"));
+        Declare(parent);
+        graph = graph with { Nodes = nodes, SymbolOccurrences = declarations, Edges = [], LegacyReferences = [], Markdown = null };
+        var saved = new IndexSnapshot(graph, [], [], [], []);
+        var actual = SavedEvidence.Decode(SavedEvidence.Encode(saved, token), token).Graph;
+        Assert.Equal(graph.Nodes, actual.Nodes);
+        Assert.Equal(graph.SymbolOccurrences, actual.SymbolOccurrences);
+
+        void Declare(string id) => declarations.Add(new(HarnessIdentity.SymbolOccurrenceId(fixture.Workspace, id, variant.Id),
+            id, variant.Id, fixture.CodeLocation));
+    }
+
+    [Fact]
     public void LegacyJsonRetainsDocumentIdentityAndSymbolLinks()
     {
         using var fixture = new StoreFixture();

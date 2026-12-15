@@ -20,7 +20,18 @@ internal static class SavedEvidence
         var workspace = Guid.ParseExact(g.WorkspaceId[3..], "N");
         var tails = lookupNodes == null && snapshot.Documents.Count != 0;
         var localKeys = tails && snapshot.Documents is [{ LocalKeys: true }];
-        w.Write((byte)(localKeys ? 11 : tails ? 10 : lookupNodes is null ? 2 : 3));
+        Dictionary<string, int>? owners = null;
+        if (!tails && lookupNodes == null && g.SymbolOccurrences.Count >= 512)
+        {
+            var variants = g.Variants.Index().ToDictionary(pair => pair.Item.Id, pair => pair.Index + 1);
+            owners = new(g.SymbolOccurrences.Count, StringComparer.Ordinal);
+            foreach (var occurrence in g.SymbolOccurrences)
+            {
+                token.ThrowIfCancellationRequested();
+                if (variants.TryGetValue(occurrence.VariantId, out var number)) owners.TryAdd(occurrence.LogicalSymbolId, number);
+            }
+        }
+        w.Write((byte)(owners != null ? 12 : localKeys ? 11 : tails ? 10 : lookupNodes is null ? 2 : 3));
         w.Text(g.WorkspaceId); w.Text(g.SnapshotId); w.Write(g.Generation); w.Write((int)g.Coverage);
         w.Items(g.Variants, v =>
         {
@@ -29,8 +40,18 @@ internal static class SavedEvidence
         });
         w.Items(g.Nodes, n =>
         {
-            w.Text(n.Id); w.Write7BitEncodedInt((int)n.Kind); w.Text(n.Name); w.Text(n.ParentId);
+            if (owners == null) w.Text(n.Id);
+            w.Write7BitEncodedInt((int)n.Kind); w.Text(n.Name); w.Text(n.ParentId);
             Location(n.Location); w.Text(n.Signature); w.Text(n.SymbolKind); w.Text(n.Outline);
+            if (owners == null) return;
+            if (owners.TryGetValue(n.Id, out var ordinal) &&
+                n.Id == DerivedSymbol(workspace, g.Variants[ordinal - 1], n.Kind, n.SymbolKind, n.Signature) && w.TryIntern(n.Id))
+            {
+                w.Write7BitEncodedInt(ordinal);
+                return;
+            }
+            w.Write7BitEncodedInt(0);
+            w.Text(n.Id);
         });
         w.Items(g.SymbolOccurrences, o =>
         {
@@ -140,6 +161,20 @@ internal static class SavedEvidence
         }
     }
 
+    private static string? DerivedSymbol(Guid workspace, HarnessVariant variant, HarnessNodeKind kind, string? symbolKind, string? signature)
+    {
+        var seed = kind switch
+        {
+            HarnessNodeKind.Type => "type",
+            HarnessNodeKind.Namespace => "namespace",
+            HarnessNodeKind.Member => symbolKind,
+            _ => null
+        };
+        return string.IsNullOrWhiteSpace(seed) || seed.Length > 128 || variant.ProjectId.Length != 68 ||
+            string.IsNullOrWhiteSpace(signature) || signature.Length > IndexSnapshotValidator.MaximumSearchFieldUtf16 ? null
+            : HarnessIdentity.LogicalSymbolId(workspace, variant.ProjectId, seed, signature);
+    }
+
     internal static string? EdgeId(Guid workspace, HarnessEdge e)
     {
         if (e.Kind.Length > 128 || e.Producer.Length > 256 || e.Evidence?.SourceId.Length > 2048 ||
@@ -163,7 +198,7 @@ internal static class SavedEvidence
             using var r = new SnapshotDecoder(input, token);
             var format = r.ReadByte();
             var localKeys = format is 9 or 11 && documentPart;
-            if (lookupNodes is null ? !localKeys && format is not (2 or 4 or 5 or 6 or 7 or 8 or 10) : format != 3)
+            if (lookupNodes is null ? !localKeys && format is not (2 or 4 or 5 or 6 or 7 or 8 or 10 or 12) : format != 3)
                 throw new InvalidDataException();
             var id = r.Required();
             var workspace = Guid.ParseExact(id[3..], "N");
@@ -172,8 +207,29 @@ internal static class SavedEvidence
             var coverage = (HarnessCoverage)r.ReadInt32();
             var variants = r.RequiredItems(() => new HarnessVariant(r.Required(), r.Required(), r.Required(),
                 r.Required(), r.Text(), r.Text(), r.Text()));
-            var nodes = r.RequiredItems(() => new HarnessNode(r.Required(), (HarnessNodeKind)r.Read7BitEncodedInt(),
-                r.Required(), r.Text(), Location(), r.Text(), r.Text(), r.Text()));
+            var nodes = r.RequiredItems(() =>
+            {
+                var node = format == 12 ? null : r.Required();
+                var kind = (HarnessNodeKind)r.Read7BitEncodedInt();
+                var name = r.Required();
+                var parent = r.Text();
+                var location = Location();
+                var signature = r.Text();
+                var symbolKind = r.Text();
+                var outline = r.Text();
+                if (node == null)
+                {
+                    var ordinal = r.Read7BitEncodedInt();
+                    if (ordinal == 0) node = r.Required();
+                    else
+                    {
+                        node = DerivedSymbol(workspace, variants[ordinal - 1], kind, symbolKind, signature)
+                            ?? throw new InvalidDataException();
+                        r.Intern(node);
+                    }
+                }
+                return new HarnessNode(node, kind, name, parent, location, signature, symbolKind, outline);
+            });
             var occurrences = r.RequiredItems(() =>
             {
                 var symbol = r.Required();
