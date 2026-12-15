@@ -20,7 +20,7 @@
     </PropertyGroup>
     <ItemGroup>
       <_SharedStartup Include="$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SQLitePCLRaw.core.dll" />
-      <_WindowsStartup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SQLitePCLRaw.provider.e_sqlite3.dll;@(_SharedStartup)" />
+      <_WindowsStartup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Analysis.Core.dll;@(_SharedStartup)" />
     </ItemGroup>
     <MakeDir Directories="$(_StartupDir);$(_StartupDir)linux-x64" />
     <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_SharedStartup.FullPath)&quot; -r:&quot;$(_LinuxReferences)*.dll&quot; --targetos linux $(_StartupOptions) -o &quot;$(_StartupDir)linux-x64/%(_SharedStartup.Filename).dll&quot;" />
