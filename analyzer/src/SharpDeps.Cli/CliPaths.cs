@@ -134,14 +134,19 @@ internal static class CliPaths
         {
             if (current.Equals(checkedAncestor, StringComparison.Ordinal)) break;
             if (checkedDirectories != null && !checkedDirectories.Add(current)) break;
-            try
-            {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                    throw new CliFailure("PATH_LINK_FORBIDDEN", 5);
-            }
-            catch (FileNotFoundException) { }
-            catch (DirectoryNotFoundException) { }
+            RejectLink(current);
         }
+    }
+
+    internal static void RejectLink(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new CliFailure("PATH_LINK_FORBIDDEN", 5);
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
     }
 }
 

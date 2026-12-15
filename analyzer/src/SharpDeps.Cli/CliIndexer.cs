@@ -655,6 +655,7 @@ public static partial class CliIndexer
                     ReserveBytes(file.ByteLength);
                 }
             }
+            var sourceDirectories = new HashSet<string>(StringComparer.Ordinal);
             foreach (var input in inputs)
             {
                 foreach (var tree in input.Compilation.SyntaxTrees)
@@ -711,11 +712,11 @@ public static partial class CliIndexer
                     }
                     if (string.IsNullOrWhiteSpace(tree.FilePath))
                         throw new CliIndexException("CLI_GENERATED_INPUT_UNSUPPORTED");
-                    var sourcePath = InsideRoot(root, tree.FilePath);
-                    if (!File.Exists(sourcePath))
+                    var source = CliPaths.Input(root, tree.FilePath, sourceDirectories);
+                    if (!source.Exists)
                         throw new CliIndexException("CLI_GENERATED_INPUT_UNSUPPORTED",
                         "Every syntax input must be a verifiable physical file inside the selected root.");
-                    var captured = await Capture(sourcePath, "source");
+                    var captured = await CaptureInput(source.FullName, "source");
                     var compilationText = tree.GetText(token).ToString();
                     var offset = compilationText == captured.Text ? 0
                         : captured.HasBom && compilationText == captured.Text[1..] ? 1 : -1;
@@ -734,6 +735,7 @@ public static partial class CliIndexer
                     { File = captured.File with { SourceId = registered.Id, Kind = "source" } };
                 }
             }
+            foreach (var directory in sourceDirectories) CliPaths.RejectLink(directory);
             var symbolParts = new ConcurrentDictionary<string, CliProjectReuse.Symbols>(StringComparer.Ordinal);
             var extractions = new ConcurrentDictionary<string, CliProjectReuse.Extraction>(StringComparer.Ordinal);
             foreach (var key in reused)
@@ -1217,9 +1219,11 @@ public static partial class CliIndexer
                 throw CliIndexDiagnostics.Budget("total-bytes", IndexSnapshotValidator.MaximumInputTotalBytes, total);
         }
 
-        async Task<InputText> Capture(string path, string kind)
+        Task<InputText> Capture(string path, string kind)
+            => CaptureInput(InsideRoot(root, path), kind);
+
+        async Task<InputText> CaptureInput(string path, string kind)
         {
-            path = InsideRoot(root, path);
             var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
             if (manifest.TryGetValue(relative, out var old))
             {

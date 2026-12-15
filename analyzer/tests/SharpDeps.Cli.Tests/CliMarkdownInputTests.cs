@@ -34,6 +34,23 @@ public sealed class CliMarkdownInputTests
     }
 
     [Fact]
+    public async Task CompilerInputUnderLinkedIntermediateDirectoryIsRejected()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var directory = Directory.CreateDirectory(Path.Combine(fixture.Root, "obj", "source"));
+        File.WriteAllText(Path.Combine(directory.FullName, "Generated.cs"), "public class FromBuild { }");
+        Directory.CreateSymbolicLink(Path.Combine(fixture.Root, "obj", "linked"), directory.FullName);
+        File.WriteAllText(Path.Combine(fixture.Root, "Directory.Build.targets"),
+            """<Project><ItemGroup><Compile Include="obj/linked/Generated.cs" /></ItemGroup></Project>""");
+        await fixture.Restore(deadline.Token);
+
+        var failure = await Assert.ThrowsAsync<CliFailure>(() =>
+            CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token));
+        Assert.Equal("PATH_LINK_FORBIDDEN", failure.Code);
+    }
+
+    [Fact]
     public async Task GitignoredSubdirectoryFallsBackToNonGitWorkspaceScan()
     {
         var baseDir = Path.Combine(Path.GetTempPath(), "sharpdeps-gitignored-" + Guid.NewGuid().ToString("N"));
