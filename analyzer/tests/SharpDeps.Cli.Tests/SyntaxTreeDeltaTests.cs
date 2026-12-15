@@ -49,13 +49,9 @@ public sealed partial class IncrementalSyncTests
                 delta = await CliIndexer.BuildForPublicationAsync(options, previous, token);
                 run.Complete();
             }
-            var counts = File.ReadLines(Assert.Single(Directory.GetFiles(metrics, "*.jsonl")))
-                .Select(line => JsonElement.Parse(line).GetProperty("payload"))
-                .ToArray();
-            bool Reused(string name) => counts.Any(p => p.TryGetProperty("name", out var key)
-                && key.GetString() == name && p.GetProperty("value").GetInt64() > 0);
-            Assert.Equal(operations, Reused("operations.trees-reused"));
-            Assert.Equal(declarations, Reused("declarations.projects-reused"));
+            var counts = PositiveCounters(metrics);
+            Assert.Equal(operations, counts.Contains("operations.trees-reused"));
+            Assert.Equal(declarations, counts.Contains("declarations.projects-reused"));
             delta.Publish(writer, token);
             using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
             var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false },
@@ -65,4 +61,11 @@ public sealed partial class IncrementalSyncTests
             Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(10)));
         }
     }
+
+    private static HashSet<string> PositiveCounters(string metrics)
+        => File.ReadLines(Assert.Single(Directory.GetFiles(metrics, "*.jsonl")))
+            .Select(line => JsonElement.Parse(line).GetProperty("payload"))
+            .Where(p => p.TryGetProperty("name", out _) && p.TryGetProperty("value", out var value)
+                && value.ValueKind == JsonValueKind.Number && value.GetInt64() > 0)
+            .Select(p => p.GetProperty("name").GetString()!).ToHashSet();
 }

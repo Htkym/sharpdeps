@@ -94,12 +94,15 @@ public sealed class OperationDependencyCollector
 
         var documents = new SourceDocument[trees.Length];
         var ids = new HashSet<string>(StringComparer.Ordinal);
+        var retainedSourcesMatch = true;
         for (var i = 0; i < trees.Length; i++)
         {
             token.ThrowIfCancellationRequested();
             if (_documents.ResolveTreeDocument(input.VariantId, trees[i]) is not { } document || !ids.Add(document.Id))
                 return Collect([input], token);
             documents[i] = document;
+            if (document.Origin != "userSource" && hashes?.GetValueOrDefault(document.Id) != document.ContentHash)
+                retainedSourcesMatch = false;
         }
 
         string? layout = null;
@@ -108,7 +111,7 @@ public sealed class OperationDependencyCollector
         CollectedEvidence[]? declarations = null;
         var parts = new OperationCollectionResult[trees.Length];
         var retained = 0;
-        if (shape != null && prior?.Declarations == shape && prior.Trees.Length == trees.Length &&
+        if (retainedSourcesMatch && shape != null && prior?.Declarations == shape && prior.Trees.Length == trees.Length &&
             saved != null && hashes != null)
         {
             var extra = saved.Length - prior.Trees.Sum(s => s.Additional);
@@ -143,7 +146,8 @@ public sealed class OperationDependencyCollector
         }
 
         void CollectTree(int i)
-            => parts[i] ??= new OperationDependencyCollector(this).CollectCore([input], [trees[i]], token);
+            => parts[i] ??= new OperationDependencyCollector(this).CollectCore([input], [trees[i]], token,
+                trackCalls: documents[i].Origin == "userSource");
         if (trees.Length - retained < 32 || Environment.ProcessorCount == 1)
         {
             for (var i = 0; i < trees.Length; i++) CollectTree(i);
@@ -199,11 +203,7 @@ public sealed class OperationDependencyCollector
             token.ThrowIfCancellationRequested();
             Append(documents[i].Id);
             Append(trees[i].FilePath);
-            if (documents[i].Origin != "userSource")
-            {
-                Append(documents[i].ContentHash);
-                continue;
-            }
+            if (documents[i].Origin != "userSource") continue;
             var root = trees[i].GetRoot(token);
             if (root.ContainsDiagnostics) return null;
             var text = trees[i].GetText(token).ToString();
@@ -247,7 +247,7 @@ public sealed class OperationDependencyCollector
         => CollectCore(inputs, null, cancellationToken);
 
     private OperationCollectionResult CollectCore(IReadOnlyList<SymbolIndexInput> inputs,
-        SyntaxTree[]? selectedTrees, CancellationToken cancellationToken)
+        SyntaxTree[]? selectedTrees, CancellationToken cancellationToken, bool trackCalls = false)
     {
         var results = new List<CollectedEvidence>();
         var harnessOnlyEvidence = new List<CollectedEvidence>();
@@ -298,7 +298,7 @@ public sealed class OperationDependencyCollector
                             ref dynamic,
                             ref candidateOnly,
                             cancellationToken);
-                        if (errorFree && selectedTrees != null && (prior < results.Count || node is IParameterReferenceOperation) &&
+                        if (errorFree && trackCalls && (prior < results.Count || node is IParameterReferenceOperation) &&
                             StringCall(node, prior, model, cancellationToken) is { } site)
                             (calls ??= []).Add(site);
                     }

@@ -1,5 +1,6 @@
 namespace SharpDeps.Cli.Tests;
 
+using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Index;
 using Xunit;
 
@@ -49,6 +50,14 @@ public sealed partial class IncrementalSyncTests
         await Verify(0);
         File.WriteAllText(actions, source.Replace("Echo(text)", "Echo(text.Trim())"));
         await Verify(2, "cli.projectCollectorsReused");
+        File.WriteAllText(actions, source.Replace("Echo(text)", """Echo(text + "!")"""));
+        var metrics = Path.Combine(fixture.Root, ".sharpdeps", "after-label");
+        using (var run = PhaseMetrics.Start(metrics, "fixture")!)
+        {
+            await Verify(1);
+            run.Complete();
+        }
+        Assert.Contains("operations.trees-reused", PositiveCounters(metrics));
         foreach (var (label, extracted) in new[] { ("更新", 0), ("戻る", 0), ("送信", 1), ("OK", 1), ("@Library.Read()", 1) })
         {
             Edit(label);

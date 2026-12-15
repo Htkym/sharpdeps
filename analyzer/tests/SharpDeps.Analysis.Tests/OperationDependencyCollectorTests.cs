@@ -147,10 +147,18 @@ public sealed class OperationDependencyCollectorTests : IDisposable
         var saved = (original.HarnessEvidence ?? original.Evidence).ToArray();
         Assert.Contains(saved, item => item.Evidence.Kind == "calls");
         var other = input with { Compilation = compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(first, second) };
-        var replay = Collector().CollectProject(other, token, original.Partition, saved,
-            symbols.Documents.ToDictionary(doc => doc.Id, doc => doc.ContentHash));
+        var hashes = symbols.Documents.ToDictionary(doc => doc.Id, doc => doc.ContentHash);
+        var replay = Collector().CollectProject(other, token, original.Partition, saved, hashes);
         Assert.Equal(2, replay.ReusedTrees);
         Assert.Equal(Collector().CollectProject(other, token).Evidence, replay.Evidence);
+
+        registry = new SourceDocumentRegistry(Identity.WorkspaceRootId(root), root);
+        var caller = Generated("A.g.cs", first.GetText(token).ToString());
+        var overload = Generated("B.g.cs", "public class B { public static int Value(int n = 1) => n; }");
+        var changed = input with { Compilation = compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(caller, overload) };
+        symbols = SymbolIndexBuilder.Build(registry, [changed], token);
+        var rebound = Collector().CollectProject(changed, token, original.Partition, saved, hashes);
+        Assert.Equal(Collector().CollectProject(changed, token).Evidence, rebound.Evidence);
 
         SyntaxTree Generated(string name, string text)
         {
