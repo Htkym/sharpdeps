@@ -61,6 +61,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
         this.build = build ?? executor!.BuildAsync;
         var instance = Guid.NewGuid();
         Window = window;
+        committed = window?.Resumed;
         desiredRevision = committedRevision = window?.Revision ?? 0;
         Owner = window?.Owner ?? new(CoordinatorProtocol.Version, instance, writer.WorkspaceUuid, writer.CanonicalRoot,
             writer.IndexPath, "sharpdeps-" + instance.ToString("N"), Environment.ProcessId, writer.LeaseStartUtc);
@@ -226,7 +227,9 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         var result = built?.Result() ?? batch.Update.Noop!;
                         metrics?.Complete();
                         if (result.UpdateMode != "noop") Window?.Used();
-                        committed = result;
+                        committed = Window?.Resumed is { } resumed && result == resumed with { UpdateMode = "noop" }
+                            ? resumed : result;
+                        if (Window != null && batch.VerifyWatchInputs != null) Window.Resumed = null;
                         verifyQueryInputs = built?.VerifyQueryInputs;
                         committedRevision = captured;
                         if (batch.VerifyWatchInputs is not null) watchError = null;

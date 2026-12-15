@@ -8,6 +8,43 @@ using Xunit;
 [Collection("markdown-index")]
 public sealed partial class IncrementalSyncTests
 {
+    [Fact]
+    public async Task SupersededWatchStartupStillChecksBytesWithPreservedTimestamps()
+    {
+        using var fixture = new Fixture();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(60));
+        var token = deadline.Token;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        var path = Path.Combine(fixture.Root, "Guide.md");
+        var stamp = File.GetLastWriteTimeUtc(path);
+        File.WriteAllText(path, File.ReadAllText(path).Replace("# Guide", "# Topic"));
+        File.SetLastWriteTimeUtc(path, stamp);
+        using var executor = new CoordinatorExecutor(writer);
+        CliCoordinator? interrupt = null;
+        await using var owner = new CliCoordinator(writer, (update, ct) =>
+        {
+            if (interrupt is { } target)
+            {
+                interrupt = null;
+                target.WatchDirty(target.Watch!);
+            }
+            return executor.BuildAsync(update, ct);
+        });
+        interrupt = owner;
+        owner.StartWatch(new(options, false), TimeSpan.FromHours(1));
+        while (owner.Status("initial") is { Result: null, ErrorCode: null }) await Task.Delay(10, token);
+        Assert.Null(owner.Status("initial").ErrorCode);
+        Assert.Equal("markdown-delta", owner.Status("initial").Result?.UpdateMode);
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.NotEmpty(reader.Search("Topic", token: token));
+        Assert.Equal(full.Snapshot.Graph.Generation + 1, reader.Generation);
+    }
+
     [Fact(DisplayName = "Generated C# body, public API and Markdown edits preserve the full graph")]
     public async Task IncrementalGraphMatchesColdAfterEdits()
     {

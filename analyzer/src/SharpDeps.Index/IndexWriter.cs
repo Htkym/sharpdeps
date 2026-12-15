@@ -37,11 +37,11 @@ public sealed partial class IndexWriter : IDisposable
     internal static IndexWriter OpenForMarkdown(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted)
         => OpenCore(canonicalRoot, indexPath, workspaceUuid, isTrusted, true);
 
-    internal static IndexWriter OpenWatch(string root, string indexPath, Guid workspaceUuid, Guid key, bool worker)
+    internal static IndexWriter OpenWatch(string root, string indexPath, Guid workspaceUuid, Guid key, bool worker, bool resume = false)
     {
         if (!OperatingSystem.IsWindows() || key == Guid.Empty) throw new InvalidOperationException();
         var proof = System.Security.Cryptography.SHA256.HashData(key.ToByteArray());
-        return OpenCore(root, indexPath, workspaceUuid, true, !worker, proof, worker);
+        return OpenCore(root, indexPath, workspaceUuid, true, !worker || resume, proof, worker);
     }
 
     internal static IndexWriter OpenInheritedWatch(string root, string path, Guid workspaceUuid, Guid key,
@@ -49,7 +49,7 @@ public sealed partial class IndexWriter : IDisposable
     {
         if (!OperatingSystem.IsLinux() || key == Guid.Empty) throw new InvalidOperationException();
         var proof = System.Security.Cryptography.SHA256.HashData(key.ToByteArray());
-        return OpenCore(root, path, workspaceUuid, true, false, proof, resume, inherited, parent);
+        return OpenCore(root, path, workspaceUuid, true, resume, proof, resume, inherited, parent);
     }
 
     private static IndexWriter OpenCore(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted, bool defer,

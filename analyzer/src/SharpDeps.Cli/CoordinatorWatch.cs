@@ -94,9 +94,20 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         }
     }
 
+    private async Task SettleAsync()
+    {
+        using var metrics = PhaseMetrics.Measure("watch.settle");
+        var delay = 12;
+        do
+        {
+            if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = 250;
+        } while (await wake.WaitAsync(TimeSpan.FromMilliseconds(delay), stopped.Token));
+    }
+
     private async Task RunAsync()
     {
         var periodic = true;
+        var first = true;
         try
         {
             while (!stopped.IsCancellationRequested)
@@ -108,17 +119,15 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                 var succeeded = false;
                 try
                 {
-                    using (PhaseMetrics.Measure("watch.settle"))
-                    {
-                        var delay = 12;
-                        do
-                        {
-                            if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = 250;
-                        } while (await wake.WaitAsync(TimeSpan.FromMilliseconds(delay), stopped.Token));
-                    }
+                    if (!first || wake.CurrentCount != 0)
+                        await SettleAsync();
                     var retiring = owner.Window is { Expired: true } windowToClose && windowToClose.PrepareRetirement(stopped.Token);
                     var captured = Volatile.Read(ref revision);
-                    var update = selection with { Full = false, Options = selection.Options with { AllowSemanticReuse = true } };
+                    var update = selection with
+                    {
+                        Full = false,
+                        Options = selection.Options with { AllowSemanticReuse = true, RecheckContentHashes = first && !retiring }
+                    };
                     CoordinatorReply reply;
                     using (PhaseMetrics.Measure("watch.update-wait"))
                     {
@@ -141,7 +150,10 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                         return;
                     }
                     else
+                    {
+                        first = false;
                         succeeded = true;
+                    }
                 }
                 catch (OperationCanceledException) when (stopped.IsCancellationRequested)
                 {

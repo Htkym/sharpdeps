@@ -12,6 +12,7 @@ internal sealed class WatchWindow(CoordinatorOwner owner, long revision, EventWa
     private static long Idle => (long)CliSemanticSession.Idle.TotalMilliseconds;
     internal CoordinatorOwner Owner => owner;
     internal long Revision => revision;
+    internal CoordinatorResult? Resumed { get; set; }
     private readonly LinuxWatch? monitor = changes == null ? null : new(changes);
     internal void CancelRetirement() => monitor?.Disarm();
 
@@ -158,6 +159,29 @@ public static partial class CliApplication
         }
     }
 
+    private static async Task<CoordinatorResult?> ResumeDocumentAsync(IndexWriter writer,
+        CoordinatorUpdate selection, CancellationToken token)
+    {
+        Task? preparation = null;
+        try
+        {
+            var update = IncrementalSyncPlanner.Plan(selection, token, Task.FromResult(writer.WorkspaceUuid));
+            preparation = PendingReads(update.Options.Plan);
+            if (update.Options.Plan is not { MarkdownOnly: true, Changed.Length: 1 }) return null;
+            preparation = PrepareDocument(ref update, preparation, token);
+            return TryCommitDocument(writer, ref update, token);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or IndexStoreException
+            or CliIndexException or CliFailure)
+        {
+            return null;
+        }
+        finally
+        {
+            if (preparation != null) await preparation.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
     private static async Task<int> RunWatchWorkerAsync(string[] args, CancellationToken token)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -183,21 +207,25 @@ public static partial class CliApplication
         var id = CliWorkspaceState.Open(workspace.Root, expected == Guid.Empty && !File.Exists(workspace.IndexPath)).WorkspaceUuid;
         if (expected != Guid.Empty && id != expected) throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
         selection = selection with { Options = selection.Options with { WorkspaceUuid = id } };
-        using var writer = inherited == null ? IndexWriter.OpenWatch(workspace.Root, workspace.IndexPath, id, key, worker: true)
+        using var writer = inherited == null ? IndexWriter.OpenWatch(workspace.Root, workspace.IndexPath, id, key, worker: true, resume: revision > 0)
             : IndexWriter.OpenInheritedWatch(workspace.Root, workspace.IndexPath, id, key, inherited, parent, expected != Guid.Empty);
         var identity = new CoordinatorOwner(CoordinatorProtocol.Version, instance, id, workspace.Root, workspace.IndexPath,
             "sharpdeps-" + instance.ToString("N"), parent, writer.LeaseStartUtc);
         using var wake = OperatingSystem.IsWindows()
             ? EventWaitHandle.OpenExisting(identity.Endpoint + "-wake", new NamedWaitHandleOptions { CurrentUserOnly = true }) : null;
-        var window = new WatchWindow(identity, revision, wake, changes, poll);
-        await using var owner = new CliCoordinator(writer, window: window);
-        _ = Task.Run(() =>
+        _ = Task.Factory.StartNew(() =>
         {
             try { input.BaseStream.ReadByte(); }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
             try { lifetime.Cancel(); }
             catch (ObjectDisposedException) { }
-        });
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var window = new WatchWindow(identity, revision, wake, changes, poll)
+        {
+            Resumed = revision > 0 && !poll && !selection.Full && writer.CanReadSnapshot
+                ? await ResumeDocumentAsync(writer, selection, lifetime.Token) : null
+        };
+        await using var owner = new CliCoordinator(writer, window: window);
         owner.StartWatch(selection, WatchResync);
         await Console.Out.WriteLineAsync(id.ToString("N"));
         var stopped = owner.Stopped;

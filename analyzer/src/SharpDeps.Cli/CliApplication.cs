@@ -141,8 +141,7 @@ public static partial class CliApplication
                 }, operation.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 try { update = IncrementalSyncPlanner.Plan(update, operation.Token, identity); }
                 finally { identity.GetAwaiter().GetResult(); }
-                preparation = update.Options.Plan is { Confirmation: { } checking, Previous.PendingDocument: { } reading }
-                    ? Task.WhenAll(checking, reading) : update.Options.Plan?.Confirmation;
+                preparation = PendingReads(update.Options.Plan);
                 if (update.Noop is { } noop) return await SyncReply(stdout, options, noop, mutation);
             }
             else update = update with
@@ -150,12 +149,7 @@ public static partial class CliApplication
                 Options = update.Options with { WorkspaceUuid = CliWorkspaceState.Open(root, create: !existed).WorkspaceUuid }
             };
             if (timeout == 0) return await IndexExclusiveAsync(options, update, stdout, stderr, token, mutation);
-            if (update.Options.Plan is { MarkdownOnly: true } plan &&
-                CliIndexer.PrepareAppendAsync(update.Options, operation.Token) is { } pending)
-            {
-                preparation = preparation == null ? pending : Task.WhenAll(preparation, pending);
-                update = update with { Options = update.Options with { Plan = plan with { PreparedDocument = pending } } };
-            }
+            preparation = PrepareDocument(ref update, preparation, operation.Token);
             return await PublishSyncAsync(options, update, stdout, stderr, operation.Token, mutation);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
@@ -165,6 +159,18 @@ public static partial class CliApplication
             if (preparation is not null)
                 await preparation.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
+    }
+
+    private static Task? PendingReads(SyncPlan? plan)
+        => plan is { Confirmation: { } checking, Previous.PendingDocument: { } reading }
+            ? Task.WhenAll(checking, reading) : plan?.Confirmation;
+
+    private static Task? PrepareDocument(ref CoordinatorUpdate update, Task? preparation, CancellationToken token)
+    {
+        if (update.Options.Plan is not { MarkdownOnly: true } plan ||
+            CliIndexer.PrepareAppendAsync(update.Options, token) is not { } pending) return preparation;
+        update = update with { Options = update.Options with { Plan = plan with { PreparedDocument = pending } } };
+        return preparation == null ? pending : Task.WhenAll(preparation, pending);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
