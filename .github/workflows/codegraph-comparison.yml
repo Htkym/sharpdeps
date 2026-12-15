@@ -48,7 +48,7 @@ jobs:
         with:
           dotnet-version: |
             11.0.101
-            10.0.404
+            10.0.405
           skip-lts-prepass: true
 
       - uses: actions/setup-python@v7.1.0

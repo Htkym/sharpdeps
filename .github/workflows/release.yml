@@ -53,7 +53,7 @@ jobs:
         with:
           dotnet-version: |
             11.0.101
-            10.0.404
+            10.0.405
           skip-lts-prepass: true
 
       - name: Install dependencies

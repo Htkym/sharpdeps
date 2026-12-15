@@ -484,7 +484,7 @@ public sealed class CliMarkdownInputTests
         using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
         var oraclePath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite");
         using var oracleWriter = IndexWriter.Open(fixture.Root, oraclePath, fixture.Options.WorkspaceUuid, true);
-        var executor = new CoordinatorExecutor(writer);
+        using var executor = new CoordinatorExecutor(writer);
         var initial = await Build("full", full: true);
         Commit(initial);
         using var pinned = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid);
@@ -527,16 +527,27 @@ public sealed class CliMarkdownInputTests
         var rejected = await Build("session-delta");
         Assert.Throws<CliFailure>(() => writer.Commit(IndexStage.Create(rejected.Snapshot), deadline.Token,
             () => throw new CliFailure("TEST_PUBLICATION_REJECTED", 4)));
+        rejected.DiscardPreparedState!();
         using (var afterRejection = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid))
             Assert.Equal(undo.Snapshot.Graph.SnapshotId, afterRejection.Snapshot().Graph.SnapshotId);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executor.BuildAsync(new(fixture.Options, false), new(true)));
         File.WriteAllText(fixture.MarkdownPath, editedRaw);
+        var unchanged = await executor.BuildAsync(new(fixture.Options, false), deadline.Token);
+        Assert.Equal("noop", unchanged.SyncMode);
+        Assert.Equal(undo.Snapshot.Graph.SnapshotId, unchanged.Snapshot.Graph.SnapshotId);
+        Assert.Equal(0, unchanged.MarkdownPrepareCalls);
+        unchanged.DiscardPreparedState!();
+
+        var source = Path.Combine(fixture.Root, "Example.cs");
+        File.WriteAllText(source, "public sealed class Example { }");
         var retained = await Build("cache");
+        Assert.Equal(1, retained.MarkdownPreparedCacheHits);
         Commit(retained);
         await AssertColdEquivalent(undo.Snapshot, retained.Snapshot);
         Assert.Equal(pinnedJson, JsonSerializer.Serialize(pinned.Snapshot(), QueryJson.Options));
 
-        var restarted = new CoordinatorExecutor(writer);
+        File.WriteAllText(source, "public sealed class Renamed { }");
+        using var restarted = new CoordinatorExecutor(writer);
         var rebuilt = await restarted.BuildAsync(new(fixture.Options, false), deadline.Token);
         Assert.Equal(1, rebuilt.MarkdownPrepareCalls);
         Assert.Equal(0, rebuilt.MarkdownPreparedCacheHits);

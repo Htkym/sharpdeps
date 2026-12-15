@@ -27,7 +27,7 @@ jobs:
         with:
           dotnet-version: |
             11.0.101
-            10.0.404
+            10.0.405
           skip-lts-prepass: true
       - uses: actions/setup-python@v7.1.0
         with:
@@ -111,7 +111,7 @@ jobs:
         with:
           dotnet-version: |
             11.0.101
-            10.0.404
+            10.0.405
           skip-lts-prepass: true
       - name: Prepare semantic fixture
         if: matrix.suite == 'solution-except-cli' || matrix.suite == 'cli-incremental'
@@ -150,7 +150,7 @@ jobs:
         with:
           dotnet-version: |
             11.0.101
-            10.0.404
+            10.0.405
           skip-lts-prepass: true
       - run: npm ci
       - name: Check the packaged VSIX content
@@ -225,7 +225,7 @@ jobs:
         with:
           dotnet-version: |
             11.0.101
-            10.0.404
+            10.0.405
           skip-lts-prepass: true
       - run: npm ci
       - name: Prepare semantic fixture
