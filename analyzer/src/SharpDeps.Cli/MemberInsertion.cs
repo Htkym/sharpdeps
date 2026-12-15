@@ -77,10 +77,16 @@ public static partial class CliIndexer
             container.TypeParameterList != null || container.BaseList != null || container.Modifiers.Any(SyntaxKind.PartialKeyword))
             return null;
         var candidate = Candidate(container, length, old.ContentHash, token);
-        var parameter = candidate == null ? OptionalParameterEdit.Find(syntax, old.Utf16Length.Value, old.ContentHash, token) : null;
+        var parameter = candidate == null ? OptionalParameterEdit.Find(syntax, old.Utf16Length.Value, old.ContentHash, token, constructors: true) : null;
         if (candidate == null && parameter == null) return null;
-        var (syntaxMember, name) = candidate ?? (parameter!.Method, parameter.Method.Identifier.ValueText);
-        var isProperty = syntaxMember is PropertyDeclarationSyntax;
+        var (syntaxMember, name) = candidate ?? (parameter!.Method, parameter.MemberName);
+        var kind = syntaxMember switch
+        {
+            ConstructorDeclarationSyntax => "constructor",
+            PropertyDeclarationSyntax => "property",
+            _ => "method"
+        };
+        var isProperty = kind == "property";
         if (parameter == null && (ProjectBuildRecipe.CheckBinding(filter, name) ||
             isProperty && ProjectBuildRecipe.CheckBinding(filter, "get_" + name))) return null;
         var projectPath = Path.GetRelativePath(options.Root, recipe.Variant.ProjectPath).Replace('\\', '/');
@@ -114,7 +120,25 @@ public static partial class CliIndexer
         else if (parameter.Verify(model, prior.ApiHash, token) is not { } method ||
             !parameter.CanReuseCalls(model, method, token)) return null;
 
+        var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(options.Root), options.Root, previous.Graph.WorkspaceId);
+        if (documents.RegisterCaptured(absolute, file.ContentHash, file.ByteLength).Id != file.SourceId)
+            return null;
+        var unit = new SymbolIndexInput(key, recipe.Variant.ProjectName, compilation);
+        var symbols = SymbolIndexBuilder.Build(documents, [unit], type, token);
+        if (symbols.Types is not [var owner] || owner.Declarations is not [var declaration] ||
+            declaration.DocumentId != file.SourceId || symbols.Members.Where(m => m.Name == name).ToArray() is not [var member] ||
+            member.Kind != kind || !cached.Extraction.Symbols.Types.Any(t => t.Id == owner.Id)) return null;
+        var original = cached.Extraction.Symbols.Members.Where(m => m.TypeId == owner.Id).ToArray();
+        if (parameter != null)
+        {
+            replaced = original.SingleOrDefault(m => m.Name == name);
+            if (replaced is not { Declarations.Count: 1 } || replaced.Kind != kind || replaced.Id == member.Id) return null;
+        }
+        if (!original.Where(m => m != replaced).Select(m => m.Id)
+            .SequenceEqual(symbols.Members.Where(m => m.Id != member.Id).Select(m => m.Id))) return null;
         var consumers = new List<ProjectBuildRecipe>();
+        var constructor = parameter?.Constructor == true;
+        if (parameter?.RequiresConstructorRebind(filter) == true) return null;
         foreach (var other in recipes.Values)
         {
             if (!ProjectBuildRecipeCache.Closure(other, recipes).Contains(key)) continue;
@@ -124,42 +148,33 @@ public static partial class CliIndexer
                 if (added.Members.Any(n => ProjectBuildRecipe.CheckBinding(bits, n)) ||
                     added.BaseTypes.Any(n => ProjectBuildRecipe.CheckBinding(bits, ":" + n))) return null;
             }
+            else if (constructor)
+            {
+                if (parameter!.RequiresConstructorRebind(bits)) return null;
+                if (ProjectBuildRecipe.CheckBinding(bits, ProjectBuildRecipe.ConstructorBinding(replaced!.Id))) consumers.Add(other);
+            }
             else if (ProjectBuildRecipe.CheckBinding(bits, name)) consumers.Add(other);
         }
 
-        var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(options.Root), options.Root, previous.Graph.WorkspaceId);
-        if (documents.RegisterCaptured(absolute, file.ContentHash, file.ByteLength).Id != file.SourceId)
-            return null;
-        var unit = new SymbolIndexInput(key, recipe.Variant.ProjectName, compilation);
-        var symbols = SymbolIndexBuilder.Build(documents, [unit], type, token);
-        if (symbols.Types is not [var owner] || owner.Declarations is not [var declaration] ||
-            declaration.DocumentId != file.SourceId || symbols.Members.Where(m => m.Name == name).ToArray() is not [var member] ||
-            member.Kind != (isProperty ? "property" : "method") || !cached.Extraction.Symbols.Types.Any(t => t.Id == owner.Id)) return null;
-        var original = cached.Extraction.Symbols.Members.Where(m => m.TypeId == owner.Id).ToArray();
-        if (parameter != null)
-        {
-            replaced = original.SingleOrDefault(m => m.Name == name);
-            if (replaced is not { Kind: "method", Declarations.Count: 1 } || replaced.Id == member.Id) return null;
-        }
-        if (!original.Where(m => m != replaced).Select(m => m.Id)
-            .SequenceEqual(symbols.Members.Where(m => m.Id != member.Id).Select(m => m.Id))) return null;
         var resolver = new SymbolResolver(new Dictionary<string, IReadOnlyDictionary<string, string>>
             { [key] = new Dictionary<string,string> { [recipe.AssemblyName] = key } });
         var profile = SemanticLoader.BuildProfile(recipes.Values.Select(r => new SemanticVariantInfo(
             r.Variant.ProjectName, r.Variant.ProjectPath, r.Variant.TargetFramework)).ToArray(),
             new(options.Target, options.Configuration, options.Platform));
         var collector = new DeclarationDependencyCollector(resolver, documents, symbols, profile.ProfileHash);
-        if (collector.CollectMemberSignature(unit, model, addedSyntax, owner.Id, token, parameter?.Inserted) is not
-                { TargetIsExternal: true, TargetSymbol: { } target, Evidence.Kind: "signature" } fact ||
-            !cached.Extraction.Evidence.Any(e => e.TargetSymbol == target && e.SourceVariantId == key)) return null;
+        var facts = collector.CollectMemberSignature(unit, model, addedSyntax, owner.Id, token, parameter?.Inserted);
+        if (facts.Length != (parameter?.NullableDefault == true ? 2 : 1) ||
+            facts.Any(f => f is not { TargetIsExternal: true, TargetSymbol: { } target, Evidence.Kind: "signature" } ||
+                !cached.Extraction.Evidence.Any(e => e.TargetSymbol == target && e.SourceVariantId == key))) return null;
         var project = previous.Files.Single(f => f.RelativePath == projectPath);
         var snapshotId = Guid.NewGuid().ToString("N");
         var generation = checked(previous.Graph.Generation + 1);
         var variant = new HarnessProjectVariant(key, project.SourceId, Path.GetFileNameWithoutExtension(projectPath),
             recipe.Variant.TargetFramework!, options.Configuration, options.Platform);
         var projection = HarnessGraphProjector.Project(options.WorkspaceUuid, snapshotId, generation,
-            previous.Graph.Coverage, [variant], symbols with { Members = [member] }, [fact], new(1,0,0,0), token);
-        if (projection.Edges is not [var edge] || projection.Diagnostics is { Count: > 0 }) return null;
+            previous.Graph.Coverage, [variant], symbols with { Members = [member] }, facts, new(1,0,0,0), token);
+        if (projection.Edges.Count != facts.Length || projection.Diagnostics is { Count: > 0 }) return null;
+        var edge = projection.Edges[0];
         var node = projection.Nodes.Single(n => n.Id == edge.SourceNodeId);
         var occurrence = projection.SymbolOccurrences.Single(o => o.Id == edge.SourceOccurrenceId);
         var legacy = projection.LegacyReferences.Single(l => l.NodeId == node.Id);
@@ -182,24 +197,46 @@ public static partial class CliIndexer
         var range = tree.GetText(token).Lines.GetLinePositionSpan(new(offset, length));
         var insertion = new MemberInsertion(file.SourceId, offset, length, range.End.Line - range.Start.Line, parent, node,
             occurrence, legacy, binding, search, edge, priorMember);
+        var scopes = new List<HarnessGraphEnvelope> { projection };
         var changes = new Dictionary<string,IndexProject>(PathComparer);
         if (parameter != null)
         {
+            var extra = projection.Edges.Skip(1).ToList();
+            var nullable = facts.SingleOrDefault(f => f.TargetSymbol?.TypeCanonicalSignature == "doc:T:System.Nullable`1")?.TargetSymbol;
+            if (parameter.NullableDefault != (nullable != null)) return null;
             using var remap = PhaseMetrics.Measure("sync.declaration.calls");
             var sources = previous.Files.Where(f => f.Kind == "source" && !f.Deleted)
-                .ToDictionary(f => InsideRoot(options.Root, f.RelativePath), f => f.SourceId, PathComparer);
-            if (!RewriteCalls(cached, parameter, insertion, compilation, sources, generated, token)) return null;
+                .ToDictionary(f => InsideRoot(options.Root, f.RelativePath), PathComparer);
+            if (!UpdateCalls(ref cached, compilation)) return null;
             foreach (var consumer in consumers)
             {
                 var row = previous.Projects.Single(p => PathComparer.Equals(InsideRoot(options.Root, p.Path), consumer.Variant.ProjectPath));
-                if (ProjectCache.Decode(row.BuildCache, token) is not [var consumerCache] ||
-                    !RewriteCalls(consumerCache, parameter, insertion, null, sources, generated, token)) return null;
+                if (ProjectCache.Decode(row.BuildCache, token) is not [var consumerCache]) return null;
+                if (previous.ReboundSources != null) consumerCache = CliProjectReuse.Rebind(consumerCache, previous.ReboundSources);
+                if (!UpdateCalls(ref consumerCache, null)) return null;
                 changes.Add(row.Path, row with { BuildCache = ProjectCache.Encode([consumerCache]) });
+            }
+            insertion = insertion with { AdditionalEdges = extra.ToArray() };
+
+            bool UpdateCalls(ref CliProjectReuse.Cached project, CSharpCompilation? compiled)
+            {
+                var defaults = new List<CollectedEvidence>();
+                if (!RewriteCalls(project, parameter, insertion, compiled, sources, generated, token, nullable, profile.ProfileHash, defaults)) return false;
+                if (constructor) ProjectBuildRecipe.CheckBinding(project.Recipe.BindingFilter!, ProjectBuildRecipe.ConstructorBinding(member.Id), add: true);
+                if (defaults.Count == 0) return true;
+                if (extra.Count + defaults.Count > MemberInsertion.MaximumAdditionalEdges) return false;
+                var addedEdges = ProjectDefaultArguments(project, previous, defaults, options, snapshotId, generation, token);
+                if (addedEdges == null) return false;
+                scopes.Add(addedEdges);
+                extra.AddRange(addedEdges.Edges);
+                var prior = project.Extraction;
+                project = project with { Extraction = prior with { Evidence = [.. defaults, .. prior.Evidence], Operations = null } };
+                return true;
             }
         }
         var api = PublicApiHashBuilder.Compute(compilation, token);
-        var updated = Extend(cached, symbols, insertion, fact, file.ContentHash, api, range.Start.Line,
-            parameter?.Method.ParameterList.Parameters[^1].Identifier.ValueText);
+        var updated = Extend(cached, symbols, insertion, facts, file.ContentHash, api, range.Start.Line,
+            parameter?.ParameterName);
         if (updated == null) return null;
         if (errors.Length != 0)
         {
@@ -242,8 +279,10 @@ public static partial class CliIndexer
             Graph = previous.Graph with
             {
                 Generation = generation, SnapshotId = snapshotId,
-                Nodes = [..previous.Graph.Nodes, ..projection.Nodes.Where(n => n.Kind is not (HarnessNodeKind.Workspace or HarnessNodeKind.Project))],
-                Edges = projection.Edges, SymbolOccurrences = projection.SymbolOccurrences, LegacyReferences = projection.LegacyReferences,
+                Nodes = previous.Graph.Nodes.Concat(scopes.SelectMany(v => v.Nodes)).DistinctBy(n => n.Id).ToArray(),
+                Edges = [edge, .. insertion.AdditionalEdges],
+                SymbolOccurrences = scopes.SelectMany(v => v.SymbolOccurrences).DistinctBy(o => o.Id).ToArray(),
+                LegacyReferences = scopes.SelectMany(v => v.LegacyReferences).Distinct().ToArray(),
                 Diagnostics = diagnostics.OrderBy(d => d.Code, StringComparer.Ordinal).ToArray()
             }
         };
@@ -314,14 +353,17 @@ public static partial class CliIndexer
     }
 
     private static bool RewriteCalls(CliProjectReuse.Cached project, OptionalParameterEdit edit,
-        MemberInsertion change, CSharpCompilation? owner, Dictionary<string,string> sources,
-        Dictionary<string,string> generated, CancellationToken token)
+        MemberInsertion change, CSharpCompilation? owner, Dictionary<string,IndexFile> sources,
+        Dictionary<string,string> generated, CancellationToken token, HarnessTargetSymbol? nullable,
+        string profile, List<CollectedEvidence> defaults)
     {
         var old = change.Previous!.Legacy.LegacyId;
         var current = change.Legacy.LegacyId;
         string? Replace(string? id) => id == old ? current : id;
         var sites = new HashSet<(string Source, TextSpan Span)>();
         var records = project.Extraction.Evidence;
+        var recipe = project.Recipe;
+        HashSet<string>? ids = null;
         for (var i = 0; i < records.Length; i++)
         {
             var row = records[i];
@@ -330,7 +372,30 @@ public static partial class CliIndexer
             if (calls)
             {
                 if (row is not { TargetIsExternal: false, Producer: "roslyn-operation", ExtensionBinding: null } ||
-                    e.Kind != "calls" || e.PhysicalSpan is not { } span || e.MappedLocation != null) return false;
+                    e.Kind != (edit.Constructor ? "constructs" : "calls") || e.PhysicalSpan is not { } span || e.MappedLocation != null) return false;
+                if (edit.Constructor && (e.Origin != "userSource" || e.DocumentId == change.SourceId)) return false;
+                if (nullable != null)
+                {
+                    if (e.SourceTypeId is not { } type || row.SourceVariantId != recipe.Variant.VariantKey) return false;
+                    if (ids == null)
+                    {
+                        if (!records.Any(r => r.TargetSymbol == nullable && r.SourceVariantId == row.SourceVariantId)) return false;
+                        ids = records.Select(r => r.Evidence.Id).ToHashSet(StringComparer.Ordinal);
+                    }
+                    var relation = Identity.RelationId("symbolResolved", type, nullable.LegacyTypeId, profile);
+                    var id = Identity.EvidenceId(relation, "typeUse", e.DocumentId, $"{span.StartLine}:{span.StartCharacter}:{span.Length}");
+                    if (ids.Add(id))
+                        defaults.Add(row with
+                        {
+                            Evidence = e with
+                            {
+                                Id = id, Kind = "typeUse", RelationId = relation, TargetEntityId = nullable.LegacyTypeId,
+                                TargetTypeId = nullable.LegacyTypeId, TargetMemberId = null
+                            },
+                            TargetIsExternal = true, TargetSymbol = nullable, CanonicalTargetMemberId = null,
+                            TargetNamespaceId = null, TargetVariantId = null
+                        });
+                }
                 var shift = e.DocumentId == change.SourceId && span.Start >= change.Offset ? change.Length : 0;
                 if (!sites.Add((e.DocumentId, new(span.Start + shift, span.Length)))) return false;
             }
@@ -346,13 +411,33 @@ public static partial class CliIndexer
             };
         }
 
-        var recipe = project.Recipe;
+        if (edit.Constructor && sites.Count == 0) return true;
         var parse = new CSharpParseOptions(recipe.LanguageVersion, recipe.DocumentationMode, preprocessorSymbols: recipe.Defines)
             .WithFeatures(recipe.Settings?.Features);
+        var found = 0;
+        if (edit.Constructor)
+        {
+            var bySource = sites.ToLookup(p => p.Source);
+            foreach (var path in recipe.Sources)
+            {
+                if (!sources.TryGetValue(path, out var input) || !bySource.Contains(input.SourceId)) continue;
+                var tree = owner?.SyntaxTrees.FirstOrDefault(t => PathComparer.Equals(t.FilePath, path)) ??
+                    CSharpSyntaxTree.ParseText(ProjectBuildRecipeCache.Read(path, recipe.ChecksumAlgorithm, token), parse, path, token);
+                if (tree.Length != input.Utf16Length) return false;
+                var root = tree.GetRoot(token);
+                foreach (var site in bySource[input.SourceId])
+                {
+                    if (root.FindNode(site.Span, getInnermostNodeForTie: true) is not BaseObjectCreationExpressionSyntax creation ||
+                        creation.Span != site.Span || creation.Ancestors().Any(n => n is QueryExpressionSyntax or AnonymousFunctionExpressionSyntax))
+                        return false;
+                    found++;
+                }
+            }
+            return found == sites.Count;
+        }
         var trees = owner?.SyntaxTrees ?? recipe.Sources.Select(path => (SyntaxTree)CSharpSyntaxTree.ParseText(
             ProjectBuildRecipeCache.Read(path, recipe.ChecksumAlgorithm, token), parse, path, token))
             .Concat(project.Generated.Select(g => CSharpSyntaxTree.ParseText(generated[g.ContentHash], parse, g.FilePath!, Encoding.UTF8, token)));
-        var found = 0;
         return trees.AsParallel().WithCancellation(token).All(DirectCalls) && found == sites.Count;
 
         bool DirectCalls(SyntaxTree tree)
@@ -361,13 +446,13 @@ public static partial class CliIndexer
             foreach (var identifier in tree.GetRoot(token).DescendantTokens(descendIntoTrivia: true))
             {
                 if (!identifier.IsKind(SyntaxKind.IdentifierToken) || identifier.ValueText != change.Member.Name) continue;
-                if (declaring && identifier.Span == edit.Method.Identifier.Span) continue;
+                if (declaring && identifier.Span == edit.Identifier.Span) continue;
                 if (identifier.Parent is not IdentifierNameSyntax id) return false;
                 ExpressionSyntax access = id;
                 if (id.Parent is MemberAccessExpressionSyntax member && member.Name == id) access = member;
                 else if (!declaring) return false;
                 if (access.Parent is not InvocationExpressionSyntax invocation || invocation.Expression != access ||
-                    !sources.TryGetValue(tree.FilePath, out var source) || !sites.Contains((source, invocation.Span)) ||
+                    !sources.TryGetValue(tree.FilePath, out var source) || !sites.Contains((source.SourceId, invocation.Span)) ||
                     invocation.FirstAncestorOrSelf<QueryExpressionSyntax>() != null) return false;
                 foreach (var lambda in invocation.Ancestors().OfType<AnonymousFunctionExpressionSyntax>())
                     if (owner?.GetSemanticModel(tree).GetTypeInfo(lambda, token).ConvertedType?.TypeKind != TypeKind.Delegate)
@@ -378,13 +463,31 @@ public static partial class CliIndexer
         }
     }
 
+    private static HarnessGraphEnvelope? ProjectDefaultArguments(CliProjectReuse.Cached project, IndexSnapshot previous,
+        List<CollectedEvidence> defaults, CliIndexOptions options, string snapshotId, long generation, CancellationToken token)
+    {
+        var info = project.Recipe.Variant;
+        var file = previous.Files.Single(f => f.Kind == "project" && PathComparer.Equals(InsideRoot(options.Root, f.RelativePath), info.ProjectPath));
+        var variant = new HarnessProjectVariant(info.VariantKey, file.SourceId, Path.GetFileNameWithoutExtension(file.RelativePath),
+            info.TargetFramework!, options.Configuration, options.Platform);
+        var source = previous.Files.Select(f => new SourceDocument(f.SourceId, f.RelativePath, f.Kind, f.ContentHash, f.ByteLength, null)).ToArray();
+        var symbols = CliProjectReuse.CombineSymbols([project.Extraction.Symbols], source, 1);
+        var ids = defaults.Select(row => row.CanonicalSourceMemberId ?? row.Evidence.SourceMemberId ?? row.Evidence.SourceEntityId).ToHashSet();
+        var members = symbols.Members.Where(m => ids.Contains(m.Id)).ToArray();
+        ids.UnionWith(members.Select(m => m.TypeId));
+        var subset = symbols with { Namespaces = [], Members = members, Types = symbols.Types.Where(t => ids.Contains(t.Id)).ToArray() };
+        var projected = HarnessGraphProjector.Project(options.WorkspaceUuid, snapshotId, generation, previous.Graph.Coverage,
+            [variant], subset, defaults, new(0,0,0,0), token);
+        return projected.Edges.Count == defaults.Count && projected.Diagnostics is not { Count: > 0 } ? projected : null;
+    }
+
     private static CliProjectReuse.Cached? Extend(CliProjectReuse.Cached cached, SymbolIndex symbols,
-        MemberInsertion addition, CollectedEvidence fact, string hash, byte[] api, int line, string? parameterName)
+        MemberInsertion addition, CollectedEvidence[] facts, string hash, byte[] api, int line, string? parameterName)
     {
         var old = cached.Extraction;
         var type = symbols.Types.Single();
-        var evidence = new CollectedEvidence[old.Evidence.Length + 1];
-        evidence[0] = fact;
+        var evidence = new CollectedEvidence[old.Evidence.Length + facts.Length];
+        facts.CopyTo(evidence, 0);
         for (var i = 0; i < old.Evidence.Length; i++)
         {
             var entry = old.Evidence[i];
@@ -404,7 +507,7 @@ public static partial class CliIndexer
                 }
                 entry = entry with { Evidence = e with { SourceContentHash = hash } };
             }
-            evidence[i + 1] = entry;
+            evidence[i + facts.Length] = entry;
         }
         var filter = cached.Recipe.BindingFilter!.ToArray();
         ProjectBuildRecipe.CheckBinding(filter, parameterName ?? addition.Member.Name, add: true);

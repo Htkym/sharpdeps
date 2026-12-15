@@ -140,7 +140,7 @@ public sealed partial class IndexReader
                 if (deltas.Count >= SourceDelta.MaxChanges || addition != null) throw Invalid();
                 deltas.Add(SourceDelta.Decode((byte[])rows[0]));
             }
-        var extra = addition == null ? deltas.Sum(d => d.EdgeChange) : 1;
+        var extra = addition?.EdgeChange ?? deltas.Sum(d => d.EdgeChange);
         IndexSnapshot code;
         if (IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='markdown_inputs'") is byte[] inputs)
         {

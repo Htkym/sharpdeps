@@ -11,6 +11,9 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
     HarnessNode Owner, HarnessNode Member, HarnessSymbolOccurrence Occurrence, HarnessLegacyReference Legacy,
     IndexReuseSymbol Binding, IndexSearchText Search, HarnessEdge Signature, ReplacedMember? Previous = null)
 {
+    internal const int MaximumAdditionalEdges = 256;
+    public HarnessEdge[] AdditionalEdges { get; init; } = [];
+    internal int EdgeChange => 1 + AdditionalEdges.Length;
     internal int NodeChange => Previous == null ? 1 : 0;
     internal long SearchChange => Previous == null ? EvidenceParts.SearchLength([Search]) : Search.Signature.Length - Previous.Signature.Length;
 
@@ -75,7 +78,7 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
             + SearchChange);
         if (searchSize < 0 || searchSize > IndexSnapshotValidator.MaximumSearchTextUtf16) throw Invalid();
         execute("UPDATE meta SET value=$size WHERE key='code_search_length'", ("$size",searchSize));
-        execute("UPDATE meta SET value=value+1 WHERE key='code_edge_count'");
+        execute("UPDATE meta SET value=value+$d WHERE key='code_edge_count'", ("$d",EdgeChange));
         if (Previous == null) execute("UPDATE meta SET value=value+1 WHERE key='markdown_group_count'");
         var bytes = IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(this));
         execute("INSERT INTO meta VALUES($key,$data)", ("$key",Previous == null ? "member_insertion" : "member_replacement"),
@@ -87,7 +90,10 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
         try
         {
             if (data.Length <= 32 || !data.AsSpan(0,32).SequenceEqual(SHA256.HashData(data.AsSpan(32)))) throw Invalid();
-            return JsonSerializer.Deserialize<MemberInsertion>(IndexDatabase.Expand(data[32..])) ?? throw Invalid();
+            if (JsonSerializer.Deserialize<MemberInsertion>(IndexDatabase.Expand(data[32..])) is not
+                { AdditionalEdges.Length: <= MaximumAdditionalEdges, Signature: not null } value ||
+                value.AdditionalEdges.Any(e => e == null)) throw Invalid();
+            return value;
         }
         catch (Exception e) when (e is JsonException or InvalidDataException or InvalidOperationException) { throw Invalid(); }
     }
@@ -98,9 +104,18 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
         var graph = saved.Graph;
         if (rebound == null || !rebound.TryGetValue(SourceId, out var hash) || Length <= 0 || Offset < 0 ||
             Member.ParentId != Owner.Id || Member.Id != Occurrence.LogicalSymbolId || Member.Id != Binding.NodeId ||
-            Member.Id != Search.NodeId || Signature.SourceNodeId != Member.Id ||
-            !graph.Nodes.Any(n => n.Id == Owner.Id) || !graph.SymbolOccurrences.Any(o => o.Id == Signature.TargetOccurrenceId))
+            Member.Id != Search.NodeId || Signature.SourceNodeId != Member.Id || Signature.SourceOccurrenceId != Occurrence.Id ||
+            Signature.Evidence?.SourceId != SourceId || !graph.Nodes.Any(n => n.Id == Owner.Id) ||
+            !graph.SymbolOccurrences.Any(o => o.Id == Signature.TargetOccurrenceId && o.LogicalSymbolId == Signature.TargetNodeId))
             throw Invalid();
+        if (AdditionalEdges.Length != 0)
+        {
+            var endpoints = graph.SymbolOccurrences.Select(o => (o.Id, o.LogicalSymbolId)).ToHashSet();
+            foreach (var edge in AdditionalEdges)
+                if (!endpoints.Contains((edge.TargetOccurrenceId, edge.TargetNodeId)) ||
+                    (edge.SourceOccurrenceId, edge.SourceNodeId) != (Occurrence.Id, Member.Id) &&
+                    !endpoints.Contains((edge.SourceOccurrenceId, edge.SourceNodeId))) throw Invalid();
+        }
         var prior = Previous?.Legacy;
         if (prior != null && (Lines != 0 || prior.OccurrenceId == null || prior.NodeId == Member.Id ||
             !graph.Nodes.Any(n => n.Id == prior.NodeId && n.ParentId == Owner.Id && n.Name == Member.Name) ||
@@ -136,7 +151,13 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
             return shifted with { Id = SavedEvidence.EdgeId(workspace, shifted) ?? throw Invalid() };
         }
         var location = Occurrence.Location! with { ContentHash = hash };
-        var signature = Signature with { Evidence = Signature.Evidence! with { ContentHash = hash } };
+        HarnessEdge Rebind(HarnessEdge edge)
+        {
+            var evidence = edge.Evidence ?? throw Invalid();
+            if (!rebound.TryGetValue(evidence.SourceId, out var next)) return edge;
+            edge = edge with { Evidence = evidence with { ContentHash = next } };
+            return edge with { Id = SavedEvidence.EdgeId(workspace, edge) ?? throw Invalid() };
+        }
         return saved with
         {
             Graph = graph with
@@ -149,7 +170,7 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
                 LegacyReferences = saved.DeferredSearchLength.HasValue ? [] : graph.LegacyReferences.Where(l => l.NodeId != prior?.NodeId).Append(Legacy)
                     .OrderBy(l => l.LegacyId, StringComparer.Ordinal).ThenBy(l => l.OccurrenceId, StringComparer.Ordinal).ToArray(),
                 Edges = edges == null ? [] : edges.Select(MoveEdge)
-                    .Append(signature with { Id = SavedEvidence.EdgeId(workspace, signature) ?? throw Invalid() }).ToArray()
+                    .Append(Rebind(Signature)).Concat(AdditionalEdges.Select(Rebind)).ToArray()
             },
             Catalog = IndexReuseSymbol.Ordered(saved.Catalog.Where(s => s.NodeId != prior?.NodeId).Append(Binding)),
             SearchText = saved.DeferredSearchLength.HasValue ? [] : [..saved.SearchText.Where(s => s.NodeId != prior?.NodeId), Search]

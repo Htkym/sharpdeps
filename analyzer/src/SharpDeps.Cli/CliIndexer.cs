@@ -833,7 +833,8 @@ public static partial class CliIndexer
                     var recipe = projectMap is null
                         ? (coldLoad?.Recipes?[key] ?? cached[key].Recipe) with { Variant = variant }
                         : ProjectBuildRecipe.Capture(projectMap[key], variant, loadOptions);
-                    recipe = recipe.WithSyntaxInputs(input.Compilation, generatedByVariant.GetValueOrDefault(key) ?? [], cancellation);
+                    recipe = recipe.WithSyntaxInputs(input.Compilation, generatedByVariant.GetValueOrDefault(key) ?? [],
+                        extractions[key].Evidence, cancellation);
                     var apiHash = apiHashes?.GetValueOrDefault(key) ?? PublicApiHashBuilder.Compute(input.Compilation, cancellation);
                     built[key] = new(recipe, apiHash,
                         (generatedByVariant.GetValueOrDefault(key) ?? []).Select(d => d with { Text = null }).ToArray(),

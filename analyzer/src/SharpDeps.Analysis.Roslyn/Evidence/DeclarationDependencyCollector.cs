@@ -76,7 +76,7 @@ public sealed class DeclarationDependencyCollector
         CancellationToken cancellationToken = default)
         => CollectCore(inputs, true, cancellationToken);
 
-    internal CollectedEvidence? CollectMemberSignature(SymbolIndexInput input, SemanticModel model,
+    internal CollectedEvidence[] CollectMemberSignature(SymbolIndexInput input, SemanticModel model,
         MemberDeclarationSyntax declaration, string owner, CancellationToken token, TextSpan? inserted = null)
     {
         token.ThrowIfCancellationRequested();
@@ -85,10 +85,10 @@ public sealed class DeclarationDependencyCollector
         CollectMember(model, input, declaration, owner, results);
         if (inserted is { } span)
             results.RemoveAll(r => r.Evidence.PhysicalSpan is not { } p || !span.Contains(new TextSpan(p.Start, p.Length)));
-        return results is [var result] ? result with
+        return results.Select(result => result with
         {
             HarnessDeclarationOwners = _harnessOwners[result.Evidence.Id]
-        } : null;
+        }).ToArray();
     }
 
     private DeclarationCollectionResult CollectCore(

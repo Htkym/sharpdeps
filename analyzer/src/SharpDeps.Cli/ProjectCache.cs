@@ -27,7 +27,7 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var reader = new SnapshotDecoder(input, token);
         var version = reader.ReadByte();
-        if (version is < 2 or > 7) throw new InvalidDataException();
+        if (version is < 2 or > 8) throw new InvalidDataException();
         if (reader.Read7BitEncodedInt() != 2)
             return Decode(bytes, token).Select(Header.From).ToArray();
         return [version >= 3 ? ReadHeader(reader, version) : LegacyHeader(reader, bytes)];
@@ -139,6 +139,7 @@ internal static class ProjectCache
                 0 => null, >= 64 and <= 16384 and var size => r.ReadBytes(size), _ => throw new InvalidDataException()
             }
         };
+        if (version < 8) recipe = recipe with { BindingFilter = null };
         if (version >= 4 && r.ReadBoolean())
         {
             var settings = new CompilerSettings(Number(), Severity(), r.ReadBoolean(),
@@ -173,7 +174,7 @@ internal static class ProjectCache
         using var w = new SnapshotEncoder(output);
         var endpoints = new Dictionary<string, (int Id, Endpoint Value)>(StringComparer.Ordinal);
         var nextEndpoint = 0;
-        w.Write((byte)7);
+        w.Write((byte)8);
         w.Items(projects, project =>
         {
             WriteHeader(w, project);
@@ -281,7 +282,7 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var r = new SnapshotDecoder(input, token);
         var version = r.ReadByte();
-        if (version is < 2 or > 7) throw new InvalidDataException();
+        if (version is < 2 or > 8) throw new InvalidDataException();
         var endpoints = new List<Endpoint>();
         var projects = r.RequiredItems(() =>
         {

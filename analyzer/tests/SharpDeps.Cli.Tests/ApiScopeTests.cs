@@ -226,6 +226,57 @@ public sealed partial class IncrementalSyncTests
         Assert.Contains(updated.Snapshot(token).Graph.Edges, edge => edge.TargetNodeId == method.Id && edge.Kind == "mentions_symbol");
     }
 
+    [Theory]
+    [InlineData("App.Check(1)", 0)]
+    [InlineData("App.Save(() => new(1, revision: 2))", 1)]
+    [InlineData("App.Save(() => new(1, 2, 3))", 1)]
+    public async Task OptionalConstructorArgumentPreservesCallsAndChecksTargetTypedOverloads(string call, int errors)
+    {
+        using var fixture = new Fixture();
+        AddClient(fixture);
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        var library = Path.Combine(fixture.Root, "Library/Library.cs");
+        const string original = "public class Item { public Item(int id, int? hint = null) {} }";
+        File.WriteAllText(library, original);
+        File.WriteAllText(Path.Combine(fixture.Root, "Guide.md"), "# Guide");
+        File.WriteAllText(Path.Combine(fixture.Root, "App/App.cs"), """
+            public class Other { public Other(int id, int? revision, int? extra = null) {} }
+            public static class App
+            {
+                public static Item Make() => new(1, 2);
+                public static bool Check(int id) => new Item(id) is not null;
+                public static bool Save(System.Func<Item> x) => true;
+                public static bool Save(System.Func<Other> x) => false;
+            }
+            """);
+        File.WriteAllText(Path.Combine(fixture.Root, "Client/Client.cs"), $"class Client {{ bool Use() => {call}; }}");
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var initial = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        initial.Publish(writer, token);
+        Assert.DoesNotContain(initial.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.compilerErrors");
+        File.WriteAllText(library, original.Replace("hint = null", "hint = null, int? revision = null"));
+        using var executor = new CoordinatorExecutor(writer);
+        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        try
+        {
+            Assert.Equal("tier1b-cascade", delta.SyncMode);
+            if (errors == 0)
+                Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d is { Code: "cli.projectCollectorsReused", Count: 2 });
+            delta.Publish(writer, token);
+        }
+        finally { delta.DiscardPreparedState?.Invoke(); }
+        using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var saved = actual.Snapshot(token);
+        Assert.Equal(errors, saved.Graph.Diagnostics!.SingleOrDefault(d => d.Code == "cli.compilerErrors")?.Count ?? 0);
+        var full = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false },
+            initial.Snapshot, token, null, () => Guid.ParseExact(saved.Graph.SnapshotId, "N"));
+        var differences = FullBuildOracle.Differences(new(full.Snapshot, [], [], Environment.ProcessId),
+            new(saved, [], [], Environment.ProcessId));
+        Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(10)));
+    }
+
     private static void AddClient(Fixture fixture)
     {
         var options = fixture.Options;
