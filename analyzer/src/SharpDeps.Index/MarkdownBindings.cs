@@ -21,12 +21,55 @@ internal static class MarkdownBindings
     private const int Magic = 0x31444953;
     private static readonly UTF8Encoding Encoding = new(false, true);
 
+    private static bool IsSymbol(string key) => key.Length == 69 && key.StartsWith("hsym_", StringComparison.Ordinal)
+        && !key.AsSpan(5).ContainsAnyExcept("0123456789abcdef");
+
+    internal static (byte[] Table, int File, int Owner, int Sid, int Ordinal) ChangeMember(
+        byte[] table, string path, string owner, string member, string? previous, int maxSid, CancellationToken token)
+    {
+        if (!IsSymbol(member) || !IsSymbol(owner) || previous != null && !IsSymbol(previous)) throw new InvalidDataException();
+        if (!table.AsSpan().StartsWith("SID1"u8)) table = Pack(Unpack(table), out _);
+        using var reader = new BinaryReader(new MemoryStream(table), Encoding);
+        var paths = Paths(reader);
+        var start = checked((int)reader.BaseStream.Position);
+        var count = (table.Length - start) / Stride;
+        if (count > IndexSnapshotValidator.MaximumCollectionItems) throw new InvalidDataException();
+        var ownerKey = Convert.FromHexString(owner.AsSpan(5));
+        var next = Convert.FromHexString(member.AsSpan(5));
+        var prior = previous == null ? null : Convert.FromHexString(previous.AsSpan(5));
+        var seen = new HashSet<(UInt128 High, UInt128 Low)>(count);
+        var ids = new HashSet<int>(count);
+        var offset = -1;
+        int? parent = null;
+        for (var at = start; at < table.Length; at += Stride)
+        {
+            token.ThrowIfCancellationRequested();
+            var sid = BinaryPrimitives.ReadInt32LittleEndian(table.AsSpan(at));
+            var key = table.AsSpan(at + sizeof(int), SHA256.HashSizeInBytes);
+            var value = (BinaryPrimitives.ReadUInt128BigEndian(key), BinaryPrimitives.ReadUInt128BigEndian(key[16..]));
+            if (!seen.Add(value) || !ids.Add(sid) || key.SequenceEqual(next))
+                throw new InvalidDataException();
+            if (key.SequenceEqual(ownerKey)) parent = sid;
+            if (prior != null && key.SequenceEqual(prior)) offset = at;
+            maxSid = Math.Max(maxSid, sid);
+        }
+        if (parent == null || !paths.TryGetValue(":" + path, out var file) || paths.Keys.Any(IsSymbol))
+            throw new InvalidDataException();
+        if (previous == null)
+        {
+            offset = table.Length;
+            Array.Resize(ref table, checked(offset + Stride));
+            BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(offset), checked(Math.Max(maxSid, paths.Values.Max()) + 1));
+        }
+        if (offset < 0) throw new InvalidDataException();
+        next.CopyTo(table, offset + sizeof(int));
+        return (table, file, parent.Value, BinaryPrimitives.ReadInt32LittleEndian(table.AsSpan(offset)), (offset - start) / Stride + 1);
+    }
+
     internal static byte[] Pack(Dictionary<string, int> ids, out Dictionary<int,int> ordinals)
     {
         using var output = new MemoryStream();
         using var writer = new BinaryWriter(output, Encoding, true);
-        static bool IsSymbol(string key) => key.Length == 69 && key.StartsWith("hsym_", StringComparison.Ordinal)
-            && !key.AsSpan(5).ContainsAnyExcept("0123456789abcdef");
         var other = ids.Where(p => !IsSymbol(p.Key)).ToDictionary();
         var paths = IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(other), quality: 4);
         writer.Write(Magic);
@@ -131,20 +174,25 @@ internal static class MarkdownBindings
         insert("INSERT OR REPLACE INTO meta VALUES('markdown_group_count',$count)", ("$count",count));
         foreach (var group in groups)
             insert("INSERT INTO meta VALUES($name,$data)", ("$name", "markdown_group_" + group.Key),
-                ("$data", Encode(snapshot.Graph.WorkspaceId, group.ToArray(), ids, ordinals, s => nodes[s.NodeId].Kind, token)));
+                ("$data", Encode(snapshot.Graph.WorkspaceId, group.ToArray(), Resolve, token)));
         insert("INSERT INTO meta VALUES('markdown_group_mask',$mask)", ("$mask", groups.Sum(g => 1 << g.Key)));
+
+        (int, HarnessNodeKind) Resolve(IndexReuseSymbol symbol)
+        {
+            var sid = ids.GetValueOrDefault(symbol.NodeId);
+            return (sid == 0 ? 0 : ordinals[sid], nodes[symbol.NodeId].Kind);
+        }
     }
 
-    internal static void Insert(string workspace, MemberInsertion added, Dictionary<string,int> ids,
-        Dictionary<int,int> ordinals, GraphProjection.Insert execute, CancellationToken token)
+    internal static void Insert(string workspace, MemberInsertion added, int ordinal, GraphProjection.Insert execute, CancellationToken token)
     {
-        var payload = Encode(workspace, [added.Binding], ids, ordinals, _ => added.Member.Kind, token);
+        var payload = Encode(workspace, [added.Binding], _ => (ordinal, added.Member.Kind), token);
         execute("INSERT INTO meta VALUES($name,$data)", ("$name", "markdown_group_" + Inserted), ("$data", payload));
         execute("UPDATE meta SET value=value | $bit WHERE key='markdown_group_mask'", ("$bit", InsertionBit));
     }
 
-    private static byte[] Encode(string workspace, IndexReuseSymbol[] symbols, Dictionary<string,int> ids,
-        Dictionary<int,int> ordinals, Func<IndexReuseSymbol,HarnessNodeKind> kind, CancellationToken token)
+    private static byte[] Encode(string workspace, IndexReuseSymbol[] symbols,
+        Func<IndexReuseSymbol, (int Ordinal, HarnessNodeKind Kind)> resolve, CancellationToken token)
     {
         var filter = symbols.Length >= 512 ? new byte[FilterBits / 8] : null;
         using var stream = new MemoryStream();
@@ -158,10 +206,10 @@ internal static class MarkdownBindings
                 Mark(filter, symbol.FullName);
                 Mark(filter, symbol.ShortName);
             }
-            var sid = ids.GetValueOrDefault(symbol.NodeId);
-            writer.Write7BitEncodedInt(sid == 0 ? 0 : ordinals[sid]);
-            if (sid == 0) writer.Write(Convert.FromHexString(symbol.NodeId.AsSpan(5)));
-            writer.Write7BitEncodedInt((int)kind(symbol));
+            var (ordinal, kind) = resolve(symbol);
+            writer.Write7BitEncodedInt(ordinal);
+            if (ordinal == 0) writer.Write(Convert.FromHexString(symbol.NodeId.AsSpan(5)));
+            writer.Write7BitEncodedInt((int)kind);
             writer.Text(symbol.FullName);
             writer.Text(symbol.ShortName);
         });

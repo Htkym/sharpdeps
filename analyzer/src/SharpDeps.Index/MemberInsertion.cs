@@ -20,17 +20,14 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
     internal void Write(int[] starts, GraphProjection.Insert execute, Func<string, object?> scalar,
         string? workspace, CancellationToken token)
     {
-        var ids = MarkdownBindings.Unpack((byte[])scalar("SELECT value FROM meta WHERE key='symbol_ids'")!);
-        var file = ids[":" + Search.Path];
-        var owner = ids[Owner.Id];
+        var (table, file, owner, sid, ordinal) = MarkdownBindings.ChangeMember(
+            (byte[])scalar("SELECT value FROM meta WHERE key='symbol_ids'")!, Search.Path, Owner.Id, Member.Id,
+            Previous?.Legacy.NodeId, Previous == null ? Convert.ToInt32(scalar("SELECT max(sid) FROM symbols")) : 0, token);
         execute("UPDATE symbols SET outline_blob=$outline WHERE sid=$owner",
             ("$outline",Owner.Outline == null ? null : IndexDatabase.Compress(Encoding.UTF8.GetBytes(Owner.Outline))), ("$owner",owner));
-        int sid;
         if (Previous is { } old)
         {
             if (Lines != 0 || old.Legacy.NodeId == Member.Id || old.Legacy.OccurrenceId == null) throw Invalid();
-            sid = ids[old.Legacy.NodeId];
-            ids = ids.ToDictionary(p => p.Key == old.Legacy.NodeId ? Member.Id : p.Key, p => p.Value);
             execute("""
                 UPDATE symbols SET signature=$new WHERE sid=$sid AND file_id=$file AND signature=$old AND full_name=$name
                 """, ("$new",Search.Signature), ("$sid",sid), ("$file",file), ("$old",old.Signature), ("$name",Binding.FullName));
@@ -41,8 +38,6 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
         }
         else
         {
-            sid = checked(Math.Max(ids.Values.Max(), Convert.ToInt32(scalar("SELECT max(sid) FROM symbols"))) + 1);
-            ids.Add(Member.Id, sid);
             var line = Array.BinarySearch(starts, Offset);
             line = line < 0 ? ~line : line + 1;
             execute("""
@@ -72,8 +67,8 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
         var terms = GraphProjection.Terms(Member.Name, Binding.FullName, Search.Path, Search);
         execute("INSERT INTO search_fts(rowid,sid,file_id,scope,title_tokens,body_tokens) VALUES($sid,$sid,$file,'code',$title,$body)",
             ("$sid",sid), ("$file",file), ("$title",terms.Title), ("$body",terms.Body));
-        execute("UPDATE meta SET value=$ids WHERE key='symbol_ids'", ("$ids", MarkdownBindings.Pack(ids, out var ordinals)));
-        if (Previous == null && workspace != null) MarkdownBindings.Insert(workspace, this, ids, ordinals, execute, token);
+        execute("UPDATE meta SET value=$ids WHERE key='symbol_ids'", ("$ids", table));
+        if (Previous == null && workspace != null) MarkdownBindings.Insert(workspace, this, ordinal, execute, token);
         var searchSize = checked(Convert.ToInt64(scalar("SELECT value FROM meta WHERE key='code_search_length'"))
             + SearchChange);
         if (searchSize < 0 || searchSize > IndexSnapshotValidator.MaximumSearchTextUtf16) throw Invalid();
@@ -110,11 +105,17 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
             throw Invalid();
         if (AdditionalEdges.Length != 0)
         {
-            var endpoints = graph.SymbolOccurrences.Select(o => (o.Id, o.LogicalSymbolId)).ToHashSet();
+            var endpoints = new HashSet<(string Occurrence, string Node)>();
             foreach (var edge in AdditionalEdges)
-                if (!endpoints.Contains((edge.TargetOccurrenceId, edge.TargetNodeId)) ||
-                    (edge.SourceOccurrenceId, edge.SourceNodeId) != (Occurrence.Id, Member.Id) &&
-                    !endpoints.Contains((edge.SourceOccurrenceId, edge.SourceNodeId))) throw Invalid();
+            {
+                if (edge.TargetOccurrenceId == null || edge.SourceOccurrenceId == null) throw Invalid();
+                endpoints.Add((edge.TargetOccurrenceId, edge.TargetNodeId));
+                if ((edge.SourceOccurrenceId, edge.SourceNodeId) != (Occurrence.Id, Member.Id))
+                    endpoints.Add((edge.SourceOccurrenceId, edge.SourceNodeId));
+            }
+            foreach (var occurrence in graph.SymbolOccurrences)
+                if (endpoints.Remove((occurrence.Id, occurrence.LogicalSymbolId)) && endpoints.Count == 0) break;
+            if (endpoints.Count != 0) throw Invalid();
         }
         var prior = Previous?.Legacy;
         if (prior != null && (Lines != 0 || prior.OccurrenceId == null || prior.NodeId == Member.Id ||
