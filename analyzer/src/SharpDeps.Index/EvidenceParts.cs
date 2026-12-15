@@ -42,7 +42,9 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
         var sources = snapshot.Files.Where(f => f.Kind == "markdown").Select(f => f.SourceId).ToHashSet();
         var docs = graph.Nodes.Where(n => IsDocumentNode(n, sources))
             .Select(n => n.Id).ToHashSet();
-        bool DocumentEdge(HarnessEdge e) => docs.Contains(e.SourceNodeId) || docs.Contains(e.TargetNodeId);
+        var scopedDocuments = graph.SymbolOccurrences.Any(o => docs.Contains(o.LogicalSymbolId));
+        bool DocumentEdge(HarnessEdge e) => (scopedDocuments || e.SourceOccurrenceId == null || e.TargetOccurrenceId == null)
+            && (docs.Contains(e.SourceNodeId) || docs.Contains(e.TargetNodeId));
         var empty = graph with { Variants = [], SymbolOccurrences = [], LegacyReferences = [] };
         var documents = new IndexSnapshot(empty with
         {

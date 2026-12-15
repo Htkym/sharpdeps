@@ -1,5 +1,6 @@
 namespace SharpDeps.Index;
 
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -265,7 +266,8 @@ internal static class GraphProjection
         foreach (var group in graph.Nodes.Where(n => n.Kind == HarnessNodeKind.Section && n.Location?.RawSpan != null)
                      .GroupBy(n => files[n.Location!.SourceId].RelativePath))
             headings[group.Key] = Anchors(group);
-        var edges = new Dictionary<(int Source,int Target,int Kind),(int File,int Line,int Hits,int Certainty)>();
+        var edges = new Dictionary<(int Source,int Target,int Kind),(int File,int Line,int Hits,int Certainty)>(
+            Math.Min(graph.Edges.Count, ids.Count * 4));
         var links = new List<(int Site, int Line, string Target, int Kind, int? File, int? Symbol, int Status)>();
         var aggregation = !markdownOnly && graph.Edges.Count >= 1024 ? Task.Run(Aggregate, token) : null;
         try
@@ -348,8 +350,8 @@ internal static class GraphProjection
                 if (kind < 1) continue;
                 var key = (from,to,kind);
                 var certainty = edge.Certainty == HarnessCertainty.Resolved ? 1 : 2;
-                var prior = edges.GetValueOrDefault(key);
-                edges[key] = prior.Hits == 0 || (certainty,site,line).CompareTo((prior.Certainty,prior.File,prior.Line)) < 0
+                ref var prior = ref CollectionsMarshal.GetValueRefOrAddDefault(edges, key, out _);
+                prior = prior.Hits == 0 || (certainty,site,line).CompareTo((prior.Certainty,prior.File,prior.Line)) < 0
                     ? (site,line,prior.Hits+1,certainty) : (prior.File,prior.Line,prior.Hits+1,prior.Certainty);
             }
         }

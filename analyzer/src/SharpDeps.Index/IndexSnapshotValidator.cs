@@ -556,12 +556,7 @@ public static class IndexSnapshotValidator
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", label + " must be nonempty and owner-normalized.");
     }
 
-    private static bool PrintableAscii(string value)
-    {
-        foreach (var c in value)
-            if (c is < ' ' or > '~') return false;
-        return true;
-    }
+    private static bool PrintableAscii(string value) => !value.AsSpan().ContainsAnyExceptInRange(' ', '~');
 
     internal static bool ContainsControlCharacters(ReadOnlySpan<char> value)
         => value.ContainsAnyInRange('\0', '\u001f') || value.ContainsAnyInRange('\u007f', '\u009f');
