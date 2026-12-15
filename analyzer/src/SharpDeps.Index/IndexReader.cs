@@ -79,7 +79,7 @@ public sealed partial class IndexReader : IDisposable
     {
         if (IndexDatabase.Scalar(connection, transaction, $"""
             SELECT count(*) FROM meta WHERE key IN ('markdown_unscoped','code_terms_recoverable') AND value='1'
-                AND NOT EXISTS(SELECT 1 FROM meta WHERE key='member_insertion')
+                AND NOT EXISTS(SELECT 1 FROM meta WHERE key IN ('member_insertion','member_replacement'))
                 AND (SELECT count(*) FROM meta WHERE key GLOB 'body:*') < {SourceDelta.MaxChanges}
                 AND (SELECT coalesce(sum(length(value)),0) FROM meta WHERE key GLOB 'body:*') < 131072
             """) is not 2L)

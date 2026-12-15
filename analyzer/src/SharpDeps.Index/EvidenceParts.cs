@@ -129,7 +129,7 @@ public sealed partial class IndexReader
     private IndexSnapshot ReadEvidence(bool forUpdate, bool markdownOnly, CancellationToken token)
     {
         var rebound = ReadMap("rebound_sources");
-        var addition = Insertion;
+        var addition = ReadInsertion(token);
         var deltas = new List<SourceDelta>();
         using (var command = Command("SELECT value FROM meta WHERE key GLOB 'body:*' ORDER BY key"))
         using (var rows = command.ExecuteReader())
@@ -150,7 +150,7 @@ public sealed partial class IndexReader
             code = markdownOnly ? lookup with { DeferredSearchLength = length }
                 : EvidenceParts.Merge(lookup, (byte[])Meta("evidence"), token);
             if (!markdownOnly && EvidenceParts.SearchLength(code.SearchText) +
-                (addition == null ? deltas.Sum(d => d.SearchChange) : EvidenceParts.SearchLength([addition.Search])) != length) throw Invalid();
+                (addition?.SearchChange ?? deltas.Sum(d => d.SearchChange)) != length) throw Invalid();
         }
         else code = SavedEvidence.Decode((byte[])Meta("evidence"), token, rebound: rebound);
         if (IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='code_edge_count'") is not string count)
@@ -210,8 +210,16 @@ public sealed partial class IndexReader
         };
     }
 
-    private MemberInsertion? Insertion => IndexDatabase.Scalar(connection, transaction,
-        "SELECT value FROM meta WHERE key='member_insertion'") is byte[] bytes ? MemberInsertion.Decode(bytes) : null;
+    private MemberInsertion? ReadInsertion(CancellationToken token)
+    {
+        using var command = Command("SELECT key,value FROM meta WHERE key IN ('member_insertion','member_replacement')");
+        using var rows = command.ExecuteReader();
+        if (!ReadRow(rows, token)) return null;
+        if (rows[1] is not byte[] bytes) throw Invalid();
+        var edit = MemberInsertion.Decode(bytes);
+        if ((edit.Previous == null) != (rows.GetString(0) == "member_insertion") || ReadRow(rows, token)) throw Invalid();
+        return edit;
+    }
 
     internal SourceEdits? EditProofs => field ??= IndexDatabase.Scalar(connection, transaction,
         "SELECT value FROM meta WHERE key='edit_proofs'") is byte[] data

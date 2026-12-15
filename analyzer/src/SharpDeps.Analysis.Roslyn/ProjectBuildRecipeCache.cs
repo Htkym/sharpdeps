@@ -430,32 +430,9 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
     {
         if (changes.PreviousSource is not { } prior || changes.Paths.Count != 1 ||
             compilation.SyntaxTrees.SingleOrDefault(t => changes.Paths.Contains(t.FilePath)) is not { } tree) return null;
-        var root = tree.GetCompilationUnitRoot(token);
-        if (root.ContainsDiagnostics || root.ContainsDirectives) return null;
-        var text = tree.GetText(token);
-        if (text.Length <= prior.Length) return null;
-        foreach (var syntax in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
-        {
-            token.ThrowIfCancellationRequested();
-            var args = syntax.ParameterList.Parameters;
-            if (args.Count < 2 || args[^1] is not { Default.Value: LiteralExpressionSyntax, AttributeLists.Count: 0 } ||
-                !syntax.Modifiers.Any(SyntaxKind.StaticKeyword)) continue;
-            var span = TextSpan.FromBounds(args.GetSeparator(args.Count - 2).SpanStart, args[^1].Span.End);
-            if (span.Length != text.Length - prior.Length) continue;
-            var oldText = text.WithChanges(new TextChange(span, ""));
-            if (Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(oldText.ToString()))) != prior.Hash) return null;
-            var model = compilation.GetSemanticModel(tree);
-            if (model.GetDeclaredSymbol(syntax, token) is not { MethodKind: MethodKind.Ordinary, IsStatic: true,
-                DeclaredAccessibility: Accessibility.Public, IsExtensionMethod: false, ContainingType.IsStatic: true,
-                PartialDefinitionPart: null, PartialImplementationPart: null, Arity: 0 } method ||
-                method.GetAttributes().Length != 0 || method.Parameters[^1] is not { IsOptional: true, HasExplicitDefaultValue: true,
-                    IsParams: false } || method.ContainingType.GetMembers(method.Name).Length != 1 ||
-                method.Name is "Main" or "Create" || method.ReturnType.SpecialType == SpecialType.None) return null;
-            var old = compilation.ReplaceSyntaxTree(tree, tree.WithChangedText(oldText));
-            if (!PublicApiHashBuilder.Compute(old, token).AsSpan().SequenceEqual(previousApi)) return null;
-            return new(new(StringComparer.Ordinal) { method.Name }, new(StringComparer.Ordinal));
-        }
-        return null;
+        var edit = OptionalParameterEdit.Find(tree, prior.Length, prior.Hash, token);
+        return edit?.Verify(compilation.GetSemanticModel(tree), previousApi, token) is { } method
+            ? new(new(StringComparer.Ordinal) { method.Name }, new(StringComparer.Ordinal)) : null;
     }
 
     private enum ApiImpact { None, Generation, Binding }
@@ -665,7 +642,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         return name.Version?.Major == 11 && Convert.ToHexString(name.GetPublicKeyToken() ?? []) == "ADB9793829DDAE60" ? path : null;
     }
 
-    private static SourceText Read(string path, SourceHashAlgorithm algorithm, CancellationToken token)
+    internal static SourceText Read(string path, SourceHashAlgorithm algorithm, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);

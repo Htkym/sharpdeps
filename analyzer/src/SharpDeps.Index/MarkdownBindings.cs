@@ -339,7 +339,7 @@ public sealed partial class IndexReader
             if (!int.TryParse((string)Meta("markdown_group_count"), out var count) || count + docs.Graph.Nodes.Count != NodeCount)
                 throw Invalid();
             var all = MarkdownBindings.Select(connection, row, mask, nodes, catalog, header.Graph.WorkspaceId, literalOnly ? [] : names, Meta, token);
-            if (Insertion is { } added && (names.Contains(added.Binding.ShortName) || names.Contains(added.Binding.FullName)))
+            if (ReadInsertion(token) is { } added && (names.Contains(added.Binding.ShortName) || names.Contains(added.Binding.FullName)))
                 return ForUpdate(true, token);
             var documentIds = Unpack<Dictionary<string,int>>("document_ids");
             foreach (var pair in documentIds) all.Add(pair.Key,pair.Value);

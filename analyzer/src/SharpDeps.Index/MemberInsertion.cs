@@ -5,57 +5,81 @@ using System.Text;
 using System.Text.Json;
 using SharpDeps.Analysis.Contracts.Harness;
 
+internal sealed record ReplacedMember(HarnessLegacyReference Legacy, string Signature);
+
 internal sealed record MemberInsertion(string SourceId, int Offset, int Length, int Lines,
     HarnessNode Owner, HarnessNode Member, HarnessSymbolOccurrence Occurrence, HarnessLegacyReference Legacy,
-    IndexReuseSymbol Binding, IndexSearchText Search, HarnessEdge Signature)
+    IndexReuseSymbol Binding, IndexSearchText Search, HarnessEdge Signature, ReplacedMember? Previous = null)
 {
+    internal int NodeChange => Previous == null ? 1 : 0;
+    internal long SearchChange => Previous == null ? EvidenceParts.SearchLength([Search]) : Search.Signature.Length - Previous.Signature.Length;
+
     internal void Write(int[] starts, GraphProjection.Insert execute, Func<string, object?> scalar,
         string? workspace, CancellationToken token)
     {
         var ids = MarkdownBindings.Unpack((byte[])scalar("SELECT value FROM meta WHERE key='symbol_ids'")!);
         var file = ids[":" + Search.Path];
         var owner = ids[Owner.Id];
-        var sid = checked(Math.Max(ids.Values.Max(), Convert.ToInt32(scalar("SELECT max(sid) FROM symbols"))) + 1);
-        ids.Add(Member.Id, sid);
-        var line = Array.BinarySearch(starts, Offset);
-        line = line < 0 ? ~line : line + 1;
-        execute("""
-            UPDATE symbols SET start_line=start_line+CASE WHEN start_line>=$line THEN $lines ELSE 0 END,
-                end_line=end_line+$lines WHERE file_id=$file AND end_line>=$line
-            """, ("$line",line), ("$lines",Lines), ("$file",file));
-        execute("UPDATE edges SET first_line=first_line+$lines WHERE site_file_id=$file AND first_line>=$line",
-            ("$lines",Lines), ("$file",file), ("$line",line));
         execute("UPDATE symbols SET outline_blob=$outline WHERE sid=$owner",
             ("$outline",Owner.Outline == null ? null : IndexDatabase.Compress(Encoding.UTF8.GetBytes(Owner.Outline))), ("$owner",owner));
-        execute("""
-            INSERT INTO symbols SELECT $sid,project_id,file_id,$kind,$name,$full,$signature,NULL,$line,$line,0,is_test,0,NULL
-            FROM symbols WHERE sid=$owner AND file_id=$file
-            """, ("$sid",sid), ("$kind",GraphProjection.SymbolKind(Member, Search)), ("$name",Member.Name), ("$full",Binding.FullName), ("$signature",Search.Signature),
-            ("$line",line), ("$owner",owner), ("$file",file));
-        if (Convert.ToInt32(scalar("SELECT changes()")) != 1) throw Invalid();
-        execute("INSERT INTO edges VALUES($owner,$sid,20,$file,$line,1,1)",
-            ("$owner",owner), ("$sid",sid), ("$file",file), ("$line",line));
+        int sid;
+        if (Previous is { } old)
+        {
+            if (Lines != 0 || old.Legacy.NodeId == Member.Id || old.Legacy.OccurrenceId == null) throw Invalid();
+            sid = ids[old.Legacy.NodeId];
+            ids = ids.ToDictionary(p => p.Key == old.Legacy.NodeId ? Member.Id : p.Key, p => p.Value);
+            execute("""
+                UPDATE symbols SET signature=$new WHERE sid=$sid AND file_id=$file AND signature=$old AND full_name=$name
+                """, ("$new",Search.Signature), ("$sid",sid), ("$file",file), ("$old",old.Signature), ("$name",Binding.FullName));
+            if (Convert.ToInt32(scalar("SELECT changes()")) != 1) throw Invalid();
+            var prior = GraphProjection.Terms(Member.Name, Binding.FullName, Search.Path, Search with { Signature = old.Signature });
+            execute("INSERT INTO search_fts(search_fts,rowid,title_tokens,body_tokens) VALUES('delete',$sid,$title,$body)",
+                ("$sid",sid), ("$title",prior.Title), ("$body",prior.Body));
+        }
+        else
+        {
+            sid = checked(Math.Max(ids.Values.Max(), Convert.ToInt32(scalar("SELECT max(sid) FROM symbols"))) + 1);
+            ids.Add(Member.Id, sid);
+            var line = Array.BinarySearch(starts, Offset);
+            line = line < 0 ? ~line : line + 1;
+            execute("""
+                UPDATE symbols SET start_line=start_line+CASE WHEN start_line>=$line THEN $lines ELSE 0 END,
+                    end_line=end_line+$lines WHERE file_id=$file AND end_line>=$line
+                """, ("$line",line), ("$lines",Lines), ("$file",file));
+            execute("UPDATE edges SET first_line=first_line+$lines WHERE site_file_id=$file AND first_line>=$line",
+                ("$lines",Lines), ("$file",file), ("$line",line));
+            execute("""
+                INSERT INTO symbols SELECT $sid,project_id,file_id,$kind,$name,$full,$signature,NULL,$line,$line,0,is_test,0,NULL
+                FROM symbols WHERE sid=$owner AND file_id=$file
+                """, ("$sid",sid), ("$kind",GraphProjection.SymbolKind(Member, Search)), ("$name",Member.Name), ("$full",Binding.FullName), ("$signature",Search.Signature),
+                ("$line",line), ("$owner",owner), ("$file",file));
+            if (Convert.ToInt32(scalar("SELECT changes()")) != 1) throw Invalid();
+            execute("INSERT INTO edges VALUES($owner,$sid,20,$file,$line,1,1)",
+                ("$owner",owner), ("$sid",sid), ("$file",file), ("$line",line));
+            var catalog = JsonSerializer.Deserialize<Dictionary<string,List<int>>>(IndexDatabase.Expand(
+                (byte[])scalar("SELECT blob FROM exact_catalog WHERE id=1")!))!;
+            foreach (var key in new[] { Member.Name.ToLowerInvariant(), Binding.FullName.ToLowerInvariant() }.Distinct())
+            {
+                if (!catalog.TryGetValue(key, out var matches)) catalog[key] = matches = [];
+                matches.Add(sid);
+            }
+            execute("UPDATE exact_catalog SET blob=$names WHERE id=1",
+                ("$names",IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(catalog))));
+        }
         var terms = GraphProjection.Terms(Member.Name, Binding.FullName, Search.Path, Search);
         execute("INSERT INTO search_fts(rowid,sid,file_id,scope,title_tokens,body_tokens) VALUES($sid,$sid,$file,'code',$title,$body)",
             ("$sid",sid), ("$file",file), ("$title",terms.Title), ("$body",terms.Body));
-        var catalog = JsonSerializer.Deserialize<Dictionary<string,List<int>>>(IndexDatabase.Expand(
-            (byte[])scalar("SELECT blob FROM exact_catalog WHERE id=1")!))!;
-        foreach (var key in new[] { Member.Name.ToLowerInvariant(), Binding.FullName.ToLowerInvariant() }.Distinct())
-        {
-            if (!catalog.TryGetValue(key, out var matches)) catalog[key] = matches = [];
-            matches.Add(sid);
-        }
-        execute("UPDATE exact_catalog SET blob=$names WHERE id=1",
-            ("$names",IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(catalog))));
         execute("UPDATE meta SET value=$ids WHERE key='symbol_ids'", ("$ids", MarkdownBindings.Pack(ids, out var ordinals)));
-        if (workspace != null) MarkdownBindings.Insert(workspace, this, ids, ordinals, execute, token);
+        if (Previous == null && workspace != null) MarkdownBindings.Insert(workspace, this, ids, ordinals, execute, token);
         var searchSize = checked(Convert.ToInt64(scalar("SELECT value FROM meta WHERE key='code_search_length'"))
-            + EvidenceParts.SearchLength([Search]));
-        if (searchSize > IndexSnapshotValidator.MaximumSearchTextUtf16) throw Invalid();
+            + SearchChange);
+        if (searchSize < 0 || searchSize > IndexSnapshotValidator.MaximumSearchTextUtf16) throw Invalid();
         execute("UPDATE meta SET value=$size WHERE key='code_search_length'", ("$size",searchSize));
-        execute("UPDATE meta SET value=value+1 WHERE key IN ('code_edge_count','markdown_group_count')");
+        execute("UPDATE meta SET value=value+1 WHERE key='code_edge_count'");
+        if (Previous == null) execute("UPDATE meta SET value=value+1 WHERE key='markdown_group_count'");
         var bytes = IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(this));
-        execute("INSERT INTO meta VALUES('member_insertion',$data)", ("$data",(byte[])[..SHA256.HashData(bytes), ..bytes]));
+        execute("INSERT INTO meta VALUES($key,$data)", ("$key",Previous == null ? "member_insertion" : "member_replacement"),
+            ("$data",(byte[])[..SHA256.HashData(bytes), ..bytes]));
     }
 
     internal static MemberInsertion Decode(byte[] data)
@@ -77,6 +101,11 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
             Member.Id != Search.NodeId || Signature.SourceNodeId != Member.Id ||
             !graph.Nodes.Any(n => n.Id == Owner.Id) || !graph.SymbolOccurrences.Any(o => o.Id == Signature.TargetOccurrenceId))
             throw Invalid();
+        var prior = Previous?.Legacy;
+        if (prior != null && (Lines != 0 || prior.OccurrenceId == null || prior.NodeId == Member.Id ||
+            !graph.Nodes.Any(n => n.Id == prior.NodeId && n.ParentId == Owner.Id && n.Name == Member.Name) ||
+            !graph.SymbolOccurrences.Any(o => o.Id == prior.OccurrenceId && o.LogicalSymbolId == prior.NodeId)))
+            throw Invalid();
         var workspace = Guid.ParseExact(graph.WorkspaceId[3..], "N");
         HarnessRawSpan? Shift(HarnessRawSpan? original)
         {
@@ -91,13 +120,19 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
                 ? o with { Location = Move(o.Location), Declarations = o.Declarations?.Select(d => Move(d)!).ToArray() } : o;
         HarnessEdge MoveEdge(HarnessEdge edge)
         {
-            if (edge.Evidence?.SourceId != SourceId) return edge;
-            var shifted = edge with
-            {
-                Evidence = Move(edge.Evidence),
-                HttpGetDeclaration = edge.HttpGetDeclaration is { } http
-                    ? http with { TemplateSpan = Shift(http.TemplateSpan) } : null
-            };
+            var shifted = edge;
+            if (edge.Evidence?.SourceId == SourceId)
+                shifted = edge with
+                {
+                    Evidence = Move(edge.Evidence),
+                    HttpGetDeclaration = edge.HttpGetDeclaration is { } http
+                        ? http with { TemplateSpan = Shift(http.TemplateSpan) } : null
+                };
+            if (prior != null && edge.SourceOccurrenceId == prior.OccurrenceId)
+                shifted = shifted with { SourceNodeId = Member.Id, SourceOccurrenceId = Occurrence.Id };
+            if (prior != null && edge.TargetOccurrenceId == prior.OccurrenceId)
+                shifted = shifted with { TargetNodeId = Member.Id, TargetOccurrenceId = Occurrence.Id };
+            if (ReferenceEquals(shifted, edge)) return edge;
             return shifted with { Id = SavedEvidence.EdgeId(workspace, shifted) ?? throw Invalid() };
         }
         var location = Occurrence.Location! with { ContentHash = hash };
@@ -106,18 +141,18 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
         {
             Graph = graph with
             {
-                Nodes = graph.Nodes.Select(n => n.Id == Owner.Id ? Owner :
+                Nodes = graph.Nodes.Where(n => n.Id != prior?.NodeId).Select(n => n.Id == Owner.Id ? Owner :
                     n.Location?.SourceId == SourceId ? n with { Location = Move(n.Location) } : n).Append(Member).ToArray(),
-                SymbolOccurrences = graph.SymbolOccurrences.Select(MoveDeclaration)
+                SymbolOccurrences = graph.SymbolOccurrences.Where(o => o.Id != prior?.OccurrenceId).Select(MoveDeclaration)
                     .Append(Occurrence with { Location = location, Declarations = [location] })
                     .OrderBy(o => o.Id, StringComparer.Ordinal).ToArray(),
-                LegacyReferences = saved.DeferredSearchLength.HasValue ? [] : graph.LegacyReferences.Append(Legacy)
+                LegacyReferences = saved.DeferredSearchLength.HasValue ? [] : graph.LegacyReferences.Where(l => l.NodeId != prior?.NodeId).Append(Legacy)
                     .OrderBy(l => l.LegacyId, StringComparer.Ordinal).ThenBy(l => l.OccurrenceId, StringComparer.Ordinal).ToArray(),
                 Edges = edges == null ? [] : edges.Select(MoveEdge)
                     .Append(signature with { Id = SavedEvidence.EdgeId(workspace, signature) ?? throw Invalid() }).ToArray()
             },
-            Catalog = IndexReuseSymbol.Ordered(saved.Catalog.Append(Binding)),
-            SearchText = saved.DeferredSearchLength.HasValue ? [] : [..saved.SearchText, Search]
+            Catalog = IndexReuseSymbol.Ordered(saved.Catalog.Where(s => s.NodeId != prior?.NodeId).Append(Binding)),
+            SearchText = saved.DeferredSearchLength.HasValue ? [] : [..saved.SearchText.Where(s => s.NodeId != prior?.NodeId), Search]
         };
     }
 

@@ -26,6 +26,13 @@ public static class PublicApiHashBuilder
 
     internal sealed record AddedMembers(HashSet<string> Members, HashSet<string> BaseTypes);
 
+    internal static bool MayBindImplicitly(string name) =>
+        name is "Main" or "Length" or "Count" or "Item" or "Current" or "GetEnumerator" or "GetAsyncEnumerator"
+            or "GetAwaiter" or "IsCompleted" or "MoveNext" or "MoveNextAsync" or "Dispose" or "DisposeAsync"
+            or "Deconstruct" or "Add" or "Slice" or "Empty" or "Where" or "Select" or "SelectMany"
+            or "OrderBy" or "ThenBy" or "OrderByDescending" or "ThenByDescending" or "GroupBy"
+            or "Join" or "GroupJoin" or "Cast" or "Create" or "Builder" or "GetResult" or "GetPinnableReference";
+
     internal static AddedMembers? NewMembers(Compilation compilation, byte[] priorHash,
         IReadOnlySet<string> priorNames, CancellationToken token, ISymbol? inserted = null)
     {
@@ -46,11 +53,7 @@ public static class PublicApiHashBuilder
             {
                 if (member.IsImplicitlyDeclared || member.DeclaredAccessibility != Accessibility.Public ||
                     member.GetAttributes().Length != 0 || priorNames.Contains(member.Name) ||
-                    member.Name is "Main" or "Length" or "Count" or "Item" or "Current" or "GetEnumerator" or "GetAsyncEnumerator"
-                        or "GetAwaiter" or "IsCompleted" or "MoveNext" or "MoveNextAsync" or "Dispose" or "DisposeAsync"
-                        or "Deconstruct" or "Add" or "Slice" or "Empty" or "Where" or "Select" or "SelectMany"
-                        or "OrderBy" or "ThenBy" or "OrderByDescending" or "ThenByDescending" or "GroupBy"
-                        or "Join" or "GroupJoin" or "Cast" or "Create" or "Builder" or "GetResult" or "GetPinnableReference") continue;
+                    MayBindImplicitly(member.Name)) continue;
                 if (!type.IsStatic && !type.IsSealed)
                 {
                     if (types.Any(t => SymbolEqualityComparer.Default.Equals(t.BaseType?.OriginalDefinition, type))) continue;

@@ -130,7 +130,7 @@ internal sealed class MarkdownTransaction : IDisposable
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         AppendRows(db, hash, """
             SELECT key, value FROM meta WHERE key IN ('workspace_id','options_hash','inputs','variant_ids',
-                'code_edge_count','code_search_length','markdown_unscoped','symbol_ids','member_insertion',
+                'code_edge_count','code_search_length','markdown_unscoped','symbol_ids','member_insertion','member_replacement',
                 'fts_storage','body_names')
             UNION ALL
             SELECT key, value FROM meta WHERE key GLOB 'markdown_group_*'

@@ -155,22 +155,32 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Theory]
-    [InlineData("public static bool Check(int id) => Library.IsReady(id);", 0)]
-    [InlineData("public static System.Func<int, bool> Check => Library.IsReady;", 1)]
-    public async Task TrailingOptionalParameterRebindsConsumersAndPreservesUnrelatedVariants(string usage, int errors)
+    [InlineData("public static bool Check(int id) => Library.IsReady(id);", false, 0)]
+    [InlineData("public static bool Check(int id) => Library.IsReady(id);", true, 0)]
+    [InlineData("public static System.Func<int, bool> Check => Library.IsReady;", false, 1)]
+    [InlineData("public static bool Check(int id) => IsReady(id);", false, 1, true)]
+    public async Task TrailingOptionalParameterRebindsConsumersAndPreservesUnrelatedVariants(
+        string usage, bool linked, int errors, bool imports = false)
     {
         using var fixture = new Fixture();
         var token = TestContext.Current.CancellationToken;
         var options = fixture.Options;
         var library = Path.Combine(fixture.Root, "Library/Library.cs");
-        var client = Directory.CreateDirectory(Path.Combine(fixture.Root, "Client")).FullName;
-        File.WriteAllText(Path.Combine(client, "Client.csproj"), File.ReadAllText(Path.Combine(fixture.Root, "App/App.csproj"))
-            .Replace("../Library/Library.csproj", "../App/App.csproj"));
-        File.WriteAllText(options.Target, File.ReadAllText(options.Target).Replace("</Solution>",
-            """<Project Path="Client/Client.csproj"/></Solution>"""));
-        File.WriteAllText(Path.Combine(client, "Client.cs"), "class Client { public bool Use() => App.Check(1); }");
-        File.WriteAllText(Path.Combine(fixture.Root, "App/App.cs"), "public static class App { " + usage + " }");
-        const string source = "public static class Library { public static bool IsReady(int id) => id > 0; }";
+        if (imports)
+        {
+            var other = Directory.CreateDirectory(Path.Combine(fixture.Root, "Other")).FullName;
+            File.Copy(Path.ChangeExtension(library, ".csproj"), Path.Combine(other, "Other.csproj"));
+            File.WriteAllText(Path.Combine(other, "Other.cs"), "public static class Other { public static bool IsReady(int id, int mode = 0) => id > mode; }");
+            var app = Path.Combine(fixture.Root, "App/App.csproj");
+            File.WriteAllText(app, File.ReadAllText(app).Replace("</ItemGroup>", """<ProjectReference Include="../Other/Other.csproj"/></ItemGroup>"""));
+            File.WriteAllText(options.Target, File.ReadAllText(options.Target).Replace("</Solution>", """<Project Path="Other/Other.csproj"/></Solution>"""));
+        }
+        else AddClient(fixture);
+        var prefix = imports ? "using static Library; using static Other; " : "";
+        File.WriteAllText(Path.Combine(fixture.Root, "App/App.cs"), prefix + "public static class App { " + usage + " }");
+        var guide = Path.Combine(fixture.Root, "Guide.md");
+        if (!linked) File.WriteAllText(guide, "# Guide\n");
+        const string source = "public static class Library { public static bool IsReady(int id) => System.Math.Abs(id) > 0; public static bool Valid() => IsReady(1); }";
         File.WriteAllText(library, source);
         await fixture.Restore(token);
         using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
@@ -186,7 +196,7 @@ public sealed partial class IncrementalSyncTests
             if (errors == 0)
             {
                 Assert.Equal("tier1b-cascade", delta.SyncMode);
-                Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.projectCollectorsReused" && d.Count == 1);
+                Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.projectCollectorsReused" && d.Count == (linked ? 1 : 2));
             }
             delta.Publish(writer, token);
         }
@@ -199,9 +209,78 @@ public sealed partial class IncrementalSyncTests
         Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));
         using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
         using var expected = IndexReader.Open(oracle.IndexPath, options.WorkspaceUuid, token);
-        var graph = actual.Snapshot(token).Graph;
+        var saved = actual.Snapshot(token);
+        var rebuilt = expected.Snapshot(token);
+        var graph = saved.Graph;
         Assert.Equal(errors, graph.Diagnostics!.SingleOrDefault(d => d.Code == "cli.compilerErrors")?.Count ?? 0);
-        Assert.Equal(expected.Snapshot(token).Graph.Edges, graph.Edges);
+        Assert.Equal(rebuilt.Graph.Edges, graph.Edges);
+        Assert.Equal(rebuilt.Graph.Nodes, graph.Nodes);
+        Assert.Equal(rebuilt.Catalog, saved.Catalog);
+        Assert.Equal(rebuilt.SearchText.OrderBy(t => t.NodeId), saved.SearchText.OrderBy(t => t.NodeId));
+        if (linked || errors != 0) return;
+        File.AppendAllText(guide, "\n## Status\n\nLibrary.IsReady\n");
+        var markdown = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        markdown.Publish(writer, token);
+        using var updated = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var method = Assert.Single(graph.Nodes, n => n.Name == "IsReady");
+        Assert.Contains(updated.Snapshot(token).Graph.Edges, edge => edge.TargetNodeId == method.Id && edge.Kind == "mentions_symbol");
+    }
+
+    private static void AddClient(Fixture fixture)
+    {
+        var options = fixture.Options;
+        var client = Directory.CreateDirectory(Path.Combine(fixture.Root, "Client")).FullName;
+        File.WriteAllText(Path.Combine(client, "Client.csproj"), File.ReadAllText(Path.Combine(fixture.Root, "App/App.csproj"))
+            .Replace("../Library/Library.csproj", "../App/App.csproj"));
+        File.WriteAllText(options.Target, File.ReadAllText(options.Target).Replace("</Solution>",
+            """<Project Path="Client/Client.csproj"/></Solution>"""));
+        File.WriteAllText(Path.Combine(client, "Client.cs"), "class Client { public bool Use() => App.Check(1); }");
+    }
+
+    [Theory]
+    [InlineData("Select", "from x in Library select x > id", "")]
+    [InlineData("IsReady", "Library.IsReady(x => x > id)", "public delegate void ReadyCallback(int id);")]
+    public async Task CallsAndDeclarationsSurviveOptionalParameterAndSubsequentUnrelatedEdit(
+        string name, string use, string next)
+    {
+        using var fixture = new Fixture();
+        var options = fixture.Options;
+        var token = TestContext.Current.CancellationToken;
+        AddClient(fixture);
+        File.WriteAllText(Path.Combine(fixture.Root, "Guide.md"), "# Guide");
+        var path = Path.Combine(fixture.Root, "Library/Library.cs");
+        var library = "public static class Library { public static bool " + name + "(System.Func<int, bool> match) => match(1); } " + next;
+        File.WriteAllText(path, library);
+        File.WriteAllText(Path.Combine(fixture.Root, "App/App.cs"),
+            "public static class App { public static bool Check(int id) => " + use + "; }");
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        File.WriteAllText(path, library.Replace("match)", "match, bool force = false)"));
+        await PublishEdit();
+        File.WriteAllText(Path.Combine(fixture.Root, "Client/Client.cs"), "class Client { public bool Use() => !App.Check(1); }");
+        await PublishEdit();
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var graph = reader.Snapshot(token).Graph;
+        var check = Assert.Single(graph.Nodes, n => n.Name == "Check");
+        var method = Assert.Single(graph.Nodes, n => n.Name == name);
+        Assert.Contains(graph.Edges, e => e.Kind == "calls" && e.SourceNodeId == check.Id && e.TargetNodeId == method.Id);
+        if (next.Length != 0)
+        {
+            var callback = Assert.Single(graph.Nodes, n => n.Name == "ReadyCallback");
+            var declaration = Assert.Single(graph.SymbolOccurrences, s => s.LogicalSymbolId == callback.Id);
+            var span = declaration.Location!.RawSpan!.Value;
+            Assert.Equal(next, File.ReadAllText(path).Substring(span.Start, span.Length));
+        }
+
+        async Task PublishEdit()
+        {
+            using var executor = new CoordinatorExecutor(writer);
+            var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+            try { delta.Publish(writer, token); }
+            finally { delta.DiscardPreparedState?.Invoke(); }
+        }
     }
 
     [Fact]

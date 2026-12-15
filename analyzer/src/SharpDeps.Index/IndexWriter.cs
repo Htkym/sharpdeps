@@ -159,7 +159,7 @@ public sealed partial class IndexWriter : IDisposable
                 previous.DeferredCodeEdges + (snapshot.SourceDelta?.EdgeChange ?? 0) != snapshot.DeferredCodeEdges || !previous.Projects.Select(p => p.Path)
                     .SequenceEqual(snapshot.Projects.Select(p => p.Path))))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A content update requires matching project identities.");
-            var addedNodes = snapshot.Insertion == null ? snapshot.SourceDelta?.NodeChange ?? 0 : 1;
+            var addedNodes = snapshot.Insertion?.NodeChange ?? snapshot.SourceDelta?.NodeChange ?? 0;
             if (snapshot.DeferredNodeCount.HasValue && (!snapshot.ContentOnly ||
                 previous!.DeferredNodeCount + addedNodes != snapshot.DeferredNodeCount || snapshot.TotalNodes < graph.Nodes.Count))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A source edit must retain the existing graph.");
@@ -387,7 +387,7 @@ public sealed partial class IndexWriter : IDisposable
                         Meta("code_search_length", parts.CodeSearchLength);
                     }
                     else Execute("DELETE FROM meta WHERE key IN ('markdown_inputs','code_search_length')");
-                    Execute("DELETE FROM meta WHERE key IN ('source_layouts','rebound_sources','member_insertion','body_names') OR key GLOB 'body:*'");
+                    Execute("DELETE FROM meta WHERE key IN ('source_layouts','rebound_sources','member_insertion','member_replacement','body_names') OR key GLOB 'body:*'");
                     if (parts.Layouts != null) Meta("source_layouts", parts.Layouts);
                 }
                 if (!snapshot.DeferredNodeCount.HasValue) Execute("DELETE FROM meta WHERE key GLOB 'md:*'");
