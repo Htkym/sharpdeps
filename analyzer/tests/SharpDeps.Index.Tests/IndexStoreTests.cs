@@ -79,6 +79,29 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void EdgeIdsMustBeUniqueAcrossTheWholeSnapshotRegardlessOfOrder()
+    {
+        using var fixture = new StoreFixture();
+        var token = TestContext.Current.CancellationToken;
+        var saved = fixture.Snapshot(1, "Service");
+        var template = Assert.Single(saved.Graph.Edges);
+        var ordered = Enumerable.Range(0, 2048).Select(i => template with { Id = $"edge-{i:D4}" }).ToArray();
+        void Validate(HarnessEdge[] edges) =>
+            IndexSnapshotValidator.Validate(saved with { Graph = saved.Graph with { Edges = edges } }, token);
+
+        Validate(ordered);
+        Gen.Int[1, ordered.Length - 1].Sample(offset =>
+        {
+            var edges = ordered[offset..].Concat(ordered[..offset]).ToArray();
+            Validate(edges);
+            edges[^1] = edges[0];
+            AssertCode("INDEX_INVALID_SNAPSHOT", () => Validate(edges));
+        }, iter: 12, threads: 1);
+        ordered[1] = ordered[0];
+        AssertCode("INDEX_INVALID_SNAPSHOT", () => Validate(ordered));
+    }
+
+    [Fact]
     public void LegacyJsonRetainsDocumentIdentityAndSymbolLinks()
     {
         using var fixture = new StoreFixture();
