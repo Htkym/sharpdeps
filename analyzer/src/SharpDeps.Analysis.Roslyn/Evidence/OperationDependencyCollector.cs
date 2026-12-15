@@ -40,7 +40,12 @@ public sealed record OperationCollectionResult(
     internal CollectedEvidence[]? ReusedDeclarations { get; init; }
 }
 
-internal sealed record CallSite(int Start, int ReceiverLength, int Index, string? Method, bool Argument);
+internal enum CallSiteKind : byte { Existing, Argument, Return, ReturnWithComparison }
+internal sealed record CallSite(int Start, int ReceiverLength, int Index, string? Method, CallSiteKind Kind)
+{
+    internal bool IsReturn => Kind is CallSiteKind.Return or CallSiteKind.ReturnWithComparison;
+}
+
 internal sealed record OperationSlice(int Primary, int Additional, OperationCollectionStats Stats, CallSite[]? Calls = null,
     byte[]? DeclarationHash = null);
 internal sealed record OperationPartition(string Declarations, OperationSlice[] Trees, string? Layout = null,
@@ -353,14 +358,16 @@ public sealed class OperationDependencyCollector
         }
 
         var stats = new OperationCollectionStats(bodies, unresolved, dynamic, candidateOnly);
+        var sites = calls?.Where((s, i) => !s.IsReturn ||
+            i + 1 == calls.Count || calls[i + 1].Start >= s.Start + s.ReceiverLength).ToArray();
         if (harnessOnlyEvidence.Count == 0 && extensionBindings.Count == 0)
-            return new(results, stats) { Calls = calls?.ToArray() };
+            return new(results, stats) { Calls = sites };
         var harness = new CollectedEvidence[results.Count + harnessOnlyEvidence.Count];
         results.CopyTo(harness);
         foreach (var (index, binding) in extensionBindings)
             harness[index] = harness[index] with { ExtensionBinding = binding };
         harnessOnlyEvidence.CopyTo(harness, results.Count);
-        return new(results, stats, Array.AsReadOnly(harness)) { Calls = calls?.ToArray() };
+        return new(results, stats, Array.AsReadOnly(harness)) { Calls = sites };
     }
 
     private HarnessTargetSymbol[]? StringMethods(SymbolIndexInput input)
@@ -371,10 +378,13 @@ public sealed class OperationDependencyCollector
             !_resolver.IsExternal(type, input.VariantId)) return null;
         return type.GetMembers().OfType<IMethodSymbol>().Where(m => m is
             {
-                IsStatic: false, MethodKind: MethodKind.Ordinary, Arity: 0, Parameters.Length: 0,
+                IsStatic: false, MethodKind: MethodKind.Ordinary, Arity: 0,
                 DeclaredAccessibility: Accessibility.Public, RefKind: RefKind.None,
                 ReturnType.SpecialType: SpecialType.System_String, ReturnNullableAnnotation: not NullableAnnotation.Annotated
-            } && m.GetAttributes().IsEmpty && m.GetReturnTypeAttributes().IsEmpty)
+            } && m.GetAttributes().IsEmpty && m.GetReturnTypeAttributes().IsEmpty &&
+                m.Parameters.All(p => p is { RefKind: RefKind.None, IsOptional: false, IsParams: false } &&
+                    (p.Type.SpecialType is SpecialType.System_String or SpecialType.System_Int32 or SpecialType.System_Char ||
+                     p.Type is { TypeKind: TypeKind.Enum, Name: nameof(StringComparison) })))
             .Select(m => _resolver.DescribeHarnessTarget(type, m, input.VariantId)).OfType<HarnessTargetSymbol>().ToArray();
     }
 
@@ -394,19 +404,30 @@ public sealed class OperationDependencyCollector
             receiver = instance;
             name = method.Name;
         }
-        else if (operation is not IParameterReferenceOperation) return null;
+        else if (operation is not IParameterReferenceOperation &&
+            (operation is not IInvocationOperation { Syntax: InvocationExpressionSyntax, TargetMethod.RefKind: RefKind.None } ||
+             operation.Syntax.Parent is not (ArrowExpressionClauseSyntax or ReturnStatementSyntax))) return null;
         var argument = receiver is IParameterReferenceOperation { Syntax: IdentifierNameSyntax, Parameter.RefKind: RefKind.None }
             && operation.Parent is IArgumentOperation { ArgumentKind: ArgumentKind.Explicit, Parameter.RefKind: RefKind.None,
                 Parent: IInvocationOperation, Syntax: ArgumentSyntax arg }
             && arg.Expression == operation.Syntax && model.GetTypeInfo(receiver.Syntax, token).Nullability.FlowState == NullableFlowState.NotNull;
-        if (!argument && name == null) return null;
+        if (!argument && name == null && operation is not IInvocationOperation) return null;
         var syntax = operation.Syntax;
         if (syntax.FirstAncestorOrSelf<MethodDeclarationSyntax>() is not { } declaration) return null;
         var body = (SyntaxNode?)declaration.Body ?? declaration.ExpressionBody;
         if (body == null || !body.Span.Contains(syntax.Span) || !ProjectBuildRecipe.CanIgnoreBody(body) ||
             syntax.Ancestors().TakeWhile(n => n != declaration).Any(n => n is AnonymousFunctionExpressionSyntax or
                 LocalFunctionStatementSyntax or AttributeSyntax or QueryExpressionSyntax)) return null;
-        return new(receiver.Syntax.SpanStart, receiver.Syntax.Span.Length, index, name, argument);
+        if (name != null || argument)
+            return new(receiver.Syntax.SpanStart, receiver.Syntax.Span.Length, index, name,
+                argument ? CallSiteKind.Argument : CallSiteKind.Existing);
+        if (declaration.ReturnType is not PredefinedTypeSyntax type || !type.Keyword.IsKind(SyntaxKind.StringKeyword) ||
+            model.GetTypeInfo(syntax, token).Nullability.FlowState == NullableFlowState.MaybeNull) return null;
+        var comparison = operation.Type.ContainingAssembly.GetTypeByMetadataName("System.StringComparison");
+        var bound = comparison != null && model.LookupSymbols(syntax.Span.End - 1, name: nameof(StringComparison)) is [var symbol] &&
+            SymbolEqualityComparer.Default.Equals(symbol, comparison);
+        return new(syntax.SpanStart, syntax.Span.Length, index, null,
+            bound ? CallSiteKind.ReturnWithComparison : CallSiteKind.Return);
     }
 
     /// <summary>

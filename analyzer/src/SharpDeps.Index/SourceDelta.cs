@@ -61,8 +61,9 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
         {
             if (Length < 0 || Length > IndexSnapshotValidator.MaximumInputFileBytes || PreviousEdges < 0) return false;
             if (Resize is { } edit)
-                return Window == null && PreviousEdges == 0 && Edges.Length == 0 && Declarations.Length == 0 &&
-                    Added.Length == 0 && Removed.Length == 0 && edit.Start >= 0 && edit.Width > 0 &&
+                return Window == null && PreviousEdges == 0 && Declarations.Length == 0 &&
+                    (edit.Width > 0 ? Edges.Length == 0 : edit.Width == 0 && Edges.Length is > 0 and <= MaxReplacedEdges) &&
+                    Added.Length == 0 && Removed.Length == 0 && edit.Start >= 0 &&
                     edit.Width + (long)edit.Change > 0 && edit.Start + (long)edit.Width <= IndexSnapshotValidator.MaximumInputFileBytes &&
                     edit.Start + (long)edit.Width + edit.Change <= Length;
             if (Window is { } window && (!window.Fits(Length) || PreviousEdges + (long)Edges.Length > MaxReplacedEdges))
@@ -140,7 +141,8 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
     {
         if (SourceId != next.SourceId || Window != null || next.Window != null) return null;
         if (Resize is { } first)
-            return next.Resize is { } second && Fits && next.Fits && first.Start == second.Start &&
+            return Edges.Length == 0 && next.Edges.Length == 0 && next.Resize is { } second && Fits && next.Fits &&
+                first.Start == second.Start &&
                 first.Width + first.Change == second.Width && Length + second.Change == next.Length
                 ? next with { Resize = first with { Change = first.Change + second.Change } } : null;
         if (next.Resize != null || Edges.Length != next.PreviousEdges) return null;
@@ -252,10 +254,10 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
             ContentHash = hash, RawSpan = location.RawSpan is { } span ? edit.Move(span) : null
         };
 
-        HarnessEdge MoveEdge(HarnessEdge item)
+        HarnessEdge MoveEdge(HarnessEdge item, bool inserted)
         {
             if (item.Evidence?.SourceId != SourceId) return item;
-            var edge = item with { Evidence = Shift(item.Evidence) };
+            var edge = item with { Evidence = inserted ? item.Evidence with { ContentHash = hash } : Shift(item.Evidence) };
             return edge with { Id = SavedEvidence.EdgeId(workspace, edge) ?? throw Invalid() };
         }
 
@@ -271,7 +273,7 @@ internal sealed record SourceDelta(string SourceId, int Length, int PreviousEdge
                         Location = o.Location == null ? null : Shift(o.Location),
                         Declarations = o.Declarations?.Select(Shift).ToArray()
                     }).ToArray(),
-                Edges = edges?.Select(MoveEdge).ToArray() ?? []
+                Edges = edges?.Select(e => MoveEdge(e, false)).Concat(Edges.Select(e => MoveEdge(e, true))).ToArray() ?? []
             }
         };
     }

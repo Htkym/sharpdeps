@@ -99,6 +99,27 @@ public sealed partial class IncrementalSyncTests
         await Verify(split, 0);
         await Verify(split.Replace('\u2028', '\n'), 0);
 
+        const string returns = """
+            using System;
+            class App
+            {
+                static string Echo(string value) => value;
+                string Show() => Echo("value");
+                string Slice() => Echo("another");
+                string Sample(string value) => value.Substring(0);
+                string Shadow(int StringComparison) => Echo("other");
+                string Existing(string value) => value.Replace("a", "b", StringComparison.Ordinal);
+                int Read() => Library.Read();
+            }
+            """;
+        await Verify(returns, 0);
+        const string suffix = """.Replace("old", "new", StringComparison.Ordinal)""";
+        var replaced = returns.Replace("""Echo("value")""", """Echo("value")""" + suffix);
+        await Verify(replaced, 1);
+        var sliced = replaced.Replace("""Echo("another")""", """Echo("another").Substring(2)""");
+        await Verify(sliced, 2);
+        await Verify(sliced.Replace("""Echo("other")""", """Echo("other")""" + suffix), 0, error: true);
+
         async Task Verify(string code, int patches, bool markdown = false, bool error = false)
         {
             File.WriteAllText(markdown ? guide : source, code);

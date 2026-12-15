@@ -2,6 +2,9 @@ namespace SharpDeps.Cli;
 
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Diagnostics;
@@ -52,32 +55,86 @@ public static partial class CliIndexer
                 var cut = checked(site.Start + site.ReceiverLength);
                 var suffix = site.Method == null ? "" : "." + site.Method + "()";
                 var width = suffix.Length + change;
-                if (cut < 0 || width < 0 || cut > current.Text.Length - width || width == 0 && !site.Argument ||
+                if (cut < 0 || width < 0 || cut > current.Text.Length - width || width == 0 && site.Kind != CallSiteKind.Argument ||
                     site.Method != null && !methods.Any(m => m.Name == site.Method)) continue;
                 HarnessTargetSymbol? target = null;
-                if (width != 0)
+                var append = site.IsReturn;
+                if (append && (site.Method != null || width < 4 || current.Text[cut] != '.')) continue;
+                if (!append && width != 0)
                 {
                     if (width < 4 || current.Text[cut] != '.' || !current.Text.AsSpan(cut + width - 2, 2).SequenceEqual("()")) continue;
                     var name = current.Text.Substring(cut + 1, width - 3);
-                    if (methods.SingleOrDefault(m => m.Name == name) is not { } member || name == site.Method) continue;
+                    if (methods.SingleOrDefault(m => m.Name == name &&
+                        m.CanonicalSignature.StartsWith($"M:System.String.{name}|", StringComparison.Ordinal)) is not { } member || name == site.Method) continue;
                     target = member;
                 }
                 var prior = string.Concat(current.Text.AsSpan(0, cut), suffix, current.Text.AsSpan(cut + width));
                 if (!SHA256.HashData(Encoding.UTF8.GetBytes(prior)).AsSpan().SequenceEqual(Convert.FromHexString(old.ContentHash))) continue;
-                return ProjectCall(options, plan, previous, cached, project, tree, i, input, change, target, token);
+                FieldRead? field = null;
+                if (append)
+                {
+                    target = ResolveTransform(current.Text.Substring(cut, width), site.Kind, methods, cached.Extraction, file.SourceId, out field);
+                    if (target == null) return null;
+                }
+                return ProjectCall(options, plan, previous, cached, project, tree, i, input, change, target, field, token);
             }
             return null;
         }
     }
 
+    private sealed record FieldRead(HarnessTargetSymbol Target, int Offset, int Length);
+
+    private static HarnessTargetSymbol? ResolveTransform(string suffix, CallSiteKind kind, HarnessTargetSymbol[] methods,
+        CliProjectReuse.Extraction old, string source, out FieldRead? field)
+    {
+        field = null;
+        if (suffix.AsSpan().ContainsAny("\r\n\u0085\u2028\u2029") || suffix[^1] != ')' ||
+            SyntaxFactory.ParseExpression("s" + suffix) is not InvocationExpressionSyntax
+            {
+                ContainsDiagnostics: false, ContainsDirectives: false,
+                Expression: MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax, Name: IdentifierNameSyntax name } member
+            } call || !member.IsKind(SyntaxKind.SimpleMemberAccessExpression)) return null;
+        var parameters = new List<string>();
+        foreach (var argument in call.ArgumentList.Arguments)
+        {
+            if (argument.NameColon != null || argument.RefKindKeyword.RawKind != 0) return null;
+            if (argument.Expression is LiteralExpressionSyntax literal)
+            {
+                if (literal.Token.IsKind(SyntaxKind.StringLiteralToken)) parameters.Add("System.String");
+                else if (literal.Token.IsKind(SyntaxKind.CharacterLiteralToken)) parameters.Add("System.Char");
+                else if (literal.Token.Value is int && !literal.Token.Text.AsSpan().ContainsAnyExceptInRange('0', '9'))
+                    parameters.Add("System.Int32");
+                else return null;
+            }
+            else if (kind == CallSiteKind.ReturnWithComparison && field == null && argument.Expression is MemberAccessExpressionSyntax
+                     { Expression: IdentifierNameSyntax { Identifier.ValueText: nameof(StringComparison) }, Name: IdentifierNameSyntax value } read &&
+                read.IsKind(SyntaxKind.SimpleMemberAccessExpression) && old.Evidence.FirstOrDefault(e => e.Evidence.DocumentId == source &&
+                    e is { TargetIsExternal: true, Access: "read", TargetSymbol.Kind: "field" } &&
+                    e.TargetSymbol.CanonicalSignature.StartsWith($"F:System.StringComparison.{value.Identifier.ValueText}|", StringComparison.Ordinal))
+                    ?.TargetSymbol is { } comparison)
+            {
+                parameters.Add("System.StringComparison");
+                field = new(comparison, read.SpanStart - 1, read.Span.Length);
+            }
+            else return null;
+        }
+        var args = parameters.Count == 0 ? "" : $"({string.Join(',', parameters)})";
+        var signature = $"M:System.String.{name.Identifier.ValueText}{args}|";
+        var target = methods.SingleOrDefault(m => m.CanonicalSignature.StartsWith(signature, StringComparison.Ordinal));
+        if (target == null || field != null && field.Target.AssemblyIdentity != target.AssemblyIdentity) return null;
+        return old.Evidence.Any(e => e.Evidence.DocumentId == source && e.TargetIsExternal && e.TargetSymbol == target)
+            ? target : null;
+    }
+
     private static CliIndexBuild? ProjectCall(CliIndexOptions options, SyncPlan plan, IndexSnapshot previous,
         CliProjectReuse.Cached saved, IndexProject project, int tree, int siteIndex, InputText input, int change,
-        HarnessTargetSymbol? target, CancellationToken token)
+        HarnessTargetSymbol? target, FieldRead? field, CancellationToken token)
     {
         var file = input.File;
         var proof = previous.EditProofs!;
         var lines = GraphProjection.LineStarts(input.Text);
-        var build = ReplaceCall(saved, tree, siteIndex, file, lines, change, target, proof.Calls!.Profile);
+        var added = new List<CollectedEvidence>();
+        var build = ReplaceCall(saved, tree, siteIndex, file, lines, change, target, proof.Calls!.Profile, field, added);
         if (build == null) return null;
         var files = previous.Files.Select(f => f.SourceId == file.SourceId ? file : f).ToArray();
         var symbols = CliProjectReuse.CombineSymbols([build.Extraction.Symbols],
@@ -86,14 +143,35 @@ public static partial class CliIndexer
         var parent = files.Single(f => f.RelativePath == project.Path);
         var variant = new HarnessProjectVariant(info.VariantKey, parent.SourceId, project.Name,
             info.TargetFramework!, info.Configuration, options.Platform);
-        var delta = ProjectSource(previous, input, 0, saved, build, [build], [variant], symbols, token);
+        SourceDelta? delta;
+        if (added.Count == 0)
+            delta = ProjectSource(previous, input, 0, saved, build, [build], [variant], symbols, token);
+        else
+        {
+            var graph = previous.Graph;
+            var span = added[0].Evidence.PhysicalSpan!;
+            var member = added[0].CanonicalSourceMemberId ?? added[0].Evidence.SourceMemberId;
+            var selection = symbols with
+            {
+                Namespaces = [], Members = symbols.Members.Where(m => m.Id == member).ToArray(),
+                Types = symbols.Types.Where(t => t.Id == added[0].Evidence.SourceTypeId).ToArray()
+            };
+            var view = HarnessGraphProjector.Project(options.WorkspaceUuid, graph.SnapshotId, graph.Generation,
+                graph.Coverage, [variant], selection, added, new(0, 0, 0, 0), token);
+            if (view.Edges.Count != added.Count || view.Diagnostics is { Count: > 0 }) return null;
+            delta = new(file.SourceId, input.Text.Length, 0, view.Edges.ToArray(), [], [], [])
+            {
+                Resize = new(span.Start + span.Length - change, 0, change)
+            };
+        }
         if (delta == null) return null;
         return ReuseSource(options, plan, previous, files, new() { [file.SourceId] = file.ContentHash },
             token, delta, lines, project with { BuildCache = ProjectCache.Encode([build]) });
     }
 
     private static CliProjectReuse.Cached? ReplaceCall(CliProjectReuse.Cached cached, int tree, int siteIndex,
-        IndexFile file, int[] lines, int change, HarnessTargetSymbol? target, string profile)
+        IndexFile file, int[] lines, int change, HarnessTargetSymbol? target, string profile, FieldRead? field,
+        List<CollectedEvidence> added)
     {
         var old = cached.Extraction;
         var op = old.Operations!;
@@ -113,13 +191,20 @@ public static partial class CliIndexer
         var source = file.SourceId;
         if (slice.Primary == 0 || (uint)first >= (uint)old.Evidence.Length || old.Evidence[first].Evidence.DocumentId != source) return null;
         var edits = new List<CollectedEvidence>(old.Evidence.Length + 1);
-        var diff = site.Method == null ? 1 : target == null ? -1 : 0;
+        var append = site.IsReturn;
+        var diff = field != null ? 2 : site.Method == null ? 1 : target == null ? -1 : 0;
         if (index < first || index > first + slice.Primary || site.Method != null &&
             (index >= first + slice.Primary || old.Evidence[index] is not
                 { TargetIsExternal: true, Producer: "roslyn-operation", Evidence.Kind: "calls", Evidence.PhysicalSpan: { } current } call ||
             call.TargetSymbol?.Name != site.Method || current.Start != start || current.Length != limit - start ||
             call.Evidence.DocumentId != source)) return null;
-        var owner = site.Method != null ? old.Evidence[index] : old.Evidence.Skip(first).Take(site.Index)
+        if (append && (index >= first + slice.Primary || old.Evidence[index] is not
+                { Producer: "roslyn-operation", Evidence: { Kind: "calls", Confidence: "resolved", PhysicalSpan: { } receiver } } original ||
+            original.Evidence.DocumentId != source || receiver.Start != start || receiver.Length != site.ReceiverLength ||
+            receiver.StartLine != line || receiver.EndLine != line ||
+            index + 1 < first + slice.Primary &&
+                old.Evidence[index + 1].Evidence.PhysicalSpan?.Start < cut)) return null;
+        var owner = append || site.Method != null ? old.Evidence[index] : old.Evidence.Skip(first).Take(site.Index)
             .LastOrDefault(r => r.Producer == "roslyn-operation" && r.Evidence.DocumentId == source &&
                 r.Evidence.Kind == "calls" && r.Evidence.PhysicalSpan is { } span && span.Start < start && span.Start + span.Length > limit);
         if (owner?.Evidence.SourceTypeId is not { } type) return null;
@@ -127,32 +212,46 @@ public static partial class CliIndexer
         if (moved == null) return null;
         if (target != null)
         {
-            var length = limit + change - start;
-            var column = start - lines[line];
-            var relation = Identity.RelationId("symbolResolved", type, target.LegacyTypeId, profile);
-            var id = Identity.EvidenceId(relation, "calls", source, $"{line}:{column}:{length}");
-            var record = owner.Evidence with
-            {
-                Id = id, RelationId = relation, TargetEntityId = target.LegacyTypeId, TargetTypeId = target.LegacyTypeId,
-                TargetMemberId = target.LegacyMemberId, PhysicalSpan = new(start, length, line, column, line, column + length),
-                SourceContentHash = file.ContentHash
-            };
-            edits.Insert(index, new(record, owner.SourceVariantId, owner.SourceNamespaceId, null, null, true,
-                owner.CanonicalSourceMemberId, target.LegacyMemberId, TargetSymbol: target, Producer: "roslyn-operation"));
+            Insert(index, "calls", target, start, limit + change - start);
+            if (field != null) Insert(index + 2, "memberAccess", field.Target, cut + field.Offset, field.Length);
         }
         var calls = sites.Select((s, i) => i == siteIndex ? s with { Method = target?.Name } : s with
         {
             Start = s.Start >= limit ? s.Start + change : s.Start, Index = i > siteIndex ? s.Index + diff : s.Index
-        }).ToArray();
+        }).Where((_, i) => !append || i != siteIndex).ToArray();
+
         var parts = op.Trees.ToArray();
         parts[tree] = slice with { Calls = calls, Primary = slice.Primary + diff };
         var bits = cached.Recipe.BindingFilter?.ToArray();
         if (bits != null && target != null) ProjectBuildRecipe.CheckBinding(bits, target.Name, add: true);
+        if (bits != null && field != null)
+        {
+            ProjectBuildRecipe.CheckBinding(bits, nameof(StringComparison), add: true);
+            ProjectBuildRecipe.CheckBinding(bits, field.Target.Name, add: true);
+        }
         return cached with
         {
             Recipe = cached.Recipe with { BindingFilter = bits },
             Extraction = old with { Symbols = moved, Evidence = edits.ToArray(), Operations = op with { Trees = parts, Layout = null } }
         };
+
+        void Insert(int position, string kind, HarnessTargetSymbol symbol, int offset, int length)
+        {
+            var column = offset - lines[line];
+            var relation = Identity.RelationId("symbolResolved", type, symbol.LegacyTypeId, profile);
+            var id = Identity.EvidenceId(relation, kind, source, $"{line}:{column}:{length}");
+            var record = owner.Evidence with
+            {
+                Id = id, RelationId = relation, Kind = kind, TargetEntityId = symbol.LegacyTypeId, TargetTypeId = symbol.LegacyTypeId,
+                TargetMemberId = symbol.LegacyMemberId, PhysicalSpan = new(offset, length, line, column, line, column + length),
+                SourceContentHash = file.ContentHash
+            };
+            var row = new CollectedEvidence(record, owner.SourceVariantId, owner.SourceNamespaceId, null, null, true,
+                owner.CanonicalSourceMemberId, symbol.LegacyMemberId, Access: kind == "calls" ? null : "read",
+                TargetSymbol: symbol, Producer: "roslyn-operation");
+            edits.Insert(position, row);
+            if (append) added.Add(row);
+        }
     }
 
     private static CliProjectReuse.Symbols? Relocate(CliProjectReuse.Extraction old, IndexFile file, TextResize edit,

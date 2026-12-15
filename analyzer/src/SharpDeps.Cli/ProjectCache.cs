@@ -15,6 +15,8 @@ using static CliProjectReuse;
 
 internal static class ProjectCache
 {
+    private const byte CurrentVersion = 10;
+
     internal sealed record Header(ProjectBuildRecipe Recipe, byte[] ApiHash, GeneratedSourceDocumentInfo[] Generated,
         CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages,
         OperationPartition? Operations = null)
@@ -27,7 +29,7 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var reader = new SnapshotDecoder(input, token);
         var version = reader.ReadByte();
-        if (version is < 2 or > 9) throw new InvalidDataException();
+        if (version is < 2 or > CurrentVersion) throw new InvalidDataException();
         if (reader.Read7BitEncodedInt() != 2)
             return Decode(bytes, token).Select(Header.From).ToArray();
         return [version >= 3 ? ReadHeader(reader, version) : LegacyHeader(reader, bytes)];
@@ -101,7 +103,7 @@ internal static class ProjectCache
                 w.Items(t.Calls, site =>
                 {
                     w.Write7BitEncodedInt(site.Start); w.Write7BitEncodedInt(site.ReceiverLength);
-                    w.Write7BitEncodedInt(site.Index); w.Text(site.Method); w.Write(site.Argument);
+                    w.Write7BitEncodedInt(site.Index); w.Text(site.Method); w.Write((byte)site.Kind);
                 });
                 if (w.Present(t.DeclarationHash)) w.Write(t.DeclarationHash!);
             });
@@ -118,6 +120,12 @@ internal static class ProjectCache
     private static Header ReadHeader(SnapshotDecoder r, byte version)
     {
         int Number() => r.Read7BitEncodedInt();
+        CallSiteKind SiteKind()
+        {
+            var value = (CallSiteKind)r.ReadByte();
+            if (!Enum.IsDefined(value) || version < 10 && value > CallSiteKind.Argument) throw new InvalidDataException();
+            return value;
+        }
         ReportDiagnostic Severity()
         {
             var value = (ReportDiagnostic)Number();
@@ -155,7 +163,7 @@ internal static class ProjectCache
         var packages = r.RequiredItems(() => new PackageInput(r.Required(), r.Required(), r.Required(), Number()));
         var operations = r.ReadBoolean() ? new OperationPartition(r.Required(), r.RequiredItems(() =>
             new OperationSlice(Number(), Number(), new(Number(), Number(), Number(), Number()),
-                version < 6 ? null : r.Items(() => new CallSite(Number(), Number(), Number(), r.Text(), r.ReadBoolean())),
+                version < 6 ? null : r.Items(() => new CallSite(Number(), Number(), Number(), r.Text(), SiteKind())),
                 version >= 9 && r.ReadBoolean() ? r.ReadBytes(32) : null)),
             version >= 5 ? r.Text() : null, version < 6 ? null : r.Items(() => ReadTarget(r))) : null;
         return new(recipe, api, generated, restore, packages, operations);
@@ -176,7 +184,7 @@ internal static class ProjectCache
         using var w = new SnapshotEncoder(output);
         var endpoints = new Dictionary<string, (int Id, Endpoint Value)>(StringComparer.Ordinal);
         var nextEndpoint = 0;
-        w.Write((byte)9);
+        w.Write(CurrentVersion);
         w.Items(projects, project =>
         {
             WriteHeader(w, project);
@@ -284,7 +292,7 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var r = new SnapshotDecoder(input, token);
         var version = r.ReadByte();
-        if (version is < 2 or > 9) throw new InvalidDataException();
+        if (version is < 2 or > CurrentVersion) throw new InvalidDataException();
         var endpoints = new List<Endpoint>();
         var projects = r.RequiredItems(() =>
         {

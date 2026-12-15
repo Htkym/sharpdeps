@@ -277,7 +277,7 @@ public static partial class CliIndexer
         var graph = previous.Graph;
         var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
             && d.Code != "cli.semanticGraphReused").ToList();
-        if (delta == null || delta.Resize != null) diagnostics.Add(new("cli.semanticGraphReused", 1));
+        if (delta == null || delta.Resize != null && delta.Edges.Length == 0) diagnostics.Add(new("cli.semanticGraphReused", 1));
         else PhaseMetrics.Count("graph.files-replaced", 1);
         diagnostics.Add(new("cli.projectCollectorsReused", graph.Variants.Count));
         foreach (var variant in graph.Variants) diagnostics.Add(new("cli.projectReused." + variant.Id, 1));
