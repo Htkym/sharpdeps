@@ -67,13 +67,22 @@ public static partial class CliIndexer
                 if (root.ContainsDiagnostics) continue;
                 var offset = source.Text.Length - tree.Length;
                 var ranges = new List<int>();
-                foreach (var method in root.DescendantNodes(n => n is not MethodDeclarationSyntax).OfType<MethodDeclarationSyntax>())
+                static bool Container(SyntaxNode n) => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax;
+                foreach (var method in root.DescendantNodes(Container).OfType<MethodDeclarationSyntax>())
                 {
-                    if (method.Body is { } body &&
-                        source.Text.AsSpan(offset + body.FullSpan.Start, body.FullSpan.Length).Contains("//", StringComparison.Ordinal))
+                    if (method.Body is { } body)
                     {
-                        foreach (var comment in body.DescendantTrivia().Where(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia)))
-                            Include(comment.SpanStart + 2, comment.Span.Length - 2);
+                        var end = offset + body.FullSpan.End;
+                        for (var i = offset + body.FullSpan.Start; i < end;)
+                        {
+                            var index = source.Text.IndexOf("//", i, end - i, StringComparison.Ordinal);
+                            if (index < 0) break;
+                            var comment = body.FindTrivia(index - offset);
+                            if (comment.IsKind(SyntaxKind.SingleLineCommentTrivia) && comment.SpanStart == index - offset)
+                                Include(comment.SpanStart + 2, comment.Span.Length - 2);
+                            var span = comment.RawKind == 0 ? body.FindToken(index - offset).Span : comment.Span;
+                            i = Math.Max(index + 1, offset + span.End);
+                        }
                     }
                     if (method.ReturnType is not PredefinedTypeSyntax type || !type.Keyword.IsKind(SyntaxKind.StringKeyword))
                         continue;
@@ -82,8 +91,7 @@ public static partial class CliIndexer
                         foreach (var statement in method.Body.Statements.OfType<ReturnStatementSyntax>())
                             if (statement.Expression != null) Collect(statement.Expression);
                 }
-                foreach (var property in root.DescendantNodes(n => n is not (MethodDeclarationSyntax or PropertyDeclarationSyntax))
-                    .OfType<PropertyDeclarationSyntax>())
+                foreach (var property in root.DescendantNodes(Container).OfType<PropertyDeclarationSyntax>())
                 {
                     if (property.Type is not PredefinedTypeSyntax type || !type.Keyword.IsKind(SyntaxKind.IntKeyword)
                         || property.ExpressionBody?.Expression is not LiteralExpressionSyntax literal

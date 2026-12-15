@@ -7,6 +7,32 @@ using Xunit;
 public sealed partial class IncrementalSyncTests
 {
     [Fact]
+    public async Task NestedMethodAllowsCommentEditsButNotDoubleSlashesInsideRawStrings()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var path = Path.Combine(fixture.Root, "App", "App.cs");
+        const string source = "namespace Sample; class Outer { class Inner { public int Read() { " +
+            "var text = \"\"\"\n// data\n\"\"\"; /**/// note\nreturn text.Length + Library.Read(); } } }";
+        File.WriteAllText(path, source);
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var initial = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        initial.Publish(writer, token);
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.NotNull(await Reuse("note"));
+        Assert.Null(await Reuse("data"));
+
+        Task<CliIndexBuild?> Reuse(string word)
+        {
+            File.WriteAllText(path, source.Replace(word, "edit"));
+            var update = IncrementalSyncPlanner.Plan(new CoordinatorUpdate(options, false).RecheckInputs(), token);
+            return CliIndexer.TryReuseSourceAsync(options, reader, update.Options.Plan!, token);
+        }
+    }
+
+    [Fact]
     public async Task StableFactsRebindHashesButAChangedCallReplacesTheEdge()
     {
         using var fixture = new Fixture();
