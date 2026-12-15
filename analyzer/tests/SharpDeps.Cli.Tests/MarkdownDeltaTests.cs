@@ -9,6 +9,50 @@ using Xunit;
 
 public sealed partial class IncrementalSyncTests
 {
+    [Fact]
+    public async Task PublishedCallersRemainSearchableAndResolvableFromNewDocumentation()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        const int callers = 1200;
+        File.WriteAllLines(Path.Combine(fixture.Root, "App/Exports.cs"),
+            ["public static class Exports {", .. Enumerable.Range(1, callers)
+                .Select(i => $"public static int Export{i:D4}() => Library.Read();"), "}"]);
+        var guide = Path.Combine(fixture.Root, "Guide.md");
+        File.WriteAllText(guide, "# Exports\n");
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+        File.AppendAllText(guide, "\nUse Export1200.\n");
+        using var executor = new CoordinatorExecutor(writer);
+        var update = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        try
+        {
+            Assert.Equal("markdown-delta", update.SyncMode);
+            update.Publish(writer, token);
+        }
+        finally { update.DiscardPreparedState?.Invoke(); }
+
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var graph = reader.Snapshot(token).Graph;
+        var last = Assert.Single(graph.Nodes, node => node is { Kind: HarnessNodeKind.Member, Name: "Export1200" });
+        var mention = Assert.Single(graph.Nodes, node => node is { Kind: HarnessNodeKind.SymbolMention, Name: "Export1200" });
+        Assert.Contains(reader.Search(last.Name, token: token), hit => hit.NodeId == last.Id);
+        Assert.Contains(graph.Edges, edge => edge.Kind == "mentions_symbol" && edge.SourceNodeId == mention.Id && edge.TargetNodeId == last.Id);
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = options.IndexPath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        db.Open();
+        using var query = db.CreateCommand();
+        query.CommandText = """
+            SELECT count(DISTINCT caller.sid)
+            FROM edges JOIN symbols caller ON caller.sid=src_sid JOIN symbols target ON target.sid=dst_sid
+            WHERE caller.full_name GLOB 'Exports.Export*' AND target.full_name='Library.Read'
+              AND first_line=CAST(substr(caller.name,7) AS INTEGER)+1
+            """;
+        Assert.Equal((long)callers, query.ExecuteScalar());
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

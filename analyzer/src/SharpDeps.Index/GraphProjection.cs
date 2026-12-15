@@ -198,14 +198,16 @@ internal static class GraphProjection
 
         var symbols = graph.Nodes.Where(n => n.Kind is HarnessNodeKind.Type or HarnessNodeKind.Member
             or HarnessNodeKind.Document or HarnessNodeKind.Section or HarnessNodeKind.Route or HarnessNodeKind.SourceFile);
-        var rowsToWrite = !markdownOnly && graph.Nodes.Count >= 1024
-            ? symbols.AsParallel().AsOrdered().WithCancellation(token).Select(Prepare).AsSequential()
-            : symbols.Select(Prepare);
-        using (PhaseMetrics.Measure("projection.symbols"))
-        foreach (var row in rowsToWrite)
+        var parallel = !markdownOnly && graph.Nodes.Count >= 1024;
+        SymbolRow[] symbolRows;
+        using (PhaseMetrics.Measure("projection.prepare-symbols"))
+            symbolRows = parallel
+                ? symbols.AsParallel().AsOrdered().WithCancellation(token).Select(Prepare).OfType<SymbolRow>().ToArray()
+                : symbols.Select(Prepare).OfType<SymbolRow>().ToArray();
+        foreach (var row in symbolRows)
         {
-            if (row is null) continue;
-            var (node, locations, name, fullName, kind, isTest, metadata, tokens, outline) = row;
+            token.ThrowIfCancellationRequested();
+            var (node, locations, name, fullName, kind, _, metadata, _, _) = row;
             var primary = positions[node.Id] = locations[0];
             var sid = Id(node.Id);
             ids.Add(node.Id, sid);
@@ -224,36 +226,48 @@ internal static class GraphProjection
                 if (!catalog.TryGetValue(key, out var bucket)) catalog.Add(key, bucket = []);
                 bucket.Add(sid);
             }
-            if (tokens is not { } terms) continue;
-            var updateTerms = previous?.ContainsKey(node.Id) != true || RemoveSymbol(node.Id, sid, terms);
-            var file = fileIds[primary.Source];
-            insert("""
-                INSERT INTO symbols VALUES($sid,$project,$file,$kind,$name,$full,$signature,$route,$start,$end,0,$test,$generated,$outline)
-                """, ("$sid",sid), ("$project",fileProjects[file]), ("$file",file), ("$kind",kind),
-                ("$name",name), ("$full",fullName), ("$signature",metadata?.Signature ?? node.Signature),
-                ("$route",kind == 12 ? name : null), ("$start",primary.First), ("$end",primary.Last), ("$test",isTest),
-                ("$generated",Role(primary) == 4), ("$outline",outline));
-            foreach (var pos in locations.Skip(1))
-                insert("INSERT INTO symbol_partials VALUES($sid,$file,$role,$start,$end)",
-                    ("$sid",sid), ("$file",fileIds[pos.Source]), ("$role",Role(pos)), ("$start",pos.First), ("$end",pos.Last));
-            if (!updateTerms) continue;
-            insert("INSERT INTO search_fts(rowid,sid,file_id,scope,title_tokens,body_tokens) VALUES($sid,$sid,$file,$scope,$title,$body)",
-                ("$sid",sid), ("$file",file), ("$scope",kind is 10 or 11 ? "docs" : "code"),
-                ("$title",terms.Title), ("$body",terms.Body));
         }
-        if ((priorDocuments ?? previous) is { } removedCandidates)
+
+        void WriteSymbols()
         {
-            foreach (var (key,id) in removedCandidates)
-                if (!key.StartsWith(':') && !ids.ContainsKey(key)) RemoveSymbol(key, id);
-            foreach (var (key,id) in removedCandidates)
-                if (key.StartsWith(':') && !ids.ContainsKey(key)) insert("DELETE FROM files WHERE file_id=$id", ("$id",id));
+            using var writing = PhaseMetrics.Measure("projection.symbols");
+            foreach (var row in symbolRows)
+            {
+                token.ThrowIfCancellationRequested();
+                var (node, locations, name, fullName, kind, isTest, metadata, tokens, outline) = row;
+                var sid = ids[node.Id];
+                var primary = locations[0];
+                if (tokens is not { } terms) continue;
+                var updateTerms = previous?.ContainsKey(node.Id) != true || RemoveSymbol(node.Id, sid, terms);
+                var file = fileIds[primary.Source];
+                insert("""
+                    INSERT INTO symbols VALUES($sid,$project,$file,$kind,$name,$full,$signature,$route,$start,$end,0,$test,$generated,$outline)
+                    """, ("$sid",sid), ("$project",fileProjects[file]), ("$file",file), ("$kind",kind),
+                    ("$name",name), ("$full",fullName), ("$signature",metadata?.Signature ?? node.Signature),
+                    ("$route",kind == 12 ? name : null), ("$start",primary.First), ("$end",primary.Last), ("$test",isTest),
+                    ("$generated",Role(primary) == 4), ("$outline",outline));
+                foreach (var pos in locations.Skip(1))
+                    insert("INSERT INTO symbol_partials VALUES($sid,$file,$role,$start,$end)",
+                        ("$sid",sid), ("$file",fileIds[pos.Source]), ("$role",Role(pos)), ("$start",pos.First), ("$end",pos.Last));
+                if (!updateTerms) continue;
+                insert("INSERT INTO search_fts(rowid,sid,file_id,scope,title_tokens,body_tokens) VALUES($sid,$sid,$file,$scope,$title,$body)",
+                    ("$sid",sid), ("$file",file), ("$scope",kind is 10 or 11 ? "docs" : "code"),
+                    ("$title",terms.Title), ("$body",terms.Body));
+            }
+            if ((priorDocuments ?? previous) is { } removedCandidates)
+            {
+                foreach (var (key,id) in removedCandidates)
+                    if (!key.StartsWith(':') && !ids.ContainsKey(key)) RemoveSymbol(key, id);
+                foreach (var (key,id) in removedCandidates)
+                    if (key.StartsWith(':') && !ids.ContainsKey(key)) insert("DELETE FROM files WHERE file_id=$id", ("$id",id));
+            }
+            if (changed == null) insert("INSERT INTO search_fts(search_fts) VALUES('optimize')");
+            insert("INSERT OR REPLACE INTO meta VALUES('document_ids',$ids),('document_names',$names)",
+                ("$ids",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentIds))),
+                ("$names",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentNames))));
+            insert("INSERT OR REPLACE INTO meta VALUES('markdown_targets',$targets)",
+                ("$targets", MarkdownBindings.Targets(graph, nodes, ids)));
         }
-        if (changed == null) insert("INSERT INTO search_fts(search_fts) VALUES('optimize')");
-        insert("INSERT OR REPLACE INTO meta VALUES('document_ids',$ids),('document_names',$names)",
-            ("$ids",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentIds))),
-            ("$names",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentNames))));
-        insert("INSERT OR REPLACE INTO meta VALUES('markdown_targets',$targets)",
-            ("$targets", MarkdownBindings.Targets(graph, nodes, ids)));
         bool RemoveSymbol(string key, int sid, (string Title, string Body)? nextTerms = null)
         {
             var removed = removeTerms(key, sid, nextTerms);
@@ -269,10 +283,25 @@ internal static class GraphProjection
         var edges = new Dictionary<(int Source,int Target,int Kind),(int File,int Line,int Hits,int Certainty)>(
             Math.Min(graph.Edges.Count, ids.Count * 4));
         var links = new List<(int Site, int Line, string Target, int Kind, int? File, int? Symbol, int Status)>();
-        var aggregation = !markdownOnly && graph.Edges.Count >= 1024 ? Task.Run(Aggregate, token) : null;
-        try
+        if (parallel)
         {
-            using (PhaseMetrics.Measure("projection.catalog"))
+            var catalogWrites = new List<(string Sql, (string Name, object? Value)[] Parameters)>();
+            var ready = Task.WhenAll(Task.Run(Aggregate, token), Task.Run(() =>
+                PrepareCatalog((sql, values) => catalogWrites.Add((sql, values.ToArray()))), token));
+            try { WriteSymbols(); }
+            finally { ready.GetAwaiter().GetResult(); }
+            foreach (var (sql, values) in catalogWrites) insert(sql, values);
+        }
+        else
+        {
+            WriteSymbols();
+            PrepareCatalog(insert);
+            Aggregate();
+        }
+
+        void PrepareCatalog(Insert insert)
+        {
+            using var building = PhaseMetrics.Measure("projection.catalog");
             if (!markdownOnly || retainedNames != null)
             {
                 var codeIds = ids.Where(pair => !documentIds.ContainsKey(pair.Key)).ToDictionary();
@@ -291,8 +320,6 @@ internal static class GraphProjection
                 insert("INSERT OR REPLACE INTO meta VALUES('public_types',$public)", ("$public",JsonSerializer.Serialize(publicTypes)));
             }
         }
-        finally { aggregation?.GetAwaiter().GetResult(); }
-        if (aggregation is null) Aggregate();
         foreach (var (site, line, raw, kind, file, symbol, status) in links)
             insert("INSERT INTO doc_links VALUES($site,$line,$raw,$kind,$file,$sid,$status)",
                 ("$site",site), ("$line",line), ("$raw",raw), ("$kind",kind), ("$file",file), ("$sid",symbol), ("$status",status));
