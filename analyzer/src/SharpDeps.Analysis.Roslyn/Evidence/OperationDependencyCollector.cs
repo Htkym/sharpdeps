@@ -59,16 +59,12 @@ public sealed class OperationDependencyCollector
     private readonly HashSet<string> _seen = [];
     private readonly Dictionary<(string Source, string Target), string> _relations = [];
 
-    private readonly ExternalTypeRegistry? _externalTypes;
-
     public OperationDependencyCollector(
         SymbolResolver resolver,
         SourceDocumentRegistry documents,
         SymbolIndex index,
-        string profileHash,
-        ExternalTypeRegistry? externalTypes = null)
+        string profileHash)
     {
-        _externalTypes = externalTypes;
         _endpoints = new(resolver, documents, profileHash);
         _resolver = resolver;
         _index = index;
@@ -95,7 +91,7 @@ public sealed class OperationDependencyCollector
         IReadOnlyDictionary<string, string>? hashes = null, bool rebindOperations = false)
     {
         var trees = input.EvidenceTrees(_documents);
-        if (_externalTypes is not null || trees.Length < 2)
+        if (trees.Length < 2)
             return CollectCore([input], trees, token, collectDeclarations: true);
 
         var documents = new SourceDocument[trees.Length];
@@ -168,9 +164,9 @@ public sealed class OperationDependencyCollector
             else if (declarations is null)
             {
                 var collector = new DeclarationDependencyCollector(_resolver, _documents, _index, _profileHash);
-                collector.Begin(true, token);
+                collector.Begin(token);
                 collector.CollectTree(input, trees[i]);
-                parts[i] = parts[i] with { Declarations = Finish(collector) };
+                parts[i] = parts[i] with { Declarations = collector.Finish() };
             }
         }
         if (trees.Length - retained < 32 || Environment.ProcessorCount == 1)
@@ -369,8 +365,8 @@ public sealed class OperationDependencyCollector
         SyntaxNode? body = null)
     {
         var declarations = collectDeclarations
-            ? new DeclarationDependencyCollector(_resolver, _documents, _index, _profileHash, _externalTypes) : null;
-        declarations?.Begin(true, cancellationToken);
+            ? new DeclarationDependencyCollector(_resolver, _documents, _index, _profileHash) : null;
+        declarations?.Begin(cancellationToken);
         var results = new List<CollectedEvidence>();
         var harnessOnlyEvidence = new List<CollectedEvidence>();
         var extensionBindings = new List<(int Index, HarnessExtensionBinding Binding)>();
@@ -453,20 +449,13 @@ public sealed class OperationDependencyCollector
 
         var stats = new OperationCollectionStats(bodies, unresolved, dynamic, candidateOnly);
         if (harnessOnlyEvidence.Count == 0 && extensionBindings.Count == 0)
-            return new(results, stats) { Declarations = Finish(declarations) };
+            return new(results, stats) { Declarations = declarations?.Finish() ?? [] };
         var harness = new CollectedEvidence[results.Count + harnessOnlyEvidence.Count];
         results.CopyTo(harness);
         foreach (var (index, binding) in extensionBindings)
             harness[index] = harness[index] with { ExtensionBinding = binding };
         harnessOnlyEvidence.CopyTo(harness, results.Count);
-        return new(results, stats, Array.AsReadOnly(harness)) { Declarations = Finish(declarations) };
-    }
-
-    private static CollectedEvidence[] Finish(DeclarationDependencyCollector? declarations)
-    {
-        if (declarations is null) return [];
-        var collected = declarations.Finish();
-        return (collected.HarnessEvidence ?? collected.Evidence).ToArray();
+        return new(results, stats, Array.AsReadOnly(harness)) { Declarations = declarations?.Finish() ?? [] };
     }
 
     /// <summary>
@@ -632,9 +621,8 @@ public sealed class OperationDependencyCollector
                 }
 
                 // Taking a delegate/event handler is a reference, not a call to its runtime target.
-                // Keep new occurrences out of report-v2 and its external-type registry.
                 AddEvidence(input, owner, target.ContainingType, methodReference.Syntax,
-                    "memberAccess", harnessOnlyEvidence, member: target, harnessOnly: true);
+                    "memberAccess", harnessOnlyEvidence, member: target);
                 return;
             }
 
@@ -895,7 +883,7 @@ public sealed class OperationDependencyCollector
         if (!_resolver.IsExternal(method.ContainingType, input.VariantId))
         {
             AddEvidence(input, owner, method.ContainingType, invocation.Syntax, "calls_registration", results,
-                member: method, harnessOnly: true);
+                member: method);
             return;
         }
 
@@ -916,7 +904,7 @@ public sealed class OperationDependencyCollector
             { DelegateInvokeMethod: { ReturnsVoid: false, Parameters: [{ Type.Name: "IServiceProvider" }, ..] } });
         var implementations = factory is null ? [types[^1]] : FactoryResults(factory.Value, model.Compilation, cancellationToken);
         var site = new List<CollectedEvidence>();
-        AddEvidence(input, owner, service, invocation.Syntax, kind + "_service", site, harnessOnly: true);
+        AddEvidence(input, owner, service, invocation.Syntax, kind + "_service", site);
         if (site.Count == 0) return;
         foreach (var type in implementations)
         {
@@ -924,7 +912,7 @@ public sealed class OperationDependencyCollector
                 || factory is not null && (implementation.IsAbstract || implementation.TypeKind != TypeKind.Class)
                 || bound.TypeArguments.IsEmpty && !Assignable(service, implementation)
                 || factory is not null && !model.Compilation.ClassifyCommonConversion(implementation, service).IsImplicit) continue;
-            AddEvidence(input, owner, implementation, invocation.Syntax, kind + "_implementation", site, harnessOnly: true);
+            AddEvidence(input, owner, implementation, invocation.Syntax, kind + "_implementation", site);
         }
         if (site.Count == 1)
         {
@@ -1079,8 +1067,7 @@ public sealed class OperationDependencyCollector
         string kind,
         List<CollectedEvidence> results,
         ISymbol? member = null,
-        string? access = null,
-        bool harnessOnly = false)
+        string? access = null)
     {
         if (syntax is null)
         {
@@ -1100,11 +1087,6 @@ public sealed class OperationDependencyCollector
         }
 
         var external = !_typesById.TryGetValue(targetTypeId, out var targetType);
-        if (!harnessOnly && external)
-        {
-            _externalTypes?.Register(targetTypeId, target);
-        }
-
         var tree = syntax.SyntaxTree;
         if (string.IsNullOrEmpty(tree.FilePath))
         {

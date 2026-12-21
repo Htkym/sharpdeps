@@ -37,12 +37,12 @@ public sealed class UnionQueryTests
             {
                 ["fixture"] = new Dictionary<string, string> { ["Fixture"] = "fixture" }
             });
-            var evidence = new DeclarationDependencyCollector(resolver, documents, index, "fixture").CollectWithHarness(inputs, token);
+            var evidence = new DeclarationDependencyCollector(resolver, documents, index, "fixture").Collect(inputs, token);
             var workspace = Guid.NewGuid();
             var project = HarnessIdentity.ProjectId(workspace, "Fixture.csproj");
             var graph = HarnessGraphProjector.Project(workspace, "union-fixture", 1, HarnessCoverage.CompleteWithinScope,
                 [new("fixture", project, "Fixture", "net11.0", "Debug")], index,
-                evidence.HarnessEvidence ?? evidence.Evidence, new(0, 0, 0, 0), token);
+                evidence, new(0, 0, 0, 0), token);
             var document = Assert.Single(index.Documents);
             var snapshot = new IndexSnapshot(graph,
                 [new(document.Id, document.RelativePath, "source", document.ContentHash, Encoding.UTF8.GetByteCount(source), source.Length)],

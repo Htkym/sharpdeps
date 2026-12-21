@@ -37,8 +37,7 @@ public sealed class OperationDependencyCollectorTests : IDisposable
         SymbolIndex Index,
         IReadOnlyList<CollectedEvidence> Evidence,
         OperationCollectionStats Stats,
-        IReadOnlyList<CollectedEvidence>? HarnessEvidence = null,
-        IReadOnlyDictionary<string, string>? ExternalTypes = null)
+        IReadOnlyList<CollectedEvidence>? HarnessEvidence = null)
     {
         public IndexedType Type(string name)
             => Index.Types.First(type => type.Name == name);
@@ -111,8 +110,7 @@ public sealed class OperationDependencyCollectorTests : IDisposable
             }
         });
 
-        var external = dependencyInjection ? new ExternalTypeRegistry() : null;
-        var collector = new OperationDependencyCollector(resolver, documents, index, ProfileHash, external);
+        var collector = new OperationDependencyCollector(resolver, documents, index, ProfileHash);
         var result = collector.Collect([input]);
         if (compareProject)
         {
@@ -122,11 +120,11 @@ public sealed class OperationDependencyCollectorTests : IDisposable
             Assert.Equal(result.Evidence, parallel.Evidence);
             Assert.Equal(result.HarnessEvidence, parallel.HarnessEvidence);
             var expected = new DeclarationDependencyCollector(resolver, documents, index, ProfileHash)
-                .CollectWithHarness([input], TestContext.Current.CancellationToken);
-            Assert.Equal((expected.HarnessEvidence ?? expected.Evidence).Select(e => e.Evidence.Id).Order(),
+                .Collect([input], TestContext.Current.CancellationToken);
+            Assert.Equal(expected.Select(e => e.Evidence.Id).Order(),
                 parallel.Declarations.Select(e => e.Evidence.Id).Order());
         }
-        return new Collected(index, result.Evidence, result.Stats, result.HarnessEvidence, external?.Entries);
+        return new Collected(index, result.Evidence, result.Stats, result.HarnessEvidence);
     }
 
     [Fact]
@@ -295,8 +293,8 @@ public sealed class OperationDependencyCollectorTests : IDisposable
             Assert.Null(entry.TargetVariantId);
             Assert.Equal("type", Assert.IsType<HarnessTargetSymbol>(entry.TargetSymbol).Kind);
         });
-        Assert.Equal(collected.Evidence.Where(entry => entry.TargetIsExternal).Select(entry => entry.Evidence.TargetTypeId!)
-            .Distinct().Order(StringComparer.Ordinal), collected.ExternalTypes!.Keys.Order(StringComparer.Ordinal));
+        Assert.All(collected.Evidence.Where(entry => entry.TargetIsExternal), entry =>
+            Assert.Equal(entry.Evidence.TargetTypeId, Assert.IsType<HarnessTargetSymbol>(entry.TargetSymbol).LegacyTypeId));
         Assert.Equal(0, collected.Stats.UnresolvedOperations);
         Assert.Equal(0, collected.Stats.CandidateOnlySymbols);
     }

@@ -209,9 +209,6 @@ public sealed class SymbolResolver
         return type;
     }
 
-    internal static string ReportDisplayName(ITypeSymbol type)
-        => (type is INamedTypeSymbol named ? OwningReportType(named) : type).ToDisplayString();
-
     private static string AssemblyIdentityOf(INamedTypeSymbol type)
         => type.ContainingAssembly?.Identity.ToString() ?? "unknown, Version=0.0.0.0";
 }

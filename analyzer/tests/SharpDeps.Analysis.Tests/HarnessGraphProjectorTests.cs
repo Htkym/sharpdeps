@@ -1080,8 +1080,8 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         var evidence = collected.HarnessEvidence ?? collected.Evidence;
         if (includeDeclarations)
         {
-            var declaration = new DeclarationDependencyCollector(resolver, documents, index, "fixture").CollectWithHarness(inputs);
-            evidence = (declaration.HarnessEvidence ?? declaration.Evidence).Concat(evidence).ToArray();
+            var declaration = new DeclarationDependencyCollector(resolver, documents, index, "fixture").Collect(inputs);
+            evidence = declaration.Concat(evidence).ToArray();
         }
         return new(index, evidence, collected.Stats, projects);
     }

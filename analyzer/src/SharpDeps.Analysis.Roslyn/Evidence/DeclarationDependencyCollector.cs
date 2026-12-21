@@ -20,11 +20,6 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Roslyn.Symbols;
 
-/// <summary>Legacy evidence and optional full Harness input.</summary>
-public sealed record DeclarationCollectionResult(
-    IReadOnlyList<CollectedEvidence> Evidence,
-    IReadOnlyList<CollectedEvidence>? HarnessEvidence = null);
-
 public sealed class DeclarationDependencyCollector
 {
     private static readonly byte[] MvcPublicKeyToken = [0xad, 0xb9, 0x79, 0x38, 0x29, 0xdd, 0xae, 0x60];
@@ -40,22 +35,17 @@ public sealed class DeclarationDependencyCollector
     private readonly HashSet<string> _harnessSeen = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<HarnessDeclarationOwner>> _harnessOwners = new(StringComparer.Ordinal);
     private readonly HashSet<string> _ordinaryMethodIds;
-    private readonly Dictionary<string, HarnessHttpGetDeclaration> _httpGetDeclarations = new(StringComparer.Ordinal);
     private readonly List<CollectedEvidence> _results = [];
-    private List<CollectedEvidence>? _memberFacts;
+    private readonly List<CollectedEvidence> _memberFacts = [];
     private int _httpGetTemplateChars;
     private CancellationToken _metadataCancellationToken;
-
-    private readonly ExternalTypeRegistry? _externalTypes;
 
     public DeclarationDependencyCollector(
         SymbolResolver resolver,
         SourceDocumentRegistry documents,
         SymbolIndex index,
-        string profileHash,
-        ExternalTypeRegistry? externalTypes = null)
+        string profileHash)
     {
-        _externalTypes = externalTypes;
         _endpoints = new(resolver, documents, profileHash);
         _resolver = resolver;
         _documents = documents;
@@ -69,22 +59,10 @@ public sealed class DeclarationDependencyCollector
     public IReadOnlyList<CollectedEvidence> Collect(
         IReadOnlyList<SymbolIndexInput> inputs,
         CancellationToken cancellationToken = default)
-        => CollectCore(inputs, false, cancellationToken).Evidence;
-
-    /// <summary>Includes resolved member declaration facts without changing report-v2 evidence.</summary>
-    public DeclarationCollectionResult CollectWithHarness(
-        IReadOnlyList<SymbolIndexInput> inputs,
-        CancellationToken cancellationToken = default)
-        => CollectCore(inputs, true, cancellationToken);
-
-    private DeclarationCollectionResult CollectCore(
-        IReadOnlyList<SymbolIndexInput> inputs,
-        bool includeHarness,
-        CancellationToken cancellationToken)
     {
-        Begin(includeHarness, cancellationToken);
+        Begin(cancellationToken);
         foreach (var input in inputs)
-        foreach (var tree in includeHarness ? input.EvidenceTrees(_documents) : input.Compilation.SyntaxTrees)
+        foreach (var tree in input.EvidenceTrees(_documents))
             CollectTree(input, tree);
         return Finish();
     }
@@ -97,14 +75,13 @@ public sealed class DeclarationDependencyCollector
         foreach (var node in tree.GetRoot(_metadataCancellationToken).DescendantNodes()) Visit(model, input, node);
     }
 
-    internal void Begin(bool includeHarness, CancellationToken token)
+    internal void Begin(CancellationToken token)
     {
         _results.Clear();
-        _memberFacts = includeHarness ? [] : null;
+        _memberFacts.Clear();
         _relations.Clear();
         _harnessSeen.Clear();
         _harnessOwners.Clear();
-        _httpGetDeclarations.Clear();
         _httpGetTemplateChars = 0;
         _metadataCancellationToken = token;
     }
@@ -114,7 +91,7 @@ public sealed class DeclarationDependencyCollector
 
     internal void Visit(SemanticModel model, SymbolIndexInput input, SyntaxNode node)
     {
-        if (_memberFacts is not null && node is GenericNameSyntax { Identifier.ValueText: "IHubContext" } hub
+        if (node is GenericNameSyntax { Identifier.ValueText: "IHubContext" } hub
             && model.GetTypeInfo(hub).Type is INamedTypeSymbol { TypeArguments.Length: > 0 } context
             && context.ContainingNamespace.ToDisplayString() == "Microsoft.AspNetCore.SignalR"
             && hub.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } containingType)
@@ -123,21 +100,14 @@ public sealed class DeclarationDependencyCollector
         if (node is DelegateDeclarationSyntax declaration) CollectDelegate(model, input, declaration, _results);
     }
 
-    internal DeclarationCollectionResult Finish()
-    {
-        // Legacy evidence/counts keep the first owner; Harness retains every owner
-        // sharing a declaration type/attribute token (e.g. D a, b).
-        var evidence = _results.Select(entry => entry with
+    internal CollectedEvidence[] Finish()
+        => _results.Select(entry => entry with
         {
             HarnessDeclarationOwners = _harnessOwners[entry.Evidence.Id] is { Count: 1 } single
                 ? single.AsReadOnly()
                 : Array.AsReadOnly(_harnessOwners[entry.Evidence.Id].Distinct()
                     .OrderBy(owner => owner.SourceMemberId, StringComparer.Ordinal).ToArray())
-        }).ToArray();
-        return new(evidence, _memberFacts is { Count: > 0 } || _httpGetDeclarations.Count > 0
-            ? Array.AsReadOnly(evidence.Select(entry => _httpGetDeclarations.TryGetValue(entry.Evidence.Id, out var declaration)
-                ? entry with { HttpGetDeclaration = declaration } : entry).Concat(_memberFacts ?? []).ToArray()) : null);
-    }
+        }).Concat(_memberFacts).ToArray();
 
     private void CollectTypeFacts(SymbolIndexInput input, INamedTypeSymbol namedType, TypeDeclarationSyntax syntax,
         List<CollectedEvidence> results)
@@ -238,7 +208,7 @@ public sealed class DeclarationDependencyCollector
             return;
         }
 
-        if (_memberFacts is not null && declaration is TypeDeclarationSyntax named)
+        if (declaration is TypeDeclarationSyntax named)
             CollectTypeFacts(input, type, named, _memberFacts);
         var sourceTypeId = Identity.TypeId(input.VariantId, SymbolIndexBuilder.TypeKeyOf(type));
         if (!_typesById.ContainsKey(sourceTypeId))
@@ -379,7 +349,7 @@ public sealed class DeclarationDependencyCollector
             SeparatedSyntaxList<ParameterSyntax> parameters = default, SyntaxList<TypeParameterConstraintClauseSyntax> constraints = default)
         {
             var symbol = model.GetDeclaredSymbol(declaration, _metadataCancellationToken);
-            if (_memberFacts is not null && !memberSpan.IsEmpty && symbol is { IsImplicitlyDeclared: false })
+            if (!memberSpan.IsEmpty && symbol is { IsImplicitlyDeclared: false })
                 CollectMemberFacts(input, symbol, declaration, memberSpan, _memberFacts);
             var visible = PublicSurface.IsExternallyVisible(symbol);
             var id = _resolver.ResolveMemberId(symbol, input.VariantId);
@@ -448,9 +418,9 @@ public sealed class DeclarationDependencyCollector
                 publicSurface,
                 "attribute",
                 results);
-            if (_memberFacts is not null && ordinaryMethod && sourceMemberId is not null && _ordinaryMethodIds.Contains(sourceMemberId)
+            if (ordinaryMethod && sourceMemberId is not null && _ordinaryMethodIds.Contains(sourceMemberId)
                 && results.Count > previousCount && HttpGetDeclaration(model, attribute, constructor, info) is { } declaration)
-                _httpGetDeclarations.Add(results[^1].Evidence.Id, declaration);
+                results[^1] = results[^1] with { HttpGetDeclaration = declaration };
         }
     }
 
@@ -591,11 +561,6 @@ public sealed class DeclarationDependencyCollector
         }
 
         var external = !_typesById.TryGetValue(targetTypeId, out var targetType);
-        if (external)
-        {
-            _externalTypes?.Register(targetTypeId, target);
-        }
-
         var tree = syntax.SyntaxTree;
         if (string.IsNullOrEmpty(tree.FilePath))
         {

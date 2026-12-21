@@ -49,14 +49,16 @@ public sealed class UnionEvidenceTests
             IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> scope =
                 new Dictionary<string, IReadOnlyDictionary<string, string>> { ["fixture"] = new Dictionary<string, string> { ["Fixture"] = "fixture" } };
             var resolver = new SymbolResolver(scope);
-            var external = new ExternalTypeRegistry();
-            var operations = new OperationDependencyCollector(resolver, documents, index, "fixture", external).Collect(inputs, token);
-            var evidence = new DeclarationDependencyCollector(resolver, documents, index, "fixture", external)
+            var operations = new OperationDependencyCollector(resolver, documents, index, "fixture").Collect(inputs, token);
+            var evidence = new DeclarationDependencyCollector(resolver, documents, index, "fixture")
                 .Collect(inputs, token).Concat(operations.Evidence).ToArray();
             AssertTypes(index);
             var union = Assert.Single(index.Types, type => type.Name == "Result");
             var records = evidence.Select(item => item.Evidence).ToArray();
-            var typeIds = index.Types.Select(type => type.Id).Concat(external.Entries.Keys).ToHashSet();
+            var external = evidence.Where(row => row.TargetIsExternal)
+                .Select(row => Assert.IsType<HarnessTargetSymbol>(row.TargetSymbol))
+                .Select(symbol => (symbol.LegacyTypeId, symbol.TypeName)).Distinct().ToArray();
+            var typeIds = index.Types.Select(type => type.Id).Concat(external.Select(t => t.LegacyTypeId)).ToHashSet();
             Assert.All(records, record =>
             {
                 Assert.Contains(record.SourceEntityId, typeIds);
@@ -64,9 +66,9 @@ public sealed class UnionEvidenceTests
             });
             var extensions = Assert.Single(index.Types, type => type.Name == "Extensions");
             var caller = Assert.Single(index.Types, type => type.Name == "Caller");
-            Assert.All(external.Entries.Values, name => Assert.Contains(name, new[] { "int", "string" }));
-            var externalType = Assert.Single(external.Entries, entry => entry.Value == "string");
-            Assert.Contains(records, record => record.SourceEntityId == extensions.Id && record.TargetEntityId == externalType.Key);
+            Assert.All(external, type => Assert.Contains(type.TypeName, new[] { "global::System.Int32", "global::System.String" }));
+            var externalType = Assert.Single(external, entry => entry.TypeName == "global::System.String");
+            Assert.Contains(records, record => record.SourceEntityId == extensions.Id && record.TargetEntityId == externalType.LegacyTypeId);
             Assert.Contains(records, record => record.SourceEntityId == caller.Id && record.TargetEntityId == extensions.Id
                 && record.Kind == "calls");
             var size = Assert.Single(index.Members, member => member.TypeId == extensions.Id && member.Name == "Size");
