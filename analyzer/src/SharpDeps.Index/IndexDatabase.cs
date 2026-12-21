@@ -194,6 +194,7 @@ internal static class IndexDatabase
             outline_blob BLOB
         );
         CREATE INDEX idx_symbols_file ON symbols(file_id);
+        CREATE INDEX idx_symbols_documents ON symbols(sid) WHERE kind IN (10,11);
         CREATE TABLE symbol_partials (
             sid        INTEGER NOT NULL,
             file_id    INTEGER NOT NULL,
@@ -211,6 +212,15 @@ internal static class IndexDatabase
             first_line   INTEGER NOT NULL,
             hit_count    INTEGER NOT NULL DEFAULT 1,
             certainty    INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (src_sid, dst_sid, kind_id)
+        ) WITHOUT ROWID;
+        CREATE INDEX idx_document_edges ON edges(src_sid,dst_sid,kind_id) WHERE kind_id IN (16,17);
+        CREATE TABLE csr_overrides (
+            src_sid    INTEGER NOT NULL,
+            dst_sid    INTEGER NOT NULL,
+            kind_id    INTEGER NOT NULL,
+            hit_count  INTEGER NOT NULL,
+            certainty  INTEGER NOT NULL,
             PRIMARY KEY (src_sid, dst_sid, kind_id)
         ) WITHOUT ROWID;
         CREATE TABLE doc_links (

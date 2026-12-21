@@ -73,8 +73,8 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
             var current = ((long)command.ExecuteScalar()!, reader.Generation);
             if (cache == null || current != version)
             {
+                cache = new() { PreviousGraph = reader.Generation > version.Epoch ? cache?.Graph ?? cache?.PreviousGraph : null };
                 version = current;
-                cache = new();
             }
             return cache;
         }

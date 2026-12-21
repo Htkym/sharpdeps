@@ -71,6 +71,12 @@ internal static class GraphProjection
         else insert("DELETE FROM doc_links");
         if (changed == null)
         {
+            insert("""
+                DROP TRIGGER IF EXISTS csr_insert;
+                DROP TRIGGER IF EXISTS csr_update;
+                DROP TRIGGER IF EXISTS csr_delete;
+                DELETE FROM csr_overrides;
+                """);
             insert("DELETE FROM search_fts");
             insert("DELETE FROM symbol_partials; DELETE FROM symbols; DELETE FROM files; DELETE FROM stored_files; DELETE FROM edges");
         }
@@ -453,15 +459,23 @@ internal static class GraphProjection
                         ("$hits",value.Hits), ("$certainty",value.Certainty));
         }
         if (markdownOnly) return;
-        using var adjacency = PhaseMetrics.Measure("projection.adjacency");
-        if (edges.Count >= 1024)
+        if (changed == null)
         {
-            insert("""
-                DROP INDEX IF EXISTS idx_edges_file;
+            using var adjacency = PhaseMetrics.Measure("projection.adjacency");
+            static string Track(string row,string hits) => $"""
+                INSERT OR REPLACE INTO csr_overrides
+                SELECT {row}.src_sid,{row}.dst_sid,{row}.kind_id,{hits},{row}.certainty
+                WHERE {row}.kind_id NOT IN (16,17) AND ({row}.kind_id<>20 OR
+                    NOT EXISTS(SELECT 1 FROM symbols WHERE sid={row}.src_sid AND kind IN (10,11)));
+                """;
+            var added = Track("NEW","NEW.hit_count");
+            var deleted = Track("OLD","0");
+            insert($"""
                 CREATE INDEX IF NOT EXISTS idx_symbols_test ON symbols(sid) WHERE is_test=1;
-                CREATE TRIGGER IF NOT EXISTS csr_children_insert AFTER INSERT ON edges BEGIN DELETE FROM meta WHERE key='csr_children'; END;
-                CREATE TRIGGER IF NOT EXISTS csr_children_update AFTER UPDATE ON edges BEGIN DELETE FROM meta WHERE key='csr_children'; END;
-                CREATE TRIGGER IF NOT EXISTS csr_children_delete AFTER DELETE ON edges BEGIN DELETE FROM meta WHERE key='csr_children'; END;
+                CREATE TRIGGER csr_insert AFTER INSERT ON edges BEGIN {added} END;
+                CREATE TRIGGER csr_update AFTER UPDATE OF src_sid,dst_sid,kind_id,hit_count,certainty ON edges
+                    BEGIN {deleted} {added} END;
+                CREATE TRIGGER csr_delete AFTER DELETE ON edges BEGIN {deleted} END;
                 CREATE TRIGGER IF NOT EXISTS csr_tests_insert BEFORE INSERT ON symbols
                     WHEN NEW.is_test=1 OR EXISTS(SELECT 1 FROM symbols WHERE sid=NEW.sid AND is_test=1)
                     BEGIN DELETE FROM meta WHERE key='csr_tests'; END;
@@ -470,8 +484,10 @@ internal static class GraphProjection
                 CREATE TRIGGER IF NOT EXISTS csr_tests_delete AFTER DELETE ON symbols WHEN OLD.is_test=1
                     BEGIN DELETE FROM meta WHERE key='csr_tests'; END;
                 """);
-            var packed = CsrGraphCache.PackOrdered(ordered.Length, ordered.Select(pair => new CsrGraphCache.Edge(
-                pair.Key.Source, pair.Key.Target, pair.Key.Kind, pair.Value.Hits, pair.Value.Certainty)));
+            var documents = symbolRows.Where(row => row.Kind is 10 or 11).Select(row => ids[row.Node.Id]).ToHashSet();
+            var code = ordered.Where(pair => pair.Key.Kind is not (16 or 17) && (pair.Key.Kind != 20 || !documents.Contains(pair.Key.Source)))
+                .Select(pair => new CsrGraphCache.Edge(pair.Key.Source,pair.Key.Target,pair.Key.Kind,pair.Value.Hits,pair.Value.Certainty));
+            var packed = CsrGraphCache.PackOrdered(code.Count(),code);
             var tests = new System.Collections.BitArray(Math.Min(next, CsrGraphCache.MaximumSid) + 1);
             using (var command = query("SELECT sid FROM symbols WHERE is_test=1"))
             using (var rows = command.ExecuteReader())
@@ -483,10 +499,9 @@ internal static class GraphProjection
                 }
             var flags = new byte[(tests.Length + 7) / 8];
             tests.CopyTo(flags, 0);
-            insert("INSERT OR REPLACE INTO meta VALUES('csr_rows',$data),('csr_children',x'00000000'),('csr_tests',$tests)",
-                ("$data",packed), ("$tests",flags));
+            insert("INSERT OR REPLACE INTO meta VALUES('csr_rows',$data),('csr_base',$epoch),('csr_tests',$tests)",
+                ("$data",packed), ("$epoch",graph.Generation), ("$tests",flags));
         }
-        else insert("DELETE FROM meta WHERE key IN ('csr_rows','csr_children','csr_tests')");
         insert("""
             WITH degree AS MATERIALIZED (
               SELECT dst_sid, COUNT(*) AS n FROM edges e JOIN symbols s ON s.sid=e.src_sid

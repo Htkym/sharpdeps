@@ -688,25 +688,76 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
-    public void SectionEditsMaintainForwardOrderAndOverflowCounts()
+    public void SessionTracksSameEpochCodeChangesAndDocumentTombstonesAgainstOnePackedBase()
     {
+        var token = TestContext.Current.CancellationToken;
+        using var fixture = new StoreFixture();
+        using var writer = fixture.Writer();
+        var snapshot = fixture.Snapshot(1,"Before");
+        var mention = snapshot.Graph.Edges[0];
+        var call = mention with { Id = "self", Kind = "calls", SourceNodeId = fixture.MemberId,
+            SourceOccurrenceId = mention.TargetOccurrenceId, Producer = "roslyn-operation",
+            Certainty = HarnessCertainty.Resolved, Origin = "userSource", Evidence = fixture.CodeLocation };
+        writer.WriteFull(snapshot with { Graph = snapshot.Graph with { Edges = [mention,call] } },token);
+        using var db = IndexDatabase.Open(fixture.IndexPath,false);
+        using var session = new IndexToolSession(fixture.IndexPath);
+        var query = JsonSerializer.SerializeToElement(new { workspaceUuid = fixture.Workspace, symbol = "Before" });
+        string Read() => session.Query(fixture.Root,"relations",query, token: token);
+        byte[] Packed() => (byte[])IndexDatabase.Scalar(db,null,"SELECT value FROM meta WHERE key='csr_rows'")!;
+        var original = Packed();
+        Assert.Equal(1,BitConverter.ToInt32(original));
+        Assert.Contains("mentions_symbol?", Read());
+        IndexDatabase.Execute(db,null,"UPDATE edges SET hit_count=9001,first_line=7 WHERE kind_id=4; DELETE FROM edges WHERE kind_id=17");
+        var updated = Read();
+        Assert.Contains("App.cs:7 (x9001)",updated);
+        Assert.DoesNotContain("mentions_symbol",updated);
+        IndexDatabase.Execute(db,null,"UPDATE edges SET kind_id=5,certainty=2 WHERE kind_id=4");
+        var changedKind = Read();
+        Assert.Contains("instantiates?", changedKind);
+        Assert.DoesNotContain("calls",changedKind);
+        IndexDatabase.Execute(db,null,"DELETE FROM edges WHERE kind_id=5");
+        Assert.DoesNotContain("instantiates",Read());
+        Assert.Equal(original,Packed());
+        writer.WriteFull(fixture.Snapshot(2,"After"),token);
+        Assert.Equal(0L,IndexDatabase.Scalar(db,null,"SELECT count(*) FROM csr_overrides"));
+    }
+
+    [Fact]
+    public void SparseReplacementsPreserveBothAdjacencyOrdersAndOverflowCounts()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var fixture = new StoreFixture();
+        using var writer = fixture.Writer();
+        writer.WriteFull(fixture.Snapshot(1,"Before"),token);
+        using var db = IndexDatabase.Open(fixture.IndexPath,false);
+        IndexDatabase.Execute(db,null,"DELETE FROM edges");
         Gen.Int[0, 143].Array[30].Sample(input =>
         {
-            var children = input.Take(input[0] % 12).Select((n, i) => new CsrGraphCache.Edge(n % 12 + 1, i + 13, 20)).ToArray();
-            var edges = input.Skip(12).Select(n => new CsrGraphCache.Edge(n / 12 + 1, n % 12 + 1, 4,
-                n % 2 == 0 ? n + 1 : n + 4096, n % 2 + 1)).ToArray();
-            var saved = Pack(edges);
-            var changes = Pack([]);
-            var mentions = children.Select(child => new CsrGraphCache.Edge(child.Target, child.Source, 17, child.Source, 2)).ToArray();
-            foreach (var (child, mention) in children.Zip(mentions))
-                changes = CsrGraphCache.MergeChildren(changes, CsrGraphCache.PackOrdered(2, [child, mention]));
-            var updated = CsrGraphCache.MergeChildren(saved, changes);
-            Assert.Equal(Pack([.. edges, .. children, .. mentions]), updated);
-            var kept = children.Take(children.Length / 2).ToArray();
-            var removed = children.Skip(kept.Length).Select(e => e.Target).ToHashSet();
-            Assert.Equal(Pack([.. edges, .. kept]), CsrGraphCache.RemoveSections(Pack([.. edges, .. children]), removed));
-            Assert.Empty(removed);
-        }, iter: 100);
+            var edges = input.Take(18).Distinct().Select(n => new CsrGraphCache.Edge(n / 12 + 1,n % 12 + 1,4,
+                n % 2 == 0 ? n + 1 : n + 4096,n % 2 + 1)).ToArray();
+            var expected = edges.ToDictionary(e => (e.Source,e.Target,e.Kind));
+            using (var transaction = db.BeginTransaction())
+            {
+                IndexDatabase.Execute(db,transaction,"DELETE FROM csr_overrides; UPDATE meta SET value=$data WHERE key='csr_rows'",("$data",Pack(edges)));
+                foreach (var (index,n) in input.Skip(18).Index())
+                {
+                    var edge = index < 4 ? edges[index % edges.Length] with { Hits = index % 2 == 0 ? 0 : 7012 }
+                        : new CsrGraphCache.Edge(n / 12 + 1,n % 12 + 13,20);
+                    IndexDatabase.Execute(db,transaction,"INSERT OR REPLACE INTO csr_overrides VALUES($s,$t,$k,$h,$c)",
+                        ("$s",edge.Source),("$t",edge.Target),("$k",edge.Kind),("$h",edge.Hits),("$c",edge.Certainty));
+                    expected[(edge.Source,edge.Target,edge.Kind)] = edge;
+                }
+                transaction.Commit();
+            }
+            using var reader = fixture.Reader();
+            var graph = CsrGraphCache.Load(reader,token);
+            var live = expected.Values.Where(e => e.Hits > 0).OrderBy(e => e.Source).ThenBy(e => e.Target).ThenBy(e => e.Kind).ToArray();
+            foreach (var sid in Enumerable.Range(1,24))
+            {
+                Assert.Equal(live.Where(e => e.Source == sid), graph.Adjacent(sid,"outgoing"));
+                Assert.Equal(live.Where(e => e.Target == sid), graph.Adjacent(sid,"incoming"));
+            }
+        }, iter: 20, threads: 1);
     }
 
     private static byte[] Pack(CsrGraphCache.Edge[] edges) => CsrGraphCache.PackOrdered(edges.Length,

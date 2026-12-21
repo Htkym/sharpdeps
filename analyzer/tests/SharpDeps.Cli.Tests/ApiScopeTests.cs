@@ -59,7 +59,7 @@ public sealed partial class IncrementalSyncTests
         if (largeGraph)
         {
             using var cached = db.CreateCommand();
-            cached.CommandText = "SELECT count(*) FROM meta WHERE key IN ('csr_rows','csr_children','csr_tests')";
+            cached.CommandText = "SELECT count(*) FROM meta WHERE key IN ('csr_rows','csr_base','csr_tests')";
             Assert.Equal(3L, cached.ExecuteScalar());
             string Members() => IndexTools.Query(fixture.Root, options.IndexPath, "relations",
                 System.Text.Json.JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid,

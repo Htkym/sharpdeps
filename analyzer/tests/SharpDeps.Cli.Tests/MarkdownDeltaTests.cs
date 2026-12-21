@@ -24,6 +24,10 @@ public sealed partial class IncrementalSyncTests
         await fixture.Restore(token);
         using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
         (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+        using var session = new IndexToolSession(options.IndexPath);
+        var request = JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, symbol = "Exports.Export1200" });
+        string Relations() => session.Query(fixture.Root, "relations", request, token: token);
+        Assert.DoesNotContain("mentions_symbol", Relations());
         File.AppendAllText(guide, "\nUse Export1200.\n");
         using var executor = new CoordinatorExecutor(writer);
         var update = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
@@ -33,6 +37,16 @@ public sealed partial class IncrementalSyncTests
             update.Publish(writer, token);
         }
         finally { update.DiscardPreparedState?.Invoke(); }
+
+        var metrics = Path.Combine(fixture.Root, ".sharpdeps", "query-metrics");
+        using (var run = SharpDeps.Analysis.Core.Diagnostics.PhaseMetrics.Start(metrics, "fixture")!)
+        {
+            var result = Relations();
+            Assert.Contains("mentions_symbol",result);
+            Assert.Contains("Library.Read",result);
+            run.Complete();
+        }
+        Assert.Contains("query.csr-reused", PositiveCounters(metrics));
 
         using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
         var graph = reader.Snapshot(token).Graph;
