@@ -509,6 +509,9 @@ public sealed partial class IncrementalSyncTests
             CREATE TRIGGER protect_unchanged BEFORE DELETE ON symbols
             WHEN OLD.file_id NOT IN (SELECT file_id FROM files WHERE path IN ('Guide.md','More.md'))
             BEGIN SELECT RAISE(ABORT, 'unchanged symbol'); END;
+            CREATE TRIGGER protect_catalog BEFORE DELETE ON exact_catalog
+            WHEN OLD.sid NOT IN (SELECT sid FROM symbols JOIN files USING(file_id) WHERE path IN ('Guide.md','More.md'))
+            BEGIN SELECT RAISE(ABORT, 'unchanged name'); END;
             """;
         command.ExecuteNonQuery();
         File.WriteAllText(path, "# Next\n\nAfter\n");
@@ -806,7 +809,7 @@ public sealed partial class IncrementalSyncTests
         }.ToString());
         db.Open();
         using var command = db.CreateCommand();
-        command.CommandText = "DELETE FROM meta WHERE key='document_names'";
+        command.CommandText = "DELETE FROM exact_catalog WHERE sid=(SELECT sid FROM exact_catalog WHERE document_key IS NOT NULL LIMIT 1)";
         Assert.Equal(1, command.ExecuteNonQuery());
         var error = Assert.Throws<IndexStoreException>(() => IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token));
         Assert.Equal("INDEX_INVALID_SNAPSHOT", error.Code);

@@ -35,8 +35,6 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         internal CsrGraphCache? Graph;
         internal CsrGraphCache? PreviousGraph;
         internal FreshnessChecker? Freshness;
-        internal Dictionary<string,int[]>? Catalog;
-        internal Dictionary<string,int[]>? DocumentCatalog;
         internal Dictionary<int,(int Kind, string Value)>? ImpactTargets;
         internal (string Path, SourceFile? File) LastEdit;
     }
@@ -171,33 +169,14 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             if (Match(symbol)) yield return symbol;
             yield break;
         }
-        if (reader.HasOverlay)
+        using (var exactQuery = reader.Command("SELECT sid FROM exact_catalog WHERE name=$q OR full_name=$q",
+            ("$q", query.ToLowerInvariant())))
         {
-            using var exactQuery = reader.Command("SELECT sid FROM symbols WHERE name=$q COLLATE NOCASE OR full_name=$q COLLATE NOCASE", ("$q",query));
-            using var matches = exactQuery.ExecuteReader();
-            var selected = new List<int>();
-            while (matches.Read()) selected.Add(matches.GetInt32(0));
-            (cache.Catalog ??= [])[query.ToLowerInvariant()] = selected.ToArray();
-        }
-        if (cache.Catalog is null && cache.DocumentCatalog is null)
-        {
-            using var docs = reader.Command("SELECT value FROM meta WHERE key='document_names'");
-            if (docs.ExecuteScalar() is byte[] bytes)
-                cache.DocumentCatalog = JsonSerializer.Deserialize<Dictionary<string,int[]>>(IndexDatabase.Expand(bytes))!;
-        }
-        if (cache.Catalog is null && (scope != "docs" || cache.DocumentCatalog is null))
-        {
-            using var cmd = reader.Command("SELECT blob FROM exact_catalog WHERE id=1");
-            var catalog = JsonSerializer.Deserialize<Dictionary<string,int[]>>(IndexDatabase.Expand((byte[])cmd.ExecuteScalar()!))!;
-            if (cache.DocumentCatalog != null)
-                foreach (var (name, matches) in cache.DocumentCatalog)
-                    catalog[name] = catalog.TryGetValue(name, out var code) ? [.. code, .. matches] : matches;
-            cache.Catalog = catalog;
-        }
-        var ids = (cache.Catalog ?? cache.DocumentCatalog!).GetValueOrDefault(query.ToLowerInvariant());
-        if (ids != null)
-        {
-            var exact = ids.Select(Get).Where(Match).OrderBy(x => x.IsTest).ThenByDescending(x => x.Degree).Take(limit).ToArray();
+            var candidates = new List<int>();
+            using (var matches = exactQuery.ExecuteReader())
+                while (matches.Read()) candidates.Add(matches.GetInt32(0));
+            var exact = candidates.Select(Get).Where(Match).OrderBy(x => x.IsTest)
+                .ThenByDescending(x => x.Degree).ThenBy(x => x.Sid).Take(limit).ToArray();
             foreach (var item in exact) yield return item;
             if (exact.Length > 0) yield break;
         }

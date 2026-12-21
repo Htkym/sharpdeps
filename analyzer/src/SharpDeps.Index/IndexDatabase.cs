@@ -73,8 +73,7 @@ internal static class IndexDatabase
     }
 
     internal const string DocumentCatalogValid = """
-        SELECT count(*) IN (0,2) AND count(*) = count(*) FILTER (WHERE typeof(value)='blob' AND length(value)>0)
-        FROM meta WHERE key IN ('document_ids','document_names')
+        SELECT (SELECT count(*) FROM exact_catalog) = (SELECT count(*) FROM symbols)
         """;
 
     private static IndexStoreException UpgradeRequired(int version) => new("INDEX_SCHEMA_UPGRADE_REQUIRED",
@@ -92,15 +91,28 @@ internal static class IndexDatabase
     }
 
     internal static Dictionary<string,int> SymbolIds(SqliteConnection connection, SqliteTransaction transaction,
-        out Dictionary<string,int>? documents)
+        out Dictionary<string,int> documents)
     {
         var ids = MarkdownBindings.Unpack((byte[])Scalar(connection, transaction,
             "SELECT value FROM meta WHERE key='symbol_ids'")!);
-        var docs = Scalar(connection, transaction, "SELECT value FROM meta WHERE key='document_ids'") as byte[];
-        documents = docs == null ? null : JsonSerializer.Deserialize<Dictionary<string,int>>(Expand(docs));
-        if (documents != null)
-            foreach (var (key, id) in documents)
-                ids.Add(key, id);
+        documents = DocumentIds(connection, transaction);
+        foreach (var (key, id) in documents) ids.Add(key, id);
+        return ids;
+    }
+
+    internal static Dictionary<string,int> DocumentIds(SqliteConnection connection, SqliteTransaction transaction,
+        IReadOnlySet<string>? paths = null)
+    {
+        using var command = Command(connection, transaction, """
+            SELECT ':' || path, file_id FROM files WHERE kind=3
+            UNION ALL
+            SELECT c.document_key, c.sid FROM exact_catalog c JOIN symbols s USING(sid)
+            WHERE c.document_key IS NOT NULL
+            """ + (paths == null ? "" : " AND s.file_id IN (SELECT file_id FROM files WHERE path IN (SELECT value FROM json_each($paths)))"));
+        if (paths != null) command.Parameters.AddWithValue("$paths", JsonSerializer.Serialize(paths));
+        using var rows = command.ExecuteReader();
+        var ids = new Dictionary<string,int>();
+        while (rows.Read()) ids.Add(rows.GetString(0), rows.GetInt32(1));
         return ids;
     }
 
@@ -244,9 +256,14 @@ internal static class IndexDatabase
             body_compressed BLOB NOT NULL
         );
         CREATE TABLE exact_catalog (
-            id   INTEGER PRIMARY KEY CHECK (id = 1),
-            blob BLOB NOT NULL
+            sid          INTEGER PRIMARY KEY,
+            name         TEXT NOT NULL,
+            full_name    TEXT,
+            document_key TEXT
         );
+        CREATE INDEX idx_exact_name ON exact_catalog(name);
+        CREATE INDEX idx_exact_full ON exact_catalog(full_name);
+        CREATE INDEX idx_exact_documents ON exact_catalog(sid) WHERE document_key IS NOT NULL;
         CREATE VIRTUAL TABLE search_fts USING fts5(
             sid UNINDEXED,
             file_id UNINDEXED,

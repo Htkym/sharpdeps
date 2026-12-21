@@ -264,16 +264,10 @@ public sealed partial class IndexWriter : IDisposable
                     var loaded = markdownOnly ? previous!.MarkdownIds : null;
                     var priorDocuments = loaded?.Documents;
                     var previousIds = changed is null ? snapshot.Overlay?.Ids : loaded?.All ?? IndexDatabase.SymbolIds(connection, transaction, out priorDocuments);
-                    Dictionary<string, int>? retained = null;
-                    if (snapshot.Partition != null)
-                    {
-                        retained = new(priorDocuments!);
-                        foreach (var node in previous!.Graph.Nodes) retained.Remove(node.Id);
-                        foreach (var path in changed!) retained.Remove(":" + path);
-                        priorDocuments = priorDocuments!.Where(p => !retained.ContainsKey(p.Key)).ToDictionary();
-                    }
+                    if (loaded != null)
+                        priorDocuments = priorDocuments!.Where(p => !p.Key.StartsWith(':') || changed!.Contains(p.Key[1..])).ToDictionary();
                     GraphProjection.Write(snapshot, lookups, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
-                        previous?.Projects, retained, markdownOnly ? priorDocuments : null,
+                        previous?.Projects, markdownOnly ? priorDocuments : null,
                         loaded == null ? 0 : Convert.ToInt32(Scalar("SELECT coalesce(max(sid),0) FROM symbols")),
                         sql => IndexDatabase.Command(connection, transaction, sql));
 

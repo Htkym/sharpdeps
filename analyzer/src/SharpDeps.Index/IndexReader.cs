@@ -36,7 +36,6 @@ public sealed partial class IndexReader : IDisposable
         => IndexDatabase.Command(connection, transaction, sql, args);
     internal object Meta(string key) => IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key=$key", ("$key",key))
         ?? throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", $"Missing {key}.");
-    private T Unpack<T>(string key) => JsonSerializer.Deserialize<T>(IndexDatabase.Expand((byte[])Meta(key)))!;
     public (string Workspace, string Snapshot, long Generation, HarnessCoverage Coverage, string[] Variants, int Count) ReadSummary()
     {
         var variants = JsonSerializer.Deserialize<string[]>((string)Meta("variant_ids"))!;

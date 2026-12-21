@@ -228,7 +228,7 @@ public sealed partial class IndexReader
             if (!int.TryParse((string)Meta("markdown_group_count"), out var count) || count + docs.Graph.Nodes.Count + (docs.Partition?.Nodes ?? 0) != NodeCount)
                 throw Invalid();
             var all = MarkdownBindings.Select(header.Graph, names, nodes, catalog, occurrences, Files(token), links, Meta, token);
-            var documentIds = Unpack<Dictionary<string,int>>("document_ids");
+            var documentIds = IndexDatabase.DocumentIds(connection, transaction, changed);
             foreach (var pair in documentIds) all.Add(pair.Key,pair.Value);
             if (nodes.Count > NodeCount) throw Invalid();
             var selected = docs with

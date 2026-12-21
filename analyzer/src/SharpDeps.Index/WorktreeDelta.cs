@@ -72,6 +72,8 @@ public sealed partial class IndexReader
                     AND p.sid NOT IN (SELECT sid FROM delta.symbols)) WHERE priority=1;
             CREATE TEMP VIEW masked_symbols AS SELECT sid FROM main.symbols WHERE file_id IN (SELECT file_id FROM delta.tombstones)
                 AND sid NOT IN (SELECT sid FROM delta.symbols UNION ALL SELECT sid FROM promoted);
+            CREATE TEMP VIEW exact_catalog AS SELECT * FROM main.exact_catalog WHERE sid NOT IN (SELECT sid FROM masked_symbols)
+                AND sid NOT IN (SELECT sid FROM delta.symbols) UNION ALL SELECT * FROM delta.exact_catalog;
             CREATE TEMP VIEW symbols AS SELECT * FROM main.symbols WHERE file_id NOT IN (SELECT file_id FROM delta.tombstones)
                 AND sid NOT IN (SELECT sid FROM delta.symbols) UNION ALL SELECT * FROM delta.symbols
                 UNION ALL SELECT s.sid,s.project_id,p.file_id,s.kind,s.name,s.full_name,s.signature,s.route,
