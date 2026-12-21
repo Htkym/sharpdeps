@@ -7,6 +7,56 @@ using Xunit;
 public sealed partial class IncrementalSyncTests
 {
     [Fact]
+    public async Task AlternatingCallsReplaceOnlyTheTwoChangedSourcePartitions()
+    {
+        using var fixture = new Fixture();
+        var options = fixture.Options;
+        var token = TestContext.Current.CancellationToken;
+        var paths = new[] { "Alpha", "Beta" };
+        void Write(string name, string target, string line) =>
+            File.WriteAllText(Path.Combine(fixture.Root,"App",name+".cs"),
+                $"class {name} {{ int First() => 1; int Second() => 2; public int Run() => {line}{target}(); }}");
+        foreach (var name in paths) Write(name,"First","");
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        using var executor = new CoordinatorExecutor(writer);
+        var baseline = await CliIndexer.BuildForPublicationAsync(options,null,token);
+        baseline.Publish(writer,token);
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = options.IndexPath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        db.Open();
+        using var count = db.CreateCommand();
+        count.CommandText = "SELECT count(*) FROM source_partitions";
+        for (var i = 0; i < 22; i++)
+        {
+            var name = paths[i % paths.Length];
+            var target = (i / 2) % 2 == 0 ? "Second" : "First";
+            Write(name,target,i % 3 == 0 ? "\n  " : "");
+            var update = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options,false),token),token);
+            Assert.Equal("tier1a-local",update.SyncMode);
+            try
+            {
+                update.Publish(writer,token);
+                update.AdoptCommittedState?.Invoke();
+            }
+            finally { update.DiscardPreparedState?.Invoke(); }
+            Assert.Equal(Math.Min(i+1,2),(long)count.ExecuteScalar()!);
+            string Incoming(string method) => IndexTools.Query(fixture.Root,options.IndexPath,"relations",
+                System.Text.Json.JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid,
+                    symbol = name+"."+method, direction = "incoming", edgeKinds = new[] { "calls" } }),false,token);
+            Assert.Contains(name+".Run",Incoming(target));
+            Assert.DoesNotContain(name+".Run",Incoming(target == "First" ? "Second" : "First"));
+        }
+        using var final = IndexReader.Open(options.IndexPath,options.WorkspaceUuid,token);
+        var saved = final.Snapshot(token);
+        var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false },
+            baseline.Snapshot,token,null,() => Guid.ParseExact(saved.Graph.SnapshotId,"N"));
+        var differences = FullBuildOracle.Differences(new(cold.Snapshot,[],[],Environment.ProcessId),
+            new(saved,[],[],Environment.ProcessId));
+        Assert.True(differences.Count == 0,string.Join(Environment.NewLine,differences.Take(10)));
+    }
+
+    [Fact]
     public async Task RepeatedBodyEditsKeepTheOtherPartialDeclarationAndUnaffectedCalls()
     {
         using var fixture = new Fixture();
@@ -117,7 +167,7 @@ public sealed partial class IncrementalSyncTests
         var replaced = returns.Replace("""Echo("value")""", """Echo("value")""" + suffix);
         await Verify(replaced, 1);
         var sliced = replaced.Replace("""Echo("another")""", """Echo("another").Substring(2)""");
-        await Verify(sliced, 2);
+        await Verify(sliced, 1);
         await Verify(sliced.Replace("""Echo("other")""", """Echo("other")""" + suffix), 0, error: true);
 
         async Task Verify(string code, int patches, bool markdown = false, bool error = false)
@@ -128,7 +178,7 @@ public sealed partial class IncrementalSyncTests
             var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
             Assert.Equal(markdown ? "markdown-delta" : "tier1a-local", delta.SyncMode);
             if (!markdown && patches > 0)
-                Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d is { Code: "cli.projectCollectorsReused", Count: 2 });
+                Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d is { Code: "cli.projectCollectorsReused", Count: 1 });
             if (error) Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d is { Code: "cli.compilerErrors", Count: 1 });
             delta.Publish(writer, token);
             delta.AdoptCommittedState?.Invoke();
@@ -151,7 +201,7 @@ public sealed partial class IncrementalSyncTests
                 Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
             db.Open();
             using var query = db.CreateCommand();
-            query.CommandText = "SELECT count(*) FROM meta WHERE key GLOB 'body:*'";
+            query.CommandText = "SELECT count(*) FROM source_partitions";
             Assert.Equal((long)patches, query.ExecuteScalar());
         }
     }

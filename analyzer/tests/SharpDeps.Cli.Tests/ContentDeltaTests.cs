@@ -62,7 +62,7 @@ public sealed partial class IncrementalSyncTests
             using var command = db.CreateCommand();
             command.CommandText = "SELECT COUNT(*) FROM meta WHERE key='rebound_sources'";
             Assert.Equal(1L, command.ExecuteScalar());
-            command.CommandText = "SELECT count(*) FROM meta WHERE key GLOB 'body:*'";
+            command.CommandText = "SELECT count(*) FROM source_partitions";
             Assert.Equal(unchanged ? 0L : 1L, command.ExecuteScalar());
             using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
             var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false },

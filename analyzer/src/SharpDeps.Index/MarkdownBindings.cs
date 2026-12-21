@@ -263,7 +263,7 @@ public sealed partial class IndexReader
             return ForUpdate(true, token);
         try
         {
-            if (SourceDelta.RequiresCatalog(IndexDatabase.Scalar(connection, transaction, SourceDelta.NameChanges), names))
+            if (ReferenceChanges.RequiresCatalog(IndexDatabase.Scalar(connection, transaction, ReferenceChanges.NameChanges), names))
                 return ForUpdate(true, token);
             var header = ReadSourceHeader(token, false);
             if (!int.TryParse((string)Meta("markdown_group_mask"), out var mask) || mask is < 0 or > MarkdownBindings.AllGroups)

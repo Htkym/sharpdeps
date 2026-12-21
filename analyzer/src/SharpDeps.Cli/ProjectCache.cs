@@ -15,7 +15,7 @@ using static CliProjectReuse;
 
 internal static class ProjectCache
 {
-    private const byte CurrentVersion = 10;
+    private const byte CurrentVersion = 11;
 
     internal sealed record Header(ProjectBuildRecipe Recipe, byte[] ApiHash, GeneratedSourceDocumentInfo[] Generated,
         CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages,
@@ -29,19 +29,10 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var reader = new SnapshotDecoder(input, token);
         var version = reader.ReadByte();
-        if (version is < 2 or > CurrentVersion) throw new InvalidDataException();
+        if (version != CurrentVersion) throw new InvalidDataException();
         if (reader.Read7BitEncodedInt() != 2)
             return Decode(bytes, token).Select(Header.From).ToArray();
-        return [version >= 3 ? ReadHeader(reader, version) : LegacyHeader(reader, bytes)];
-    }
-
-    private static Header LegacyHeader(SnapshotDecoder reader, byte[] bytes)
-    {
-        var length = reader.Read7BitEncodedInt();
-        var start = checked((int)reader.BaseStream.Position);
-        if ((uint)length > bytes.Length - start) throw new InvalidDataException();
-        reader.BaseStream.Position += length;
-        return JsonSerializer.Deserialize<Header>(bytes.AsSpan(start, length)) ?? throw new InvalidDataException();
+        return [ReadHeader(reader)];
     }
 
     private static void WriteHeader(SnapshotEncoder w, Cached project)
@@ -100,15 +91,9 @@ internal static class ProjectCache
                 w.Write7BitEncodedInt(t.Primary); w.Write7BitEncodedInt(t.Additional);
                 w.Write7BitEncodedInt(t.Stats.BodiesScanned); w.Write7BitEncodedInt(t.Stats.UnresolvedOperations);
                 w.Write7BitEncodedInt(t.Stats.DynamicReferences); w.Write7BitEncodedInt(t.Stats.CandidateOnlySymbols);
-                w.Items(t.Calls, site =>
-                {
-                    w.Write7BitEncodedInt(site.Start); w.Write7BitEncodedInt(site.ReceiverLength);
-                    w.Write7BitEncodedInt(site.Index); w.Text(site.Method); w.Write((byte)site.Kind);
-                });
                 if (w.Present(t.DeclarationHash)) w.Write(t.DeclarationHash!);
             });
             w.Text(op.Layout);
-            w.Items(op.StringMethods, target => WriteTarget(w, target));
         }
 
         void Reference(ReferenceRecipe reference)
@@ -117,15 +102,9 @@ internal static class ProjectCache
         }
     }
 
-    private static Header ReadHeader(SnapshotDecoder r, byte version)
+    private static Header ReadHeader(SnapshotDecoder r)
     {
         int Number() => r.Read7BitEncodedInt();
-        CallSiteKind SiteKind()
-        {
-            var value = (CallSiteKind)r.ReadByte();
-            if (!Enum.IsDefined(value) || version < 10 && value > CallSiteKind.Argument) throw new InvalidDataException();
-            return value;
-        }
         ReportDiagnostic Severity()
         {
             var value = (ReportDiagnostic)Number();
@@ -148,8 +127,7 @@ internal static class ProjectCache
                 0 => null, >= 64 and <= 16384 and var size => r.ReadBytes(size), _ => throw new InvalidDataException()
             }
         };
-        if (version < 8) recipe = recipe with { BindingFilter = null };
-        if (version >= 4 && r.ReadBoolean())
+        if (r.ReadBoolean())
         {
             var settings = new CompilerSettings(Number(), Severity(), r.ReadBoolean(),
                 r.RequiredItems(() => KeyValuePair.Create(r.Required(), Severity())),
@@ -163,9 +141,7 @@ internal static class ProjectCache
         var packages = r.RequiredItems(() => new PackageInput(r.Required(), r.Required(), r.Required(), Number()));
         var operations = r.ReadBoolean() ? new OperationPartition(r.Required(), r.RequiredItems(() =>
             new OperationSlice(Number(), Number(), new(Number(), Number(), Number(), Number()),
-                version < 6 ? null : r.Items(() => new CallSite(Number(), Number(), Number(), r.Text(), SiteKind())),
-                version >= 9 && r.ReadBoolean() ? r.ReadBytes(32) : null)),
-            version >= 5 ? r.Text() : null, version < 6 ? null : r.Items(() => ReadTarget(r))) : null;
+                r.ReadBoolean() ? r.ReadBytes(32) : null)), r.Text()) : null;
         return new(recipe, api, generated, restore, packages, operations);
     }
 
@@ -292,11 +268,11 @@ internal static class ProjectCache
         using var input = new MemoryStream(bytes);
         using var r = new SnapshotDecoder(input, token);
         var version = r.ReadByte();
-        if (version is < 2 or > CurrentVersion) throw new InvalidDataException();
+        if (version != CurrentVersion) throw new InvalidDataException();
         var endpoints = new List<Endpoint>();
         var projects = r.RequiredItems(() =>
         {
-            var header = version >= 3 ? ReadHeader(r, version) : LegacyHeader(r, bytes);
+            var header = ReadHeader(r);
             var namespaces = r.RequiredItems(() => new IndexedNamespace(r.Required(), r.Required(), r.Required(), N(), r.Text()));
             var types = r.RequiredItems(() => new IndexedType(r.Required(), r.Required(), r.Text(), r.Text(),
                 r.Required(), r.Required(), r.Text(), r.Required(), r.Required(), r.ReadBoolean(), r.ReadBoolean(),
@@ -330,7 +306,7 @@ internal static class ProjectCache
             var kind = r.ReadByte();
             if (kind == 0) return null;
             if (kind == 1) return new(N(), N(), N(), N(), N(), N());
-            if (kind != 2 || version < 7) throw new InvalidDataException();
+            if (kind != 2) throw new InvalidDataException();
             var start = N();
             var length = N();
             var line = N();
@@ -342,22 +318,18 @@ internal static class ProjectCache
         {
             var savedId = r.Text();
             var relation = r.Required();
-            var source = version >= 7 ? ReadEndpoint() : default;
-            var target = version >= 7 ? ReadEndpoint() : default;
+            var source = ReadEndpoint();
+            var target = ReadEndpoint();
             var record = new EvidenceRecord(savedId ?? "", relation,
-                version >= 7 ? source.Entity : r.Required(), version >= 7 ? target.Entity : r.Required(),
-                version >= 7 ? source.Type : r.Text(), version >= 7 ? source.Member : r.Text(),
-                version >= 7 ? target.Type : r.Text(), version >= 7 ? target.Member : r.Text(),
+                source.Entity, target.Entity,
+                source.Type, source.Member,
+                target.Type, target.Member,
                 r.Required(), r.Required(), r.Required(), ReadPosition(),
                 r.ReadBoolean() ? new MappedLocation(r.Required(), N(), N()) : null,
                 r.Required(), r.Required(), r.ReadBoolean(), r.Text());
             if (record.RelationId.Length > 2048 || record.Kind.Length > 128 || record.DocumentId.Length > 2048)
                 throw new InvalidDataException();
             if (savedId is null) record = record with { Id = EvidenceId(record) ?? throw new InvalidDataException() };
-            if (version < 7)
-                return new(record, r.Required(), r.Text(), r.Text(), r.Text(), r.ReadBoolean(), r.Text(), r.Text(), r.Text(),
-                    r.ReadBoolean() ? ReadTarget(r) : null, r.Text(),
-                    r.Items(() => new HarnessDeclarationOwner(r.Text(), r.ReadBoolean())), r.Binding(), r.Http(), r.Text());
             if (source.Variant == null || source.External || source.Symbol != null) throw new InvalidDataException();
             return new(record, source.Variant, source.Namespace, target.Variant, target.Namespace, target.External,
                 source.CanonicalMember, target.CanonicalMember, r.Text(), target.Symbol, r.Text(),

@@ -411,17 +411,7 @@ internal static class GraphProjection
                     sourceId = src.Id;
                 }
                 if (!hasTarget || !ids.TryGetValue(sourceId, out var from)) continue;
-                var kind = EdgeIds.ByName.GetValueOrDefault(edge.Kind switch
-                {
-                    "typeUse" => "type_use", "references_member" or "reads" or "writes" or "memberAccess" => "member_access",
-                    "constructs" or "creates" or "objectCreation" => "instantiates", _ => edge.Kind
-                });
-                if (kind < 1) continue;
-                var key = (from,to,kind);
-                var certainty = edge.Certainty == HarnessCertainty.Resolved ? 1 : 2;
-                ref var prior = ref CollectionsMarshal.GetValueRefOrAddDefault(edges, key, out _);
-                prior = prior.Hits == 0 || (certainty,site,line).CompareTo((prior.Certainty,prior.File,prior.Line)) < 0
-                    ? (site,line,prior.Hits+1,certainty) : (prior.File,prior.Line,prior.Hits+1,prior.Certainty);
+                AddEdge(edges, from, to, edge, site, line);
             }
         }
         if (!markdownOnly)
@@ -561,6 +551,66 @@ internal static class GraphProjection
             if (location?.RawSpan is not {} span || !sourceLines.TryGetValue(location.SourceId,out var lines)) return null;
             return new(location.SourceId, files[location.SourceId].RelativePath, span.Start, span.Length, Line(lines, span.Start),
                 Line(lines, span.Length == 0 ? span.Start : span.End - 1));
+        }
+    }
+
+    private static void AddEdge(Dictionary<(int Source, int Target, int Kind), (int File, int Line, int Hits, int Certainty)> edges,
+        int from, int to, HarnessEdge edge, int site, int line)
+    {
+        var kind = EdgeIds.ByName.GetValueOrDefault(edge.Kind switch
+        {
+            "typeUse" => "type_use", "references_member" or "reads" or "writes" or "memberAccess" => "member_access",
+            "constructs" or "creates" or "objectCreation" => "instantiates", _ => edge.Kind
+        });
+        if (kind < 1) return;
+        var certainty = edge.Certainty == HarnessCertainty.Resolved ? 1 : 2;
+        ref var prior = ref CollectionsMarshal.GetValueRefOrAddDefault(edges, (from,to,kind), out _);
+        prior = prior.Hits == 0 || (certainty,site,line).CompareTo((prior.Certainty,prior.File,prior.Line)) < 0
+            ? (site,line,prior.Hits+1,certainty) : (prior.File,prior.Line,prior.Hits+1,prior.Certainty);
+    }
+
+    internal static void WriteSource(SourcePartition partition, Dictionary<string,int> ids, string path, int[] lines,
+        Insert execute, CancellationToken token)
+    {
+        var file = ids[":" + path];
+        var edges = new Dictionary<(int Source, int Target, int Kind), (int File, int Line, int Hits, int Certainty)>();
+        foreach (var edge in partition.Edges)
+            if (partition.Rewritten.Contains(edge.SourceNodeId) && edge.Evidence?.RawSpan is { } span && ids.TryGetValue(edge.SourceNodeId, out var from)
+                && ids.TryGetValue(edge.TargetNodeId, out var to)) AddEdge(edges, from, to, edge, file, Line(lines, span.Start));
+        if (partition.MovedLines)
+        foreach (var item in partition.Declarations)
+        {
+            if (!ids.TryGetValue(item.LogicalSymbolId, out var sid)) continue;
+            var part = item.Declarations!.Single(d => d.SourceId == partition.SourceId);
+            if (part.RawSpan is not { } span) continue;
+            var first = Line(lines,span.Start);
+            var last = Line(lines,span.Length == 0 ? span.Start : span.End-1);
+            execute("UPDATE symbols SET start_line=$start,end_line=$end WHERE sid=$sid AND file_id=$file",
+                ("$start",first), ("$end",last), ("$sid",sid), ("$file",file));
+            execute("UPDATE symbol_partials SET start_line=$start,end_line=$end WHERE sid=$sid AND file_id=$file",
+                ("$start",first), ("$end",last), ("$sid",sid), ("$file",file));
+            execute("UPDATE edges SET first_line=$line WHERE kind_id=20 AND site_file_id=$file AND dst_sid=$sid",
+                ("$line",first), ("$file",file), ("$sid",sid));
+        }
+        foreach (var id in partition.Rewritten)
+        {
+            if (!ids.TryGetValue(id, out var sid)) continue;
+            token.ThrowIfCancellationRequested();
+            Degree(-1);
+            execute("DELETE FROM edges WHERE src_sid=$src AND site_file_id=$file AND kind_id NOT IN (16,17,20)",
+                ("$src",sid), ("$file",file));
+            foreach (var ((from,to,kind),row) in edges)
+                if (from == sid)
+                    execute("INSERT INTO edges VALUES($src,$dst,$kind,$site,$line,$hits,$certainty)",
+                        ("$src",from), ("$dst",to), ("$kind",kind), ("$site",file), ("$line",row.Line), ("$hits",row.Hits), ("$certainty",row.Certainty));
+            Degree(1);
+
+            void Degree(int change) => execute("""
+                UPDATE symbols SET in_degree=in_degree+$change*affected.n FROM (
+                    SELECT dst_sid,count(*) AS n FROM edges e JOIN symbols s ON s.sid=e.src_sid
+                    WHERE src_sid=$src AND site_file_id=$file AND e.certainty=1 AND e.kind_id NOT IN (16,17,20) AND s.is_test=0 GROUP BY dst_sid
+                ) affected WHERE symbols.sid=affected.dst_sid
+                """, ("$change",change), ("$src",sid), ("$file",file));
         }
     }
 

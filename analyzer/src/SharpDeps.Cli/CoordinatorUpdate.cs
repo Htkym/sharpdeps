@@ -132,12 +132,15 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
                     return await BuildCandidateAsync(options, null, null, directory, token, reader);
                 if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } sourcePlan
                     && sourcePlan.Generation == reader.Generation
-                    && (await CliIndexer.TryReuseSourceAsync(options, reader, sourcePlan, token)
-                        ?? await CliIndexer.TryApplyCallAsync(options, reader, sourcePlan, token)) is { } reused)
+                    && await CliIndexer.TryReuseSourceAsync(options, reader, sourcePlan, token) is { } reused)
                 {
                     semanticSession.Clear();
                     return reused;
                 }
+                if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: 1 } bodyPlan
+                    && bodyPlan.Generation == reader.Generation &&
+                    await CliIndexer.TryRefreshBody(options, reader, bodyPlan, semanticSession, token) is { } body)
+                    return body;
                 previous = !full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } codePlan
                     && codePlan.Generation == reader.Generation ? reader.ForCodeUpdate(token) : reader.ForUpdate(false, token);
             }

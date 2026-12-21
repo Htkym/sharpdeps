@@ -76,12 +76,10 @@ public sealed partial class IndexReader : IDisposable
         return snapshot ??= ReadSnapshot(false, false, token);
     }
 
-    internal IndexSnapshot ForCodeUpdate(CancellationToken token, string? project = null)
+    internal IndexSnapshot ForCodeUpdate(CancellationToken token)
     {
         if (IndexDatabase.Scalar(connection, transaction, $"""
             SELECT count(*) FROM meta WHERE key IN ('markdown_unscoped','code_terms_recoverable') AND value='1'
-                AND (SELECT count(*) FROM meta WHERE key GLOB 'body:*') < {SourceDelta.MaxChanges}
-                AND (SELECT coalesce(sum(length(value)),0) FROM meta WHERE key GLOB 'body:*') < 131072
             """) is not 2L)
             return ForUpdate(false, token);
 
@@ -97,39 +95,21 @@ public sealed partial class IndexReader : IDisposable
                 Nodes = header.Graph.Nodes.Concat(docs.Graph.Nodes).ToArray(), Markdown = docs.Graph.Markdown
             },
             DocumentGraph = docs.Graph, Documents = docs.Documents, SearchText = docs.SearchText,
-            HasSourceDeltas = IndexDatabase.Scalar(connection, transaction, "SELECT 1 FROM meta WHERE key GLOB 'body:*'") != null,
             ReboundSources = ReadMap("rebound_sources")
         };
-        return ReadSnapshot(true, false, token, selected: prior, project: project);
+        return ReadSnapshot(true, false, token, selected: prior);
     }
 
     internal IndexSnapshot ForUpdate(bool markdownOnly, CancellationToken token)
         => ReadSnapshot(true, markdownOnly, token);
 
     private IndexSnapshot ReadSnapshot(bool forUpdate, bool markdownOnly, CancellationToken token, bool sourceOnly = false,
-        IndexSnapshot? selected = null, string? project = null)
+        IndexSnapshot? selected = null)
     {
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed,this);
         var saved = selected ?? (sourceOnly ? ReadSourceHeader(token) : ReadEvidence(forUpdate, markdownOnly, token));
-        var projects = new List<IndexProject>();
-        var remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
-        if (!markdownOnly || saved.DeferredCodeEdges is null)
-        {
-            const string fields = "SELECT name,path,tfm,csproj_hash,assets_hash,api_hash,build_cache_blob,pe_references FROM projects";
-            using var command = Command(fields + (project == null ? " ORDER BY project_id" : " WHERE path=$path"));
-            if (project != null) command.Parameters.AddWithValue("$path", project);
-            using (var rows = command.ExecuteReader())
-                while (ReadRow(rows,token))
-                {
-                    var bytes = IndexDatabase.Expand((byte[])rows[6],remaining);
-                    remaining -= bytes.Length;
-                    var references = IndexDatabase.Expand((byte[])rows[7], remaining);
-                    remaining -= references.Length;
-                    projects.Add(new(rows.GetString(0),rows.GetString(1),rows.GetString(2),(byte[])rows[3],(byte[])rows[4],
-                        (byte[])rows[5],bytes) { References = JsonSerializer.Deserialize<IndexReference[]>(references) ?? throw Invalid() });
-                }
-        }
+        var projects = !markdownOnly || saved.DeferredCodeEdges is null ? ReadProjects(token) : [];
         var files = Files(token);
         var generated = new List<IndexGeneratedBody>();
         var packages = new List<IndexPackageBody>();
@@ -161,6 +141,26 @@ public sealed partial class IndexReader : IDisposable
             Documents = saved.Documents.Select(d => d with { Sections = d.Sections.ToList().AsReadOnly() }).ToList().AsReadOnly(),
             GeneratedBodies = saved.GeneratedBodies?.ToList().AsReadOnly(), PackageBodies = saved.PackageBodies?.ToList().AsReadOnly()
         };
+    }
+
+    internal List<IndexProject> ReadProjects(CancellationToken token, string? path = null)
+    {
+        const string fields = "SELECT name,path,tfm,csproj_hash,assets_hash,api_hash,build_cache_blob,pe_references FROM projects";
+        using var command = Command(fields + (path == null ? " ORDER BY project_id" : " WHERE path=$path"));
+        if (path != null) command.Parameters.AddWithValue("$path",path);
+        using var rows = command.ExecuteReader();
+        var projects = new List<IndexProject>();
+        var remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
+        while (ReadRow(rows,token))
+        {
+            var bytes = IndexDatabase.Expand((byte[])rows[6],remaining);
+            remaining -= bytes.Length;
+            var references = IndexDatabase.Expand((byte[])rows[7], remaining);
+            remaining -= references.Length;
+            projects.Add(new(rows.GetString(0),rows.GetString(1),rows.GetString(2),(byte[])rows[3],(byte[])rows[4],
+                (byte[])rows[5],bytes) { References = JsonSerializer.Deserialize<IndexReference[]>(references) ?? throw Invalid() });
+        }
+        return projects;
     }
 
     internal string StoredBody(byte[] hash, long size)

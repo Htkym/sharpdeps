@@ -215,6 +215,11 @@ internal static class IndexDatabase
             PRIMARY KEY (src_sid, dst_sid, kind_id)
         ) WITHOUT ROWID;
         CREATE INDEX idx_document_edges ON edges(src_sid,dst_sid,kind_id) WHERE kind_id IN (16,17);
+        CREATE INDEX idx_edges_file ON edges(site_file_id);
+        CREATE TABLE source_partitions (
+            file_id INTEGER PRIMARY KEY,
+            evidence BLOB NOT NULL
+        );
         CREATE TABLE csr_overrides (
             src_sid    INTEGER NOT NULL,
             dst_sid    INTEGER NOT NULL,

@@ -123,10 +123,10 @@ public sealed partial class IndexWriter : IDisposable
                 previous.Partition != snapshot.Partition || previous.OmittedCodeNodes != snapshot.OmittedCodeNodes || previous.DeferredSearchLength != snapshot.DeferredSearchLength || !ReferenceEquals(previous.Projects, snapshot.Projects)))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A partial update requires the same semantic snapshot.");
             if (snapshot.ContentOnly && (changed == null || previous == null || previous.SourceLayouts == null ||
-                previous.DeferredCodeEdges + (snapshot.SourceDelta?.EdgeChange ?? 0) != snapshot.DeferredCodeEdges || !previous.Projects.Select(p => p.Path)
+                previous.DeferredCodeEdges + (snapshot.SourcePartition?.EdgeChange ?? 0) != snapshot.DeferredCodeEdges || !previous.Projects.Select(p => p.Path)
                     .SequenceEqual(snapshot.Projects.Select(p => p.Path))))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A content update requires matching project identities.");
-            var addedNodes = snapshot.SourceDelta?.NodeChange ?? 0;
+            var addedNodes = snapshot.SourcePartition?.NodeChange ?? 0;
             if (snapshot.DeferredNodeCount.HasValue && (!snapshot.ContentOnly ||
                 previous!.DeferredNodeCount + addedNodes != snapshot.DeferredNodeCount || snapshot.TotalNodes < graph.Nodes.Count))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A source edit must retain the existing graph.");
@@ -189,7 +189,7 @@ public sealed partial class IndexWriter : IDisposable
                     foreach (var file in verified)
                     {
                         if (file.Kind != "source" || !previous!.SourceLayouts!.TryGetValue(file.SourceId, out var shape)
-                            || snapshot.SourceDelta == null && !EvidenceParts.Matches(shape, sourceLines[file.SourceId]))
+                            || snapshot.SourcePartition == null && !EvidenceParts.Matches(shape, sourceLines[file.SourceId]))
                             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Source layout changed.");
                         rebound[file.SourceId] = file.ContentHash;
                         Execute("UPDATE files SET sha256=$hash,size=$size,mtime_ns=$mtime WHERE path=$path",
@@ -204,7 +204,7 @@ public sealed partial class IndexWriter : IDisposable
                                 ("$time",file.MtimeNs), ("$path",file.RelativePath), ("$hash",Convert.FromHexString(file.ContentHash)));
                     }
                     Meta("rebound_sources", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(rebound)));
-                    if (snapshot.SourceDelta is { } delta)
+                    if (snapshot.SourcePartition is { } delta)
                     {
                         if (verified.Count != 1 || verified[0].SourceId != delta.SourceId ||
                             verified[0].Utf16Length != delta.Length || snapshot.SourceLayouts?[delta.SourceId] != EvidenceParts.Layout(sourceLines[delta.SourceId]))
@@ -215,21 +215,35 @@ public sealed partial class IndexWriter : IDisposable
                             snapshot.TotalNodes is < 0 or > IndexSnapshotValidator.MaximumCollectionItems)
                             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "The source update exceeds the index limit.");
                         Meta("code_search_length", length);
-                        var names = Scalar(SourceDelta.NameChanges) is byte[] priorNames
-                            ? JsonSerializer.Deserialize<HashSet<string>>(IndexDatabase.Expand(priorNames))! : new HashSet<string>();
-                        names.UnionWith(delta.ReferenceNames());
-                        Meta("body_names", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(names)));
-                        var key = $"body:{graph.Generation:D20}";
-                        if (previous!.HasSourceDeltas && Scalar("SELECT max(key) FROM meta WHERE key GLOB 'body:*'") is string last &&
-                            last.Length == key.Length && last.AsSpan(5).IndexOfAnyExceptInRange('0', '9') < 0 &&
-                            SourceDelta.Decode((byte[])IndexDatabase.Scalar(connection, transaction,
-                                "SELECT value FROM meta WHERE key=$key", ("$key",last))!).Then(delta) is { } merged)
-                            Meta(last, merged.Encode());
-                        else Meta(key, delta.Encode());
+                        if (delta.References is not { Added.Length: 0, Removed.Length: 0 })
+                        {
+                            var bindings = Scalar("SELECT value FROM meta WHERE key='source_bindings'") is byte[] priorBindings
+                                ? ReferenceChanges.Decode(priorBindings).Merge(delta.References) : delta.References;
+                            Meta("source_bindings", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(bindings)));
+                            Meta("body_names", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(bindings.ReferenceNames().Distinct())));
+                        }
+                        var path = verified[0].RelativePath;
+                        var file = Convert.ToInt32(IndexDatabase.Scalar(connection, transaction,
+                            "SELECT file_id FROM files WHERE path=$path", ("$path",path)));
+                        var stored = IndexDatabase.Scalar(connection, transaction,
+                            "SELECT evidence FROM source_partitions WHERE file_id=$file", ("$file",file));
+                        var original = delta.PreviousEdges;
+                        if (stored is byte[] bytes)
+                        {
+                            var priorPartition = SourcePartition.Decode(bytes);
+                            if (priorPartition.SourceId != delta.SourceId || priorPartition.Edges.Length != original)
+                                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Source edge count mismatch.");
+                            original = priorPartition.PreviousEdges;
+                        }
+                        if (delta.Rewritten.Count > 0 || delta.MovedLines)
+                            GraphProjection.WriteSource(delta,IndexDatabase.SymbolIds(connection,transaction,out _),path,
+                                sourceLines[delta.SourceId],Execute,cancellationToken);
+                        Execute("INSERT OR REPLACE INTO source_partitions VALUES($file,$data)",
+                            ("$file",file), ("$data",(delta with { PreviousEdges = original }).Encode()));
                         Execute("UPDATE meta SET value=value+$d WHERE key='code_edge_count'", ("$d",delta.EdgeChange));
                         Execute("UPDATE meta SET value=value+$d WHERE key='markdown_group_count'", ("$d",delta.NodeChange));
                     }
-                    if (snapshot.SourceDelta != null)
+                    if (snapshot.SourcePartition != null)
                     {
                         Meta("source_layouts", IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(snapshot.SourceLayouts)));
                     }
@@ -293,7 +307,7 @@ public sealed partial class IndexWriter : IDisposable
                     Meta("source_header", EvidenceParts.Header(snapshot, cancellationToken));
                 if (parts.Code != null || snapshot.ContentOnly && previous!.EditProofs != snapshot.EditProofs)
                 {
-                    if (snapshot.EditProofs is { } proofs && (proofs.Files.Count > 0 || proofs.Calls != null))
+                    if (snapshot.EditProofs is { } proofs && (proofs.Files.Count > 0 || proofs.Owners.Count > 0))
                         Meta("edit_proofs", IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(proofs)));
                     else Execute("DELETE FROM meta WHERE key='edit_proofs'");
                 }
@@ -312,7 +326,7 @@ public sealed partial class IndexWriter : IDisposable
                         Meta("code_search_length", parts.CodeSearchLength);
                     }
                     else Execute("DELETE FROM meta WHERE key IN ('markdown_inputs','code_search_length')");
-                    Execute("DELETE FROM meta WHERE key IN ('source_layouts','rebound_sources','body_names') OR key GLOB 'body:*'");
+                    Execute("DELETE FROM source_partitions; DELETE FROM meta WHERE key IN ('source_layouts','rebound_sources','body_names','source_bindings')");
                     if (parts.Layouts != null) Meta("source_layouts", parts.Layouts);
                 }
                 if (snapshot.Partition is { } partition)
