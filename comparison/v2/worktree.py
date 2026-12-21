@@ -6,6 +6,8 @@ import subprocess
 import sys
 import time
 
+from verify import launch
+
 
 def verify(base, worktree, cli):
     def git(*args):
@@ -14,7 +16,7 @@ def verify(base, worktree, cli):
                        cwd=base, check=True, stdout=subprocess.DEVNULL)
 
     def command(*args):
-        result = subprocess.run(["dotnet", cli, *args, "--root", worktree, "--json"], check=True, capture_output=True)
+        result = subprocess.run([*launch(cli), *args, "--root", worktree, "--json"], check=True, capture_output=True)
         return json.loads(result.stdout)
 
     assert not worktree.exists()

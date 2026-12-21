@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from verify import corpus, inputs, sync
+from verify import corpus, inputs, launch, reference, sync
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from measure_graph_queries import elapsed_ms, rpc
@@ -37,7 +37,7 @@ def measure(root, cli, epoch):
     warmup, edits = 4, 20
     samples = {label: [] for label, _, _ in cases}
     sequence = itertools.count(1)
-    with subprocess.Popen(["dotnet", cli, "mcp", "--root", root, "--trusted"], stdin=subprocess.PIPE,
+    with subprocess.Popen([*launch(cli), "mcp", "--root", root, "--trusted"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, encoding="utf-8") as process:
         def call(tool, arguments):
             start = time.perf_counter_ns()
@@ -92,7 +92,7 @@ def measure(root, cli, epoch):
 
 
 def verify(root, cli):
-    corpus(root, cli.with_name("SharpDeps.Analysis.Contracts.dll"))
+    corpus(root, reference(cli))
     result = sync(root, cli)
     assert result["syncMode"] == "tier2-full" and result["files"] == 2029
     assert result["nodes"] >= 30997 and result["edges"] >= 91647

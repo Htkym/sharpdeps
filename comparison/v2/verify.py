@@ -8,6 +8,18 @@ import time
 from contextlib import closing
 
 
+def launch(cli):
+    return ["dotnet", cli] if cli.suffix == ".dll" else [cli]
+
+
+def reference(cli):
+    if cli.suffix == ".dll":
+        return cli.with_name("SharpDeps.Analysis.Contracts.dll")
+    assemblies = list(cli.parent.glob(".store/sharpdeps/*/sharpdeps/*/tools/*/any/SharpDeps.Analysis.Contracts.dll"))
+    assert len(assemblies) == 1, "Use an isolated --tool-path install"
+    return assemblies[0]
+
+
 def corpus(root,reference,files=1954):
     root.mkdir(parents=True)
     (root/"NuGet.Config").write_text("<configuration><packageSources><clear /></packageSources></configuration>")
@@ -61,7 +73,7 @@ public sealed class DashboardTests
 
 def sync(root, cli, *args):
     start = time.perf_counter()
-    process = subprocess.run(["dotnet", cli, "sync", "--trusted", "--root", root, "--json", "--quiet", *args],
+    process = subprocess.run([*launch(cli), "sync", "--trusted", "--root", root, "--json", "--quiet", *args],
                              stdout=subprocess.PIPE, check=True)
     elapsed = 1000 * (time.perf_counter() - start)
     result = json.loads(process.stdout)
@@ -80,7 +92,7 @@ def inputs(root):
 
 
 def verify(root, cli):
-    corpus(root, cli.with_name("SharpDeps.Analysis.Contracts.dll"))
+    corpus(root, reference(cli))
     before = sync(root, cli)
     assert before["syncMode"] == "tier2-full" and before["files"] == 2029
     assert before["nodes"] >= 30997 and before["edges"] >= 91647
