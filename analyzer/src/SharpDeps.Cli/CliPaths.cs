@@ -86,25 +86,16 @@ internal static class CliPaths
     }
 
     internal static string InRoot(string root, string value)
-        => InRoot(root, value, checkedAncestor: null);
-
-    internal static (string Root, string Path) ResolveIndex(string workspace, string index)
-    {
-        var root = Root(workspace);
-        return (root, InRoot(root, index, checkedAncestor: root));
-    }
-
-    private static string InRoot(string root, string value, string? checkedAncestor)
     {
         var path = Resolve(root, value);
-        RejectLinks(path, checkedAncestor);
+        RejectLinks(path);
         return path;
     }
 
     internal static FileInfo Input(string root, string value, HashSet<string> directories)
     {
         var path = Resolve(root, value);
-        RejectLinks(Path.GetDirectoryName(path)!, null, directories);
+        RejectLinks(Path.GetDirectoryName(path)!, directories);
         var file = new FileInfo(path);
         var attributes = file.Attributes;
         if (attributes != (FileAttributes)(-1) && (attributes & FileAttributes.ReparsePoint) != 0)
@@ -125,14 +116,11 @@ internal static class CliPaths
     private static bool IsNetwork(string path) => path.StartsWith(@"\\", StringComparison.Ordinal)
         || path.StartsWith("//", StringComparison.Ordinal);
 
-    internal static void RejectLinks(string path) => RejectLinks(path, null);
-
-    private static void RejectLinks(string path, string? checkedAncestor, HashSet<string>? checkedDirectories = null)
+    internal static void RejectLinks(string path, HashSet<string>? checkedDirectories = null)
     {
         // Includes ancestors above root; missing leaves are allowed for a new trusted index.
         for (string? current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
         {
-            if (current.Equals(checkedAncestor, StringComparison.Ordinal)) break;
             if (checkedDirectories != null && !checkedDirectories.Add(current)) break;
             RejectLink(current);
         }

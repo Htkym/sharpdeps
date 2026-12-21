@@ -192,7 +192,7 @@ public sealed partial class IndexWriter : IDisposable
                     foreach (var file in verified)
                     {
                         if (file.Kind != "source" || !previous!.SourceLayouts!.TryGetValue(file.SourceId, out var shape)
-                            || snapshot.SourcePartition == null && !EvidenceParts.Matches(shape, sourceLines[file.SourceId]))
+                            || snapshot.SourcePartition == null && shape != EvidenceParts.Layout(sourceLines[file.SourceId]))
                             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Source layout changed.");
                         rebound[file.SourceId] = file.ContentHash;
                         Execute("UPDATE files SET sha256=$hash,size=$size,mtime_ns=$mtime WHERE path=$path",

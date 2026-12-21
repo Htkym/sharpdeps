@@ -71,16 +71,10 @@ internal sealed record RelationChunk(string Key, byte[]? Data, int[] References)
     internal static IReadOnlyList<HarnessEdge> Read(byte[] bytes, HarnessGraphEnvelope graph, int expected,
         IReadOnlyDictionary<string, string>? rebound, Func<string, byte[]> fetch, CancellationToken token)
     {
-        if (!bytes.AsSpan().StartsWith("SDR1"u8))
-        {
-            var prior = SavedEvidence.Decode(bytes, token, graph.SymbolOccurrences, rebound).Graph;
-            if (prior.WorkspaceId != graph.WorkspaceId || prior.SnapshotId != graph.SnapshotId
-                || prior.Generation != graph.Generation || prior.Edges.Count != expected) throw Invalid();
-            return prior.Edges;
-        }
         try
         {
-            if (bytes.Length <= 36 || !bytes.AsSpan(4, 32).SequenceEqual(SHA256.HashData(bytes.AsSpan(36)))) throw Invalid();
+            if (bytes.Length <= 36 || !bytes.AsSpan().StartsWith("SDR1"u8) ||
+                !bytes.AsSpan(4, 32).SequenceEqual(SHA256.HashData(bytes.AsSpan(36)))) throw Invalid();
             using var stream = new MemoryStream(IndexDatabase.Expand(bytes[36..]));
             using var reader = new SnapshotDecoder(stream, token);
             if (reader.Required() != graph.WorkspaceId || reader.Required() != graph.SnapshotId ||

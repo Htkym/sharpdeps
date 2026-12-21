@@ -102,15 +102,12 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
-    public void LegacyJsonRetainsDocumentIdentityAndSymbolLinks()
+    public void SchemaSixRejectsLegacyJsonEvidence()
     {
         using var fixture = new StoreFixture();
-        var snapshot = fixture.Snapshot(3, "Service");
-        var legacy = JsonSerializer.SerializeToUtf8Bytes(snapshot, JsonSerializerOptions.Web);
-        var restored = SavedEvidence.Decode(IndexDatabase.Compress(legacy), TestContext.Current.CancellationToken);
-        Assert.Equal(3, restored.Graph.Generation);
-        Assert.Equal(fixture.Document, Assert.Single(restored.Documents).DocumentUuid);
-        Assert.Equal(Assert.Single(snapshot.Graph.Edges), Assert.Single(restored.Graph.Edges));
+        var legacy = JsonSerializer.SerializeToUtf8Bytes(fixture.Snapshot(3, "Service"), JsonSerializerOptions.Web);
+        AssertCode("INDEX_INVALID_SNAPSHOT", () =>
+            SavedEvidence.Decode(IndexDatabase.Compress(legacy), TestContext.Current.CancellationToken));
     }
 
     [Fact]

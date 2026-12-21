@@ -1,6 +1,5 @@
 namespace SharpDeps.Index;
 
-using System.Text.Json;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 
@@ -173,8 +172,6 @@ internal static class SavedEvidence
         {
             var data = IndexDatabase.Expand(bytes, 1L << 30);
             if (partitionKey != null && RelationChunk.KeyFor(data) != partitionKey) throw new InvalidDataException();
-            if (data.Length > 0 && data[0] == '{')
-                return JsonSerializer.Deserialize<IndexSnapshot>(data, IndexStage.Json) ?? throw new InvalidDataException();
             using var input = new MemoryStream(data);
             using var r = new SnapshotDecoder(input, token);
             var format = r.ReadByte();
@@ -280,7 +277,7 @@ internal static class SavedEvidence
             }
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or OverflowException
-            or IndexOutOfRangeException or FormatException or JsonException)
+            or IndexOutOfRangeException or FormatException)
         {
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid saved evidence.", error);
         }

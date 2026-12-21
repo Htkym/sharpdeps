@@ -138,7 +138,7 @@ public sealed partial class IndexReader
     {
         token.ThrowIfCancellationRequested();
         if (IndexDatabase.Scalar(connection, transaction, """
-            SELECT 1 FROM meta WHERE key='markdown_group_mask' OR key='markdown_unscoped' AND value='0'
+            SELECT 1 FROM meta WHERE key='markdown_unscoped' AND value='0'
             """) != null)
             return ForUpdate(true, token);
         try

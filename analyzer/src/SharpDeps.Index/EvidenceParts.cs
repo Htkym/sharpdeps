@@ -18,9 +18,6 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
     internal static string Layout(int[] starts)
         => $"{starts.Length}/" + Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes(starts.AsSpan())));
 
-    internal static bool Matches(string saved, int[] starts)
-        => saved.Length == 64 ? Layout(starts).EndsWith(saved, StringComparison.Ordinal) : saved == Layout(starts);
-
     internal static byte[] Header(IndexSnapshot snapshot, CancellationToken token)
     {
         var graph = snapshot.Graph;
