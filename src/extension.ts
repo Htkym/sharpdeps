@@ -188,7 +188,10 @@ export function activate(context: vscode.ExtensionContext) {
         }
       });
       if (result && current() && !stop.signal.aborted)
-        await showSavedIndex(vscode.Uri.file(root), result, version);
+        await showSavedIndex(vscode.Uri.file(root), {
+          expected: result,
+          updateInputVersion: version
+        });
       savedUpdatePhase = stop.signal.aborted ? 'cancelled' : 'idle';
     } catch (error) {
       savedUpdatePhase = stop.signal.aborted ? 'cancelled' : 'failed';
@@ -463,42 +466,52 @@ export function activate(context: vscode.ExtensionContext) {
       editor.selection.active.isEqual(position);
     const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
     if (!folder) return;
-    if (savedProvider?.root !== folder.uri.fsPath) await showSavedIndex(folder.uri);
-    const provider = savedProvider;
-    if (!provider || !current() || provider.root !== folder.uri.fsPath) return;
-    try {
-      const relative = path
-        .relative(provider.root, editor.document.uri.fsPath)
-        .replaceAll('\\', '/');
-      const id = await provider.typeAt(
-        relative,
-        editor.document.offsetAt(position),
-        editor.document.getText()
-      );
-      if (!current() || savedProvider !== provider) return;
-      if (!id) {
+    const relative = path
+      .relative(folder.uri.fsPath, editor.document.uri.fsPath)
+      .replaceAll('\\', '/');
+    const offset = editor.document.offsetAt(position);
+    const text = editor.document.getText();
+    const resolve = async (provider: SavedQueryProvider) => {
+      if (!current()) return;
+      try {
+        const id = await provider.typeAt(relative, offset, text);
+        if (!current()) return;
+        if (id) return { kind, id, depth: 1 } as const;
         void vscode.window.showInformationMessage(
           'SharpDeps: No indexed type declaration at the cursor.'
         );
-        return;
+      } catch (error) {
+        if (current())
+          void vscode.window.showWarningMessage(
+            error instanceof Error
+              ? error.message
+              : 'SharpDeps: The cursor location is unavailable.'
+          );
       }
-      CodeMapPanel.show(context.extensionUri, panelHost()).revealEntity(
-        id,
-        { kind, id, depth: 1 },
-        'type'
-      );
-    } catch (error) {
-      if (current() && savedProvider === provider)
-        void vscode.window.showWarningMessage(
-          error instanceof Error ? error.message : 'SharpDeps: The cursor location is unavailable.'
-        );
+    };
+    const provider = savedProvider;
+    if (provider?.root !== folder.uri.fsPath) {
+      await showSavedIndex(folder.uri, { resolve });
+      return;
     }
+    const scope = await resolve(provider);
+    if (scope && current() && savedProvider === provider)
+      CodeMapPanel.show(context.extensionUri, panelHost()).revealEntity(scope.id, scope, 'type');
   }
 
   async function showSavedIndex(
     requestedTarget?: vscode.Uri,
-    expected?: SavedUpdateResult,
-    updateInputVersion?: number
+    {
+      expected,
+      updateInputVersion,
+      resolve
+    }: {
+      expected?: SavedUpdateResult;
+      updateInputVersion?: number;
+      resolve?: (
+        provider: SavedQueryProvider
+      ) => Promise<{ kind: 'dependencies' | 'dependents'; id: string; depth: 1 } | undefined>;
+    } = {}
   ): Promise<void> {
     const savedStartVersion = inputVersion;
     const ticket = ++requestGeneration;
@@ -543,6 +556,11 @@ export function activate(context: vscode.ExtensionContext) {
         )
           throw new SavedUpdateError('SAVED_UPDATE_READBACK_CHANGED');
       }
+      const scope = await resolve?.(candidate);
+      if (ticket !== requestGeneration || !inWorkspace(root) || (resolve && !scope)) {
+        candidate.dispose();
+        return;
+      }
       candidate.inheritStaleness(savedProvider);
       const candidateRoot = candidate.root;
       if (
@@ -558,12 +576,13 @@ export function activate(context: vscode.ExtensionContext) {
         candidate.markStale('unknown');
       savedAutoRefresh?.dispose();
       savedAutoRefresh = undefined;
-      CodeMapPanel.show(context.extensionUri, panelHost());
+      const panel = CodeMapPanel.show(context.extensionUri, panelHost());
       publishSavedProvider(candidate);
+      if (scope) panel.revealEntity(scope.id, scope, 'type');
       savedQueryOptions = launch;
       configureSavedAutoRefresh();
       output.appendLine(
-        `Read-only saved index: ${candidate.analysisId}. Refresh rereads the saved generation; no analysis is started.`
+        `Read-only saved index: ${candidate.analysisId}. Refresh reads the saved generation.`
       );
     } catch (error) {
       if (candidate && savedProvider === candidate) closeSavedProvider();

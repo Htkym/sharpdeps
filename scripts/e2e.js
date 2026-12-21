@@ -6,22 +6,19 @@ const { analyzerTargetFramework } = require('./check-release');
 const repoRoot = path.resolve(__dirname, '..');
 const vscodeVersion = engines.vscode.slice(1);
 const scenario = process.env.SHARPDEPTS_E2E_SCENARIO;
-const storageSchema = process.env.SHARPDEPTS_E2E_STORAGE_SCHEMA;
-if (scenario === 'schema' && !['1', '3'].includes(storageSchema))
-  throw new Error('The schema scenario requires SHARPDEPTS_E2E_STORAGE_SCHEMA=1 or 3.');
+if (scenario && !['saved-source', 'trust', 'matrix'].includes(scenario))
+  throw new Error('Unknown VS Code test scenario.');
 const reportPath =
   process.env.SHARPDEPTS_E2E_REPORT_PATH ??
   path.join(
     repoRoot,
     '.local',
     'verification',
-    scenario === 'schema'
-      ? `sd-040-schema-${storageSchema}.json`
-      : scenario
-        ? `sd-030-${scenario}.json`
-        : process.env.SHARPDEPTS_E2E_MODE === 'vsix'
-          ? 'sd-027-e2e-vsix.json'
-          : 'sd-027-e2e.json'
+    scenario
+      ? `sd-030-${scenario}.json`
+      : process.env.SHARPDEPTS_E2E_MODE === 'vsix'
+        ? 'sd-027-e2e-vsix.json'
+        : 'sd-027-e2e.json'
   );
 
 function findInstalledCode() {
@@ -85,7 +82,11 @@ async function main() {
   const profile = path.resolve(
     repoRoot,
     process.env.SHARPDEPTS_E2E_PROFILE ??
-      path.join(repoRoot, '.local', vsixMode ? 'e2e-vsix-review' : 'e2e-review')
+      path.join(
+        repoRoot,
+        '.local',
+        scenario === 'trust' ? 'e2e-trust' : vsixMode ? 'e2e-vsix-review' : 'e2e-review'
+      )
   );
   const extensions = path.join(profile, 'extensions');
   fs.mkdirSync(extensions, { recursive: true });
@@ -118,11 +119,7 @@ async function main() {
     if (result.status !== 0)
       throw new Error(`Extension install failed: ${extension}\n${result.stderr ?? result.error}`);
   };
-  install(
-    scenario === 'matrix'
-      ? 'ms-dotnettools.vscode-dotnet-runtime@3.2.0'
-      : 'ms-dotnettools.vscode-dotnet-runtime'
-  );
+  if (scenario === 'matrix') install('ms-dotnettools.vscode-dotnet-runtime@3.2.0');
   if (vsixMode)
     install(process.env.SHARPDEPTS_E2E_VSIX ?? path.join(repoRoot, 'sharpdeps-check.vsix'));
   // VS Code starts extension tests only in a development host. Use a separate,
@@ -148,13 +145,16 @@ async function main() {
     });
   });
   const workspace =
-    process.env.SHARPDEPTS_E2E_WORKSPACE ??
-    (scenario === 'saved-source'
-      ? path.join(profile, 'workspace')
-      : path.join(repoRoot, 'tests', 'fixtures', 'quick-baseline'));
-  if (scenario === 'saved-source') {
-    fs.mkdirSync(workspace, { recursive: true });
-  }
+    process.env.SHARPDEPTS_E2E_WORKSPACE ?? fs.mkdtempSync(path.join(profile, 'workspace-'));
+  const dotnet =
+    process.env.SHARPDEPTS_E2E_DOTNET ??
+    process.env.DOTNET_HOST_PATH ??
+    require('node:child_process')
+      .execFileSync(process.platform === 'win32' ? 'where.exe' : 'which', ['dotnet'], {
+        encoding: 'utf8'
+      })
+      .trim()
+      .split(/\r?\n/)[0];
   const options = {
     vscodeExecutablePath: executable,
     extensionDevelopmentPath: vsixMode ? harness : repoRoot,
@@ -162,20 +162,12 @@ async function main() {
       repoRoot,
       'tests',
       'extension',
-      scenario === 'schema'
-        ? 'schema.js'
-        : scenario === 'saved-source'
-          ? 'saved-source.js'
-          : scenario === 'matrix'
-            ? 'matrix.js'
-            : scenario
-              ? 'acceptance.js'
-              : 'suite.js'
+      scenario === 'matrix' ? 'matrix.js' : 'suite.js'
     ),
     extensionTestsEnv: {
       SHARPDEPTS_E2E_REPORT: reportPath,
       SHARPDEPTS_E2E_DEBUG_PORT: String(port),
-      SHARPDEPTS_E2E_STORAGE_SCHEMA: storageSchema ?? '',
+      SHARPDEPTS_E2E_PROFILE: profile,
       SHARPDEPTS_REPO: repoRoot,
       SHARPDEPTS_E2E_CLI:
         process.env.SHARPDEPTS_E2E_CLI ??
@@ -189,13 +181,7 @@ async function main() {
           analyzerTargetFramework(),
           'SharpDeps.Cli.dll'
         ),
-      SHARPDEPTS_E2E_DOTNET:
-        process.env.SHARPDEPTS_E2E_DOTNET ??
-        process.env.DOTNET_HOST_PATH ??
-        path.join(
-          process.env.DOTNET_ROOT ?? '',
-          process.platform === 'win32' ? 'dotnet.exe' : 'dotnet'
-        )
+      SHARPDEPTS_E2E_DOTNET: dotnet
     },
     launchArgs: [
       workspace,

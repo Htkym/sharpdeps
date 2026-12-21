@@ -136,7 +136,7 @@
           "type": "number",
           "default": 200,
           "minimum": 1,
-          "markdownDescription": "Maximum number of displayed relations. Does not limit analysis or cycle detection."
+          "markdownDescription": "Maximum number of displayed relations. Does not limit indexing."
         },
         "sharpdeps.savedIndexAutoRefresh": {
           "type": "boolean",

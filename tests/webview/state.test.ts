@@ -583,11 +583,15 @@ describe('viewReducer status transitions', () => {
       queryMetadata: replyMetadata
     });
     expect(state.searchResults.queryMetadata).toEqual(replyMetadata);
-    const namespaces = viewReducer(state, {
-      type: 'granularityChanged',
-      granularity: 'namespace'
-    });
+    const namespaces = viewReducer(
+      { ...state, inspectorOpen: true },
+      {
+        type: 'granularityChanged',
+        granularity: 'namespace'
+      }
+    );
     expect(namespaces.granularity).toBe('namespace');
+    expect(namespaces.inspectorOpen).toBe(false);
     expect(namespaces.queryMetadata).toEqual(replyMetadata);
     const unsupported = viewReducer(namespaces, {
       type: 'scopeChanged',

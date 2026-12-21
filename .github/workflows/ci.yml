@@ -47,17 +47,8 @@ jobs:
       - name: Type-check
         run: npm run compile
 
-      - name: Build the analyzer hosts
+      - name: Build the shared CLI for VS Code
         run: npm run build:analyzer
-
-      - name: Prepare semantic fixture
-        working-directory: tests/fixtures/semantic-baseline
-        run: |
-          dotnet restore SemanticBaseline.sln
-          dotnet build src/Generator/Generator.csproj --no-restore
-
-      - name: Prepare project kinds fixture
-        run: dotnet restore tests/fixtures/project-kinds/ProjectKinds.slnx
 
       - name: Verify the formal Markdown runtime and source pair
         run: |
@@ -212,7 +203,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [workspace, vsix, saved-source]
+        scenario: [workspace, vsix, saved-source, trust]
     name: VS Code (${{ matrix.scenario }})
     steps:
       - uses: actions/checkout@v7.0.1
@@ -228,15 +219,6 @@ jobs:
             10.0.405
           skip-lts-prepass: true
       - run: npm ci
-      - name: Prepare semantic fixture
-        working-directory: tests/fixtures/semantic-baseline
-        run: |
-          dotnet restore SemanticBaseline.sln
-          dotnet build src/Generator/Generator.csproj --no-restore
-
-      - name: Prepare project kinds fixture
-        run: dotnet restore tests/fixtures/project-kinds/ProjectKinds.slnx
-
       - name: Prepare the workspace extension
         if: matrix.scenario == 'workspace'
         run: |
@@ -252,7 +234,7 @@ jobs:
       - name: Run VS Code verification
         env:
           SHARPDEPTS_E2E_MODE: ${{ matrix.scenario != 'workspace' && 'vsix' || '' }}
-          SHARPDEPTS_E2E_SCENARIO: ${{ matrix.scenario == 'saved-source' && 'saved-source' || '' }}
+          SHARPDEPTS_E2E_SCENARIO: ${{ (matrix.scenario == 'saved-source' || matrix.scenario == 'trust') && matrix.scenario || '' }}
           SHARPDEPTS_E2E_VSCODE_CACHE: ${{ runner.temp }}/sd060-vscode-cache
         run: xvfb-run -a npm run test:e2e
       - uses: actions/upload-artifact@v7.0.2
@@ -262,5 +244,6 @@ jobs:
           path: |
             .local/verification/sd-027-e2e*.json
             .local/verification/sd-030-saved-source.json
+            .local/verification/sd-030-trust.json
             .local/verification/sd-029-vsix.json
           include-hidden-files: true
