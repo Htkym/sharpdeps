@@ -58,15 +58,12 @@ public static partial class CliIndexer
         var masked = saved.Values.Where(f => !f.IsStored && (changed.ContainsKey(f.RelativePath) || !paths.ContainsKey(f.RelativePath)))
             .Select(f => f.RelativePath).ToHashSet();
         var deleted = masked.Where(p => !paths.ContainsKey(p)).ToArray();
-        var delta = reader.Delta(masked.ToArray());
-        if (previous != null)
-            foreach (var (key,id) in previous.Ids) delta.Ids.TryAdd(key,id);
         var next = checked(generation + 1);
         IndexSnapshot snapshot;
         Action? verify = null;
         if (!update.Full && update.Options is { TargetFramework: null, ProjectPaths: null } &&
             changed.Keys.Concat(masked).All(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
-            snapshot = ProjectOverlay(reader, workspace.BaseRoot, update.Options, saved, paths, changed, next, token);
+            snapshot = await ProjectOverlay(reader, workspace.BaseRoot, update.Options, saved, paths, changed, next, token);
         else
         {
             var build = await BuildForPublicationAsync(update.Options, null, token);
@@ -79,11 +76,13 @@ public static partial class CliIndexer
                 file.StartsWith(p[..(p.LastIndexOf('/')+1)], StringComparison.Ordinal)) is { } project && projectChanges.Contains(project);
             var files = full.Files.Where(f => !saved.TryGetValue(f.RelativePath, out var old) || old.ContentHash != f.ContentHash ||
                 f.Kind is "source" or "razor" && InChangedProject(f.RelativePath)).ToArray();
-            masked.UnionWith(files.Select(f => f.RelativePath).Where(saved.ContainsKey));
             masked.UnionWith(saved.Keys.Except(full.Files.Select(f => f.RelativePath)));
-            delta = delta with { Masked = masked.ToArray() };
             snapshot = Slice(full with { Graph = full.Graph with { Generation = next } }, files);
         }
+        masked.UnionWith(snapshot.Files.Select(f => f.RelativePath).Where(saved.ContainsKey));
+        var delta = reader.Delta(masked.ToArray());
+        if (previous != null)
+            foreach (var (key,id) in previous.Ids) delta.Ids.TryAdd(key,id);
         using var writer = IndexWriter.Open(root, path, uuid, true);
         writer.WriteFull(snapshot with { Overlay = delta }, token, () =>
         {
@@ -102,8 +101,8 @@ public static partial class CliIndexer
 
     private static string Relative(string root, string path) => Path.GetRelativePath(root,path).Replace('\\','/');
 
-    private static IndexSnapshot ProjectOverlay(IndexReader reader, string main, CliIndexOptions options,
-        Dictionary<string,IndexFile> saved, Dictionary<string,string> paths, IReadOnlyDictionary<string,InputText> changed,
+    private static async Task<IndexSnapshot> ProjectOverlay(IndexReader reader, string main, CliIndexOptions options,
+        Dictionary<string,IndexFile> saved, Dictionary<string,string> paths, ConcurrentDictionary<string,InputText> changed,
         long generation, CancellationToken token)
     {
         var projectPaths = new List<string>();
@@ -179,6 +178,9 @@ public static partial class CliIndexer
                 v.TargetFramework!,v.Configuration,options.Platform);
         }).ToArray();
         var updatedPaths = changed.Values.Select(i => i.AbsolutePath).ToHashSet(PathComparer);
+        var rebind = owners.Where(k => headers[k] is { Recipe.Variant.ErrorDiagnosticCount: > 0,
+            Extraction.Stats.UnresolvedOperations: > 0 }).ToHashSet();
+        foreach (var key in rebind) updatedPaths.UnionWith(recipes[key].Sources);
         var changedPaths = changed.Keys.Concat(saved.Keys.Where(p => !paths.ContainsKey(p))).ToHashSet();
         var parts = units.Select(pair => owners.Contains(pair.Key)
             ? CliProjectReuse.RefreshSymbols(headers[pair.Key].Extraction.Symbols,
@@ -194,11 +196,24 @@ public static partial class CliIndexer
         {
             var input = units[key];
             var trees = input.Compilation.SyntaxTrees.Where(t => Path.IsPathFullyQualified(t.FilePath)
-                && changed.ContainsKey(Relative(options.Root,t.FilePath))).ToArray();
+                && updatedPaths.Contains(t.FilePath)).ToArray();
             var collector = new OperationDependencyCollector(resolver,documents,symbols,profile.ProfileHash);
             var facts = collector.CollectTrees(input,trees,token);
             evidence.AddRange(facts.Declarations);
             evidence.AddRange(facts.HarnessEvidence ?? facts.Evidence);
+            if (!rebind.Contains(key)) continue;
+            var known = headers[key].Extraction.Evidence.Select(e => e.Evidence)
+                .Select(e => (e.DocumentId,e.PhysicalSpan,e.Kind,e.TargetEntityId,e.TargetMemberId)).ToHashSet();
+            var rebound = (facts.HarnessEvidence ?? facts.Evidence).Select(e => e.Evidence)
+                .Where(e => !known.Contains((e.DocumentId,e.PhysicalSpan,e.Kind,e.TargetEntityId,e.TargetMemberId)))
+                .Select(e => e.DocumentId).ToHashSet();
+            foreach (var file in recipes[key].Sources)
+            {
+                var relative = Relative(options.Root,file);
+                if (changed.ContainsKey(relative) || !rebound.Contains(saved[relative].SourceId)) continue;
+                var source = await ReadInput(file,token);
+                changed[relative] = new(file,saved[relative],source.Text,source.HasBom,source.EncodingName);
+            }
         }
         var graph = HarnessGraphProjector.Project(options.WorkspaceUuid,Guid.NewGuid().ToString("N"),generation,
             HarnessCoverage.Partial,projects,symbols,evidence,new(0,0,0,0),token,

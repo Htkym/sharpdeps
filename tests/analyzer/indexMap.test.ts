@@ -361,7 +361,7 @@ it('shares the main snapshot with VS Code and refreshes only the worktree overla
     await provider.typeAt(survivor, survivorText.indexOf('Shared'), survivorText)
   ).toBeTruthy();
   expect(fs.readFileSync(mainDb).equals(saved)).toBe(true);
-  write(main.root, 'Store.cs', file.replace('=> 1', '=> 2') + ' public class MainOnly {}');
+  write(main.root, 'Store.cs', file.replace('Get()', 'MainRead()') + ' public class MainOnly {}');
   const moved = await sync(main.root);
   expect(moved.workspaceId).toBe(initial.workspaceId);
   const latest = fs.readFileSync(mainDb);
@@ -400,6 +400,15 @@ it('shares the main snapshot with VS Code and refreshes only the worktree overla
     'Demo.Store'
   ]);
   expect(fs.readFileSync(mainDb).equals(latest)).toBe(true);
+  const node = (name: string) => projection.projection.nodes.find((n) => n.name === name)!.id;
+  expect(
+    projection.projection.edges.some(
+      (edge) =>
+        edge.sourceId === node('Demo.Shared') &&
+        edge.targetId === node('Demo.Store') &&
+        edge.kinds.includes('calls')
+    )
+  ).toBe(true);
   const sibling = fixture();
   git('worktree', 'add', '-q', '--detach', sibling.root);
   const copied = path.join(sibling.root, '.sharpdeps', 'overlay.sqlite');
