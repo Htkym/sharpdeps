@@ -276,6 +276,45 @@ internal sealed class CsrGraphCache
             }
     }
 
+    internal IEnumerable<int> Impact(IEnumerable<int> roots, CancellationToken token)
+    {
+        var seen = new HashSet<int>();
+        var queue = new List<(int Sid, bool ViaImplementation)>();
+        foreach (var root in roots) Visit(root, true);
+        var start = 0;
+        for (var depth = 0; depth <= 8 && start < queue.Count; depth++)
+        {
+            var end = queue.Count;
+            for (; start < end; start++)
+            {
+                token.ThrowIfCancellationRequested();
+                var (id, viaImplementation) = queue[start];
+                yield return id;
+                if (depth == 8) continue;
+                foreach (var edge in Adjacent(id))
+                {
+                    if (edge.Target != id)
+                    {
+                        if (edge.Kind is 1 or 3 or 11) Visit(edge.Target, false, edge.Kind != 11);
+                        continue;
+                    }
+                    if (edge.Kind is 18 or 21 or 22 || viaImplementation && edge.Kind is 1 or 3) continue;
+                    Visit(edge.Source, edge.Kind is 1 or 2 or 14 or 15 or >= 23,
+                        edge.Kind is >= 6 and <= 10 || viaImplementation && edge.Kind == 20);
+                }
+            }
+        }
+
+        void Visit(int id, bool includeMembers, bool viaImplementation = false)
+        {
+            if (!seen.Add(id)) return;
+            queue.Add((id,viaImplementation));
+            if (includeMembers)
+                foreach (var e in Adjacent(id,"outgoing"))
+                    if (e.Kind == 20 && seen.Add(e.Target)) queue.Add((e.Target,false));
+        }
+    }
+
     internal IEnumerable<Edge[]> Shortest(int source, int target, string direction, Func<Edge,bool> accept, CancellationToken token)
     {
         if (source == target) { yield return []; yield break; }

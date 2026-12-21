@@ -15,6 +15,8 @@ public sealed class McpTests
         var wire = JsonSerializer.SerializeToUtf8Bytes(new { tools });
         Assert.InRange(wire.Length + Encoding.UTF8.GetByteCount(McpHost.Instructions), 1, 5000);
         McpQueryAdapter.ValidateArguments("inspect", JsonElement.Parse("""{"queries":["A","B","C","D","E","F","G","H"]}"""));
+        McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"impact","symbols":["A","B.cs"]}"""));
+        McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"shortest_path","symbol":"A","to":"B"}"""));
         foreach (var tool in tools)
         {
             var readOnly = tool.TryGetProperty("annotations", out var annotations) &&
@@ -34,6 +36,11 @@ public sealed class McpTests
     [InlineData("read", """{"targets":["Service"],"startLine":3,"endLine":2}""")]
     [InlineData("relations", """{"symbol":"A","edgeKinds":["unknown"]}""")]
     [InlineData("relations", """{"symbol":"A","depth":3}""")]
+    [InlineData("relations", """{"mode":"impact","symbols":[]}""")]
+    [InlineData("relations", """{"mode":"impact","symbol":"A","to":"B"}""")]
+    [InlineData("relations", """{"symbols":["A","B"]}""")]
+    [InlineData("relations", """{"mode":"shortest_path","symbol":"A"}""")]
+    [InlineData("relations", """{"mode":"neighbors","symbol":"A","to":"B"}""")]
     [InlineData("check_docs", """{"root":"other"}""")]
     [InlineData("sync", """{"full":true,"checkOnly":true}""")]
     [InlineData("sync", """{"allowMutations":true}""")]

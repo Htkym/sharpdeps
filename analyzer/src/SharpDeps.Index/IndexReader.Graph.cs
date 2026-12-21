@@ -19,7 +19,7 @@ public static class IndexTools
 internal sealed class GraphQuery(IndexReader reader, string root, JsonElement args, CancellationToken token, GraphQuery.Cache cache)
 {
     private static readonly string[] Names = ["", "interface","class","struct","record","enum","method",
-        "property","field","event","document","section","route","file"];
+        "property","field","event","document","section","route","file","method"];
     internal sealed record Symbol(int Sid, string Name, string FullName, string Kind, string Path, int StartLine,
         int EndLine, bool IsTest, int Degree)
     {
@@ -34,6 +34,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         internal FreshnessChecker? Freshness;
         internal Dictionary<string,int[]>? Catalog;
         internal Dictionary<string,int[]>? DocumentCatalog;
+        internal Dictionary<int,(int Kind, string Value)>? ImpactTargets;
     }
 
     private readonly StringBuilder output = new();
@@ -45,7 +46,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
     private string Text(string name,string fallback = "") => args.TryGetProperty(name,out var v) ? v.GetString()! : fallback;
     private IEnumerable<string> Terms(string name) => args.TryGetProperty(name,out var v)
         ? v.EnumerateArray().Select(s => s.GetString()!) : [];
-    private bool Allowed(Symbol s) => !s.IsTest || Flag("includeTests");
+    private bool Allowed(Symbol s) => !s.IsTest || Flag("includeTests") || Text("mode") == "impact";
 
     internal string Run(string tool, bool json)
     {
@@ -102,6 +103,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
                 output.Append(bodies);
                 break;
             case "relations":
+                if (Text("mode") == "impact") return Impact(epoch, mode);
                 var source = Resolve(Text("symbol"));
                 results.Add(source);
                 output.AppendLine($"# {source}");
@@ -283,6 +285,64 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             .Where(x => x.e.Kind is < 18 or >= 23 && Visible(x.e) && !(symbol.Kind == "interface" && x.id == sid && x.e.Kind == 1))
             .OrderByDescending(x => x.e.Kind is 16 or 17)
             .ThenByDescending(x => x.e.Hits).Take(12)) Show(pair.e,pair.id);
+    }
+
+    private string Impact(long epoch, string mode)
+    {
+        if (cache.ImpactTargets == null)
+        {
+            var targets = new Dictionary<int,(int, string)>();
+            using var command = reader.Command("""
+                SELECT sid,s.kind,CASE WHEN s.kind IN (10,11) THEN f.path ELSE full_name END
+                FROM symbols s JOIN all_files f USING(file_id) WHERE s.kind IN (10,11,12,14)
+                """);
+            using var rows = command.ExecuteReader();
+            while (rows.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var value = rows.GetString(2);
+                var kind = rows.GetInt32(1);
+                if (kind == 14 && value.LastIndexOf('.') is > 0 and var end) value = value[..end];
+                targets.Add(rows.GetInt32(0), (kind,value));
+            }
+            cache.ImpactTargets = targets;
+        }
+        List<string> affectedTests = [], affectedEndpoints = [], affectedDocs = [];
+        var truncated = false;
+        var limit = Number("limit",int.MaxValue);
+        var remaining = limit == int.MaxValue ? 1900 : int.MaxValue;
+        foreach (var id in Graph.Impact(Seeds(), token))
+        {
+            if (!cache.ImpactTargets.TryGetValue(id,out var target)) continue;
+            var list = target.Kind switch { 14 => affectedTests, 12 => affectedEndpoints, _ => affectedDocs };
+            if (list.Contains(target.Value)) continue;
+            var bytes = JsonEncodedText.Encode(target.Value).EncodedUtf8Bytes.Length + 3;
+            if (bytes > remaining || list.Count == limit) { truncated = true; continue; }
+            remaining -= bytes;
+            list.Add(target.Value);
+        }
+        return JsonSerializer.Serialize(new { epoch,mode,affectedTests,affectedEndpoints,affectedDocs,truncated });
+
+        IEnumerable<int> Seeds()
+        {
+            foreach (var term in Terms("symbols").DefaultIfEmpty(Text("symbol")))
+            {
+                var path = term.Replace('\\','/');
+                if (path.StartsWith("./",StringComparison.Ordinal)) path = path[2..];
+                if (Path.GetExtension(path).ToLowerInvariant() is ".cs" or ".razor" or ".js" or ".md" or ".markdown" or ".mdx")
+                {
+                    using var file = reader.Command("SELECT file_id FROM all_files WHERE path=$path", ("$path",path));
+                    if (file.ExecuteScalar() is not long fileId)
+                        throw new IndexStoreException("SYMBOL_NOT_FOUND", $"No indexed file at {path}.");
+                    using var query = reader.Command("""
+                        SELECT sid FROM symbols WHERE file_id=$file UNION SELECT sid FROM symbol_partials WHERE file_id=$file
+                        """, ("$file",fileId));
+                    using var rows = query.ExecuteReader();
+                    while (rows.Read()) yield return rows.GetInt32(0);
+                }
+                else yield return Resolve(term).Sid;
+            }
+        }
     }
 
     private void Relations(Symbol source)

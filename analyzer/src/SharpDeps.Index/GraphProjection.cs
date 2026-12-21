@@ -22,7 +22,8 @@ internal static class GraphProjection
         _ => node.SymbolKind switch
         {
             "interface" => 1, "struct" => 3, "record" => 4, "enum" => 5, "method" => 6, "property" => 7,
-            "field" => 8, "event" => 9, _ => metadata?.IsInterface == true ? 1 : node.Kind == HarnessNodeKind.Member ? 6 : 2
+            "field" => 8, "event" => 9, "test_method" => 14,
+            _ => metadata?.IsInterface == true ? 1 : node.Kind == HarnessNodeKind.Member ? 6 : 2
         }
     };
 
@@ -187,7 +188,7 @@ internal static class GraphProjection
                 ? files[document.SourceId].RelativePath : node.Name;
             var name = node.Kind == HarnessNodeKind.Type ? node.Name[(node.Name.LastIndexOf('.') + 1)..]
                 : node.Kind == HarnessNodeKind.Document ? Path.GetFileName(fullName) : node.Name;
-            var isTest = metadata?.IsTest == true || owners.FirstOrDefault() is { } ownerOccurrence &&
+            var isTest = node.SymbolKind == "test_method" || metadata?.IsTest == true || owners.FirstOrDefault() is { } ownerOccurrence &&
                 projectTests.GetValueOrDefault(variants[ownerOccurrence.VariantId].ProjectId);
             var kind = SymbolKind(node, metadata);
             var write = changed == null || !previous!.ContainsKey(node.Id) ||

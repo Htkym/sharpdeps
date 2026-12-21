@@ -8,7 +8,7 @@ internal sealed partial class CliArguments
     private static readonly HashSet<string> Switches = new(StringComparer.Ordinal)
     {
         "trusted", "quiet", "json", "allow-mutations", "local-index", "full", "check",
-        "map", "include-tests", "include-generated", "include-body", "check-unlinked-public-types"
+        "impact", "map", "include-tests", "include-generated", "include-body", "check-unlinked-public-types"
     };
     private static readonly HashSet<string> Repeated = new(StringComparer.Ordinal) { "project", "edge-kind", "query" };
     private static readonly string[] Index =
@@ -63,7 +63,7 @@ internal sealed partial class CliArguments
             "mcp" => ["allow-mutations"],
             "locate" => ["query", "scope", "include-tests", "limit"],
             "inspect" => ["query", "include-body", "include-tests", "max-chars"],
-            "relations" => ["map", "symbol", "direction", "edge-kind", "depth", "to", "include-tests", "limit"],
+            "relations" => ["impact", "map", "symbol", "direction", "edge-kind", "depth", "to", "include-tests", "limit"],
             "read" => ["target", "start-line", "end-line", "include-generated", "max-chars"],
             "check-docs" => ["path-prefix", "check-unlinked-public-types"],
             _ => throw new CliFailure("COMMAND_UNKNOWN", 2)
@@ -96,7 +96,8 @@ internal sealed partial class CliArguments
             }
             ValidateValue(value);
             if (!parsed.values.TryGetValue(name, out var list)) parsed.values.Add(name, list = []);
-            else if (!Repeated.Contains(name) && !(parsed.Command == "read" && name == "target"))
+            else if (!Repeated.Contains(name) && !(parsed.Command == "read" && name == "target")
+                && !(name == "symbol" && args.Contains("--impact")))
                 throw new CliFailure("ARGUMENT_DUPLICATE", 2);
             list.Add(value);
         }

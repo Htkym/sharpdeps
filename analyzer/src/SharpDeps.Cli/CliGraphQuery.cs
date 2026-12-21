@@ -12,7 +12,13 @@ internal sealed partial class CliArguments
     internal JsonElement GraphRequest()
     {
         var input = new Dictionary<string, object>();
-        foreach (var (option, property) in new[] { ("scope", "scope"), ("symbol", "symbol"),
+        if (Has("impact"))
+        {
+            input["mode"] = "impact";
+            if (Many("symbol") is { } symbols) input["symbols"] = symbols;
+        }
+        else if (Get("symbol") is { } symbol) input["symbol"] = symbol;
+        foreach (var (option, property) in new[] { ("scope", "scope"),
             ("path-prefix", "pathPrefix"), ("direction", "direction"), ("to", "to") })
             if (Get(option) is { } value) input[property] = value;
         foreach (var (option, property) in new[] { ("query", "queries"), ("target", "targets"), ("edge-kind", "edgeKinds") })

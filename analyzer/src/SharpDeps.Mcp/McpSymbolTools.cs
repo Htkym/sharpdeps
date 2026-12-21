@@ -25,17 +25,19 @@ public sealed partial class McpQueryAdapter
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "relations", "description": "Use symbol and to for bidirectional shortest paths across methods, DI, HTTP and SignalR (up to 8 hops). Filter neighbors with edgeKinds to limit high fan-in.",
+            {"name": "relations", "description": "Use symbol and to for bidirectional shortest paths across methods, DI, HTTP and SignalR (up to 8 hops). Filter neighbors with edgeKinds to limit high fan-in. For affected tests, routes and docs use mode impact with symbols (names, #IDs or file paths).",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
-                "symbol": {"type": "string", "minLength": 1, "maxLength": 1024},
+                "symbol": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Required unless using symbols for impact."},
+                "mode": {"type": "string", "enum": ["neighbors", "shortest_path", "impact"]},
+                "symbols": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "direction": {"type": "string", "enum": ["both", "incoming", "outgoing"]},
-                "edgeKinds": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "enum": ["implements", "inherits", "overrides", "calls", "instantiates", "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains"]}},
+                "edgeKinds": {"type": "array", "minItems": 1, "maxItems": 26, "items": {"type": "string", "enum": ["implements", "inherits", "overrides", "calls", "instantiates", "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute", "binds_options", "calls_js", "serializes_polymorphic", "persists_entity"]}},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 2},
                 "to": {"type": "string", "minLength": 1, "maxLength": 1024},
                 "includeTests": {"type": "boolean"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 256}
-            }, "additionalProperties": false, "required": ["symbol"]}},
+            }, "additionalProperties": false}},
             {"name": "read", "description": "Read source code by symbol or #ID from the connected repository, with file paths and line numbers. Requires a trusted workspace.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
@@ -79,6 +81,20 @@ public sealed partial class McpQueryAdapter
         }
         if (schema.TryGetProperty("required", out var required) && !request.TryGetProperty(required[0].GetString()!, out _))
             throw Invalid($"{operation} requires {required[0]}.");
+        if (operation == "relations")
+        {
+            var mode = request.TryGetProperty("mode", out var m) ? m.GetString() : null;
+            var to = request.TryGetProperty("to", out _);
+            var symbol = request.TryGetProperty("symbol", out _);
+            var symbols = request.TryGetProperty("symbols", out _);
+            if (mode == "impact")
+            {
+                if (symbol == symbols || request.EnumerateObject().Any(p => p.Name is not ("mode" or "symbol" or "symbols" or "limit")))
+                    throw Invalid("Impact accepts symbol or symbols and an optional limit.");
+            }
+            else if (!symbol || symbols || mode == "shortest_path" && !to || mode == "neighbors" && to)
+                throw Invalid("Use symbol for neighbors or symbol and to for shortest_path.");
+        }
         if (request.TryGetProperty("startLine", out var start) && request.TryGetProperty("endLine", out var end)
             && start.GetInt32() > end.GetInt32())
             throw Invalid("startLine must be at most endLine.");

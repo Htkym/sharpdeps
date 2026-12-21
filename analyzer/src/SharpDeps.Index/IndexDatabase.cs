@@ -193,6 +193,7 @@ internal static class IndexDatabase
             is_generated INTEGER NOT NULL DEFAULT 0,
             outline_blob BLOB
         );
+        CREATE INDEX idx_symbols_file ON symbols(file_id);
         CREATE TABLE symbol_partials (
             sid        INTEGER NOT NULL,
             file_id    INTEGER NOT NULL,
