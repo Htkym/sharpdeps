@@ -677,6 +677,24 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         }
     }
 
+    [Fact]
+    public void MarksAttributedTestsWithoutChangingMethodIdentity()
+    {
+        var graph = Project(Collect("""
+            public sealed class Cases
+            {
+                [Xunit.Fact] public void Direct() { }
+                [Xunit.TheoryAttribute] public void Parameterized(int x) { }
+                [NUnit.Framework.Test] public void Integration() { }
+                public void Helper() { }
+            }
+            namespace NUnit.Framework { public class TestAttribute : System.Attribute { } }
+            """, includeDeclarations: true));
+        Assert.Equal(["Direct", "Integration", "Parameterized"],
+            graph.Nodes.Where(n => n.SymbolKind == "test_method").Select(n => n.Name).Order());
+        Assert.Contains(graph.Nodes, n => n.Name == "Helper" && n.SymbolKind == "method");
+    }
+
     private sealed record Sample(SymbolIndex Index, IReadOnlyList<CollectedEvidence> Evidence,
         OperationCollectionStats Stats, IReadOnlyList<HarnessProjectVariant> Projects);
 

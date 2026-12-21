@@ -113,6 +113,18 @@ public static class HarnessGraphProjector
             if (member.Kind == "method") methodSymbols.Add(member.Id);
         }
 
+        foreach (var entry in evidence)
+        {
+            if (entry.Evidence.Kind != "attribute" || entry.CanonicalSourceMemberId is not { } method
+                || !methodSymbols.Contains(method)) continue;
+            var type = entry.TargetSymbol?.TypeName ?? typesById.GetValueOrDefault(entry.Evidence.TargetEntityId)?.Name;
+            if (type is not null && type[(type.LastIndexOf('.') + 1)..] is "FactAttribute" or "TheoryAttribute" or "TestAttribute")
+            {
+                var id = symbols[method].LogicalSymbolId;
+                nodes[id] = nodes[id] with { SymbolKind = "test_method" };
+            }
+        }
+
         foreach (var group in evidence.Where(entry => entry.Producer == "roslyn-di-registration").GroupBy(entry =>
             (entry.SourceVariantId, Owner: entry.CanonicalSourceMemberId ?? entry.Evidence.SourceMemberId ?? entry.Evidence.SourceEntityId,
                 entry.Evidence.SourceEntityId, entry.Evidence.DocumentId, entry.Evidence.SourceContentHash,
