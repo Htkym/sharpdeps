@@ -42,6 +42,19 @@ public static class Device{j}
     private static int Limit(int value) => value % 60;
 {methods}}}
 """)
+        if j == 51:
+            with (root / "Area25/Device51.cs").open("a") as other:
+                other.write("""
+internal sealed class FactAttribute : System.Attribute { }
+public sealed class DashboardTests
+{
+    [Fact]
+    public void DisplaysNormalizedValue()
+    {
+        if (Device25.Run(42) != 933) throw new System.InvalidOperationException();
+    }
+}
+""")
     for i in range(45):
         (root/f'Guide{i}.md').write_text(f'# 機器管理 {i}\n\n' + ''.join(f'## 取り込み設定 {j}\n\n`Device{i+j}` の取り込み結果を表示する。\n\n' for j in range(30)),encoding="utf8")
     subprocess.run(["dotnet","restore","Services.slnx","-v:q"],cwd=root,check=True)
