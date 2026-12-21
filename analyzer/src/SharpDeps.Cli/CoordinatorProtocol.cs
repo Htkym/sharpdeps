@@ -175,11 +175,6 @@ internal static class CoordinatorProtocol
             catch (InvalidOperationException) { return null; }
             catch (System.ComponentModel.Win32Exception) { }
         }
-        if (OperatingSystem.IsWindows() && EventWaitHandle.TryOpenExisting(owner.Endpoint + "-wake",
-            new NamedWaitHandleOptions { CurrentUserOnly = true }, out var wake))
-        {
-            using (wake) wake.Set();
-        }
         using var pipe = new NamedPipeClientStream(".", owner.Endpoint, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         try { await pipe.ConnectAsync(750, token); }

@@ -30,27 +30,18 @@ async function idleBytes(pid) {
   return Number(status.match(/^VmRSS:\s+(\d+) kB$/m)[1]) * 1024;
 }
 
-async function verifyBlockedWorkerExit(executable, cwd) {
+async function verifyIdleHost(executable, cwd) {
   const host = spawn(executable, ['mcp'], { cwd, timeout: 15000 });
   const closed = once(host, 'close', { signal: AbortSignal.timeout(15000) });
-  let worker;
   try {
     host.stdin.write('{"jsonrpc":"2.0","method":"tools/list","id":1}\n');
     await once(host.stdout, 'data', { signal: AbortSignal.timeout(10000) });
-    const pids = children(host.pid);
-    assert.equal(pids.length, 1);
-    assert.equal(fs.realpathSync(`/proc/${pids[0]}/exe`), fs.realpathSync(executable));
-    assert.ok(process.kill(pids[0], 'SIGSTOP'));
-    worker = pids[0];
-    assert.ok(host.kill('SIGKILL'));
-    await closed;
-    worker = undefined;
+    assert.deepEqual(children(host.pid), []);
+    const bytes = await idleBytes(host.pid);
+    assert.ok(bytes <= 40000000, `MCP idle RSS: ${bytes} bytes`);
   } finally {
-    if (!host.killed) host.kill('SIGKILL');
-    if (worker && fs.existsSync(`/proc/${worker}/exe`)) {
-      assert.equal(fs.realpathSync(`/proc/${worker}/exe`), fs.realpathSync(executable));
-      process.kill(worker, 'SIGCONT');
-    }
+    host.stdin.end();
+    await closed;
   }
 }
 
@@ -145,8 +136,7 @@ async function verify(executable, scratch) {
       name: 'read',
       arguments: { targets: ['Service'] }
     });
-    assert.ok(stale.isError);
-    assert.match(stale.content[0].text, /SOURCE_CHANGED/);
+    assert.match(text(stale), /=> 2/);
     const sync = send('tools/call', { name: 'sync', arguments: {} });
     const expected = new Set([sync]);
     for (let i = 0; i < 20; i++) {
@@ -166,7 +156,7 @@ async function verify(executable, scratch) {
       if (reply.id === sync) syncResult = payload;
       else assert.match(payload, /Other/);
     }
-    assert.match(syncResult, /tier1a-local/);
+    assert.match(syncResult, /tier1a-local|noop/);
     const source = text(
       await request('tools/call', { name: 'read', arguments: { targets: ['Service'] } })
     );
@@ -184,6 +174,17 @@ async function verify(executable, scratch) {
     const status = await receive();
     assert.equal(status.id, id);
     assert.match(text(status.result), /^fresh/);
+    fs.writeFileSync(path.join(root, 'Other.cs'), 'public class SavedByWatcher {}\n');
+    const deadline = performance.now() + 15000;
+    for (;;) {
+      const located = await request('tools/call', {
+        name: 'locate',
+        arguments: { queries: ['SavedByWatcher'] }
+      });
+      if (!located.isError && /SavedByWatcher.*Other\.cs/.test(text(located))) break;
+      assert.ok(performance.now() < deadline, 'MCP did not index the saved file');
+      await delay(50);
+    }
     let idleRss;
     if (process.platform === 'linux') {
       const _meta = {
@@ -200,8 +201,7 @@ async function verify(executable, scratch) {
         arguments: { targets: ['Service'] }
       });
       assert.match(text(resumed), /=> 2/);
-      assert.ok(idleRss <= 40000000, `MCP idle RSS: ${idleRss} bytes`);
-      await verifyBlockedWorkerExit(executable, root);
+      await verifyIdleHost(executable, root);
     }
     return {
       initializeMs,

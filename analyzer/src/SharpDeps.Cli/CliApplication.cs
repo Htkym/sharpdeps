@@ -116,10 +116,7 @@ public static partial class CliApplication
         try
         {
             var existed = File.Exists(indexPath);
-            update = update with
-            {
-                Options = update.Options with { WorkspaceUuid = CliWorkspaceState.Open(root, create: !existed).WorkspaceUuid }
-            };
+            update = WithWorkspace(update, CliWorkspaceState.Open(root, create: !existed).WorkspaceUuid);
             if (timeout == 0) return await IndexExclusiveAsync(options, update, stdout, stderr, token);
             return await PublishSyncAsync(options, update, stdout, stderr, operation.Token);
         }
@@ -171,12 +168,12 @@ public static partial class CliApplication
 
     private static async Task<int> SyncReply(TextWriter output, CliArguments options, CoordinatorResult result)
     {
-        var syncMode = result.UpdateMode;
-        var epoch = result.Generation;
-        await output.WriteLineAsync(options.Has("json") ? SyncJson(result, options.RequestId)
-            : $"{syncMode} (epoch: {epoch}) {result.Files} files, {result.Nodes} symbols, {result.Edges} edges");
+        await output.WriteLineAsync(options.Has("json") ? SyncJson(result, options.RequestId) : SyncText(result));
         return 0;
     }
+
+    private static string SyncText(CoordinatorResult result)
+        => $"{result.UpdateMode} (epoch: {result.Generation}) {result.Files} files, {result.Nodes} symbols, {result.Edges} edges";
 
     private static string SyncJson(CoordinatorResult result, string requestId)
     {
@@ -225,36 +222,25 @@ public static partial class CliApplication
         TextWriter stdout, TextWriter stderr, CancellationToken token)
     {
         var error = options.Has("quiet") ? TextWriter.Null : stderr;
-        var tool = System.Reflection.Assembly.GetEntryAssembly() == typeof(CliApplication).Assembly;
-        Guid instance;
-        if (tool && OperatingSystem.IsLinux())
-        {
-            using var lease = LinuxWatch.Reserve(selection.Options);
-            instance = await SuperviseAsync(selection, error, Guid.NewGuid(), Guid.NewGuid(), null, lease, token);
-        }
-        else instance = await WatchLocalAsync(selection, error, tool, token);
-        return await StoppedAsync(stdout, options, instance);
-    }
-
-    private static async Task<Guid> WatchLocalAsync(CoordinatorUpdate update, TextWriter error, bool tool,
-        CancellationToken token)
-    {
-        var options = update.Options;
-        var state = CliWorkspaceState.Open(options.Root, create: !File.Exists(options.IndexPath));
-        var selection = update with { Options = options with { WorkspaceUuid = state.WorkspaceUuid } };
-        if (tool && OperatingSystem.IsWindows()) return await WatchWindowsAsync(selection, error, token);
-        using var writer = IndexWriter.Open(options.Root, options.IndexPath, state.WorkspaceUuid, isTrusted: true);
+        var target = selection.Options;
+        using var writer = OpenWriter(target);
         await using var owner = new CliCoordinator(writer);
-        owner.StartWatch(selection, WatchResync);
+        owner.StartWatch(WithWorkspace(selection, writer.WorkspaceUuid), WatchResync);
         await error.WriteLineAsync("sharpdeps: watching workspace changes");
         var stopped = owner.Stopped;
         if (await Task.WhenAny(Task.Delay(Timeout.InfiniteTimeSpan, token), stopped) == stopped && !token.IsCancellationRequested)
             throw new CliFailure("COORDINATOR_UNAVAILABLE", 6);
-        return owner.Owner.Instance;
+        return await Reply(stdout, options, new { coordinatorState = "stopped", ownerInstance = owner.Owner.Instance });
     }
 
-    private static Task<int> StoppedAsync(TextWriter stdout, CliArguments options, Guid instance)
-        => Reply(stdout, options, new { coordinatorState = "stopped", ownerInstance = instance });
+    private static readonly TimeSpan WatchResync = TimeSpan.FromSeconds(30);
+
+    private static CoordinatorUpdate WithWorkspace(CoordinatorUpdate update, Guid uuid)
+        => update with { Options = update.Options with { WorkspaceUuid = uuid } };
+
+    private static IndexWriter OpenWriter(CliIndexOptions target)
+        => IndexWriter.Open(target.Root, target.IndexPath,
+            CliWorkspaceState.Open(target.Root, create: !File.Exists(target.IndexPath)).WorkspaceUuid, isTrusted: true);
 
     private static async Task<int> Reply(TextWriter output, CliArguments options, object result)
     {

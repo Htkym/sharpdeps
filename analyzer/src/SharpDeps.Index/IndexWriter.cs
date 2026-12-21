@@ -3,7 +3,6 @@ namespace SharpDeps.Index;
 using SharpDeps.Analysis.Core.Diagnostics;
 
 using System.Diagnostics;
-using Microsoft.Win32.SafeHandles;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
@@ -14,16 +13,15 @@ using SharpDeps.Analysis.Core.Identity;
 public sealed partial class IndexWriter : IDisposable
 {
     private readonly FileStream lease;
-    private SqliteConnection? opened;
-    private SqliteConnection connection => opened ??= Connect(IndexPath, HarnessIdentity.WorkspaceId(WorkspaceUuid), true, schemaVersion);
+    private readonly SqliteConnection connection;
     private readonly int schemaVersion;
     private readonly object gate = new();
     private bool disposed;
     private bool published;
     private bool Created { get; init; }
     internal bool CanReadSnapshot => !Created || published;
-    private IndexWriter(string root, string path, Guid workspace, FileStream lease, SqliteConnection? connection, int schemaVersion)
-    { CanonicalRoot=root;IndexPath=path;WorkspaceUuid=workspace;this.lease=lease;opened=connection;this.schemaVersion=schemaVersion; }
+    private IndexWriter(string root, string path, Guid workspace, FileStream lease, SqliteConnection connection, int schemaVersion)
+    { CanonicalRoot=root;IndexPath=path;WorkspaceUuid=workspace;this.lease=lease;this.connection=connection;this.schemaVersion=schemaVersion; }
     public string CanonicalRoot { get; }
     public string IndexPath { get; }
     public Guid WorkspaceUuid { get; }
@@ -32,25 +30,6 @@ public sealed partial class IndexWriter : IDisposable
     internal Action? BeforePublish { get; set; }
 
     public static IndexWriter Open(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted)
-        => OpenCore(canonicalRoot, indexPath, workspaceUuid, isTrusted, false);
-
-    internal static IndexWriter OpenWatch(string root, string indexPath, Guid workspaceUuid, Guid key, bool worker, bool resume = false)
-    {
-        if (!OperatingSystem.IsWindows() || key == Guid.Empty) throw new InvalidOperationException();
-        var proof = System.Security.Cryptography.SHA256.HashData(key.ToByteArray());
-        return OpenCore(root, indexPath, workspaceUuid, true, !worker || resume, proof, worker);
-    }
-
-    internal static IndexWriter OpenInheritedWatch(string root, string path, Guid workspaceUuid, Guid key,
-        SafeFileHandle inherited, int parent, bool resume)
-    {
-        if (!OperatingSystem.IsLinux() || key == Guid.Empty) throw new InvalidOperationException();
-        var proof = System.Security.Cryptography.SHA256.HashData(key.ToByteArray());
-        return OpenCore(root, path, workspaceUuid, true, resume, proof, resume, inherited, parent);
-    }
-
-    private static IndexWriter OpenCore(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted, bool defer,
-        byte[]? proof = null, bool worker = false, SafeFileHandle? inherited = null, int parent = 0)
     {
         RequireTrust(isTrusted);
         var workspace=HarnessIdentity.WorkspaceId(workspaceUuid);
@@ -64,10 +43,7 @@ public sealed partial class IndexWriter : IDisposable
         try
         {
             var file = path + ".writer.lock";
-            lease = inherited != null ? new FileStream(inherited, FileAccess.ReadWrite) { Position = 0 }
-                : proof == null ? new(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
-                : worker ? new(file, FileMode.Open, FileAccess.Read, FileShare.Write)
-                : new(file, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
+            lease = new(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
         catch (IOException error) { throw new IndexStoreException("INDEX_BUSY", "Another storage owner holds this index lease.",error); }
         try
@@ -75,36 +51,12 @@ public sealed partial class IndexWriter : IDisposable
             string started;
             var existing=File.Exists(path);
             var schemaVersion=existing ? IndexDatabase.InspectHeader(path) : IndexDatabase.CurrentSchemaVersion;
-            if (worker)
-            {
-                if (lease.Length is < 2 or > 8192) throw new IndexStoreException("INDEX_BUSY", "Invalid reservation.");
-                using var record = JsonDocument.Parse(lease);
-                if (!record.RootElement.TryGetProperty("watch", out var claim) ||
-                    !claim.GetBytesFromBase64().AsSpan().SequenceEqual(proof) ||
-                    !record.RootElement.TryGetProperty("processStartUtc", out var stamp) || !stamp.TryGetDateTime(out var utc) ||
-                    parent != 0 && (!record.RootElement.TryGetProperty("processId", out var owner) || owner.GetInt32() != parent))
-                    throw new IndexStoreException("INDEX_BUSY", "Watch ownership changed.");
-                started = utc.ToUniversalTime().ToString("o");
-            }
-            else
-            {
-                using var process = parent == 0 ? Process.GetCurrentProcess() : Process.GetProcessById(parent);
-                started = process.StartTime.ToUniversalTime().ToString("o");
-                lease.SetLength(0);
-                using (var json = new Utf8JsonWriter(lease))
-                {
-                    json.WriteStartObject();
-                    json.WriteNumber("processId", process.Id);
-                    json.WriteString("processStartUtc", started);
-                    json.WriteString("canonicalRoot", root);
-                    json.WriteString("indexPath", path);
-                    json.WriteNumber("schemaVersion", schemaVersion);
-                    if (proof != null) json.WriteBase64String("watch", proof);
-                    json.WriteEndObject();
-                }
-                lease.Flush();
-            }
-            var connection = defer && (existing || proof != null && !worker) ? null : Connect(path, workspace, existing, schemaVersion);
+            using var process = Process.GetCurrentProcess();
+            started = process.StartTime.ToUniversalTime().ToString("o");
+            lease.SetLength(0);
+            JsonSerializer.Serialize(lease, new IndexWriterOwner(process.Id, started, root, path, schemaVersion), IndexStage.Json);
+            lease.Flush();
+            var connection = Connect(path, workspace, existing, schemaVersion);
             return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion) { Created = !existing, LeaseStartUtc = started };
         }
         catch { lease.Dispose();throw; }
@@ -209,7 +161,7 @@ public sealed partial class IndexWriter : IDisposable
                         throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Stored source changed.");
                 }
             }
-            var verifyCode = markdownOnly ? Task.Run(() => IndexPaths.VerifyInputs(CanonicalRoot,
+            var verifyCode = markdownOnly && snapshot.WatchGuard == null ? Task.Run(() => IndexPaths.VerifyInputs(CanonicalRoot,
                 snapshot.Files.Except(verified).ToArray(), cancellationToken, storedBodies), cancellationToken)
                 : Task.CompletedTask;
             var encoding = Task.Run(() => EvidenceParts.Encode(snapshot, sourceLines, existing, cancellationToken, unicodeLines), cancellationToken);
@@ -392,6 +344,7 @@ public sealed partial class IndexWriter : IDisposable
                     verifySelection?.Invoke();
                 using (PhaseMetrics.Measure("writer.verify-final"))
                     IndexPaths.VerifyInputs(CanonicalRoot, markdownOnly ? verified : snapshot.Files, cancellationToken, storedBodies);
+                snapshot.WatchGuard?.Invoke();
                 cancellationToken.ThrowIfCancellationRequested();
                 using (PhaseMetrics.Measure("writer.commit"))
                 {
@@ -479,7 +432,7 @@ public sealed partial class IndexWriter : IDisposable
             if(disposed)return;disposed=true;
             try
             {
-                if (published && opened?.Handle is { } database &&
+                if (published && connection.Handle is { } database &&
                     SQLitePCL.raw.sqlite3_busy_timeout(database, 0) == SQLitePCL.raw.SQLITE_OK)
                 {
                     // A pinned reader retains its WAL. The committed generation is already durable.
@@ -488,7 +441,7 @@ public sealed partial class IndexWriter : IDisposable
             }
             finally
             {
-                try { opened?.Dispose(); }
+                try { connection.Dispose(); }
                 finally { lease.Dispose(); }
             }
         }

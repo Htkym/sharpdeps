@@ -1,6 +1,5 @@
 namespace SharpDeps.Cli;
 
-using System.Diagnostics;
 using System.Text.Json;
 using SharpDeps.Index;
 using SharpDeps.Analysis.Contracts.Harness;
@@ -38,22 +37,24 @@ internal sealed partial class CliArguments
 
 public static partial class CliApplication
 {
-    internal static async Task<int> McpAsync(string[] args, TextWriter error, CancellationToken token,
-        string? expectedIndex = null, bool modern = false, int parent = 0)
+    internal static async Task<int> McpAsync(string[] args, TextWriter error, CancellationToken token)
     {
         try
         {
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
-            if (expectedIndex == null)
+            using var session = new IndexToolSession(workspace.IndexPath);
+            var pending = Task.Run(() => StartMcpOwner(host, workspace), token);
+            try
             {
-                var direct = OperatingSystem.IsLinux() && Console.IsInputRedirected;
-                ProcessStartInfo Launch(bool mode) => QueryProcess(host, workspace, mode, direct ? Environment.ProcessId : 0);
-                return direct ? LinuxMcpSession.Run(Launch, token) : await McpHost.RunAsync(null, token, Launch);
+                await using var adapter = new McpQueryAdapter(async (tool, input, ct) =>
+                    await CallAsync(host, workspace, tool, input, ct, session, await pending));
+                return await McpHost.RunAsync(adapter, token);
             }
-            if (!CliPaths.SamePath(workspace.IndexPath, expectedIndex) || workspace.WorktreeReadonly == host.Has("index"))
-                throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
-            return await RunQueriesAsync(host, workspace, modern, parent, token);
+            finally
+            {
+                if (await pending is { } owner) await owner.DisposeAsync();
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return 130; }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -64,41 +65,50 @@ public static partial class CliApplication
         }
     }
 
-    private static async Task<int> RunQueriesAsync(CliArguments host, CliWorkspace workspace, bool modern, int parent, CancellationToken token)
+    private static CliCoordinator? StartMcpOwner(CliArguments host, CliWorkspace workspace)
     {
-        using var session = new IndexToolSession(workspace.IndexPath);
-        await using var adapter = new McpQueryAdapter((tool, input, ct) => CallAsync(host, workspace, tool, input, ct, session));
-        return await McpHost.RunAsync(adapter, token, null, workerMode: modern, parent: parent);
+        if (!host.Has("trusted") || workspace.WorktreeReadonly ||
+            !host.Has("allow-mutations") && !File.Exists(workspace.IndexPath)) return null;
+        try
+        {
+            var update = McpSelection(workspace, false);
+            if (File.Exists(workspace.IndexPath))
+            {
+                var id = CliWorkspaceState.Open(workspace.Root, false).WorkspaceUuid;
+                var saved = SyncInputs.Load(workspace.IndexPath, id);
+                if (saved.OptionsHash != IncrementalSyncPlanner.OptionsHash(update.Options with { WorkspaceUuid = id },
+                    workspace.Root, update.Options.Target)) return null;
+            }
+            var writer = OpenWriter(update.Options);
+            CliCoordinator owner;
+            try { owner = new CliCoordinator(writer); }
+            catch { writer.Dispose(); throw; }
+            if (writer.CanReadSnapshot) owner.StartWatch(WithWorkspace(update, writer.WorkspaceUuid), WatchResync);
+            return owner;
+        }
+        catch (CliFailure error) when (error.Code is "TARGET_INVALID" or "TARGET_AMBIGUOUS") { return null; }
+        catch (IndexStoreException error) when (error.Code is "INDEX_BUSY" or "INDEX_NO_SNAPSHOT") { return null; }
     }
 
-    private static ProcessStartInfo QueryProcess(CliArguments host, CliWorkspace workspace, bool modern, int parent)
+    private static CoordinatorUpdate McpSelection(CliWorkspace workspace, bool full)
     {
-        var start = CreateChild(workspace);
-        if (OperatingSystem.IsWindows() && Console.IsOutputRedirected && !host.Has("allow-mutations"))
-        {
-            start.RedirectStandardOutput = false;
-            start.KillOnParentExit = true;
-        }
-        if (OperatingSystem.IsLinux() && parent > 0) start.KillOnParentExit = true;
-        start.ArgumentList.Add("--mcp-query-helper");
-        start.ArgumentList.Add(workspace.IndexPath);
-        start.ArgumentList.Add(modern ? "modern" : "legacy");
-        start.ArgumentList.Add(parent.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        start.ArgumentList.Add("mcp");
-        start.ArgumentList.Add("--root");
-        start.ArgumentList.Add(workspace.Root);
-        if (!workspace.WorktreeReadonly)
-        {
-            start.ArgumentList.Add("--index");
-            start.ArgumentList.Add(workspace.IndexPath);
-        }
-        if (host.Has("trusted")) start.ArgumentList.Add("--trusted");
-        if (host.Has("allow-mutations")) start.ArgumentList.Add("--allow-mutations");
-        return start;
+        var update = CoordinatorUpdate.Parse(CliArguments.Parse(["sync", "--trusted"]),
+            workspace.Root, workspace.IndexPath, Guid.Empty);
+        return update with { Full = full };
+    }
+
+    private static async Task<string> UpdateResidentAsync(CliCoordinator owner, CliWorkspace workspace,
+        bool full, CancellationToken token)
+    {
+        var update = WithWorkspace(McpSelection(workspace, full), owner.Owner.WorkspaceUuid);
+        var reply = await owner.UpdateAsync(update, "mcp", token);
+        if (reply.ErrorCode is { } code) throw new CliFailure(code, ExitFor(code));
+        if (owner.Watch == null) owner.StartWatch(update with { Full = false }, WatchResync);
+        return SyncText(reply.Result!);
     }
 
     internal static async Task<(string Text, bool Error)> CallAsync(CliArguments host, CliWorkspace workspace,
-        string tool, JsonElement input, CancellationToken token, IndexToolSession? session = null)
+        string tool, JsonElement input, CancellationToken token, IndexToolSession? session = null, CliCoordinator? owner = null)
     {
         try
         {
@@ -111,10 +121,15 @@ public static partial class CliApplication
                     if (workspace.WorktreeReadonly) throw new CliFailure("WORKTREE_READONLY", 5);
                     if (!host.Has("trusted") || !host.Has("allow-mutations"))
                         throw new CliFailure("MCP_MUTATIONS_DISABLED", 5);
-                    return await SyncChildAsync(workspace, input.TryGetProperty("full", out var full) && full.GetBoolean(), token);
+                    var full = input.TryGetProperty("full", out var value) && value.GetBoolean();
+                    if (owner != null) return (await UpdateResidentAsync(owner, workspace, full, token), false);
+                    using var output = new StringWriter();
+                    var exit = await RunAsync(["sync", "--root", workspace.Root, "--index", workspace.IndexPath,
+                        "--trusted", "--quiet", .. full ? new[] { "--full" } : Array.Empty<string>()], output, TextWriter.Null, token);
+                    return (output.ToString().Trim(), exit != 0);
                 }
             }
-            return (await QueryAsync(host, workspace, tool, input, token, session), false);
+            return (await QueryAsync(host, workspace, tool, input, token, session, owner), false);
         }
         catch (Exception error) when (error is not OutOfMemoryException and not OperationCanceledException)
         {
@@ -123,14 +138,17 @@ public static partial class CliApplication
     }
 
     private static async Task<string> QueryAsync(CliArguments options, CliWorkspace workspace, string tool,
-        JsonElement input, CancellationToken token, IndexToolSession? session = null)
+        JsonElement input, CancellationToken token, IndexToolSession? session = null, CliCoordinator? owner = null)
     {
         var trusted = options.Has("trusted");
         if (tool == "read" && !trusted) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
         if (!File.Exists(workspace.IndexPath)) throw new CliFailure("INDEX_MISSING", 3);
         if (trusted && !workspace.WorktreeReadonly && (tool == "check_docs"
             || tool == "locate" && input.TryGetProperty("scope", out var scope) && scope.GetString() == "docs"))
-            await IncrementalSyncPlanner.SyncMarkdownAsync(workspace.Root, workspace.IndexPath, token);
+        {
+            if (owner != null) await UpdateResidentAsync(owner, workspace, false, token);
+            else await IncrementalSyncPlanner.SyncMarkdownAsync(workspace.Root, workspace.IndexPath, token);
+        }
         var indexRoot = workspace.WorktreeReadonly ? Path.GetDirectoryName(Path.GetDirectoryName(workspace.IndexPath)!)! : workspace.Root;
         var uuid = CliWorkspaceState.Open(indexRoot, false).WorkspaceUuid;
         if (options.Has("map"))
@@ -180,54 +198,6 @@ public static partial class CliApplication
                 e.Kind, e.Certainty, e.Producer, evidence = Location(e.Evidence)
             })
         }, Json);
-    }
-
-    private static ProcessStartInfo CreateChild(CliWorkspace workspace)
-    {
-        var start = new ProcessStartInfo(Environment.ProcessPath ?? throw new CliFailure("SYNC_START_FAILED", 6))
-        {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-            RedirectStandardError = true, RedirectStandardInput = true, WorkingDirectory = workspace.Root
-        };
-        if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, Path.GetFileName(typeof(CliApplication).Assembly.Location)));
-        return start;
-    }
-
-    private static async Task<(string, bool)> SyncChildAsync(CliWorkspace workspace, bool full, CancellationToken token)
-    {
-        var start = CreateChild(workspace);
-        foreach (var argument in new[] { "sync", "--root", workspace.Root, "--index", workspace.IndexPath, "--trusted", "--quiet" })
-            start.ArgumentList.Add(argument);
-        if (full) start.ArgumentList.Add("--full");
-        using var process = Process.Start(start) ?? throw new CliFailure("SYNC_START_FAILED", 6);
-        process.StandardInput.Close();
-        var stdout = ReadReplyAsync();
-        var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
-        try
-        {
-            await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(token));
-            var reply = await stdout;
-            if (reply.Length is 0 or > 8192 || string.IsNullOrWhiteSpace(reply)) throw new CliFailure("SYNC_OUTPUT_INVALID", 6);
-            return (reply.Trim(), process.ExitCode != 0);
-        }
-        finally
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync(CancellationToken.None);
-            }
-        }
-
-        async Task<string> ReadReplyAsync()
-        {
-            var buffer = new char[8193];
-            var count = await process.StandardOutput.ReadBlockAsync(buffer.AsMemory(), token);
-            if (count == buffer.Length)
-                await process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, token);
-            return new string(buffer, 0, count);
-        }
     }
 
     private static (string Code, int ExitCode) GraphFailure(Exception error) => error switch

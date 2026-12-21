@@ -29,7 +29,6 @@ internal sealed class CliCoordinator : IAsyncDisposable
     private bool disposed;
     private CoordinatorWatch? watch;
     private string? watchError;
-    internal WatchWindow? Window { get; }
     internal CoordinatorOwner Owner { get; }
     internal Task Stopped => Task.WhenAll(listener, runner);
     // A test observer controls admission interleavings while exercising the actual IPC and writer.
@@ -50,17 +49,13 @@ internal sealed class CliCoordinator : IAsyncDisposable
     }
 
     internal CliCoordinator(IndexWriter writer,
-        Func<CoordinatorUpdate, CancellationToken, Task<CliIndexBuild>>? build = null,
-        WatchWindow? window = null)
+        Func<CoordinatorUpdate, CancellationToken, Task<CliIndexBuild>>? build = null)
     {
         this.writer = writer;
         executor = build is null ? new CoordinatorExecutor(writer) : null;
         this.build = build ?? executor!.BuildAsync;
         var instance = Guid.NewGuid();
-        Window = window;
-        committed = window?.Resumed;
-        desiredRevision = committedRevision = window?.Revision ?? 0;
-        Owner = window?.Owner ?? new(CoordinatorProtocol.Version, instance, writer.WorkspaceUuid, writer.CanonicalRoot,
+        Owner = new(CoordinatorProtocol.Version, instance, writer.WorkspaceUuid, writer.CanonicalRoot,
             writer.IndexPath, "sharpdeps-" + instance.ToString("N"), Environment.ProcessId, writer.LeaseStartUtc);
         // Prepare the actual listener before publishing its endpoint. Ownership still comes only from writer.
         var first = NewPipe();
@@ -197,8 +192,15 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 CliIndexBuild? built = null;
                 try
                 {
+                    batch.VerifyWatchInputs?.Invoke(operation.Token);
+                    var monitor = Watch;
+                    var revision = monitor?.Revision ?? 0;
                     if (batch.VerifyWatchInputs != null || executor != null && !batch.Update.Full && writer.CanReadSnapshot)
-                        batch.Update = IncrementalSyncPlanner.Plan(batch.Update, operation.Token);
+                    {
+                        using var plan = PhaseMetrics.Measure("sync.plan");
+                        batch.Update = monitor?.Plan(batch.Update, revision, operation.Token)
+                            ?? IncrementalSyncPlanner.Plan(batch.Update, operation.Token);
+                    }
                     var unchanged = executor != null && batch.Update.Noop is { } previous
                         && Current(previous, operation.Token);
                     if (!unchanged) built = await build(batch.Update, operation.Token);
@@ -223,10 +225,8 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         }
                         var result = built?.Result() ?? batch.Update.Noop!;
                         metrics?.Complete();
-                        if (result.UpdateMode != "noop") Window?.Used();
-                        committed = Window?.Resumed is { } resumed && result == resumed with { UpdateMode = "noop" }
-                            ? resumed : result;
-                        if (Window != null && batch.VerifyWatchInputs != null) Window.Resumed = null;
+                        monitor?.Committed(revision);
+                        committed = result;
                         committedRevision = captured;
                         if (batch.VerifyWatchInputs is not null) watchError = null;
                         state = pending.Count == 0 ? "idle" : "dirty";

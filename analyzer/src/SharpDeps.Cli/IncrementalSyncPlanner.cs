@@ -5,6 +5,7 @@ using SharpDeps.Index;
 
 internal sealed record SyncPlan(long Generation, string[] Inputs, string[] Changed, bool Rebuild, string? TrackedKey = null)
 {
+    internal Action? VerifyChanges { get; init; }
     internal SyncInputs? Previous { get; init; }
     internal IReadOnlyDictionary<string, long>? DirectoryTimes { get; init; }
     internal bool DocumentsOnly { get; init; }

@@ -30,6 +30,11 @@ public static partial class CliIndexer
     {
         if (!IncrementalSyncPlanner.ExternalUnchanged(external))
             throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+        if (plan.VerifyChanges != null)
+        {
+            plan.VerifyChanges();
+            return;
+        }
         if (plan.DirectoryTimes is { } times &&
             (plan.TrackedKey == null || GitStamp(options.Root) is { } stamp && plan.TrackedKey.StartsWith(stamp, StringComparison.Ordinal)) &&
             IncrementalSyncPlanner.ExternalUnchanged(times))

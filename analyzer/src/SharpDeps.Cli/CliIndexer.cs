@@ -1049,6 +1049,7 @@ public static partial class CliIndexer
             EditProofs = editProofs,
             ProjectedRelations = semanticEdges,
             TrackedKey = trackedKey,
+            WatchGuard = markdownOnly ? plan!.VerifyChanges : null,
             Partition = markdownOnly ? previous!.Partition : null,
             OmittedCodeNodes = markdownOnly ? previous!.OmittedCodeNodes : 0,
             DeferredSearchLength = markdownOnly ? previous!.DeferredSearchLength : null,
