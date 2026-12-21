@@ -139,19 +139,42 @@ internal sealed class SourceFile(string text, bool changed)
         if (!signature.StartsWith(prefix+"(",StringComparison.Ordinal)) return false;
         var actual = methodNode.ParameterList.Parameters;
         var saved = SyntaxFactory.ParseParameterList(signature[prefix.Length..(end+1)]).Parameters;
-        return actual.Count == saved.Count && actual.Select(Parameter).SequenceEqual(saved.Select(Parameter));
+        if (actual.Count != saved.Count) return false;
+        for (var i = 0; i < actual.Count; i++)
+        {
+            using var expected = Parameter(saved[i]).GetEnumerator();
+            foreach (var part in Parameter(actual[i]))
+                if (!expected.MoveNext() || expected.Current != part && !expected.Current.EndsWith("." + part, StringComparison.Ordinal))
+                    return false;
+            if (expected.MoveNext()) return false;
+        }
+        return true;
     }
 
-    private static string Parameter(ParameterSyntax parameter)
+    private static IEnumerable<string> Parameter(ParameterSyntax parameter)
     {
-        var modifiers = parameter.Modifiers.Where(m => m.Kind() is SyntaxKind.RefKeyword or SyntaxKind.InKeyword or SyntaxKind.OutKeyword);
-        var type = parameter.Type?.DescendantTokens().Where(t => t.Kind() is not (SyntaxKind.DotToken or SyntaxKind.ColonColonToken)
-            && t.GetNextToken().Kind() is not (SyntaxKind.DotToken or SyntaxKind.ColonColonToken)) ?? [];
-        return string.Concat(modifiers.Concat(type).Select(t => t.ValueText switch
+        foreach (var modifier in parameter.Modifiers)
+            if (modifier.Kind() is SyntaxKind.RefKeyword or SyntaxKind.InKeyword or SyntaxKind.OutKeyword)
+                yield return modifier.ValueText;
+        var prefix = "";
+        foreach (var token in parameter.Type?.DescendantTokens() ?? [])
         {
-            "int" => "Int32", "uint" => "UInt32", "long" => "Int64", "ulong" => "UInt64", "short" => "Int16", "ushort" => "UInt16",
-            "bool" => "Boolean", "byte" => "Byte", "sbyte" => "SByte", "char" => "Char", "string" => "String", "object" => "Object",
-            "float" => "Single", "double" => "Double", "decimal" => "Decimal", _ => t.ValueText
-        })).Replace("String?","String").Replace("Object?","Object");
+            if (token.Kind() is SyntaxKind.DotToken or SyntaxKind.ColonColonToken) continue;
+            if (token.Parent is SimpleNameSyntax && token.GetNextToken().Kind() is SyntaxKind.DotToken or SyntaxKind.ColonColonToken)
+            {
+                prefix += token.ValueText + ".";
+                continue;
+            }
+            if (token.IsKind(SyntaxKind.QuestionToken) && token.GetPreviousToken().ValueText is "string" or "object" or "String" or "Object")
+                continue;
+            yield return token.Parent is not PredefinedTypeSyntax ? prefix + token.ValueText : token.ValueText switch
+            {
+                "int" => "System.Int32", "uint" => "System.UInt32", "long" => "System.Int64", "ulong" => "System.UInt64",
+                "short" => "System.Int16", "ushort" => "System.UInt16", "bool" => "System.Boolean", "byte" => "System.Byte",
+                "sbyte" => "System.SByte", "char" => "System.Char", "string" => "System.String", "object" => "System.Object",
+                "float" => "System.Single", "double" => "System.Double", "decimal" => "System.Decimal", _ => token.ValueText
+            };
+            prefix = "";
+        }
     }
 }

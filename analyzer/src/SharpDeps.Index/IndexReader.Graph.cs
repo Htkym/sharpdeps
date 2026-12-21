@@ -31,7 +31,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
     internal sealed class Cache
     {
         internal readonly Dictionary<int,Symbol> Symbols = [];
-        internal readonly Dictionary<Edge,string> Sites = [];
+        internal readonly Dictionary<Edge,(string Path, int Line)> Sites = [];
         internal CsrGraphCache? Graph;
         internal CsrGraphCache? PreviousGraph;
         internal CsrGraphCache Adjacency(IndexReader reader, CancellationToken token)
@@ -207,17 +207,18 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
 
     private string Site(Edge edge)
     {
-        if (cache.Sites.TryGetValue(edge, out var site)) return site;
-        using var command = reader.Command("""
-            SELECT f.path,e.first_line FROM edges e JOIN all_files f ON e.site_file_id=f.file_id
-            WHERE e.src_sid=$src AND e.dst_sid=$dst AND e.kind_id=$kind
-            """, ("$src",edge.Source), ("$dst",edge.Target), ("$kind",edge.Kind));
-        using var rows = command.ExecuteReader();
-        if (!rows.Read()) throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing edge location.");
-        site = $"{rows.GetString(0)}:{rows.GetInt32(1)}" + (edge.Hits == 1 ? "" : $" (x{edge.Hits})");
-        if (cache.Sites.Count >= 1024) cache.Sites.Clear();
-        cache.Sites.Add(edge, site);
-        return site;
+        if (!cache.Sites.TryGetValue(edge, out var site))
+        {
+            using var command = reader.Command("""
+                SELECT f.path,e.first_line FROM edges e JOIN all_files f ON e.site_file_id=f.file_id
+                WHERE e.src_sid=$src AND e.dst_sid=$dst AND e.kind_id=$kind
+                """, ("$src",edge.Source), ("$dst",edge.Target), ("$kind",edge.Kind));
+            using var rows = command.ExecuteReader();
+            if (!rows.Read()) throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing edge location.");
+            if (cache.Sites.Count >= 1024) cache.Sites.Clear();
+            cache.Sites[edge] = site = (rows.GetString(0),rows.GetInt32(1));
+        }
+        return $"{site.Path}:{site.Line}" + (Stale(site.Path) ? " [stale-lines]" : "") + (edge.Hits == 1 ? "" : $" (x{edge.Hits})");
     }
 
     private bool Visible(Edge e) => Flag("includeTests") || !Graph.IsTest(e.Source) && !Graph.IsTest(e.Target);
@@ -379,9 +380,10 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         }
     }
 
-    private Symbol Summary(Symbol symbol)
+    private Symbol Summary(Symbol symbol) => Stale(symbol.Path) ? symbol with { StaleLines = true } : symbol;
+
+    private bool Stale(string path)
     {
-        var path = symbol.Path;
         if (!stale.TryGetValue(path, out var changed))
         {
             using var command = reader.Command("SELECT size,mtime_ns,sha256 FROM files WHERE path=$path AND kind<>4", ("$path",path));
@@ -400,7 +402,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             }
             stale.Add(path,changed);
         }
-        return changed ? symbol with { StaleLines = true } : symbol;
+        return changed;
     }
 
     private Symbol Source(Symbol symbol, bool read, StringBuilder bodies, int max)

@@ -98,6 +98,63 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task DirtyOverloadsKeepTheNamespaceOfTheParameterType()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        var file = Path.Combine(fixture.Root, "App/App.cs");
+        const string left = "    public string Find(Left.Item value) => \"left\";\n";
+        const string right = "    public string Find(Right.Item value) => \"right\";\n";
+        const string prefix = "namespace Left { public class Item {} }\nnamespace Right { public class Item {} }\nclass App {\n";
+        File.WriteAllText(file, prefix + left + right + "}");
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+        using var session = new IndexToolSession(options.IndexPath);
+        var located = JsonElement.Parse(session.Query(fixture.Root, "locate", JsonSerializer.SerializeToElement(
+            new { workspaceUuid = options.WorkspaceUuid, queries = new[] { "App.Find" } }), true, token));
+        var id = "#" + located.GetProperty("results").EnumerateArray().Single(s => s.GetProperty("startLine").GetInt32() == 4)
+            .GetProperty("sid").GetInt32();
+        string Read() => session.Query(fixture.Root, "read", JsonSerializer.SerializeToElement(
+            new { workspaceUuid = options.WorkspaceUuid, targets = new[] { id }, trusted = true }), token: token);
+        File.WriteAllText(file, prefix + right + "}");
+        var missing = Read();
+        Assert.Contains("[stale-lines]", missing);
+        Assert.DoesNotContain("right", missing);
+        File.WriteAllText(file, prefix + right.Replace("Right.Item", "global::Item") + "}\nclass Item {}");
+        Assert.Contains("[stale-lines]", Read());
+        File.WriteAllText(file, prefix + right + left + "}");
+        Assert.Contains(left.Trim(), Read());
+    }
+
+    [Fact]
+    public async Task InspectChecksTheCallSiteOnEachRequestEvenWhenTheCalleeHasNotChanged()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        var file = Path.Combine(fixture.Root, "App/App.cs");
+        var body = File.ReadAllText(file);
+        File.WriteAllText(file, body + "\n");
+        var stamp = File.GetLastWriteTimeUtc(file);
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+        using var session = new IndexToolSession(options.IndexPath);
+        string Inspect() => session.Query(fixture.Root, "inspect", JsonSerializer.SerializeToElement(
+            new { workspaceUuid = options.WorkspaceUuid, queries = new[] { "Library.Read" }, trusted = true }), token: token);
+        var fresh = Inspect();
+        Assert.Contains("App/App.cs:1", fresh);
+        Assert.DoesNotContain("[stale-lines]", fresh);
+        File.WriteAllText(file, "\n" + body);
+        File.SetLastWriteTimeUtc(file, stamp);
+        Assert.Contains("App/App.cs:1 [stale-lines]", Inspect());
+        File.WriteAllText(file, body + "\n");
+        Assert.Equal(fresh, Inspect());
+    }
+
+    [Fact]
     public async Task ImpactFindsOnlyReachableTestClassesRoutesAndDocuments()
     {
         using var fixture = new Fixture();
@@ -133,7 +190,8 @@ public sealed partial class IncrementalSyncTests
                     void Helper() => Library.Read();
                     [Xunit.Theory] void Other() => Api.Unrelated();
                 }
-                interface IHandler { int Run(); int Other(); }
+                interface IRoot { }
+                interface IHandler : IRoot { int Run(); int Other(); }
                 class Handler : IHandler
                 {
                     public int Run() => Library.Read();
@@ -160,6 +218,13 @@ public sealed partial class IncrementalSyncTests
                 }
                 class Eight { [Xunit.Fact] void Check() => Levels.G(); }
                 class Nine { [Xunit.Fact] void Check() => Levels.H(); }
+                class Base { }
+                class Derived : Base
+                {
+                    public static void One() { }
+                    public static void Two() { }
+                }
+                class Inherited { [Xunit.Fact] void Check() => Derived.Two(); }
             }
             """);
         File.WriteAllText(Path.Combine(fixture.Root, "Guide.md"), "---\nsharpdeps:\n  symbols:\n    - documentationId: M:Library.Read\n---\n");
@@ -189,5 +254,17 @@ public sealed partial class IncrementalSyncTests
         var shortList = JsonElement.Parse(session.Query(fixture.Root, "relations", limited, token: token));
         Assert.True(shortList.GetProperty("truncated").GetBoolean());
         Assert.Equal("Sales.Direct", Assert.Single(shortList.GetProperty("affectedTests").EnumerateArray()).GetString());
+        Assert.Equal(["Sales.Inherited"], Tests("Sales.Base", "Sales.Derived.One"));
+        Assert.Equal(["Sales.Inherited"], Tests("Sales.Derived.One", "Sales.Base"));
+        Assert.DoesNotContain("Sales.Different", Tests("Sales.Handler"));
+        Assert.Contains("Sales.Different", Tests("Sales.IRoot"));
+        Assert.Contains("Sales.Different", Tests("Sales.Handler", "Sales.IRoot"));
+
+        string[] Tests(params string[] symbols)
+        {
+            var query = JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, mode = "impact", symbols });
+            var impact = JsonElement.Parse(session.Query(fixture.Root, "relations", query, token: token));
+            return impact.GetProperty("affectedTests").Deserialize<string[]>()!;
+        }
     }
 }

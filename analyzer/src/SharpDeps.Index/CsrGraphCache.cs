@@ -252,8 +252,8 @@ internal sealed class CsrGraphCache
 
     internal IEnumerable<int> Impact(IEnumerable<int> roots, CancellationToken token)
     {
-        var seen = new HashSet<int>();
-        var queue = new List<(int Sid, bool ViaImplementation)>();
+        var seen = new Dictionary<int,(bool Direct, bool Members)>();
+        var queue = new List<(int Sid, bool ViaImplementation, bool First)>();
         foreach (var root in roots) Visit(root, true);
         var start = 0;
         for (var depth = 0; depth <= 8 && start < queue.Count; depth++)
@@ -262,8 +262,8 @@ internal sealed class CsrGraphCache
             for (; start < end; start++)
             {
                 token.ThrowIfCancellationRequested();
-                var (id, viaImplementation) = queue[start];
-                yield return id;
+                var (id, viaImplementation, first) = queue[start];
+                if (first) yield return id;
                 if (depth == 8) continue;
                 foreach (var edge in Adjacent(id))
                 {
@@ -281,11 +281,13 @@ internal sealed class CsrGraphCache
 
         void Visit(int id, bool includeMembers, bool viaImplementation = false)
         {
-            if (!seen.Add(id)) return;
-            queue.Add((id,viaImplementation));
-            if (includeMembers)
-                foreach (var e in Adjacent(id,"outgoing"))
-                    if (e.Kind == 20 && seen.Add(e.Target)) queue.Add((e.Target,false));
+            ref var state = ref CollectionsMarshal.GetValueRefOrAddDefault(seen,id,out var visited);
+            if (!visited || !viaImplementation && !state.Direct) queue.Add((id,viaImplementation,!visited));
+            state.Direct |= !viaImplementation;
+            if (!includeMembers || state.Members) return;
+            state.Members = true;
+            foreach (var e in Adjacent(id,"outgoing"))
+                if (e.Kind == 20) Visit(e.Target,false);
         }
     }
 
