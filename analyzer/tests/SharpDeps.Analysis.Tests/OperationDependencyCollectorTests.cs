@@ -114,6 +114,9 @@ public sealed class OperationDependencyCollectorTests : IDisposable
         var result = collector.Collect([input]);
         if (compareProject)
         {
+            var repeated = collector.Collect([input], TestContext.Current.CancellationToken);
+            Assert.Equal(result.Evidence, repeated.Evidence);
+            Assert.Equal(result.HarnessEvidence, repeated.HarnessEvidence);
             var parallel = new OperationDependencyCollector(resolver, documents, index, ProfileHash)
                 .CollectProject(input, TestContext.Current.CancellationToken);
             Assert.Equal(result.Stats, parallel.Stats);
@@ -121,8 +124,8 @@ public sealed class OperationDependencyCollectorTests : IDisposable
             Assert.Equal(result.HarnessEvidence, parallel.HarnessEvidence);
             var expected = new DeclarationDependencyCollector(resolver, documents, index, ProfileHash)
                 .Collect([input], TestContext.Current.CancellationToken);
-            Assert.Equal(expected.Select(e => e.Evidence.Id).Order(),
-                parallel.Declarations.Select(e => e.Evidence.Id).Order());
+            Assert.Equal(expected.Select(e => e.Evidence).OrderBy(e => e.Id),
+                parallel.Declarations.Select(e => e.Evidence).OrderBy(e => e.Id));
         }
         return new Collected(index, result.Evidence, result.Stats, result.HarnessEvidence);
     }

@@ -285,9 +285,7 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
             : resolver.ResolveCanonicalMemberId(owner, key);
         var mapped = documents.RazorLocation(site.SyntaxTree, site.Span, hint ?? owner?.Name);
         if (mapped is not null) document = documents.RazorDocument(mapped);
-        var line = site.GetLocation().GetLineSpan();
-        var span = mapped?.ToPhysicalSpan() ?? new(site.Span.Start, site.Span.Length, line.StartLinePosition.Line,
-            line.StartLinePosition.Character, line.EndLinePosition.Line, line.EndLinePosition.Character);
+        var span = mapped?.ToPhysicalSpan() ?? EvidenceTree.Position(site.Span, site.GetLocation().GetLineSpan());
         var relation = Identity.RelationId("symbolResolved", member ?? sourceId, targetId, profile);
         var id = Identity.EvidenceId(relation, kind, document.Id, $"{span.Start}:{span.Length}");
         results.Add(new(new(id, relation, sourceId, targetId, sourceId, member, targetId, null, kind,

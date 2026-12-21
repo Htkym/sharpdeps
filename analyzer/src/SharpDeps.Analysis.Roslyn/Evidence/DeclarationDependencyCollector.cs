@@ -24,17 +24,9 @@ public sealed class DeclarationDependencyCollector
 {
     private static readonly byte[] MvcPublicKeyToken = [0xad, 0xb9, 0x79, 0x38, 0x29, 0xdd, 0xae, 0x60];
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    private readonly EndpointFacts _endpoints;
-    private readonly EvidenceTree _tree = new();
-    private readonly SymbolResolver _resolver;
-    private readonly SourceDocumentRegistry _documents;
-    private readonly string _profileHash;
-    private readonly Dictionary<string, IndexedType> _typesById;
-    private readonly Dictionary<string, string> _contentHashByDocument;
-    private readonly Dictionary<(string Source, string Target), string> _relations = [];
+    private readonly EvidenceTree _tree;
     private readonly HashSet<string> _harnessSeen = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<HarnessDeclarationOwner>> _harnessOwners = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _ordinaryMethodIds;
     private readonly List<CollectedEvidence> _results = [];
     private readonly List<CollectedEvidence> _memberFacts = [];
     private int _httpGetTemplateChars;
@@ -44,17 +36,11 @@ public sealed class DeclarationDependencyCollector
         SymbolResolver resolver,
         SourceDocumentRegistry documents,
         SymbolIndex index,
-        string profileHash)
+        string profileHash) : this(new EvidenceTree(resolver, documents, resolver.Lookup(index), profileHash))
     {
-        _endpoints = new(resolver, documents, profileHash);
-        _resolver = resolver;
-        _documents = documents;
-        _profileHash = profileHash;
-        var lookup = resolver.Lookup(index);
-        _typesById = lookup.Types;
-        _ordinaryMethodIds = lookup.Methods;
-        _contentHashByDocument = lookup.Hashes;
     }
+
+    internal DeclarationDependencyCollector(EvidenceTree tree) => _tree = tree;
 
     public IReadOnlyList<CollectedEvidence> Collect(
         IReadOnlyList<SymbolIndexInput> inputs,
@@ -62,7 +48,7 @@ public sealed class DeclarationDependencyCollector
     {
         Begin(cancellationToken);
         foreach (var input in inputs)
-        foreach (var tree in input.EvidenceTrees(_documents))
+        foreach (var tree in input.EvidenceTrees(_tree.Documents))
             CollectTree(input, tree);
         return Finish();
     }
@@ -71,7 +57,7 @@ public sealed class DeclarationDependencyCollector
     {
         _metadataCancellationToken.ThrowIfCancellationRequested();
         var model = input.Compilation.GetSemanticModel(tree);
-        StartTree(input, tree);
+        _tree.Begin(input, tree, _metadataCancellationToken);
         foreach (var node in tree.GetRoot(_metadataCancellationToken).DescendantNodes()) Visit(model, input, node);
     }
 
@@ -79,15 +65,11 @@ public sealed class DeclarationDependencyCollector
     {
         _results.Clear();
         _memberFacts.Clear();
-        _relations.Clear();
         _harnessSeen.Clear();
         _harnessOwners.Clear();
         _httpGetTemplateChars = 0;
         _metadataCancellationToken = token;
     }
-
-    internal void StartTree(SymbolIndexInput input, SyntaxTree tree)
-        => _tree.Begin(tree, _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true);
 
     internal void Visit(SemanticModel model, SymbolIndexInput input, SyntaxNode node)
     {
@@ -95,7 +77,7 @@ public sealed class DeclarationDependencyCollector
             && model.GetTypeInfo(hub).Type is INamedTypeSymbol { TypeArguments.Length: > 0 } context
             && context.ContainingNamespace.ToDisplayString() == "Microsoft.AspNetCore.SignalR"
             && hub.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } containingType)
-            _endpoints.Add(input, model.GetDeclaredSymbol(containingType), hub, _memberFacts, "uses_hub_context", context.TypeArguments[0]);
+            _tree.Endpoints.Add(input, model.GetDeclaredSymbol(containingType), hub, _memberFacts, "uses_hub_context", context.TypeArguments[0]);
         if (node is BaseTypeDeclarationSyntax type) CollectTypeDeclaration(model, input, type, _results);
         if (node is DelegateDeclarationSyntax declaration) CollectDelegate(model, input, declaration, _results);
     }
@@ -114,7 +96,7 @@ public sealed class DeclarationDependencyCollector
     {
         foreach (var contract in namedType.AllInterfaces)
         {
-            if (_resolver.IsExternal(contract, input.VariantId)) continue;
+            if (_tree.Resolver.IsExternal(contract, input.VariantId)) continue;
             foreach (var target in contract.GetMembers())
             {
                 if (target is not (IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol or IEventSymbol)
@@ -129,13 +111,13 @@ public sealed class DeclarationDependencyCollector
                 AddMemberFact(input, source, target, site, span, "implements", results);
             }
         }
-        _endpoints.CollectDeclaration(input, namedType, syntax, results);
+        _tree.Endpoints.CollectDeclaration(input, namedType, syntax, results);
     }
 
     private void CollectMemberFacts(SymbolIndexInput input, ISymbol symbol, SyntaxNode declaration, TextSpan span,
         List<CollectedEvidence> results)
     {
-        _endpoints.CollectDeclaration(input, symbol, declaration, results);
+        _tree.Endpoints.CollectDeclaration(input, symbol, declaration, results);
         switch (symbol)
         {
             case IMethodSymbol method:
@@ -160,40 +142,37 @@ public sealed class DeclarationDependencyCollector
         SyntaxNode declaration, TextSpan writtenSpan, string kind, List<CollectedEvidence> results)
     {
         if (target?.ContainingType is not { } targetType
-            || _resolver.ResolveTypeId(source.ContainingType, input.VariantId) is not { } sourceTypeId
-            || !_typesById.ContainsKey(sourceTypeId)
-            || _resolver.ResolveCanonicalMemberId(source, input.VariantId) is not { } sourceMemberId
-            || _resolver.ResolveTypeId(targetType, input.VariantId) is not { } targetTypeId
-            || _resolver.ResolveCanonicalTargetMemberId(target, input.VariantId) is not { } targetMemberId)
+            || _tree.Resolver.ResolveTypeId(source.ContainingType, input.VariantId) is not { } sourceTypeId
+            || !_tree.Index.Types.TryGetValue(sourceTypeId, out var owner)
+            || _tree.Resolver.ResolveCanonicalMemberId(source, input.VariantId) is not { } sourceMemberId
+            || _tree.Resolver.ResolveTypeId(targetType, input.VariantId) is not { } targetTypeId
+            || _tree.Resolver.ResolveCanonicalTargetMemberId(target, input.VariantId) is not { } targetMemberId)
             return;
-        var ownerVariant = _typesById[sourceTypeId].ProjectVariantId;
+        var ownerVariant = owner.ProjectVariantId;
         var tree = declaration.SyntaxTree;
         if (string.IsNullOrEmpty(tree.FilePath) || writtenSpan.IsEmpty) return;
-        var document = _documents.ResolveTreeDocument(ownerVariant, tree)
-            ?? throw new InvalidOperationException("An evidence tree with a file path must resolve to a document.");
-        var span = tree.GetLineSpan(writtenSpan);
-        var physicalSpan = new PhysicalSpan(writtenSpan.Start, writtenSpan.Length,
-            span.StartLinePosition.Line, span.StartLinePosition.Character,
-            span.EndLinePosition.Line, span.EndLinePosition.Character);
-        var relationId = Identity.RelationId("symbolResolved", sourceMemberId, targetMemberId, _profileHash);
+        var document = _tree.Document(ownerVariant, tree);
+        var physicalSpan = EvidenceTree.Position(writtenSpan, tree.GetLineSpan(writtenSpan, _metadataCancellationToken));
+        var relationId = Identity.RelationId("symbolResolved", sourceMemberId, targetMemberId, _tree.ProfileHash);
         var evidenceId = Identity.EvidenceId(relationId, kind, document.Id,
             $"{physicalSpan.StartLine}:{physicalSpan.StartCharacter}:{physicalSpan.Length}");
         if (!_harnessSeen.Add(evidenceId)) return;
-        var external = _resolver.IsExternal(targetType, input.VariantId);
-        var contentHash = _contentHashByDocument.GetValueOrDefault(document.Id, document.ContentHash);
+        var external = _tree.Resolver.IsExternal(targetType, input.VariantId);
+        var indexedTarget = _tree.Index.Types.GetValueOrDefault(targetTypeId);
+        var contentHash = _tree.Index.Hashes.GetValueOrDefault(document.Id, document.ContentHash);
         results.Add(new CollectedEvidence(
             new EvidenceRecord(evidenceId, relationId, sourceTypeId, targetTypeId,
                 sourceTypeId, sourceMemberId, targetTypeId, targetMemberId, kind, document.Origin,
                 document.Id, physicalSpan, null, contentHash, "resolved",
                 PublicSurface.IsExternallyVisible(source), null),
             SourceVariantId: ownerVariant,
-            SourceNamespaceId: NamespaceOf(sourceTypeId),
-            TargetVariantId: TargetVariantOf(targetTypeId),
-            TargetNamespaceId: NamespaceOf(targetTypeId),
+            SourceNamespaceId: owner.NamespaceId,
+            TargetVariantId: indexedTarget?.ProjectVariantId,
+            TargetNamespaceId: indexedTarget?.NamespaceId,
             TargetIsExternal: external,
             CanonicalSourceMemberId: sourceMemberId,
             CanonicalTargetMemberId: targetMemberId,
-            TargetSymbol: external ? _resolver.DescribeHarnessTarget(targetType, target, input.VariantId) : null,
+            TargetSymbol: external ? _tree.Resolver.DescribeHarnessTarget(targetType, target, input.VariantId) : null,
             Producer: "roslyn-declaration"));
     }
 
@@ -211,7 +190,7 @@ public sealed class DeclarationDependencyCollector
         if (declaration is TypeDeclarationSyntax named)
             CollectTypeFacts(input, type, named, _memberFacts);
         var sourceTypeId = Identity.TypeId(input.VariantId, SymbolIndexBuilder.TypeKeyOf(type));
-        if (!_typesById.ContainsKey(sourceTypeId))
+        if (!_tree.Index.Types.ContainsKey(sourceTypeId))
         {
             // Not part of the index (implicit or generated): declarations about it are
             // not part of the model either.
@@ -255,7 +234,7 @@ public sealed class DeclarationDependencyCollector
             // Positional record parameters become properties; their types are part of
             // the type's surface, attributed to the primary constructor.
             var constructorId = record.ParameterList.Parameters.Count > 0
-                ? _resolver.ResolveMemberId(model.GetDeclaredSymbol(record.ParameterList.Parameters[0]), input.VariantId)
+                ? _tree.Resolver.ResolveMemberId(model.GetDeclaredSymbol(record.ParameterList.Parameters[0]), input.VariantId)
                 : null;
             foreach (var parameter in record.ParameterList.Parameters)
             {
@@ -292,7 +271,7 @@ public sealed class DeclarationDependencyCollector
         }
 
         var sourceTypeId = Identity.TypeId(input.VariantId, SymbolIndexBuilder.TypeKeyOf(type));
-        if (!_typesById.ContainsKey(sourceTypeId))
+        if (!_tree.Index.Types.ContainsKey(sourceTypeId))
         {
             return;
         }
@@ -352,7 +331,7 @@ public sealed class DeclarationDependencyCollector
             if (!memberSpan.IsEmpty && symbol is { IsImplicitlyDeclared: false })
                 CollectMemberFacts(input, symbol, declaration, memberSpan, _memberFacts);
             var visible = PublicSurface.IsExternallyVisible(symbol);
-            var id = _resolver.ResolveMemberId(symbol, input.VariantId);
+            var id = _tree.Resolver.ResolveMemberId(symbol, input.VariantId);
             if (type is not null)
                 CollectTypeSyntax(model, input, type, sourceTypeId, id, visible, "signature", results);
             foreach (var parameter in parameters)
@@ -418,7 +397,7 @@ public sealed class DeclarationDependencyCollector
                 publicSurface,
                 "attribute",
                 results);
-            if (ordinaryMethod && sourceMemberId is not null && _ordinaryMethodIds.Contains(sourceMemberId)
+            if (ordinaryMethod && sourceMemberId is not null && _tree.Index.Methods.Contains(sourceMemberId)
                 && results.Count > previousCount && HttpGetDeclaration(model, attribute, constructor, info) is { } declaration)
                 results[^1] = results[^1] with { HttpGetDeclaration = declaration };
         }
@@ -554,78 +533,15 @@ public sealed class DeclarationDependencyCollector
         string kind,
         List<CollectedEvidence> results)
     {
-        var targetTypeId = _resolver.ResolveTypeId(target, input.VariantId);
-        if (targetTypeId is null)
-        {
-            return;
-        }
-
-        var external = !_typesById.TryGetValue(targetTypeId, out var targetType);
-        var tree = syntax.SyntaxTree;
-        if (string.IsNullOrEmpty(tree.FilePath))
-        {
-            return;
-        }
-
-        var document = _tree.Resolve(_documents, input.VariantId, tree)
-            ?? throw new InvalidOperationException("An evidence tree with a file path must resolve to a document.");
-        var span = tree.GetLineSpan(syntax.Span);
-        var physicalSpan = new PhysicalSpan(
-            syntax.Span.Start,
-            syntax.Span.Length,
-            span.StartLinePosition.Line,
-            span.StartLinePosition.Character,
-            span.EndLinePosition.Line,
-            span.EndLinePosition.Character);
-        var spanKey = $"{physicalSpan.StartLine}:{physicalSpan.StartCharacter}:{physicalSpan.Length}";
-
-        if (!_relations.TryGetValue((sourceTypeId, targetTypeId), out var relationId))
-            _relations[(sourceTypeId, targetTypeId)] = relationId = Identity.RelationId("symbolResolved", sourceTypeId, targetTypeId, _profileHash);
-        var evidenceId = Identity.EvidenceId(relationId, kind, document.Id, spanKey);
-        if (_harnessOwners.TryGetValue(evidenceId, out var owners))
+        var source = new EvidenceTree.Owner(sourceTypeId, _tree.Index.Types.GetValueOrDefault(sourceTypeId)?.NamespaceId,
+            sourceMemberId, sourceMemberId, publicSurface);
+        if (_tree.TypeReference(input.VariantId, source, target, syntax, kind, declaration: true) is not { } row) return;
+        if (_harnessOwners.TryGetValue(row.Evidence.Id, out var owners))
         {
             owners.Add(new(sourceMemberId, publicSurface));
             return;
         }
-        _harnessOwners.Add(evidenceId, [new(sourceMemberId, publicSurface)]);
-
-        var contentHash = _contentHashByDocument.TryGetValue(document.Id, out var hash)
-            ? hash
-            : document.ContentHash;
-
-        results.Add(new CollectedEvidence(
-            new EvidenceRecord(
-                evidenceId,
-                relationId,
-                sourceTypeId,
-                targetTypeId,
-                sourceTypeId,
-                sourceMemberId,
-                targetTypeId,
-                null,
-                kind,
-                document.Origin,
-                document.Id,
-                physicalSpan,
-                _documents.MappedLocationFor(syntax, span),
-                contentHash,
-                "resolved",
-                publicSurface,
-                null),
-            SourceVariantId: input.VariantId,
-            SourceNamespaceId: NamespaceOf(sourceTypeId),
-            TargetVariantId: targetType?.ProjectVariantId,
-            TargetNamespaceId: targetType?.NamespaceId,
-            TargetIsExternal: external,
-            CanonicalSourceMemberId: sourceMemberId,
-            TargetSymbol: external
-                ? _resolver.DescribeHarnessTarget(target, null, input.VariantId) : null,
-            Producer: "roslyn-declaration"));
+        _harnessOwners.Add(row.Evidence.Id, [new(sourceMemberId, publicSurface)]);
+        results.Add(row);
     }
-
-    private string? NamespaceOf(string typeId)
-        => _typesById.TryGetValue(typeId, out var type) ? type.NamespaceId : null;
-
-    private string? TargetVariantOf(string typeId)
-        => _typesById.TryGetValue(typeId, out var type) ? type.ProjectVariantId : null;
 }

@@ -1,6 +1,9 @@
 namespace SharpDeps.Analysis.Roslyn.Evidence;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
+using SharpDeps.Analysis.Core.Identity;
+using SharpDeps.Analysis.Roslyn.Symbols;
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Contracts.Harness;
 
@@ -76,21 +79,78 @@ public static class PublicSurface
     };
 }
 
-internal sealed class EvidenceTree
+internal sealed class EvidenceTree(SymbolResolver resolver, SourceDocumentRegistry documents,
+    SymbolResolver.EvidenceIndex index, string profileHash)
 {
+    internal SymbolResolver Resolver => resolver;
+    internal SourceDocumentRegistry Documents => documents;
+    internal SymbolResolver.EvidenceIndex Index => index;
+    internal string ProfileHash => profileHash;
+    internal EndpointFacts Endpoints { get; } = new(resolver, documents, profileHash);
+    internal EvidenceTree Fork() => new(resolver, documents, index, profileHash);
+
+    private readonly Dictionary<(string Source, string Target), string> _relations = [];
     private SyntaxTree? _tree;
+    private string? _variant;
     private SourceDocument? _document;
+    private CancellationToken _token;
     private bool? _hasErrors;
 
-    internal void Begin(SyntaxTree tree, bool errorFree)
+    internal bool Begin(SymbolIndexInput input, SyntaxTree tree, CancellationToken token)
     {
+        var errorFree = resolver.ErrorFreeVariants?.Contains(input.VariantId) == true;
         _tree = tree;
+        _variant = input.VariantId;
         _document = null;
+        _token = token;
         _hasErrors = errorFree ? false : null;
+        _relations.Clear();
+        return errorFree;
     }
 
-    internal SourceDocument? Resolve(Symbols.SourceDocumentRegistry documents, string key, SyntaxTree tree)
-        => tree == _tree ? _document ??= documents.ResolveTreeDocument(key, tree) : documents.ResolveTreeDocument(key, tree);
+    internal SourceDocument Document(string variant, SyntaxTree tree)
+    {
+        var document = tree == _tree && variant == _variant
+            ? _document ??= documents.ResolveTreeDocument(variant, tree)
+            : documents.ResolveTreeDocument(variant, tree);
+        return document ?? throw new InvalidOperationException("An evidence tree with a file path must resolve to a document.");
+    }
+
+    internal static PhysicalSpan Position(TextSpan span, FileLinePositionSpan lines)
+        => new(span.Start, span.Length, lines.StartLinePosition.Line, lines.StartLinePosition.Character,
+            lines.EndLinePosition.Line, lines.EndLinePosition.Character);
+
+    internal readonly record struct Owner(string TypeId, string? NamespaceId, string? MemberId, string? CanonicalId, bool PublicSurface);
+
+    internal CollectedEvidence? TypeReference(string variant, Owner source, ITypeSymbol target, SyntaxNode syntax, string kind,
+        bool declaration, ISymbol? member = null, string? access = null)
+    {
+        var tree = syntax.SyntaxTree;
+        if (string.IsNullOrEmpty(tree.FilePath) || resolver.ResolveTypeId(target, variant) is not { } targetId) return null;
+        var document = Document(variant, tree);
+        var lines = tree.GetLineSpan(syntax.Span, _token);
+        var span = Position(syntax.Span, lines);
+        if (!_relations.TryGetValue((source.TypeId, targetId), out var relation))
+            _relations[(source.TypeId, targetId)] = relation = Identity.RelationId("symbolResolved", source.TypeId, targetId, profileHash);
+        var id = Identity.EvidenceId(relation, kind, document.Id, $"{span.StartLine}:{span.StartCharacter}:{span.Length}");
+        var external = !index.Types.TryGetValue(targetId, out var targetType);
+        var hash = declaration ? index.Hashes.GetValueOrDefault(document.Id, document.ContentHash) : document.ContentHash;
+
+        return new CollectedEvidence(
+            new EvidenceRecord(id, relation, source.TypeId, targetId, source.TypeId, source.MemberId,
+                targetId, resolver.ResolveMemberId(member, variant), kind, document.Origin, document.Id,
+                span, documents.MappedLocationFor(syntax, lines), hash, "resolved", source.PublicSurface, null),
+            SourceVariantId: variant,
+            SourceNamespaceId: source.NamespaceId,
+            TargetVariantId: targetType?.ProjectVariantId,
+            TargetNamespaceId: targetType?.NamespaceId,
+            TargetIsExternal: external,
+            CanonicalSourceMemberId: source.CanonicalId,
+            CanonicalTargetMemberId: resolver.ResolveCanonicalTargetMemberId(member, variant),
+            Access: access,
+            TargetSymbol: external ? resolver.DescribeHarnessTarget(target, member, variant) : null,
+            Producer: declaration ? "roslyn-declaration" : "roslyn-operation");
+    }
 
     internal bool HasErrors(SemanticModel model, SyntaxNode node, CancellationToken token)
     {

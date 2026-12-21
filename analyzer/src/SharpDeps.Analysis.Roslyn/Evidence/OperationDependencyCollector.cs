@@ -49,39 +49,17 @@ public sealed class OperationDependencyCollector
 {
     private const string DiAssembly = "Microsoft.Extensions.DependencyInjection.Abstractions";
     private static readonly byte[] DiPublicKeyToken = [0xad, 0xb9, 0x79, 0x38, 0x29, 0xdd, 0xae, 0x60];
-    private readonly EndpointFacts _endpoints;
-    private readonly EvidenceTree _tree = new();
-    private readonly SymbolResolver _resolver;
-    private readonly SymbolIndex _index;
-    private readonly SourceDocumentRegistry _documents;
-    private readonly Dictionary<string, IndexedType> _typesById;
-    private readonly string _profileHash;
+    private readonly EvidenceTree _tree;
     private readonly HashSet<string> _seen = [];
-    private readonly Dictionary<(string Source, string Target), string> _relations = [];
 
     public OperationDependencyCollector(
         SymbolResolver resolver,
         SourceDocumentRegistry documents,
         SymbolIndex index,
         string profileHash)
-    {
-        _endpoints = new(resolver, documents, profileHash);
-        _resolver = resolver;
-        _index = index;
-        _documents = documents;
-        _typesById = resolver.Lookup(index).Types;
-        _profileHash = profileHash;
-    }
+        => _tree = new(resolver, documents, resolver.Lookup(index), profileHash);
 
-    private OperationDependencyCollector(OperationDependencyCollector source)
-    {
-        _resolver = source._resolver;
-        _index = source._index;
-        _documents = source._documents;
-        _typesById = source._typesById;
-        _profileHash = source._profileHash;
-        _endpoints = source._endpoints;
-    }
+    private OperationDependencyCollector(OperationDependencyCollector source) => _tree = source._tree.Fork();
 
     internal OperationCollectionResult CollectTrees(SymbolIndexInput input, SyntaxTree[] trees, CancellationToken token)
         => CollectCore([input], trees, token, collectDeclarations: true);
@@ -90,7 +68,7 @@ public sealed class OperationDependencyCollector
         OperationPartition? prior = null, CollectedEvidence[]? saved = null,
         IReadOnlyDictionary<string, string>? hashes = null, bool rebindOperations = false)
     {
-        var trees = input.EvidenceTrees(_documents);
+        var trees = input.EvidenceTrees(_tree.Documents);
         if (trees.Length < 2)
             return CollectCore([input], trees, token, collectDeclarations: true);
 
@@ -100,7 +78,7 @@ public sealed class OperationDependencyCollector
         for (var i = 0; i < trees.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            if (_documents.ResolveTreeDocument(input.VariantId, trees[i]) is not { } document || !ids.Add(document.Id))
+            if (_tree.Documents.ResolveTreeDocument(input.VariantId, trees[i]) is not { } document || !ids.Add(document.Id))
                 return CollectCore([input], trees, token, collectDeclarations: true);
             documents[i] = document;
             if (document.Origin != "userSource" && hashes?.GetValueOrDefault(document.Id) != document.ContentHash)
@@ -109,7 +87,7 @@ public sealed class OperationDependencyCollector
 
         string? layout = null;
         var declarationsByFile = new byte[]?[trees.Length];
-        var shape = _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true
+        var shape = _tree.Resolver.ErrorFreeVariants?.Contains(input.VariantId) == true
             ? DeclarationHash(trees, documents, declarationsByFile, token, out layout) : null;
         CollectedEvidence[]? declarations = null;
         var parts = new OperationCollectionResult[trees.Length];
@@ -163,7 +141,7 @@ public sealed class OperationDependencyCollector
                     collectDeclarations: declarations is null);
             else if (declarations is null)
             {
-                var collector = new DeclarationDependencyCollector(_resolver, _documents, _index, _profileHash);
+                var collector = new DeclarationDependencyCollector(_tree.Fork());
                 collector.Begin(token);
                 collector.CollectTree(input, trees[i]);
                 parts[i] = parts[i] with { Declarations = collector.Finish() };
@@ -262,15 +240,14 @@ public sealed class OperationDependencyCollector
                 if (edit.Before.Contains(new TextSpan(span.Start, span.Length))) continue;
                 if (rebase && span.Start >= edit.Before.End)
                 {
-                    var offset = span.Start + delta;
-                    var position = tree.GetLineSpan(new(offset, span.Length), token);
-                    var line = position.StartLinePosition;
-                    var key = row.Producer == "roslyn-endpoint" ? $"{offset}:{span.Length}" : $"{line.Line}:{line.Character}:{span.Length}";
+                    var offset = new TextSpan(span.Start + delta, span.Length);
+                    var position = EvidenceTree.Position(offset, tree.GetLineSpan(offset, token));
+                    var key = row.Producer == "roslyn-endpoint" ? $"{offset.Start}:{span.Length}"
+                        : $"{position.StartLine}:{position.StartCharacter}:{span.Length}";
                     evidence = evidence with
                     {
                         Id = Identity.EvidenceId(evidence.RelationId, evidence.Kind, source.Id, key),
-                        PhysicalSpan = new(offset, span.Length, line.Line, line.Character,
-                            position.EndLinePosition.Line, position.EndLinePosition.Character)
+                        PhysicalSpan = position
                     };
                 }
                 result.Add(row with { Evidence = evidence with { SourceContentHash = source.ContentHash } });
@@ -288,7 +265,7 @@ public sealed class OperationDependencyCollector
     {
         using var positions = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Append(digest, _profileHash);
+        Append(digest, _tree.ProfileHash);
         for (var i = 0; i < trees.Length; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -364,8 +341,8 @@ public sealed class OperationDependencyCollector
         SyntaxTree[]? selectedTrees, CancellationToken cancellationToken, bool collectDeclarations = false,
         SyntaxNode? body = null)
     {
-        var declarations = collectDeclarations
-            ? new DeclarationDependencyCollector(_resolver, _documents, _index, _profileHash) : null;
+        _seen.Clear();
+        var declarations = collectDeclarations ? new DeclarationDependencyCollector(_tree) : null;
         declarations?.Begin(cancellationToken);
         var results = new List<CollectedEvidence>();
         var harnessOnlyEvidence = new List<CollectedEvidence>();
@@ -384,10 +361,7 @@ public sealed class OperationDependencyCollector
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var model = input.Compilation.GetSemanticModel(tree);
-                var errorFree = _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true;
-                _tree.Begin(tree, errorFree);
-
-                declarations?.StartTree(input, tree);
+                var errorFree = _tree.Begin(input, tree, cancellationToken);
                 foreach (var root in body is null ? BodyRoots(model, input, declarations, cancellationToken) : [body])
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -600,7 +574,7 @@ public sealed class OperationDependencyCollector
                     }
                     extensionBindings.Add((previousCount, binding));
                 }
-                _endpoints.CollectInvocation(model, invocation, input, owner, harnessOnlyEvidence, cancellationToken);
+                _tree.Endpoints.CollectInvocation(model, invocation, input, owner, harnessOnlyEvidence, cancellationToken);
                 CollectRegistration(model, invocation, info, input, owner, harnessOnlyEvidence, cancellationToken);
                 return;
             }
@@ -880,7 +854,7 @@ public sealed class OperationDependencyCollector
             || !info.CandidateSymbols.IsEmpty || _tree.HasErrors(model, invocation.Syntax, cancellationToken)) return;
 
         if (owner is IMethodSymbol { IsImplicitlyDeclared: true, Name: "<Main>$" }) owner = owner.ContainingType;
-        if (!_resolver.IsExternal(method.ContainingType, input.VariantId))
+        if (!_tree.Resolver.IsExternal(method.ContainingType, input.VariantId))
         {
             AddEvidence(input, owner, method.ContainingType, invocation.Syntax, "calls_registration", results,
                 member: method);
@@ -1069,92 +1043,28 @@ public sealed class OperationDependencyCollector
         ISymbol? member = null,
         string? access = null)
     {
-        if (syntax is null)
+        if (syntax is null || owner is null) return;
+        var variant = input.VariantId;
+        if (!ReferenceEquals(_lastOwner, owner) || _lastVariant != variant)
         {
-            return;
-        }
-
-        var sourceTypeId = SourceTypeIdOf(owner, input);
-        if (sourceTypeId is null)
-        {
-            return;
-        }
-
-        var targetTypeId = _resolver.ResolveTypeId(target, input.VariantId);
-        if (targetTypeId is null)
-        {
-            return;
-        }
-
-        var external = !_typesById.TryGetValue(targetTypeId, out var targetType);
-        var tree = syntax.SyntaxTree;
-        if (string.IsNullOrEmpty(tree.FilePath))
-        {
-            return;
-        }
-
-        var document = _tree.Resolve(_documents, input.VariantId, tree)
-            ?? throw new InvalidOperationException("An evidence tree with a file path must resolve to a document.");
-        var span = tree.GetLineSpan(syntax.Span);
-        var physicalSpan = new PhysicalSpan(
-            syntax.Span.Start,
-            syntax.Span.Length,
-            span.StartLinePosition.Line,
-            span.StartLinePosition.Character,
-            span.EndLinePosition.Line,
-            span.EndLinePosition.Character);
-        var spanKey = $"{physicalSpan.StartLine}:{physicalSpan.StartCharacter}:{physicalSpan.Length}";
-
-        if (!_relations.TryGetValue((sourceTypeId, targetTypeId), out var relationId))
-            _relations[(sourceTypeId, targetTypeId)] = relationId = Identity.RelationId("symbolResolved", sourceTypeId, targetTypeId, _profileHash);
-        var evidenceId = Identity.EvidenceId(relationId, kind, document.Id, spanKey);
-        if (!_seen.Add(evidenceId))
-        {
-            return;
-        }
-
-        if (!ReferenceEquals(_lastOwner, owner) || _ownerVariant != input.VariantId)
-        {
-            _lastMemberId = _resolver.ResolveMemberId(owner, input.VariantId);
-            _lastCanonicalId = _resolver.ResolveCanonicalMemberId(owner, input.VariantId);
-            _lastPublic = PublicSurface.IsExternallyVisible(owner);
+            var type = owner switch
+            {
+                INamedTypeSymbol named => named,
+                IMethodSymbol { AssociatedSymbol: { } associated } => associated.ContainingType,
+                _ => owner.ContainingType
+            };
+            if (type is null) return;
+            var sameType = ReferenceEquals(_lastType, type) && _lastVariant == variant;
+            var id = sameType ? _source.TypeId : Identity.TypeId(variant, SymbolIndexBuilder.TypeKeyOf(type));
+            _source = new(id, sameType ? _source.NamespaceId : _tree.Index.Types.GetValueOrDefault(id)?.NamespaceId,
+                _tree.Resolver.ResolveMemberId(owner, variant), _tree.Resolver.ResolveCanonicalMemberId(owner, variant),
+                PublicSurface.IsExternallyVisible(owner));
+            _lastType = type;
             _lastOwner = owner;
-            _ownerVariant = input.VariantId;
+            _lastVariant = variant;
         }
-        var targetMemberId = member is null ? null : _resolver.ResolveMemberId(member, input.VariantId);
-        var contentHash = document.ContentHash;
-
-        results.Add(new CollectedEvidence(
-            new EvidenceRecord(
-                evidenceId,
-                relationId,
-                sourceTypeId,
-                targetTypeId,
-                sourceTypeId,
-                _lastMemberId,
-                targetTypeId,
-                targetMemberId,
-                kind,
-                document.Origin,
-                document.Id,
-                physicalSpan,
-                _documents.MappedLocationFor(syntax, span),
-                contentHash,
-                "resolved",
-                _lastPublic,
-                null),
-            SourceVariantId: input.VariantId,
-            SourceNamespaceId: _lastNamespaceId,
-            TargetVariantId: targetType?.ProjectVariantId,
-            TargetNamespaceId: targetType?.NamespaceId,
-            TargetIsExternal: external,
-            CanonicalSourceMemberId: _lastCanonicalId,
-            CanonicalTargetMemberId: _resolver.ResolveCanonicalTargetMemberId(member, input.VariantId),
-            Access: access,
-            TargetSymbol: external
-                ? _resolver.DescribeHarnessTarget(target, member, input.VariantId) : null,
-            Producer: "roslyn-operation"));
-
+        if (_tree.TypeReference(variant, _source, target, syntax, kind, declaration: false, member, access) is { } row
+            && _seen.Add(row.Evidence.Id)) results.Add(row);
     }
 
     /// <summary>
@@ -1162,32 +1072,7 @@ public sealed class OperationDependencyCollector
     /// belong to, lambdas and local functions to the member that contains them.
     /// </summary>
     private ISymbol? _lastOwner;
-    private string? _ownerVariant;
-    private string? _lastMemberId;
-    private string? _lastCanonicalId;
-    private bool _lastPublic;
     private INamedTypeSymbol? _lastType;
     private string? _lastVariant;
-    private string? _lastTypeId;
-    private string? _lastNamespaceId;
-
-    private string? SourceTypeIdOf(ISymbol? owner, SymbolIndexInput input)
-    {
-        var containingType = owner switch
-        {
-            INamedTypeSymbol type => type,
-            IMethodSymbol { AssociatedSymbol: not null } accessor => accessor.AssociatedSymbol!.ContainingType,
-            _ => owner?.ContainingType
-        };
-
-        if (containingType is null) return null;
-        if (!ReferenceEquals(containingType, _lastType) || _lastVariant != input.VariantId)
-        {
-            _lastTypeId = Identity.TypeId(input.VariantId, SymbolIndexBuilder.TypeKeyOf(containingType));
-            _lastNamespaceId = _typesById.GetValueOrDefault(_lastTypeId)?.NamespaceId;
-            _lastType = containingType;
-            _lastVariant = input.VariantId;
-        }
-        return _lastTypeId;
-    }
+    private EvidenceTree.Owner _source;
 }
