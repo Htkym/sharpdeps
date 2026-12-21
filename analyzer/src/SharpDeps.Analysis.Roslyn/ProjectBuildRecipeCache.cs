@@ -701,6 +701,26 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         return SourceText.From(buffer, buffer.Length, checksumAlgorithm: algorithm);
     }
 
+    internal static SyntaxTree Update(SyntaxTree tree, SourceHashAlgorithm algorithm, CancellationToken token)
+    {
+        var previous = tree.GetText(token);
+        var next = Read(tree.FilePath, algorithm, token);
+        if (previous.ChecksumAlgorithm == algorithm && previous.Encoding is { } before && next.Encoding is { } after
+            && before.WebName == after.WebName && before.Preamble.SequenceEqual(after.Preamble))
+        {
+            var oldText = previous.ToString().AsSpan();
+            var text = next.ToString().AsSpan();
+            var start = oldText.CommonPrefixLength(text);
+            var suffix = 0;
+            while (suffix < Math.Min(oldText.Length, text.Length) - start && oldText[^(suffix + 1)] == text[^(suffix + 1)])
+                suffix++;
+            var change = new TextChange(TextSpan.FromBounds(start, oldText.Length - suffix), text[start..^suffix].ToString());
+            var updated = previous.WithChanges(change);
+            if (updated.GetChecksum().AsSpan().SequenceEqual(next.GetChecksum().AsSpan())) next = updated;
+        }
+        return tree.WithChangedText(next);
+    }
+
     private sealed class ProjectState(CSharpCompilation compilation, GeneratorDriver driver, AdditionalText[] additional,
         GeneratedSourceDocumentInfo[] retained, SourceHashAlgorithm algorithm)
     {
@@ -714,7 +734,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             if (!initial)
             {
                 foreach (var tree in compilation.SyntaxTrees.Where(t => paths.Contains(t.FilePath)))
-                    compilation = compilation.ReplaceSyntaxTree(tree, tree.WithChangedText(Read(tree.FilePath, algorithm, token)));
+                    compilation = compilation.ReplaceSyntaxTree(tree, Update(tree, algorithm, token));
                 for (var i = 0; i < additional.Length; i++)
                 {
                     var current = additional[i];
