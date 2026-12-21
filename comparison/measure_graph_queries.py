@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 import statistics
 import subprocess
 import time
@@ -38,38 +39,41 @@ def rpc(process, method, params, identifier=None):
 def check(operation, data):
     if "errors" in data:
         raise RuntimeError(data["errors"])
-    if operation == "find_symbols" and not data["results"][0]["matches"]:
+    if data["truncated"]:
+        raise RuntimeError("Incomplete graph query response")
+    if operation == "locate" and not data["results"]:
         raise RuntimeError("The requested positive-control term returned no matches")
-    if operation == "check_docs" and "counts" not in data:
+    if operation == "check_docs" and not re.search(r"(?:^|\n)issues: \d+$", data["text"]):
         raise RuntimeError("Missing documentation check results")
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def measure(args, operation):
-    find = operation == "find_symbols"
-    request = {"query": args.term} if find else {}
-    cli_args = ["--term", args.term] if find else []
-    options = ["--root", str(args.root.resolve()), "--index", args.index]
+    find = operation == "locate"
+    request = {"queries": [args.term]} if find else {}
+    cli_args = ["--query", args.term] if find else []
+    options = ["--root", str(args.root.resolve())]
+    if args.index:
+        options += ["--index", args.index]
     times = {"cli_process_ms": [], "mcp_process_first_reply_ms": [], "mcp_first_call_ms": [], "mcp_repeat_call_ms": []}
     expected = None
     for _ in range(args.runs):
         start = time.perf_counter_ns()
-        result = subprocess.run([*command(args.cli), operation.replace("_", "-"), *options, *cli_args],
+        result = subprocess.run([*command(args.cli), operation.replace("_", "-"), "--json", *options, *cli_args],
                                 capture_output=True, timeout=60)
         times["cli_process_ms"].append(elapsed_ms(start))
         payload = json.loads(result.stdout)
-        expected_exit = int(not find and any(payload["counts"].values())) if "counts" in payload else 0
-        if result.returncode != expected_exit:
+        if result.returncode != 0:
             raise RuntimeError((result.returncode, payload))
         digest = check(operation, payload)
         if expected is not None and digest != expected:
             raise RuntimeError("Generation or response changed while measuring")
         expected = digest
         launch = time.perf_counter_ns()
-        with subprocess.Popen([*command(args.mcp), *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        with subprocess.Popen([*command(args.mcp or args.cli), "mcp", *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               encoding="utf-8") as process:
             try:
-                rpc(process, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                rpc(process, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                     "clientInfo": {"name": "sharpdeps-comparison", "version": "1"}}, 1)
                 rpc(process, "notifications/initialized", {})
                 for index, label in enumerate(("mcp_first_call_ms", "mcp_repeat_call_ms"), start=2):
@@ -78,7 +82,7 @@ def measure(args, operation):
                     times[label].append(elapsed_ms(start))
                     if index == 2:
                         times["mcp_process_first_reply_ms"].append(elapsed_ms(launch))
-                    if check(operation, json.loads(reply["content"][0]["text"])) != expected:
+                    if reply.get("isError") or reply["content"][0]["text"] != payload["text"]:
                         raise RuntimeError("MCP and CLI returned different evidence")
             finally:
                 process.stdin.close()
@@ -87,18 +91,23 @@ def measure(args, operation):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+    status = subprocess.run([*command(args.cli), "sync", "--check", "--json", *options],
+                            capture_output=True, timeout=60, check=True)
+    if json.loads(status.stdout)["epoch"] != payload["epoch"]:
+        raise RuntimeError("Index changed during MCP replay")
     return {"samples": times, "median_ms": {k: statistics.median(v) for k, v in times.items()},
-            "generation": payload["generation"], "result_sha256": expected}
+            "generation": payload["epoch"], "result_sha256": expected}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("root", "cli", "mcp"):
+    parser.add_argument("--mcp", type=Path, help="Optional second SharpDeps executable to run in MCP mode")
+    for name in ("root", "cli"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--term", required=True)
-    parser.add_argument("--index", default=".sharpdeps/index.sqlite")
+    parser.add_argument("--index")
     parser.add_argument("--runs", type=int, default=5)
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("runs must be positive")
-    print(json.dumps({op: measure(args, op) for op in ("find_symbols", "check_docs")}, indent=2))
+    print(json.dumps({op: measure(args, op) for op in ("locate", "check_docs")}, indent=2))

@@ -590,7 +590,7 @@ if (-not $SkipSetup -and -not $ResumeFrom) {
         $index = Invoke-ComparisonQuery -Tool 'sharpdeps' -FilePath $dotnet `
             -Arguments @('exec', $buildInfo.dll, 'sync', '--root', $spec.copies.sharpdeps,
                 '--target', $spec.sharpdepsTarget, '--configuration', $spec.configuration,
-                '--index', '.sharpdeps/comparison.sqlite', '--timeout-seconds', '180', '--trusted') `
+                '--index', '.sharpdeps/comparison.sqlite', '--timeout-seconds', '180', '--trusted', '--quiet', '--json') `
             -WorkingDirectory $spec.copies.sharpdeps `
             -TimeoutSeconds $SetupTimeoutSeconds -OutBase (Join-Path $OutputDir 'setup-sharpdeps-index')
         $summary.setup.sharpdeps += $index
@@ -599,8 +599,8 @@ if (-not $SkipSetup -and -not $ResumeFrom) {
         }
         else {
             $status = Invoke-ComparisonQuery -Tool 'sharpdeps' -FilePath $dotnet `
-                -Arguments @('exec', $buildInfo.dll, 'status', '--root', $spec.copies.sharpdeps,
-                    '--index', '.sharpdeps/comparison.sqlite', '--quiet') `
+                -Arguments @('exec', $buildInfo.dll, 'sync', '--check', '--root', $spec.copies.sharpdeps,
+                    '--index', '.sharpdeps/comparison.sqlite', '--quiet', '--json') `
                 -WorkingDirectory $spec.copies.sharpdeps `
                 -TimeoutSeconds $QueryTimeoutSeconds -OutBase (Join-Path $OutputDir 'setup-sharpdeps-status')
             $summary.setup.sharpdeps += $status
