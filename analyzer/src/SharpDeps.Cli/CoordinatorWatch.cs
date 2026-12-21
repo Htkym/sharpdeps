@@ -19,6 +19,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     private int nativeAvailable;
     private int ending;
     private bool notificationsEnabled = true;
+    internal CoordinatorUpdate Selection => selection;
     internal bool NativeAvailable => Volatile.Read(ref nativeAvailable) != 0;
 
     internal void Start() => worker = Task.Run(RunAsync);

@@ -635,9 +635,15 @@ public sealed partial class CliTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true);
         await using var owner = new CliCoordinator(writer, (_, _) => throw new InvalidOperationException("Must not extract"));
-        var denied = await CoordinatorProtocol.TrySendAsync(owner.Owner, new(CoordinatorProtocol.Version, owner.Owner.Instance,
-            fixture.Uuid, "denied", "update", fixture.Root, fixture.IndexPath, false, []), deadline.Token);
-        Assert.Equal("WORKSPACE_UNTRUSTED", denied!.ErrorCode);
+        foreach (var operation in new[] { "update", "refresh" })
+        {
+            var denied = await CoordinatorProtocol.TrySendAsync(owner.Owner, new(CoordinatorProtocol.Version, owner.Owner.Instance,
+                fixture.Uuid, "denied", operation, fixture.Root, fixture.IndexPath, false, []), deadline.Token);
+            Assert.Equal("WORKSPACE_UNTRUSTED", denied!.ErrorCode);
+        }
+        var inactive = await CoordinatorProtocol.TrySendAsync(owner.Owner, new(CoordinatorProtocol.Version, owner.Owner.Instance,
+            fixture.Uuid, "docs", "refresh", fixture.Root, fixture.IndexPath, true, []), deadline.Token);
+        Assert.Equal("INDEX_BUSY", inactive!.ErrorCode);
         var mismatch = await CoordinatorProtocol.TrySendAsync(owner.Owner, new(99, owner.Owner.Instance,
             fixture.Uuid, "mismatch", "status", fixture.Root, fixture.IndexPath, false, []), deadline.Token);
         Assert.Equal("COORDINATOR_PROTOCOL_MISMATCH", mismatch!.ErrorCode);

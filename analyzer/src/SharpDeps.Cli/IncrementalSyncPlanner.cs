@@ -174,7 +174,7 @@ internal static class IncrementalSyncPlanner
         return Convert.ToHexString(SHA256.HashData(stream)).Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static async Task<bool> SyncMarkdownAsync(string root, string indexPath, CancellationToken token)
+    internal static async Task SyncMarkdownAsync(string root, string indexPath, CancellationToken token)
     {
         var state = CliWorkspaceState.Open(root, create: false);
         token.ThrowIfCancellationRequested();
@@ -192,10 +192,10 @@ internal static class IncrementalSyncPlanner
         }
         changed.AddRange(documents.Keys);
         if (changed.Count == 0)
-            return false;
+            return;
         var target = files.FirstOrDefault(f => f.Kind == "project");
         if (target is null)
-            return false;
+            return;
         var options = new CliIndexOptions(root, CliPaths.InRoot(root, target.RelativePath), indexPath,
             state.WorkspaceUuid, AllowSemanticReuse: true)
         {
@@ -205,12 +205,22 @@ internal static class IncrementalSyncPlanner
                 DirectoryTimes = inventory.TrackedKey == previous.TrackedKey ? inventory.DirectoryTimes : null
             }
         };
-        using var writer = IndexWriter.Open(root, indexPath, state.WorkspaceUuid, true);
+        IndexWriter lease;
+        try { lease = IndexWriter.Open(root, indexPath, state.WorkspaceUuid, true); }
+        catch (IndexStoreException error) when (error.Code == "INDEX_BUSY")
+        {
+            if (CoordinatorProtocol.Discover(root, indexPath, state.WorkspaceUuid) is not { } owner) throw;
+            var reply = await CoordinatorProtocol.TrySendAsync(owner, new(CoordinatorProtocol.Version, owner.Instance,
+                state.WorkspaceUuid, "docs", "refresh", root, indexPath, true, []), token);
+            if (reply == null) throw;
+            if (reply.ErrorCode is { } code) throw new CliFailure(code, CliApplication.ExitFor(code));
+            return;
+        }
+        using var writer = lease;
         using var latest = IndexReader.Open(indexPath, state.WorkspaceUuid, token);
         if (latest.Generation != previous.Generation)
-            return false;
+            return;
         var built = await CliIndexer.BuildForPublicationAsync(options, null, token, null, markdownReader: latest);
         built.Publish(writer, token);
-        return true;
     }
 }

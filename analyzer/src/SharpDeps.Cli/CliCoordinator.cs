@@ -366,17 +366,23 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 handshake.CancelAfter(TimeSpan.FromSeconds(3));
                 request = await CoordinatorProtocol.ReadAsync<CoordinatorRequest>(pipe, handshake.Token);
                 Validate(request);
-                if (request.Operation == "update")
+                if (request.Operation != "status")
                     session.CancelAfter(TimeSpan.FromSeconds(CliIndexOptions.MaximumTimeoutSeconds + 5));
                 CoordinatorReply reply;
                 if (request.Operation == "status") reply = Status(request.RequestId);
                 else
                 {
-                    var arguments = CliArguments.Parse(request.Arguments);
-                    if (!CliPaths.SamePath(arguments.Require("root"), Owner.Root) || (arguments.Get("index") is { } index
-                        && !CliPaths.SamePath(CliPaths.InRoot(Owner.Root, index), Owner.IndexPath)))
-                        throw new CliFailure("COORDINATOR_REQUEST_INVALID", 6);
-                    var update = CoordinatorUpdate.Parse(arguments, Owner.Root, Owner.IndexPath, Owner.WorkspaceUuid);
+                    CoordinatorUpdate update;
+                    if (request.Operation == "refresh")
+                        update = Watch?.Selection ?? throw new CliFailure("INDEX_BUSY", 6);
+                    else
+                    {
+                        var arguments = CliArguments.Parse(request.Arguments);
+                        if (!CliPaths.SamePath(arguments.Require("root"), Owner.Root) || (arguments.Get("index") is { } index
+                            && !CliPaths.SamePath(CliPaths.InRoot(Owner.Root, index), Owner.IndexPath)))
+                            throw new CliFailure("COORDINATOR_REQUEST_INVALID", 6);
+                        update = CoordinatorUpdate.Parse(arguments, Owner.Root, Owner.IndexPath, Owner.WorkspaceUuid);
+                    }
                     disconnect = WatchDisconnectAsync(pipe, session);
                     reply = await UpdateAsync(update, request.RequestId, session.Token);
                 }
@@ -410,11 +416,11 @@ internal sealed class CliCoordinator : IAsyncDisposable
         if (request.Instance != Owner.Instance || request.WorkspaceUuid != Owner.WorkspaceUuid
             || !CliPaths.SamePath(request.Root, Owner.Root) || !CliPaths.SamePath(request.IndexPath, Owner.IndexPath)
             || string.IsNullOrWhiteSpace(request.RequestId) || request.RequestId.Length > 64 || request.RequestId.Any(char.IsControl)
-            || request.Operation is not ("status" or "update") || request.Arguments is null
+            || request.Operation is not ("status" or "update" or "refresh") || request.Arguments is null
             || request.Arguments.Length > 200 || request.Arguments.Any(argument => argument is null || argument.Length > 8192))
             throw new CliFailure("COORDINATOR_REQUEST_INVALID", 6);
-        if (request.Operation is "update" && !request.Trusted) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
-        if (request.Operation == "status" && request.Arguments.Length != 0) throw new CliFailure("COORDINATOR_REQUEST_INVALID", 6);
+        if (request.Operation != "status" && !request.Trusted) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
+        if (request.Operation != "update" && request.Arguments.Length != 0) throw new CliFailure("COORDINATOR_REQUEST_INVALID", 6);
     }
 
     private static async Task WatchDisconnectAsync(Stream pipe, CancellationTokenSource session)

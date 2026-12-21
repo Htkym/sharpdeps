@@ -87,6 +87,12 @@ public sealed partial class IncrementalSyncTests
         using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
         Assert.NotEmpty(reader.Search("Topic", token: token));
         Assert.Equal(full.Snapshot.Graph.Generation + 1, reader.Generation);
+        owner.Watch!.SetNotificationsEnabled(false);
+        File.WriteAllText(path, "# SharedChange");
+        await IncrementalSyncPlanner.SyncMarkdownAsync(fixture.Root, options.IndexPath, token);
+        using var next = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.NotEmpty(next.Search("SharedChange", token: token));
+        Assert.Equal(reader.Generation + 1, next.Generation);
     }
 
     [Fact(DisplayName = "Project caches distinguish endpoints with the same member ID and preserve source spans")]
