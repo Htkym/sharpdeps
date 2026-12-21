@@ -25,16 +25,11 @@ function fixture(configuration = 'Debug') {
     const fs = require('node:fs'), path = require('node:path');
     const args = process.argv.slice(2);
     const value = name => args[args.indexOf('--' + name) + 1];
-    const result = {workspaceId:'workspace-a',snapshotId:'snapshot-b',generation:4};
-    const reply = () => JSON.stringify({apiVersion:'1',command:'update',requestId:value('request-id'),result,errors:[]});
+    const reply = () => JSON.stringify({requestId:value('request-id'),syncMode:'tier1a-local',workspaceId:'workspace-a',snapshotId:'snapshot-b',epoch:4});
     const mode = value('configuration');
     if (mode === 'cancel' || mode === 'overflow') {
       fs.writeFileSync(path.join(value('root'), 'ready.txt'), 'ready');
       process.stdin.resume();
-      process.stdin.on('end', () => setTimeout(() => {
-        fs.writeFileSync(path.join(value('root'), 'drained.txt'), 'done');
-        process.stdout.write(reply() + '\\n', () => process.exit(0));
-      }, 20));
       if (mode === 'overflow') process.stdout.write('x'.repeat(600000));
     } else process.stdout.write('generator noise\\n' + reply() + '\\n', () => process.exit(0));
   `
@@ -48,7 +43,7 @@ afterEach(() => {
 describe('saved update caller boundaries', () => {
   it('keeps fixed trusted update arguments and rejects a target outside the selected root', async () => {
     const { selection } = fixture();
-    expect(savedUpdateArguments(selection, requestId)).toContain('--vscode-mutation-helper');
+    expect(savedUpdateArguments(selection, requestId).slice(0, 2)).toEqual(['sync', '--json']);
     expect(savedUpdateArguments(selection, requestId)).toContain('--trusted');
     for (const timeoutSeconds of [1, 1800, 3600]) {
       const args = savedUpdateArguments({ ...selection, timeoutSeconds }, requestId);
@@ -85,17 +80,17 @@ describe('saved update caller boundaries', () => {
 
   it('accepts only one successful reply identified by the exact caller request', () => {
     const good = JSON.stringify({
-      apiVersion: '1',
-      command: 'update',
       requestId,
-      errors: [],
-      result: { workspaceId: 'workspace-a', snapshotId: 'snapshot-b', generation: 4 }
+      syncMode: 'tier1a-local',
+      workspaceId: 'workspace-a',
+      snapshotId: 'snapshot-b',
+      epoch: 4
     });
     expect(savedUpdateReply('noise\n' + good, requestId, 0).generation).toBe(4);
     for (const output of [
       good.replace(requestId, 'other'),
       good + '\n' + good,
-      good.replace('"generation":4', '"generation":"4"')
+      good.replace('"epoch":4', '"epoch":"4"')
     ])
       expect(() => savedUpdateReply(output, requestId, 0)).toThrow();
     expect(() => savedUpdateReply(good, requestId, 1)).toThrow();
@@ -103,7 +98,7 @@ describe('saved update caller boundaries', () => {
       savedUpdateReply(
         JSON.stringify({
           apiVersion: '1',
-          command: 'update',
+          command: 'sync',
           requestId,
           errors: [{ code: 'ARGUMENT_INVALID' }]
         }),
@@ -113,7 +108,7 @@ describe('saved update caller boundaries', () => {
     ).toThrow('compatible SharpDeps.Cli.dll');
   });
 
-  it('runs a child transport without a shell and waits for cooperative cancellation/drain', async () => {
+  it('cancels only the command started by this caller', async () => {
     const normal = fixture();
     expect(
       await runSavedUpdate({
@@ -144,7 +139,6 @@ describe('saved update caller boundaries', () => {
     const completion = expect(pending).rejects.toMatchObject({
       code: 'SAVED_UPDATE_CANCELLED_CHECK_STATUS'
     });
-    // A real ready event admits this fake caller before EOF triggers its simulated drain.
     try {
       await ready;
       stop.abort();
@@ -154,10 +148,9 @@ describe('saved update caller boundaries', () => {
       watcher!.close();
       await completion;
     }
-    expect(fs.existsSync(path.join(cancelled.selection.root, 'drained.txt'))).toBe(true);
   });
 
-  it('bounds noisy output and drains the child rather than killing it', async () => {
+  it('bounds noisy output and stops the child', async () => {
     const noisy = fixture('overflow');
     await expect(
       runSavedUpdate({
@@ -168,6 +161,5 @@ describe('saved update caller boundaries', () => {
         current: () => true
       })
     ).rejects.toMatchObject({ code: 'SAVED_UPDATE_OUTPUT_INVALID_CHECK_STATUS' });
-    expect(fs.existsSync(path.join(noisy.selection.root, 'drained.txt'))).toBe(true);
   });
 });

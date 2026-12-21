@@ -560,7 +560,7 @@ describe('viewReducer status transitions', () => {
     expect(state.cycles).toEqual([]);
   });
 
-  it('retains response metadata and rejects unsupported aggregation without restoring snapshot claims', () => {
+  it('retains response metadata and switches saved aggregation without restoring snapshot claims', () => {
     let state = viewReducer(INITIAL_STATE, {
       type: 'analysisComplete',
       analysisId: 'an_0123456789abcdef',
@@ -583,11 +583,16 @@ describe('viewReducer status transitions', () => {
       queryMetadata: replyMetadata
     });
     expect(state.searchResults.queryMetadata).toEqual(replyMetadata);
-    const unsupported = viewReducer(state, {
+    const namespaces = viewReducer(state, {
       type: 'granularityChanged',
       granularity: 'namespace'
     });
-    expect(unsupported.granularity).toBe('type');
+    expect(namespaces.granularity).toBe('namespace');
+    expect(namespaces.queryMetadata).toEqual(replyMetadata);
+    const unsupported = viewReducer(namespaces, {
+      type: 'scopeChanged',
+      scope: { kind: 'cycle', id: 'cycle', depth: 1 }
+    });
     expect(unsupported.error?.code).toBe('query.unsupportedOperation');
     expect(
       viewReducer(INITIAL_STATE, { type: 'stateRestored', state: { queryMetadata: savedMetadata } })

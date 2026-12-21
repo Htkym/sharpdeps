@@ -3,12 +3,6 @@ using Xunit;
 
 namespace SharpDeps.Analysis.Tests;
 
-/// <summary>
-/// Pins the hash rule shared with the TypeScript implementation
-/// (src/analyzer/identity.ts). The same values are asserted in
-/// tests/contract/identityAgreement.test.ts; changing either side requires updating
-/// both, on purpose.
-/// </summary>
 public sealed class IdentityTests
 {
     [Fact]
@@ -51,12 +45,5 @@ public sealed class IdentityTests
         Assert.Matches("^prj_[0-9a-f]{16}$", id);
         Assert.DoesNotContain("App", id, StringComparison.Ordinal);
         Assert.DoesNotContain("build", id, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DerivesDomIdsFromTheOpaqueId()
-    {
-        Assert.Matches("^node-[0-9a-f]{16}$", Identity.DomId("node", "ty_0123456789abcdef"));
-        Assert.Matches("^node-[0-9a-f]{16}$", Identity.DomId("node", "<img src=x onerror=alert(1)>"));
     }
 }

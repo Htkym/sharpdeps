@@ -14,6 +14,8 @@ import {
 /** Explicit host UI for one trusted update; refresh alone never starts this operation. */
 export async function updateSavedIndex(options: {
   root: string;
+  cliPath: string;
+  target?: vscode.Uri;
   current: () => boolean;
   stop: AbortController;
   output: vscode.OutputChannel;
@@ -25,24 +27,17 @@ export async function updateSavedIndex(options: {
       throw new SavedUpdateError('SAVED_UPDATE_CANCELLED_CHECK_STATUS');
   };
   check();
-  const cliPath = vscode.workspace
-    .getConfiguration('sharpdeps')
-    .get<string>('savedIndexCliPath', '')
-    .trim();
-  if (!cliPath || !path.isAbsolute(cliPath)) {
-    void vscode.window.showInformationMessage(
-      'SharpDeps: Set an absolute savedIndexCliPath to a compatible installed SharpDeps.Cli.dll before updating a saved index.'
-    );
-    return;
-  }
-  const targets = await vscode.window.showOpenDialog({
-    defaultUri: vscode.Uri.file(options.root),
-    canSelectMany: false,
-    canSelectFiles: true,
-    canSelectFolders: false,
-    openLabel: 'Select saved index target',
-    filters: { '.NET target': ['sln', 'slnx', 'slnf', 'csproj'] }
-  });
+  const cliPath = options.cliPath;
+  const targets = options.target
+    ? [options.target]
+    : await vscode.window.showOpenDialog({
+        defaultUri: vscode.Uri.file(options.root),
+        canSelectMany: false,
+        canSelectFiles: true,
+        canSelectFolders: false,
+        openLabel: 'Select saved index target',
+        filters: { '.NET target': ['sln', 'slnx', 'slnf', 'csproj'] }
+      });
   check();
   if (!targets?.[0] || targets[0].scheme !== 'file') return;
   const configuration = await vscode.window.showInputBox({
@@ -121,7 +116,7 @@ export async function updateSavedIndex(options: {
       const cancellation = token.onCancellationRequested(() => {
         options.stop.abort();
         options.onCancelling?.();
-        progress.report({ message: 'Cancelling this request; waiting for shared work to finish…' });
+        progress.report({ message: 'Cancelling this request…' });
       });
       if (token.isCancellationRequested) {
         options.stop.abort();

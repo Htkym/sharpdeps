@@ -39,9 +39,6 @@
     "circular dependency"
   ],
   "icon": "resources/icon.png",
-  "extensionDependencies": [
-    "ms-dotnettools.vscode-dotnet-runtime"
-  ],
   "activationEvents": [
     "onWebviewPanel:sharpdeps.codeMap"
   ],
@@ -103,7 +100,7 @@
       "explorer/context": [
         {
           "command": "sharpdeps.showDependencyMap",
-          "when": "resourceExtname == .sln || resourceExtname == .slnx || resourceExtname == .slnf || resourceExtname == .csproj || resourceExtname == .fsproj || resourceExtname == .vbproj || resourceExtname == .vcxproj",
+          "when": "resourceExtname == .sln || resourceExtname == .slnx || resourceExtname == .slnf || resourceExtname == .csproj",
           "group": "navigation@9"
         }
       ],
@@ -141,57 +138,40 @@
           "minimum": 1,
           "markdownDescription": "Maximum number of displayed relations. Does not limit analysis or cycle detection."
         },
-        "sharpdeps.analysisMode": {
-          "type": "string",
-          "enum": [
-            "quick",
-            "semantic"
-          ],
-          "default": "quick",
-          "markdownDescription": "Analysis mode. Quick works without the .NET SDK; Semantic uses MSBuild and Roslyn and is only used when selected explicitly."
-        },
-        "sharpdeps.resultProvider": {
-          "type": "string",
-          "enum": [
-            "legacy",
-            "savedIndex"
-          ],
-          "default": "legacy",
-          "markdownDescription": "Result provider for Show/Refresh Dependency Map. Legacy keeps Quick/Semantic analysis. SavedIndex uses the extension's bundled Query host to read .sharpdeps/index.sqlite; it never analyzes or updates it. Custom CLI/MCP index paths are not selectable here. An absent index can display a retained legacy report from the same workspace, read-only."
-        },
         "sharpdeps.savedIndexAutoRefresh": {
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "markdownDescription": "Automatically display committed default-index generations from an explicitly started CLI watch. Requires one trusted workspace folder and a compatible savedIndexCliPath for status observation; reads use the bundled Query host. Keeps the last view on failure; never starts analysis or a writer."
+          "markdownDescription": "Read committed index generations after CLI or MCP updates. Requires one trusted local workspace folder."
         },
         "sharpdeps.savedIndexVariant": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Exact saved hvar_ ID for the savedIndex provider. Required when the saved index contains multiple variants. Blank selects a variant only when exactly one exists; variants are never combined implicitly."
+          "markdownDescription": "Optional exact hvar_ ID. Leave blank to display the saved project variants together."
         },
         "sharpdeps.analysisTimeoutSeconds": {
-          "type": "number",
+          "type": "integer",
           "default": 180,
           "minimum": 10,
-          "markdownDescription": "Time limit for one analysis run, in seconds. When exceeded, the run is stopped and the process tree it started is terminated."
+          "markdownDescription": "Time limit for loading the saved dependency map, in seconds.",
+          "maximum": 3600
         },
         "sharpdeps.savedIndexCliPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Absolute path to a compatible installed SharpDeps.Cli.dll for Update Saved Index and watch/owner status. It does not replace the extension's bundled saved-index reader. Updates require workspace trust and a target SDK; refresh remains read-only and no automatic restore is performed."
+          "markdownDescription": "Optional absolute path to SharpDeps.Cli.dll in trusted workspaces. The extension uses its bundled CLI by default."
         },
         "sharpdeps.savedIndexUpdateTimeoutSeconds": {
           "type": "integer",
           "default": 1800,
           "minimum": 1,
           "maximum": 3600,
-          "markdownDescription": "How long this client waits for an Update Saved Index reply, in seconds. Requires a compatible installed CLI with the same timeout range. Cancellation and owner drain are cooperative and can finish after this deadline; an accepted shared update may continue for other clients. Quick and Semantic analysis use analysisTimeoutSeconds instead."
+          "markdownDescription": "Time limit for an explicit index update. SharpDeps does not restore packages."
         },
         "sharpdeps.dotnetPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Absolute path to a `dotnet` executable to use. When empty, SharpDeps resolves one via the .NET Install Tool (`dotnet.findPath`), then `PATH`, then acquires a private .NET runtime on demand."
+          "markdownDescription": "Absolute path to a dotnet executable. Defaults to the one on PATH. Viewing requires .NET 11. Indexing also requires the target SDK."
         },
         "sharpdeps.maxVisibleTypes": {
           "type": "number",

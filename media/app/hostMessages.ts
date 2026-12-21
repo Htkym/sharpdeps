@@ -1,3 +1,4 @@
+import type { Granularity } from '../../src/view/protocolV2';
 //
 // The webview never trusts the host payload shape: every field is read defensively and
 // an unknown or malformed message becomes no action at all, so a protocol change cannot
@@ -10,7 +11,6 @@ import type {
   QueryResultMetadata,
   Scope
 } from '../../src/view/protocolV2';
-import type { Granularity } from '../../src/analyzer/reportV2';
 import type { ViewAction } from './state';
 import type { ViewState } from './state';
 import { restoreViewState } from './serializer';

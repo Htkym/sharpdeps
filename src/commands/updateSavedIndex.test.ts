@@ -58,6 +58,7 @@ describe('saved update timeout configuration', () => {
       expect(
         await updateSavedIndex({
           root,
+          cliPath,
           current: () => true,
           stop: new AbortController(),
           output: { appendLine: vi.fn() } as never

@@ -338,6 +338,7 @@ async function main() {
 }
 
 module.exports = {
+  readArchive,
   analyzerTargetFramework,
   checkDefinitions,
   checkVsix,

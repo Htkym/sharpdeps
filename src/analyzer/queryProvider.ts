@@ -1,8 +1,12 @@
+import type { Granularity } from '../view/protocolV2';
 import { createHash, randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { Granularity } from './reportV2';
-import type { ReportBridge } from './reportBridge';
-import type { SavedSourceLocation } from '../security/savedSource';
+import { buildMermaid } from '../export/contextExport';
+import {
+  readSavedSource,
+  savedEditorSpan,
+  type SavedSourceLocation
+} from '../security/savedSource';
 import {
   buildSavedQueryExport,
   type SavedQueryExport,
@@ -13,6 +17,7 @@ import {
   QueryClientError,
   validateQueryReply,
   type SavedQueryClient,
+  type Selection,
   type QueryWireReply,
   type QueryItem,
   type QueryNode,
@@ -58,7 +63,7 @@ interface CandidateSource {
 }
 
 /** An explicitly selected saved generation; legacy data is never spliced into it. */
-export class SavedQueryProvider implements ReportBridge {
+export class SavedQueryProvider {
   readonly analysisId = `an_${randomBytes(8).toString('hex')}`;
   private readonly nodes = new Map<string, { node: QueryNode; item: QueryItem }>();
   private readonly opaque = new Map<string, string>();
@@ -74,6 +79,7 @@ export class SavedQueryProvider implements ReportBridge {
   private readonly evidenceLocations = new Map<string, SavedSourceLocation>();
   private inputStaleReason?: Extract<HostToWebviewMessage, { type: 'stale' }>['reason'];
   private preparedExport?: SavedQueryExport;
+  private rendered?: Projection;
   private preparedProjection?: Extract<WebviewToHostMessage, { type: 'getProjection' }>;
   private projectionRevision = 0;
   private readonly candidateOrigins = new Map<string, CandidateOrigin>();
@@ -114,29 +120,33 @@ export class SavedQueryProvider implements ReportBridge {
     private readonly client: SavedQueryClient,
     readonly root: string,
     private readonly readyReply: QueryWireReply,
-    private readonly variant: string,
-    private readonly limits: { maxNodes: number; maxEdges: number }
+    private readonly variant: string | undefined,
+    private readonly limits: { maxNodes: number; maxEdges: number; maxProjects?: number }
   ) {}
 
   static async create(
     client: SavedQueryClient,
     root: string,
     variant?: string,
-    limits = { maxNodes: 100, maxEdges: 200 }
+    limits: { maxNodes: number; maxEdges: number; maxProjects?: number } = {
+      maxNodes: 100,
+      maxEdges: 200
+    }
   ): Promise<SavedQueryProvider> {
     try {
       const ready = await client.ready;
       const ids = ready.snapshot.variantIds;
-      if (!variant && ready.snapshot.variantCount !== 1)
+      if (
+        !variant &&
+        (ready.snapshot.variantCount > 64 || ready.snapshot.variantCount !== ids.length)
+      )
         throw new QueryClientError('QUERY_VARIANT_SELECTION_REQUIRED');
-      const chosen = variant || ids[0];
-      if (!chosen || (!ids.includes(chosen) && ready.snapshot.variantCount === ids.length))
+      const chosen = variant || (ids.length === 1 ? ids[0] : undefined);
+      if (chosen && !ids.includes(chosen) && ready.snapshot.variantCount === ids.length)
         throw new QueryClientError('QUERY_VARIANT_UNKNOWN');
       if (ready.snapshot.coverage === 'Failed') throw new QueryClientError('QUERY_COVERAGE_FAILED');
       let selectedReady = ready;
-      // The ready header is bounded to 64 IDs. A scoped Status proves exact selection
-      // without treating that bounded header as the full saved variant inventory.
-      if (ready.snapshot.variantCount !== 1 || variant) {
+      if (chosen && variant) {
         selectedReady = await client.request({
           requestId: 'provider_variant',
           kind: 'Status',
@@ -168,7 +178,10 @@ export class SavedQueryProvider implements ReportBridge {
     return {
       type: 'analysisComplete',
       analysisId: this.analysisId,
-      completeness: 'partial',
+      completeness:
+        this.readyReply.snapshot.coverage === 'CompleteWithinScope'
+          ? 'completeWithinScope'
+          : 'partial',
       coverage: { discovered: 0, loaded: 0, analyzed: 0, failed: 0, skipped: 0, unresolved: 0 },
       capabilities: CAPABILITIES,
       target: { name: targetName, relativePath: '' },
@@ -177,18 +190,12 @@ export class SavedQueryProvider implements ReportBridge {
       limitations: [
         {
           code: 'savedIndex.scope',
-          message:
-            'Read-only saved Query. Counts describe returned pages; legacy project coverage is not measured.'
-        },
-        {
-          code: 'savedIndex.symbols',
-          message:
-            'Dependencies are explicit symbol relations. Member-to-type aggregation, cycle proof and legacy project/namespace relations are not supplied.'
+          message: 'Showing the selected index generation. Counts describe the displayed subset.'
         },
         {
           code: 'savedIndex.freshness',
           message:
-            'Input inventory and configuration are not verified. Refresh rereads saved data; it does not analyze or update the index.'
+            'Refresh reads the saved generation. Update the index to include workspace changes.'
         }
       ]
     };
@@ -212,8 +219,25 @@ export class SavedQueryProvider implements ReportBridge {
     const projection = this.preparedProjection;
     if (request.type === 'copyContext' && request.includeSnippets)
       throw new QueryClientError('QUERY_EXPORT_SNIPPETS_UNSUPPORTED');
-    if (request.type === 'export' && (request.format !== 'json' || request.data !== undefined))
-      throw new QueryClientError('QUERY_EXPORT_FORMAT_UNSUPPORTED');
+    if (request.type === 'export') {
+      const data = request.data;
+      const image = request.format === 'png' || request.format === 'svg';
+      if (
+        image
+          ? request.copy ||
+            !data ||
+            data.length > 32 * 1024 * 1024 ||
+            (request.format === 'png'
+              ? !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(data)
+              : !data.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<svg ') ||
+                !data.trimEnd().endsWith('</svg>') ||
+                /<\s*(?:script|foreignObject|image|a|iframe|use|animate|set)\b|\s(?:on\w+|[\w:]*href)\s*=|@import|url\(\s*[^#]|<!/i.test(
+                  data
+                ))
+          : data !== undefined
+      )
+        throw new QueryClientError('QUERY_EXPORT_FORMAT_UNSUPPORTED');
+    }
     const selection = (value: typeof projection | SavedExportRequest) =>
       value && {
         scope: value.scope,
@@ -238,16 +262,22 @@ export class SavedQueryProvider implements ReportBridge {
         snapshot.workspaceId !== data.snapshot.workspaceId ||
         snapshot.id !== data.snapshot.id ||
         snapshot.generation !== data.snapshot.generation ||
-        snapshot.variantCount !== 1 ||
-        snapshot.variantIds.length !== 1 ||
-        snapshot.variantIds[0] !== data.selectedVariantId
+        snapshot.variantCount !== data.snapshot.variantCount ||
+        !isDeepStrictEqual(snapshot.variantIds, data.snapshot.variantIds)
       )
         throw new QueryClientError('QUERY_EXPORT_PIN_CHANGED');
       if (this.staleReason !== data.observedInputChange)
         throw new QueryClientError('QUERY_EXPORT_INPUT_CHANGED');
     };
     assertCurrent();
-    return { data, assertCurrent };
+    return {
+      data,
+      assertCurrent,
+      mermaid:
+        request.type === 'export' && request.format === 'mermaid' && this.rendered
+          ? buildMermaid(this.rendered)
+          : undefined
+    };
   }
 
   async handle(message: unknown): Promise<HostToWebviewMessage> {
@@ -296,28 +326,32 @@ export class SavedQueryProvider implements ReportBridge {
   }
 
   private async requestValidated(
-    kind: string,
-    fields: Record<string, unknown> = {},
+    kind: Selection['kind'],
+    fields: Partial<Selection> = {},
     maxDepth = 1
   ): Promise<QueryWireReply> {
     if (this.disposed) throw new QueryClientError('QUERY_ANALYSIS_EXPIRED');
     const reply = await this.client.request({
       requestId: `provider_${++this.sequence}`,
       kind,
-      scope: { variantIds: [this.variant] },
+      scope: { variantIds: [...this.readyReply.snapshot.variantIds] },
       freshness: 'AllowStale',
       budget: {
-        maxNodes: Math.max(1, Math.min(500, this.limits.maxNodes)),
+        maxNodes: Math.max(
+          1,
+          Math.min(
+            500,
+            fields.scope?.kind === 'Project' || fields.scope?.kind === 'Namespace'
+              ? (this.limits.maxProjects ?? this.limits.maxNodes)
+              : this.limits.maxNodes
+          )
+        ),
         maxEdges: Math.max(1, Math.min(1000, this.limits.maxEdges)),
-        maxDepth,
-        maxMilliseconds: 3000,
-        maxChars: 500000,
-        maxBytes: 1000000
+        maxDepth
       },
       ...fields
     });
-    const requestedScope = fields.scope as
-      { resultKinds?: string[]; includeExternal?: boolean } | undefined;
+    const requestedScope = fields.scope;
     if (requestedScope?.resultKinds || requestedScope?.includeExternal === false) {
       if (reply.snapshot.resultFilterVersion !== 1)
         throw new QueryClientError('QUERY_FILTER_UNSUPPORTED');
@@ -340,9 +374,8 @@ export class SavedQueryProvider implements ReportBridge {
     )
       throw new QueryClientError('QUERY_GENERATION_CHANGED');
     if (
-      reply.snapshot.variantCount !== 1 ||
-      reply.snapshot.variantIds.length !== 1 ||
-      reply.snapshot.variantIds[0] !== this.variant
+      reply.snapshot.variantCount !== this.readyReply.snapshot.variantCount ||
+      !isDeepStrictEqual(reply.snapshot.variantIds, this.readyReply.snapshot.variantIds)
     )
       throw new QueryClientError('QUERY_VARIANT_CHANGED');
     if (reply.errors.length) throw new QueryClientError(reply.errors[0].code);
@@ -350,8 +383,8 @@ export class SavedQueryProvider implements ReportBridge {
   }
 
   private async execute(
-    kind: string,
-    fields: Record<string, unknown> = {},
+    kind: Selection['kind'],
+    fields: Partial<Selection> = {},
     maxDepth = 1
   ): Promise<QueryWireReply> {
     const reply = await this.requestValidated(kind, fields, maxDepth);
@@ -434,15 +467,42 @@ export class SavedQueryProvider implements ReportBridge {
     };
   }
 
+  async typeAt(
+    relativePath: string,
+    offset: number,
+    editorText: string
+  ): Promise<string | undefined> {
+    const file = this.client.fileAt?.(relativePath);
+    if (!file || this.disposed) return;
+    const span = { start: 0, end: 0, length: 0 };
+    const source = await readSavedSource({
+      root: this.root,
+      relativePath,
+      contentHash: file.contentHash,
+      span
+    });
+    if (this.disposed) return;
+    savedEditorSpan(source.text, editorText, {
+      start: source.text.length,
+      end: source.text.length,
+      length: 0
+    });
+    const rawOffset = offset + source.text.length - editorText.length;
+    const item = this.client.typeAt?.(relativePath, rawOffset, this.readyReply.snapshot.variantIds);
+    if (!item?.node) return;
+    this.nodes.set(item.node.id, { node: item.node, item });
+    return this.entity(item.node.id).id;
+  }
+
   private selected(opaqueId: string): string {
     const id = this.reverse.get(opaqueId);
     if (!id || !this.nodes.has(id)) throw new QueryClientError('QUERY_ENTITY_UNKNOWN');
     return id;
   }
 
-  private resultScope(filters?: Filters): Record<string, unknown> {
+  private resultScope(filters?: Filters): Selection['scope'] {
     return {
-      variantIds: [this.variant],
+      variantIds: [...this.readyReply.snapshot.variantIds],
       ...(filters?.resultKinds?.length
         ? {
             resultKinds: [...new Set(filters.resultKinds)]
@@ -458,7 +518,7 @@ export class SavedQueryProvider implements ReportBridge {
     granularity?: Granularity,
     parentId?: string,
     filters?: Filters
-  ): Record<string, unknown> {
+  ): Selection['scope'] {
     const scope = this.resultScope(filters);
     if (granularity && !(granularity === 'type' && filters?.resultKinds?.length))
       scope.kind =
@@ -584,6 +644,7 @@ export class SavedQueryProvider implements ReportBridge {
       this.invalidateCandidateOrigins();
     this.candidateProjectionKey = candidateKey;
     this.preparedExport = undefined;
+    this.rendered = undefined;
     this.preparedProjection = undefined;
     this.filters(request.filters);
     const scope = request.scope;
@@ -611,10 +672,7 @@ export class SavedQueryProvider implements ReportBridge {
             budget: {
               maxNodes: Math.min(500, Math.max(1, this.limits.maxNodes)),
               maxEdges: Math.min(1000, Math.max(1, this.limits.maxEdges)),
-              maxDepth: Math.min(8, Math.max(1, scope.depth ?? 1)),
-              maxMilliseconds: 3000,
-              maxChars: 500000,
-              maxBytes: 1000000
+              maxDepth: Math.min(8, Math.max(1, scope.depth ?? 1))
             }
           }
         : {
@@ -664,7 +722,15 @@ export class SavedQueryProvider implements ReportBridge {
           });
       }
     }
-    const displayLimit = Math.max(1, Math.min(500, this.limits.maxNodes));
+    const displayLimit = Math.max(
+      1,
+      Math.min(
+        500,
+        request.granularity === 'type'
+          ? this.limits.maxNodes
+          : (this.limits.maxProjects ?? this.limits.maxNodes)
+      )
+    );
     const displayTruncated = nodes.length > displayLimit;
     if (displayTruncated) {
       const selected = new Set(request.includeIds ?? []);
@@ -676,12 +742,15 @@ export class SavedQueryProvider implements ReportBridge {
     const visible = new Set(nodes.map((node) => this.reverse.get(node.id)!));
     const edges = [...reply.items, ...reply.candidates, ...reply.unresolved].flatMap((item) => {
       const edge = item.edge;
-      if (!edge || !visible.has(edge.sourceNodeId) || !visible.has(edge.targetNodeId)) return [];
+      if (!edge) return [];
+      const source = item.displaySource ?? edge.sourceNodeId;
+      const target = item.displayTarget ?? edge.targetNodeId;
+      if (!visible.has(source) || !visible.has(target)) return [];
       return [
         {
           id: this.id(edge.id, 'rel'),
-          sourceId: this.entity(edge.sourceNodeId).id,
-          targetId: this.entity(edge.targetNodeId).id,
+          sourceId: this.entity(source).id,
+          targetId: this.entity(target).id,
           basis: 'savedIndex',
           kinds: [edge.kind],
           certainty:
@@ -733,6 +802,7 @@ export class SavedQueryProvider implements ReportBridge {
         }))
       });
       this.preparedProjection = structuredClone(request);
+      this.rendered = structuredClone(projection);
     }
     return {
       type: 'projection',
@@ -849,7 +919,12 @@ export class SavedQueryProvider implements ReportBridge {
     selectionId: string,
     selectedRawId: string
   ): CandidateOriginAction[] {
-    if (this.readyReply.snapshot.symbolDeclarationRowsVersion !== 1 || this.disposed) return [];
+    if (
+      !this.variant ||
+      this.readyReply.snapshot.symbolDeclarationRowsVersion !== 1 ||
+      this.disposed
+    )
+      return [];
     const returned = [...reply.items, ...reply.candidates, ...reply.unresolved];
     const actions: CandidateOriginAction[] = [];
     for (const item of returned) {
@@ -954,7 +1029,7 @@ export class SavedQueryProvider implements ReportBridge {
   private async investigateCandidate(
     request: Extract<WebviewToHostMessage, { type: 'investigateCandidate' }>
   ): Promise<HostToWebviewMessage> {
-    if (this.readyReply.snapshot.symbolDeclarationRowsVersion !== 1)
+    if (!this.variant || this.readyReply.snapshot.symbolDeclarationRowsVersion !== 1)
       throw new QueryClientError('QUERY_SYMBOL_DECLARATION_ROWS_UNSUPPORTED');
     const origin = this.assertCandidateOrigin(request.originId);
     this.invalidateCandidateInvestigation();
@@ -977,10 +1052,7 @@ export class SavedQueryProvider implements ReportBridge {
         budget: {
           maxNodes: 17,
           maxEdges: 1,
-          maxDepth: 1,
-          maxMilliseconds: 3000,
-          maxChars: 32000,
-          maxBytes: 64000
+          maxDepth: 1
         }
       })
     );
@@ -1119,8 +1191,8 @@ export class SavedQueryProvider implements ReportBridge {
         name: node?.name
       };
     };
-    const source = endpoint(edge.sourceNodeId);
-    const target = endpoint(edge.targetNodeId);
+    const source = endpoint(item.displaySource ?? edge.sourceNodeId);
+    const target = endpoint(item.displayTarget ?? edge.targetNodeId);
     return {
       id: this.id(edge.id, 'rel'),
       sourceId: source.id,
@@ -1224,7 +1296,7 @@ export class SavedQueryProvider implements ReportBridge {
       workspaceId: reply.snapshot.workspaceId,
       snapshotId: reply.snapshot.id,
       generation: reply.snapshot.generation,
-      variantIds: [this.variant],
+      variantIds: [...this.readyReply.snapshot.variantIds],
       coverage: reply.snapshot.coverage,
       freshness: reply.snapshot.freshness,
       truncated: reply.truncated,
@@ -1260,6 +1332,7 @@ export class SavedQueryProvider implements ReportBridge {
     this.disposed = true;
     this.invalidateCandidateOrigins();
     this.preparedExport = undefined;
+    this.rendered = undefined;
     this.preparedProjection = undefined;
     this.client.dispose();
     this.nodes.clear();

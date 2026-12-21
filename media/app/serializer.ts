@@ -1,3 +1,4 @@
+import type { Granularity } from '../../src/view/protocolV2';
 //
 // Only small, path-free fields are persisted: the target name, selection, filters,
 // scope, panes, table page, and the graph camera. Nothing here can start an analysis,
@@ -5,7 +6,6 @@
 // Pane widths are clamped so a state saved on a wide screen cannot break a narrow one.
 
 import type { Filters, Scope } from '../../src/view/protocolV2';
-import type { Granularity } from '../../src/analyzer/reportV2';
 import type { ViewState, ViewKind } from './state';
 import type { SortKey, SortState } from './query';
 
