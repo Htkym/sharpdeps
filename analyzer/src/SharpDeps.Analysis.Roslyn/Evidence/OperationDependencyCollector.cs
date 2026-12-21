@@ -10,12 +10,14 @@
 namespace SharpDeps.Analysis.Roslyn.Evidence;
 
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Diagnostics;
@@ -144,17 +146,23 @@ public sealed class OperationDependencyCollector
                         declarations[i] = row with { Evidence = row.Evidence with { SourceContentHash = hash } };
                 }
             }
+            var edit = ProjectBuildRecipeCache.EditFor(input.Compilation);
             for (var i = 0; i < trees.Length; i++)
             {
                 var slice = prior.Trees[i];
                 var doc = documents[i];
-                if (hashes.TryGetValue(doc.Id, out var hash) && hash == doc.ContentHash
-                    && !HasFactory(saved.AsSpan(first, slice.Primary)))
+                if (hashes.TryGetValue(doc.Id, out var hash) && !HasFactory(saved.AsSpan(first, slice.Primary)))
                 {
                     var primary = new ArraySegment<CollectedEvidence>(saved, first, slice.Primary);
                     var rest = new ArraySegment<CollectedEvidence>(saved, extra, slice.Additional);
-                    parts[i] = new(primary, slice.Stats, rest.Count == 0 ? primary : [.. primary, .. rest]) { Calls = slice.Calls };
-                    retained++;
+                    if (hash == doc.ContentHash)
+                    {
+                        parts[i] = new(primary, slice.Stats, rest.Count == 0 ? primary : [.. primary, .. rest]) { Calls = slice.Calls };
+                        retained++;
+                    }
+                    else if (edit is not null && hash == edit.PreviousHash && trees[i] == edit.Body.SyntaxTree
+                        && RefreshMethod(input, doc, edit, primary, rest, slice, token) is { } refreshed)
+                        parts[i] = refreshed;
                 }
                 first += slice.Primary;
                 extra += slice.Additional;
@@ -220,6 +228,84 @@ public sealed class OperationDependencyCollector
         return result with { HarnessEvidence = output.AsReadOnly() };
     }
 
+    private OperationCollectionResult? RefreshMethod(SymbolIndexInput input, SourceDocument source, ProjectBuildRecipeCache.BodyEdit edit,
+        ArraySegment<CollectedEvidence> primary, ArraySegment<CollectedEvidence> extra, OperationSlice slice, CancellationToken token)
+    {
+        if (source.Origin != "userSource" || slice.Stats.BodiesScanned <= 1) return null;
+        var tree = edit.Body.SyntaxTree;
+        var delta = edit.Body.Span.Length - edit.Before.Length;
+        var rebase = delta != 0 || tree.GetLineSpan(edit.Body.Span, token).EndLinePosition !=
+            edit.Previous.SyntaxTree.GetLineSpan(edit.Before, token).EndLinePosition;
+        var methodStart = edit.Body.Parent!.SpanStart;
+        var changed = new OperationDependencyCollector(this).CollectCore([input], [tree], token, trackCalls: true, body: edit.Body);
+        var rows = changed.HarnessEvidence ?? changed.Evidence;
+        if (changed.Stats.BodiesScanned != 1 ||
+            Merge(primary, rows.Take(changed.Evidence.Count), out var first) is not { } updated ||
+            Merge(extra, rows.Skip(changed.Evidence.Count), out _) is not { } additional) return null;
+
+        var stats = changed.Stats with { BodiesScanned = slice.Stats.BodiesScanned };
+        if (slice.Stats is not { UnresolvedOperations: 0, DynamicReferences: 0, CandidateOnlySymbols: 0 })
+        {
+            var priorTree = edit.Previous.SyntaxTree;
+            var prior = input with { Compilation = input.Compilation.ReplaceSyntaxTree(tree, priorTree) };
+            var old = new OperationDependencyCollector(this).CollectCore([prior], [priorTree], token, body: edit.Previous).Stats;
+            if (old.BodiesScanned != 1 || old.UnresolvedOperations > slice.Stats.UnresolvedOperations
+                || old.DynamicReferences > slice.Stats.DynamicReferences || old.CandidateOnlySymbols > slice.Stats.CandidateOnlySymbols) return null;
+            stats = new(stats.BodiesScanned, slice.Stats.UnresolvedOperations - old.UnresolvedOperations + stats.UnresolvedOperations,
+                slice.Stats.DynamicReferences - old.DynamicReferences + stats.DynamicReferences,
+                slice.Stats.CandidateOnlySymbols - old.CandidateOnlySymbols + stats.CandidateOnlySymbols);
+        }
+        var shift = updated.Count - primary.Count;
+        var calls = (slice.Calls ?? []).Where(c => c.Start < edit.Before.Start)
+            .Concat((changed.Calls ?? []).Select(c => c with { Index = c.Index + first }))
+            .Concat((slice.Calls ?? []).Where(c => c.Start >= edit.Before.End)
+                .Select(c => c with { Start = c.Start + delta, Index = c.Index + shift })).ToArray();
+        PhaseMetrics.Count("operations.bodies-reused", slice.Stats.BodiesScanned - 1);
+        return new(updated, stats, additional.Count == 0 ? updated : [.. updated, .. additional]) { Calls = calls.Length == 0 ? null : calls };
+
+        List<CollectedEvidence>? Merge(ArraySegment<CollectedEvidence> saved, IEnumerable<CollectedEvidence> inserted, out int start)
+        {
+            var result = new List<CollectedEvidence>(saved.Count);
+            start = -1;
+            foreach (var row in saved)
+            {
+                token.ThrowIfCancellationRequested();
+                var evidence = row.Evidence;
+                if (evidence.PhysicalSpan is not { } span || evidence.DocumentId != source.Id
+                    || evidence.SourceContentHash != edit.PreviousHash || evidence.MappedLocation is not null) return null;
+                if (start < 0 && span.Start >= methodStart)
+                {
+                    start = result.Count;
+                    result.AddRange(inserted);
+                }
+                if (edit.Before.Contains(new TextSpan(span.Start, span.Length))) continue;
+                if (rebase && span.Start >= edit.Before.End)
+                {
+                    var offset = span.Start + delta;
+                    var position = tree.GetLineSpan(new(offset, span.Length), token);
+                    var line = position.StartLinePosition;
+                    var key = row.Producer == "roslyn-endpoint" ? $"{offset}:{span.Length}" : $"{line.Line}:{line.Character}:{span.Length}";
+                    evidence = evidence with
+                    {
+                        Id = Identity.EvidenceId(evidence.RelationId, evidence.Kind, source.Id, key),
+                        PhysicalSpan = new(offset, span.Length, line.Line, line.Character,
+                            position.EndLinePosition.Line, position.EndLinePosition.Character)
+                    };
+                }
+                result.Add(row with { Evidence = evidence with { SourceContentHash = source.ContentHash } });
+            }
+            if (start < 0)
+            {
+                start = result.Count;
+                result.AddRange(inserted);
+            }
+            return result;
+        }
+    }
+
+    private sealed record DeclarationDigest(byte[] Shape, byte[] Positions);
+    private static readonly ConditionalWeakTable<SyntaxTree, DeclarationDigest> declarationsByTree = new();
+
     private string DeclarationHash(SyntaxTree[] trees, SourceDocument[] documents, byte[]?[] declarations,
         CancellationToken token, out string? layout)
     {
@@ -232,9 +318,14 @@ public sealed class OperationDependencyCollector
             Append(digest, documents[i].Id);
             Append(digest, trees[i].FilePath);
             if (documents[i].Origin != "userSource") continue;
-            var hash = DeclarationHash(trees[i], token, positions);
-            declarations[i] = hash;
-            digest.AppendData(hash);
+            var entry = declarationsByTree.GetValue(trees[i], tree =>
+            {
+                using var spans = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                return new(DeclarationHash(tree, token, spans), spans.GetHashAndReset());
+            });
+            positions.AppendData(entry.Positions);
+            declarations[i] = entry.Shape;
+            digest.AppendData(entry.Shape);
         }
         layout = Convert.ToHexString(positions.GetHashAndReset());
         return Convert.ToHexString(digest.GetHashAndReset());
@@ -293,7 +384,8 @@ public sealed class OperationDependencyCollector
         => CollectCore(inputs, null, cancellationToken);
 
     private OperationCollectionResult CollectCore(IReadOnlyList<SymbolIndexInput> inputs,
-        SyntaxTree[]? selectedTrees, CancellationToken cancellationToken, bool trackCalls = false, bool collectDeclarations = false)
+        SyntaxTree[]? selectedTrees, CancellationToken cancellationToken, bool trackCalls = false, bool collectDeclarations = false,
+        SyntaxNode? body = null)
     {
         var declarations = collectDeclarations
             ? new DeclarationDependencyCollector(_resolver, _documents, _index, _profileHash, _externalTypes) : null;
@@ -320,7 +412,7 @@ public sealed class OperationDependencyCollector
                 _tree.Begin(tree, errorFree);
 
                 declarations?.StartTree(input, tree);
-                foreach (var root in BodyRoots(model, input, declarations, cancellationToken))
+                foreach (var root in body is null ? BodyRoots(model, input, declarations, cancellationToken) : [body])
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (model.GetOperation(root) is not { } operation)

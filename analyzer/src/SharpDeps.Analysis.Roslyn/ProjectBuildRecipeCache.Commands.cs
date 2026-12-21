@@ -17,6 +17,8 @@ internal sealed partial class ProjectBuildRecipeCache
     internal async Task<SemanticColdLoad?> TryLoadAsync(DesignTimeSolution.Command[] commands, SemanticLoadOptions options,
         CancellationToken token)
     {
+        if (!states.IsEmpty) ClearProjects();
+        var loaded = false;
         try
         {
             var inputs = new Invocation[commands.Length];
@@ -36,6 +38,7 @@ internal sealed partial class ProjectBuildRecipeCache
             var captured = recipes.ToDictionary(r => r.Variant.VariantKey, r =>
                 r with { SupportsLiteralReuse = states[r.Variant.VariantKey].SupportsLiteralReuse }, StringComparer.Ordinal);
             PhaseMetrics.Decision("semantic.design-time", "compiler");
+            loaded = true;
             return new(null, null, options, [], batch.Loaded) { Recipes = captured };
         }
         catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
@@ -47,7 +50,13 @@ internal sealed partial class ProjectBuildRecipeCache
         finally
         {
             invocations = null;
+            if (!loaded) ClearProjects();
+        }
+
+        void ClearProjects()
+        {
             states.Clear();
+            references.Clear();
             metadata.Clear();
         }
     }

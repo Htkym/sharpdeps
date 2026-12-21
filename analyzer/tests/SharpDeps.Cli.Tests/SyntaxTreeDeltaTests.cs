@@ -1,5 +1,7 @@
 namespace SharpDeps.Cli.Tests;
 
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Index;
 using System.Text.Json;
@@ -147,6 +149,133 @@ public sealed partial class IncrementalSyncTests
         {
             var registration = Assert.Single(snapshot.Graph.Edges, e => e.Kind == "registers_scoped");
             return snapshot.Graph.Nodes.Single(n => n.Id == registration.TargetNodeId).Name;
+        }
+    }
+
+    [Fact]
+    public async Task RepeatedBodyEditsOnlyRebindTheEditedMethodAndRebaseSubsequentEvidence()
+    {
+        using var fixture = new Fixture();
+        using var session = new CliSemanticSession();
+        var token = TestContext.Current.CancellationToken;
+        var file = Path.Combine(fixture.Root, "App/App.cs");
+        var options = fixture.Options;
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        File.WriteAllText(file, Code("First()"));
+        await fixture.Restore(token);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token, null, session: session);
+        full.Publish(writer, token);
+        session.Adopt(full.Snapshot.Graph.Generation, full.SyncMode);
+        foreach (var body in new[] { "First().Trim()", "First().Trim().ToUpperInvariant()", "((dynamic)First()).Trim()", "string.Empty", "First()\n        .ToLower()", "First()         .ToLower()" })
+        {
+            File.WriteAllText(file, Code(body));
+            using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            var previous = reader.Snapshot(token);
+            var metrics = Path.Combine(fixture.Root, ".sharpdeps", Guid.NewGuid().ToString("N"));
+            CliIndexBuild update;
+            using (var run = PhaseMetrics.Start(metrics, "method")!)
+            {
+                update = await CliIndexer.BuildForPublicationAsync(options, previous, token, null, session: session);
+                run.Complete();
+            }
+            update.Publish(writer, token);
+            session.Adopt(update.Snapshot.Graph.Generation, update.SyncMode);
+            if (previous.Graph.Generation > 1)
+            {
+                var counts = PositiveCounters(metrics);
+                Assert.Contains("semantic.method-diagnostics", counts);
+                Assert.Contains("operations.bodies-reused", counts);
+            }
+            using var latest = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false },
+                previous, token, null, () => Guid.ParseExact(update.Snapshot.Graph.SnapshotId, "N"));
+            var actual = latest.Snapshot(token);
+            var differences = FullBuildOracle.Differences(new(cold.Snapshot, [], [], Environment.ProcessId),
+                new(actual, [], [], Environment.ProcessId));
+            var saved = CliProjectReuse.Read(actual, token);
+            foreach (var (key, expected) in CliProjectReuse.Read(cold.Snapshot, token))
+                Assert.Equal(expected.Extraction.Operations!.Trees.SelectMany(t => t.Calls ?? []),
+                    saved[key].Extraction.Operations!.Trees.SelectMany(t => t.Calls ?? []));
+            Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(10)));
+        }
+
+        static string Code(string body) => $$"""
+            using System.Linq;
+            class App
+            {
+                string First() => "prefix".TrimStart();
+                string Edit() => {{body}};
+                string Last(string[] words) => words.First().TrimEnd();
+                object Read(dynamic item) => item.Value;
+            }
+            """;
+    }
+
+    [Fact]
+    public async Task RemovingLastFieldReadPreservesPromotedDiagnosticOutsideTheEditedMethod()
+    {
+        using var fixture = new Fixture();
+        using var session = new CliSemanticSession();
+        var token = TestContext.Current.CancellationToken;
+        var app = Path.Combine(fixture.Root, "App");
+        var file = Path.Combine(app, "App.cs");
+        File.WriteAllText(Path.Combine(app, ".editorconfig"), "root = true\n[*.cs]\ndotnet_diagnostic.CS0414.severity = error\n");
+        File.WriteAllText(Path.Combine(app, "Fields.cs"), "partial class App { private int number = 42; }");
+        File.WriteAllText(file, "partial class App { int Read() => number; }");
+        await fixture.Restore(token);
+        IndexSnapshot? previous = null;
+        foreach (var expression in new[] { "number", "number + 1", "0" })
+        {
+            File.WriteAllText(file, $"partial class App {{ int Read() => {expression}; }}");
+            var build = await CliIndexer.BuildForPublicationAsync(fixture.Options, previous, token, null, session: session);
+            previous = build.Snapshot;
+            session.Adopt(previous.Graph.Generation, build.SyncMode);
+            Assert.Equal(expression == "0" ? 1 : 0,
+                previous.Graph.Diagnostics?.SingleOrDefault(d => d.Code == "cli.compilerErrors")?.Count ?? 0);
+        }
+    }
+
+    [Fact]
+    public async Task UnknownGeneratorObservesBodyChangesEvenWithNoPriorOutputs()
+    {
+        using var fixture = new Fixture();
+        using var session = new CliSemanticSession();
+        var token = TestContext.Current.CancellationToken;
+        var app = Path.Combine(fixture.Root, "App");
+        var analyzer = Path.Combine(AppContext.BaseDirectory, "BodyGenerator.dll");
+        var source = """
+            using System;
+            using System.Linq;
+            using Microsoft.CodeAnalysis;
+            [Generator]
+            public sealed class BodyGenerator : IIncrementalGenerator
+            {
+                public void Initialize(IncrementalGeneratorInitializationContext context)
+                {
+                    context.RegisterSourceOutput(context.CompilationProvider, (output, compilation) =>
+                    {
+                        if (compilation.SyntaxTrees.Any(t => t.GetText(output.CancellationToken).ToString().Contains("=> 2;", StringComparison.Ordinal)))
+                            output.AddSource("Derived.g.cs", "public class DerivedFromBody { }");
+                    });
+                }
+            }
+            """;
+        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
+        var generator = CSharpCompilation.Create("BodyGenerator", [CSharpSyntaxTree.ParseText(source, cancellationToken: token)],
+            references.Select(path => MetadataReference.CreateFromFile(path)), new(OutputKind.DynamicallyLinkedLibrary));
+        Assert.True(generator.Emit(analyzer, cancellationToken: token).Success);
+        var project = Path.Combine(app, "App.csproj");
+        File.WriteAllText(project, File.ReadAllText(project).Replace("</Project>",
+            $"""<ItemGroup><Analyzer Include="{System.Security.SecurityElement.Escape(analyzer)}"/></ItemGroup></Project>"""));
+        await fixture.Restore(token);
+        IndexSnapshot? previous = null;
+        foreach (var value in new[] { 0, 1, 2, 3 })
+        {
+            File.WriteAllText(Path.Combine(app, "App.cs"), $"class App {{ int Read() => {value}; }}");
+            var build = await CliIndexer.BuildForPublicationAsync(fixture.Options, previous, token, null, session: session);
+            previous = build.Snapshot;
+            session.Adopt(previous.Graph.Generation, build.SyncMode);
+            Assert.Equal(value == 2, previous.StoredGeneratedBodies.Any(d => d.Body.Contains("DerivedFromBody", StringComparison.Ordinal)));
         }
     }
 
