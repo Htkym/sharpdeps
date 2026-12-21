@@ -63,6 +63,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     }
 
     internal long Revision => Volatile.Read(ref revision);
+    internal bool NeedsReconciliation { get { lock (modified) return rescan || !NativeAvailable; } }
 
     internal CoordinatorUpdate? Plan(CoordinatorUpdate update, long captured, CancellationToken token)
     {
@@ -85,11 +86,11 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         return update with { Options = options with { Plan = plan } };
     }
 
-    internal void Committed(long captured)
+    internal void Committed(long captured, bool checkedInputs)
     {
         lock (modified)
         {
-            if (revision != captured) return;
+            if (revision != captured || rescan && !checkedInputs) return;
             modified.Clear();
             rescan = !NativeAvailable;
             reconciled = captured;
@@ -148,6 +149,13 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         } while (await wake.WaitAsync(TimeSpan.FromMilliseconds(delay), stopped.Token));
     }
 
+    private async Task<bool> WaitForChangeAsync()
+    {
+        if (await wake.WaitAsync(resyncPeriod, stopped.Token)) return false;
+        Invalidate();
+        return true;
+    }
+
     private async Task RunAsync()
     {
         var periodic = true;
@@ -166,9 +174,9 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                     if (!first || wake.CurrentCount != 0)
                         await SettleAsync();
                     var captured = Revision;
-                    if (!periodic && captured == Volatile.Read(ref reconciled))
+                    if (captured == Volatile.Read(ref reconciled))
                     {
-                        periodic = !await wake.WaitAsync(resyncPeriod, stopped.Token);
+                        periodic = await WaitForChangeAsync();
                         continue;
                     }
                     var update = selection with
@@ -182,7 +190,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                         reply = await owner.UpdateAsync(update, "watch", stopped.Token, _ =>
                         {
                             VerifyRevision(captured);
-                            if (!periodic && captured == Volatile.Read(ref reconciled))
+                            if (captured == Volatile.Read(ref reconciled))
                                 throw new CliFailure("COORDINATOR_SUPERSEDED", 3);
                         });
                     }
@@ -216,7 +224,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                 try
                 {
                     using (PhaseMetrics.Measure("watch.idle-wait"))
-                        periodic = !await wake.WaitAsync(resyncPeriod, stopped.Token);
+                        periodic = await WaitForChangeAsync();
                     PhaseMetrics.Decision("watch.wakeup", periodic ? "periodic-resync" : "notification");
                     if (succeeded)
                         metrics?.Complete();
@@ -227,7 +235,6 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                         metrics?.Fail(cancelled: true);
                     throw;
                 }
-                if (periodic) owner.WatchDirty(this);
             }
         }
         catch (OperationCanceledException) when (stopped.IsCancellationRequested) { }
@@ -236,7 +243,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     private void VerifyRevision(long captured)
     {
         if (Volatile.Read(ref ending) != 0 || captured != Volatile.Read(ref revision))
-            throw new CliFailure("WATCH_INPUT_CHANGED", 3);
+            throw new CliFailure("COORDINATOR_SUPERSEDED", 3);
     }
 
     public async ValueTask DisposeAsync()

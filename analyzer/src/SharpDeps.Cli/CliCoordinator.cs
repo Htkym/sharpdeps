@@ -173,7 +173,6 @@ internal sealed class CliCoordinator : IAsyncDisposable
                     if (pending.Count == 0) continue;
                     batch = pending[0];
                     pending.RemoveAt(0);
-                    if (batch.VerifyWatchInputs != null) desiredRevision = checked(desiredRevision + 1);
                     captured = desiredRevision;
                     state = "updating";
                 }
@@ -198,6 +197,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                     if (batch.VerifyWatchInputs != null || executor != null && !batch.Update.Full && writer.CanReadSnapshot)
                     {
                         using var plan = PhaseMetrics.Measure("sync.plan");
+                        if (monitor?.NeedsReconciliation == true) batch.Update = batch.Update.RecheckInputs();
                         batch.Update = monitor?.Plan(batch.Update, revision, operation.Token)
                             ?? IncrementalSyncPlanner.Plan(batch.Update, operation.Token);
                     }
@@ -225,7 +225,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         }
                         var result = built?.Result() ?? batch.Update.Noop!;
                         metrics?.Complete();
-                        monitor?.Committed(revision);
+                        monitor?.Committed(revision, batch.Update.Options.RecheckContentHashes || batch.Update.Full);
                         committed = result;
                         committedRevision = captured;
                         if (batch.VerifyWatchInputs is not null) watchError = null;
@@ -264,7 +264,8 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         }
                         else
                         {
-                            state = stopping ? "stopping" : "degraded";
+                            state = stopping ? "stopping" : code != "COORDINATOR_SUPERSEDED" ? "degraded"
+                                : pending.Count == 0 && committedRevision == desiredRevision ? "idle" : "dirty";
                             Complete(batch, captured, null, code, CliIndexDiagnostics.Get(error)
                                 ?? (built is null ? new("unknown") : new("publication", "snapshot-validation")));
                         }
