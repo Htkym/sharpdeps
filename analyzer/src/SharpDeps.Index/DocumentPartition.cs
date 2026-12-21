@@ -6,8 +6,11 @@ using SharpDeps.Analysis.Contracts.Harness;
 
 internal sealed record DocumentPartition(Dictionary<Guid, byte[]> Retained, int Nodes, int Edges, long Search)
 {
+    internal byte[]? Revision { get; init; }
+
     internal void Verify(Func<string, byte[]> get, CancellationToken token)
     {
+        if (Revision != null && !get("markdown_revision").AsSpan().SequenceEqual(Revision)) throw Invalid();
         foreach (var (uuid,hash) in Retained)
         {
             token.ThrowIfCancellationRequested();
@@ -29,6 +32,8 @@ internal sealed record DocumentPartition(Dictionary<Guid, byte[]> Retained, int 
     {
         var graph = documents.Graph;
         var rest = snapshot.Partition;
+        var occurrences = graph.Edges.Any(e => e.TargetOccurrenceId != null)
+            ? snapshot.Graph.SymbolOccurrences.ToDictionary(o => o.Id) : null;
         parts = null;
         if (documents.Documents.Count != 0)
         {
@@ -84,8 +89,10 @@ internal sealed record DocumentPartition(Dictionary<Guid, byte[]> Retained, int 
         byte[] Pack(IndexDocumentIdentity document, IReadOnlyList<HarnessNode> nodes,
             IReadOnlyList<HarnessEdge> edges, IReadOnlyList<IndexSearchText> fields)
         {
+            var targets = edges.Select(e => e.TargetOccurrenceId).OfType<string>().Distinct()
+                .Select(id => occurrences![id] with { Location = null, Declarations = null }).ToArray();
             var part = new IndexSnapshot(graph with { Nodes = nodes, Edges = edges, Diagnostics = null,
-                Markdown = null }, [], [document], [], fields);
+                Markdown = null, SymbolOccurrences = targets }, [], [document], [], fields);
             return SavedEvidence.Encode(part, token);
         }
     }

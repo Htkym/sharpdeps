@@ -87,23 +87,48 @@ public static partial class MarkdownSymbolResolver
     internal static HashSet<string> LookupNames(MarkdownPreparedInput input, CancellationToken token)
     {
         var facts = input.Facts;
-        return LookupNames(facts.TextRegions.Select(r => r.Content.Text)
-            .Concat(facts.Headings.Select(h => h.Text.Text)).Concat(facts.Fences.Select(f => f.Content.Text)), token);
-    }
-
-    internal static HashSet<string> LookupNames(IEnumerable<string?> texts, CancellationToken token)
-    {
         var keys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var text in texts)
+        foreach (var text in facts.TextRegions.Select(r => r.Content.Text)
+            .Concat(facts.Headings.Select(h => h.Text.Text)).Concat(facts.Fences.Select(f => f.Content.Text)))
         {
             if (text == null) continue;
             foreach (Match match in Names.Matches(text))
             {
                 token.ThrowIfCancellationRequested();
-                keys.Add(match.Value.StartsWith("global::", StringComparison.Ordinal) ? match.Value[8..] : match.Value);
+                keys.Add(Unqualify(match.Value));
             }
         }
+        foreach (var attribute in input.Attributes.Where(a => a.Key == "sharpdeps.symbols"))
+            Collect(attribute.Source);
         return keys;
+
+        void Collect(MarkdownYamlNode node)
+        {
+            token.ThrowIfCancellationRequested();
+            if (node.Kind == MarkdownYamlKind.Sequence)
+            {
+                foreach (var child in node.Children) Collect(child);
+                return;
+            }
+            if (node.Kind != MarkdownYamlKind.Scalar)
+            {
+                var (values, selector) = Selection(node);
+                if (selector == null) return;
+                node = values[selector];
+            }
+            if (node.Scalar.Text is { Length: > 0 } key) keys.Add(Unqualify(key));
+        }
+    }
+
+    internal static string Unqualify(string key) => key.StartsWith("global::", StringComparison.Ordinal) ? key[8..] : key;
+
+    private static (Dictionary<string, MarkdownYamlNode> Values, string? Selector) Selection(MarkdownYamlNode node)
+    {
+        var values = new Dictionary<string, MarkdownYamlNode>(StringComparer.Ordinal);
+        for (var i = 0; i + 1 < node.Children.Count; i += 2)
+            if (node.Children[i].Scalar.Text is { } key && !values.TryAdd(key, node.Children[i + 1]))
+                throw new ArgumentException("Shared YAML facts must not contain duplicate mapping keys.");
+        return (values, new[] { "symbolId", "documentationId", "fullName", "name" }.FirstOrDefault(values.ContainsKey));
     }
 
     internal sealed class CatalogIndex(HarnessGraphEnvelope graph, IReadOnlyList<MarkdownSymbolCandidate> symbols,
@@ -227,12 +252,7 @@ public static partial class MarkdownSymbolResolver
                         node.RawSpan, document.Id, MarkdownMentionOrigin.ExplicitMetadata, scope);
                 return;
             }
-            var values = new Dictionary<string, MarkdownYamlNode>(StringComparer.Ordinal);
-            for (var i = 0; i + 1 < node.Children.Count; i += 2)
-                if (node.Children[i].Scalar.Text is { } key && !values.TryAdd(key, node.Children[i + 1]))
-                    throw new ArgumentException("Shared YAML facts must not contain duplicate mapping keys.");
-            // Explicit IDs never fall back to a matching name after deletion/rename.
-            var selector = new[] { "symbolId", "documentationId", "fullName", "name" }.FirstOrDefault(values.ContainsKey);
+            var (values, selector) = Selection(node);
             if (selector is null || values[selector].Scalar.Text is not { Length: > 0 } token)
             {
                 reasons.Add("unsupported-symbol-mapping: a scalar symbolId/documentationId/fullName/name selector is required");
@@ -258,7 +278,7 @@ public static partial class MarkdownSymbolResolver
             foreach (Match match in Names.Matches(decoded))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var key = match.Value.StartsWith("global::", StringComparison.Ordinal) ? match.Value[8..] : match.Value;
+                var key = Unqualify(match.Value);
                 if (!names.Contains(key)) continue;
                 Add(match.Value, "auto", text, new RawSpan(match.Index, match.Length), region, owner, origin, scope);
             }
@@ -426,7 +446,7 @@ public static partial class MarkdownSymbolResolver
 
     internal static string? LookupKey(MarkdownSymbolMention mention, IReadOnlyDictionary<string, string>? aliases)
     {
-        var token = mention.Token.StartsWith("global::", StringComparison.Ordinal) ? mention.Token[8..] : mention.Token;
+        var token = Unqualify(mention.Token);
         return mention.Selector == "sourceId" ? aliases?.GetValueOrDefault(token) : token;
     }
 

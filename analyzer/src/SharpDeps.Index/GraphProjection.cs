@@ -329,11 +329,11 @@ internal static class GraphProjection
                 var codeIds = ids.Where(pair => !documentIds.ContainsKey(pair.Key)).ToDictionary();
                 insert("INSERT OR REPLACE INTO exact_catalog VALUES(1,$blob)",
                     ("$blob",IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(codeNames))));
-                insert("INSERT OR REPLACE INTO meta VALUES('symbol_ids',$ids)",
-                    ("$ids",MarkdownBindings.Pack(codeIds, out var ordinals)));
-                if (!markdownOnly && snapshot.OptionsHash != null)
-                    MarkdownBindings.Write(snapshot, ids, nodes, ordinals, insert, token);
-                else insert("DELETE FROM meta WHERE key='markdown_bindings' OR key GLOB 'markdown_group_*'");
+                var packed = MarkdownBindings.Pack(codeIds, out var ordinals);
+                insert("INSERT OR REPLACE INTO meta VALUES('symbol_ids',$ids)", ("$ids", packed));
+                insert("DELETE FROM meta WHERE key IN ('markdown_bindings','markdown_hash') OR key GLOB 'markdown_group_*'");
+                if (snapshot.OptionsHash != null)
+                    MarkdownBindings.Write(snapshot, codeIds, nodes, ordinals, packed, insert, token);
             }
             if (!markdownOnly)
             {

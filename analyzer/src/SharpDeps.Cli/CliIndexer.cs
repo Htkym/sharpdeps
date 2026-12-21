@@ -156,13 +156,21 @@ public static partial class CliIndexer
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? markdownFailure = null;
         var prepareCalls = 0;
         var preparedCacheHits = 0;
+        var lookups = new Dictionary<string, HashSet<string>>();
+        var linked = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> Lookup(MarkdownPreparedInput prepared)
+        {
+            if (lookups.TryGetValue(prepared.Facts.SourceId, out var keys)) return keys;
+            foreach (var link in prepared.Facts.Links)
+                if (link.Target is { } target)
+                    linked.Add(Path.GetFileName(MarkdownSymbolResolver.Unqualify(target)));
+            return lookups[prepared.Facts.SourceId] = MarkdownSymbolResolver.LookupNames(prepared, token);
+        }
         if (markdownReader is not null)
         {
             var offeredPlan = options.Plan!;
             var changed = offeredPlan.Changed.ToHashSet(StringComparer.Ordinal);
             var queries = new HashSet<string>(StringComparer.Ordinal);
-            var links = new List<string>();
-            var explicitSymbols = false;
             foreach (var path in offeredPlan.Inputs)
             {
                 if (!IsMarkdown(path) || !changed.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
@@ -171,12 +179,9 @@ public static partial class CliIndexer
                 enterStage("markdown-extraction");
                 var prepared = PrepareInput(input, checked(offeredPlan.Generation + 1));
                 coldDocuments.Add(input.File.SourceId, prepared);
-                explicitSymbols |= prepared.Attributes.Any(a => a.Key == "sharpdeps.symbols");
-                queries.UnionWith(MarkdownSymbolResolver.LookupNames(prepared, token));
-                links.AddRange(prepared.Facts.Links.Select(l => l.Target).OfType<string>());
+                queries.UnionWith(Lookup(prepared));
             }
-            previous = explicitSymbols ? markdownReader.ForUpdate(true, token)
-                : markdownReader.ForMarkdown(queries, links, changed, token);
+            previous = markdownReader.ForMarkdown(queries, linked, changed, token);
             if (previous.Graph.Generation != offeredPlan.Generation)
                 throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
         }
@@ -979,25 +984,12 @@ public static partial class CliIndexer
         }
         using (PhaseMetrics.Measure("markdown.graph-freeze"))
             graph = accumulator?.Freeze() ?? graph;
-        var linked = new HashSet<string>(StringComparer.Ordinal);
-        var lookup = new HashSet<string>[projections.Count];
-        for (var i = 0; i < projections.Count; i++)
-        {
-            var (_, projection, prepared) = projections[i];
-            lookup[i] = MarkdownSymbolResolver.LookupNames(prepared, token);
-            foreach (var link in projection.Links)
-                if (link.Source.Target is { } linkTarget)
-                {
-                    if (linkTarget.StartsWith("global::", StringComparison.Ordinal)) linkTarget = linkTarget[8..];
-                    linked.Add(linkTarget[(linkTarget.LastIndexOf('/') + 1)..]);
-                }
-        }
-        var sources = linked.Count == 0 || markdownOnly && previous!.OmittedCodeNodes > 0 ? Array.Empty<InputText>()
+        var lookup = projections.Select(p => Lookup(p.Prepared)).ToArray();
+        var sources = linked.Count == 0 ? Array.Empty<InputText>()
             : manifest.Values.Where(i => i.File.Kind == "source" && linked.Contains(Path.GetFileName(i.AbsolutePath))).ToArray();
         if (projections.Count != 0 && names == null)
         {
-            var needed = projections.Any(p => p.Projection.Attributes.Any(a => a.Key == "sharpdeps.symbols"))
-                ? null : lookup.SelectMany(keys => keys).Concat(sources.Select(source => source.File.SourceId)).ToHashSet(StringComparer.Ordinal);
+            var needed = lookup.SelectMany(keys => keys).Concat(sources.Select(source => source.File.SourceId)).ToHashSet(StringComparer.Ordinal);
             names = new MarkdownSymbolResolver.CatalogIndex(codeCatalog, catalogSymbols, token, needed);
         }
         var resolutions = new MarkdownSymbolResolution[projections.Count];
@@ -1022,11 +1014,17 @@ public static partial class CliIndexer
             identities[firstChanged + i] = identities[firstChanged + i] with
             {
                 BindingNames = keys,
-                BindingHash = markdownOnly ? null : BindingHash(names!, keys, codeCatalog.Coverage, token),
+                BindingHash = BindingHash(names!, keys, codeCatalog.Coverage, token),
                 Diagnostics = projection.ProjectionReasons.Concat(resolution.Reasons).Distinct(StringComparer.Ordinal).ToArray()
             };
         }
         if (resolutions.Length != 0) graph = MarkdownSymbolResolver.ProjectGraphs(graph, resolutions);
+        if (markdownOnly && previous!.Partition != null)
+        {
+            var selected = graph.Edges.Select(e => e.TargetOccurrenceId).OfType<string>().ToHashSet();
+            graph = graph with { SymbolOccurrences = graph.SymbolOccurrences.Where(o => selected.Contains(o.Id)).ToArray() };
+            catalogSymbols = [];
+        }
         if (semanticEdges.Count != 0) graph = graph with { Edges = semanticEdges.Concat(graph.Edges).ToArray() };
         foreach (var reason in identities.SelectMany(document => document.Diagnostics))
             diagnostics["markdown." + reason] = diagnostics.GetValueOrDefault("markdown." + reason) + 1;
@@ -1663,7 +1661,9 @@ public static partial class CliIndexer
             {
                 token.ThrowIfCancellationRequested();
                 writer.Text(key);
-                foreach (var symbol in catalog.Names[key])
+                foreach (var symbol in catalog.Names[key].OrderBy(s => s.FullName, StringComparer.Ordinal)
+                    .ThenBy(s => s.NodeId, StringComparer.Ordinal).ThenBy(s => s.VariantId, StringComparer.Ordinal)
+                    .ThenBy(s => s.SourceId, StringComparer.Ordinal))
                 {
                     writer.Text(symbol.NodeId); writer.Text(symbol.FullName); writer.Text(symbol.ShortName);
                     writer.Text(symbol.DocumentationId); writer.Text(symbol.Project); writer.Text(symbol.Namespace);

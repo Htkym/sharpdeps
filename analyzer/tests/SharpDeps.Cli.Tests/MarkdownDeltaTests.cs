@@ -531,6 +531,116 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task ModifiedSymbolTableInvalidatesTheWarmCatalogAndStagedDocument()
+    {
+        using var fixture = new Fixture();
+        var options = fixture.Options;
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        File.AppendAllText(Path.Combine(fixture.Root, "Guide.md"), "\nUse Library.Read.\n");
+        var plan = IncrementalSyncPlanner.Plan(new(options, false), token);
+        var staged = await executor.BuildAsync(plan, token);
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = options.IndexPath, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = "UPDATE meta SET value=zeroblob(length(value)) WHERE key='symbol_ids'";
+        Assert.Equal(1, command.ExecuteNonQuery());
+        try
+        {
+            Assert.Equal("INDEX_INVALID_SNAPSHOT", Assert.Throws<IndexStoreException>(() => staged.Publish(writer, token)).Code);
+        }
+        finally { staged.DiscardPreparedState!(); }
+        var error = await Assert.ThrowsAsync<IndexStoreException>(() => executor.BuildAsync(plan, token));
+        Assert.Equal("INDEX_INVALID_SNAPSHOT", error.Code);
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.Equal(1, reader.Generation);
+    }
+
+    [Fact]
+    public async Task ScopedBindingsAndRelativeLinksSurviveSeparateDocumentEdits()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        var guide = Path.Combine(fixture.Root, "Guide.md");
+        var nested = Path.Combine(Directory.CreateDirectory(Path.Combine(fixture.Root, "Docs")).FullName, "Usage.md");
+        File.WriteAllText(Path.Combine(fixture.Root, "App/Library.cs"), "namespace Screen; public class Control { }");
+        File.WriteAllText(nested, "# Usage\n");
+        File.WriteAllText(Path.Combine(fixture.Root, "Index.md"), "# Home\n");
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        var method = Assert.Single(full.Snapshot.Catalog, s => s.FullName == "Library.Read");
+        var control = Assert.Single(full.Snapshot.Catalog, s => s.FullName == "Screen.Control");
+        var occurrence = Assert.Single(full.Snapshot.Graph.SymbolOccurrences, o => o.LogicalSymbolId == method.NodeId);
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = options.IndexPath, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        var retained = full.Snapshot.Documents.Single(d => d.RelativePath == "Index.md").DocumentUuid;
+        command.CommandText = $"""
+            CREATE TRIGGER unchanged BEFORE INSERT ON meta WHEN NEW.key='md:{retained:N}' OR NEW.key='markdown_inputs'
+            BEGIN SELECT RAISE(ABORT, 'rewrote unchanged partition'); END;
+            """;
+        command.ExecuteNonQuery();
+        File.WriteAllText(guide, $"""
+            ---
+            sharpdeps:
+              symbols:
+                - documentationId: "{method.DocumentationId}"
+                  variant: {method.VariantId}
+                  project: {method.Project}
+                - name: Control
+                  namespace: Screen
+                - symbolId: {control.NodeId}
+                  variant: {method.VariantId}
+            ---
+            # Guide
+            """);
+        File.WriteAllText(nested, $"# Usage\n\n[API](../Library/Library.cs) and {control.NodeId}.\n");
+        using var executor = new CoordinatorExecutor(writer);
+        await Publish(2);
+        var before = Read();
+        File.AppendAllText(nested, "\nAlso `global::Library.Read`.\n");
+        await Publish(1);
+        var actual = Read();
+        var names = actual.Graph.Nodes.ToDictionary(n => n.Id, n => n.Name);
+        var bindings = actual.Graph.Edges.Where(e => e.Kind == "documents_symbol").ToArray();
+        Assert.Contains(bindings, e => names[e.SourceNodeId] == method.DocumentationId && e.TargetOccurrenceId == occurrence.Id);
+        Assert.Contains(bindings, e => names[e.SourceNodeId] == "Control" && e.TargetNodeId == control.NodeId);
+        Assert.DoesNotContain(bindings, e => names[e.SourceNodeId] == control.NodeId);
+        Assert.Contains(bindings, e => names[e.SourceNodeId] == "../Library/Library.cs" && e.TargetNodeId == method.NodeId);
+        Assert.DoesNotContain(bindings, e => names[e.SourceNodeId] == "../Library/Library.cs" && e.TargetNodeId == control.NodeId);
+        Assert.Contains(actual.Graph.Edges, e => e.Kind == "mentions_symbol" && names[e.SourceNodeId] == control.NodeId && e.TargetNodeId == control.NodeId);
+        var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false }, before, token);
+        var differences = FullBuildOracle.Differences(new(cold.Snapshot, [], [], Environment.ProcessId),
+            new(actual, [], [], Environment.ProcessId));
+        Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(15)));
+
+        IndexSnapshot Read()
+        {
+            using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            return reader.Snapshot(token);
+        }
+
+        async Task Publish(int count)
+        {
+            var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+            try
+            {
+                Assert.Equal("markdown-delta", delta.SyncMode);
+                Assert.Equal(count, delta.MarkdownPrepareCalls);
+                delta.Publish(writer, token);
+                delta.AdoptCommittedState!();
+            }
+            finally { delta.DiscardPreparedState!(); }
+        }
+    }
+
+    [Fact]
     public async Task AlternatingDocumentEditsKeepTheOtherDocumentsLinksAndSearchText()
     {
         using var fixture = new Fixture();

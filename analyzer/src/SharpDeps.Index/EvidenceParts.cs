@@ -51,7 +51,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
             Nodes = graph.Nodes.Where(n => docs.Contains(n.Id)).ToArray(),
             Edges = graph.Edges.Where(DocumentEdge).ToArray()
         }, [], snapshot.Documents, snapshot.Aliases, snapshot.SearchText.Where(t => docs.Contains(t.NodeId)).ToArray());
-        var unscoped = documents.Graph.Edges.All(e => e.SourceOccurrenceId == null && e.TargetOccurrenceId == null);
+        var unscoped = !scopedDocuments && documents.Graph.Edges.All(e => e.SourceOccurrenceId == null);
         Dictionary<string, byte[]>? fragments = null;
         var markdown = unscoped
             ? DocumentPartition.Encode(snapshot, documents, token, out fragments)

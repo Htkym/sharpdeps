@@ -1,7 +1,7 @@
 namespace SharpDeps.Index;
 
-using Microsoft.Data.Sqlite;
 using SharpDeps.Analysis.Contracts.Harness;
+using SharpDeps.Analysis.Core.Identity;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -9,11 +9,6 @@ using System.Text.Json;
 
 internal static class MarkdownBindings
 {
-    internal const string StoredMask = """
-        SELECT coalesce(sum(1 << CAST(substr(key, -1) AS INTEGER)), 0)
-        FROM meta WHERE key GLOB 'markdown_group_[0-7]'
-        """;
-    internal const int AllGroups = (1 << 8) - 1;
     private const int Stride = 36;
     private const int Magic = 0x31444953;
     private static readonly UTF8Encoding Encoding = new(false, true);
@@ -79,197 +74,146 @@ internal static class MarkdownBindings
     private static (string Key, int Id) Entry(ReadOnlySpan<byte> row)
         => ("hsym_" + Convert.ToHexStringLower(row[4..]), BinaryPrimitives.ReadInt32LittleEndian(row));
 
-    private static int Bucket(string name)
+    private sealed record Binding(IndexReuseSymbol Symbol, HarnessNodeKind Kind, int Sid);
+    private sealed record Catalog(string Workspace, byte[] Revision, Dictionary<string,int> Paths, ILookup<string, Binding> Names);
+    private static volatile Catalog? recent;
+
+    private static Catalog Remember(string workspace, byte[] revision, Dictionary<string,int> paths, Binding[] bindings)
     {
-        var start = name.LastIndexOf('.') + 1;
-        return start == name.Length ? 0 : name[start] & 7;
+        var names = bindings.SelectMany(b => Keys(b.Symbol), (binding, key) => (binding, key))
+            .ToLookup(pair => pair.key, pair => pair.binding, StringComparer.Ordinal);
+        return recent = new(workspace, revision, paths, names);
+
+        static IEnumerable<string> Keys(IndexReuseSymbol symbol)
+        {
+            yield return symbol.NodeId;
+            yield return symbol.FullName;
+            if (symbol.ShortName != symbol.FullName) yield return symbol.ShortName;
+            if (symbol.DocumentationId != null) yield return symbol.DocumentationId;
+            if (symbol.SourceId != null) yield return symbol.SourceId;
+        }
     }
 
-    private const int FilterBits = 64_000;
-
-    private static (int First, int Second) Bits(string name)
-    {
-        uint hash = 2166136261;
-        foreach (var ch in name) hash = unchecked((hash ^ ch) * 16777619);
-        return ((int)(hash % FilterBits), (int)((hash >> 16) % FilterBits));
-    }
-
-    private static void Mark(byte[] filter, string name)
-    {
-        var (first, second) = Bits(name);
-        filter[first >> 3] |= (byte)(1 << (first & 7));
-        filter[second >> 3] |= (byte)(1 << (second & 7));
-    }
-
-    private static bool Maybe(byte[] data, string name)
-    {
-        var (first, second) = Bits(name);
-        return (data[36 + (first >> 3)] & 1 << (first & 7)) != 0
-            && (data[36 + (second >> 3)] & 1 << (second & 7)) != 0;
-    }
-
-    private static IEnumerable<int> Buckets(IndexReuseSymbol symbol)
-    {
-        var shortKey = Bucket(symbol.ShortName);
-        yield return shortKey;
-        var fullKey = Bucket(symbol.FullName);
-        if (shortKey != fullKey)
-            yield return fullKey;
-    }
+    private static byte[] Digest(byte[] ids, byte[] data) => [.. SHA256.HashData(ids), .. SHA256.HashData(data)];
 
     internal static void Write(IndexSnapshot snapshot, Dictionary<string,int> ids,
-        Dictionary<string,HarnessNode> nodes, Dictionary<int,int> ordinals, GraphProjection.Insert insert, CancellationToken token)
+        Dictionary<string,HarnessNode> nodes, Dictionary<int,int> ordinals, byte[] packed,
+        GraphProjection.Insert insert, CancellationToken token)
     {
-        var groups = snapshot.Catalog.DistinctBy(s => (s.NodeId, s.FullName, s.ShortName))
-            .OrderBy(c => c.FullName, StringComparer.Ordinal).SelectMany(s => Buckets(s), (symbol,key) => (symbol,key))
-            .ToLookup(x => x.key, x => x.symbol);
         var documents = snapshot.Files.Where(f => f.Kind == "markdown").Select(f => f.SourceId).ToHashSet();
         var count = snapshot.Graph.Nodes.Count(n => !EvidenceParts.IsDocumentNode(n, documents));
-        insert("DELETE FROM meta WHERE key='markdown_bindings' OR key GLOB 'markdown_group_*'");
-        insert("INSERT OR REPLACE INTO meta VALUES('markdown_group_count',$count)", ("$count",count));
-        foreach (var group in groups)
-            insert("INSERT INTO meta VALUES($name,$data)", ("$name", "markdown_group_" + group.Key),
-                ("$data", Encode(snapshot.Graph.WorkspaceId, group.ToArray(), Resolve, token)));
-        insert("INSERT INTO meta VALUES('markdown_group_mask',$mask)", ("$mask", groups.Sum(g => 1 << g.Key)));
-
-        (int, HarnessNodeKind) Resolve(IndexReuseSymbol symbol)
-        {
-            var sid = ids.GetValueOrDefault(symbol.NodeId);
-            return (sid == 0 ? 0 : ordinals[sid], nodes[symbol.NodeId].Kind);
-        }
-    }
-
-    private static byte[] Encode(string workspace, IndexReuseSymbol[] symbols,
-        Func<IndexReuseSymbol, (int Ordinal, HarnessNodeKind Kind)> resolve, CancellationToken token)
-    {
-        var filter = symbols.Length >= 512 ? new byte[FilterBits / 8] : null;
+        var bindings = snapshot.Catalog.Select(s => new Binding(s, nodes[s.NodeId].Kind, ids.GetValueOrDefault(s.NodeId))).ToArray();
         using var stream = new MemoryStream();
         using var writer = new SnapshotEncoder(stream);
-        writer.Text(workspace);
-        writer.Items(symbols, symbol =>
+        writer.Text(snapshot.Graph.WorkspaceId);
+        writer.Items(bindings, binding =>
         {
             token.ThrowIfCancellationRequested();
-            if (filter != null)
-            {
-                Mark(filter, symbol.FullName);
-                Mark(filter, symbol.ShortName);
-            }
-            var (ordinal, kind) = resolve(symbol);
-            writer.Write7BitEncodedInt(ordinal);
-            if (ordinal == 0) writer.Write(Convert.FromHexString(symbol.NodeId.AsSpan(5)));
-            writer.Write7BitEncodedInt((int)kind);
-            writer.Text(symbol.FullName);
-            writer.Text(symbol.ShortName);
+            var symbol = binding.Symbol;
+            writer.Write7BitEncodedInt(binding.Sid == 0 ? 0 : ordinals[binding.Sid]);
+            if (binding.Sid == 0) writer.Text(symbol.NodeId);
+            writer.Write7BitEncodedInt((int)binding.Kind);
+            writer.Text(symbol.FullName); writer.Text(symbol.ShortName); writer.Text(symbol.DocumentationId);
+            writer.Text(symbol.Project); writer.Text(symbol.Namespace); writer.Text(symbol.VariantId); writer.Text(symbol.SourceId);
         });
-        var payload = IndexDatabase.CompressCache(stream.GetBuffer().AsSpan(0, (int)stream.Length));
-        if (filter != null)
+        var data = IndexDatabase.CompressCache(stream.GetBuffer().AsSpan(0, (int)stream.Length));
+        var revision = Guid.NewGuid().ToByteArray();
+        const string keys = "('symbol_ids','markdown_bindings','markdown_hash')";
+        foreach (var (operation, when) in new[] { ("INSERT", $"NEW.key IN {keys}"), ("DELETE", $"OLD.key IN {keys}"),
+            ("UPDATE", $"OLD.key IN {keys} OR NEW.key IN {keys}") })
+            insert($"""
+                CREATE TRIGGER IF NOT EXISTS bindings_{operation} AFTER {operation} ON meta WHEN {when}
+                BEGIN UPDATE meta SET value=randomblob(16) WHERE key='markdown_revision'; END;
+                """);
+        insert("""
+            INSERT OR REPLACE INTO meta VALUES('markdown_bindings',$data),('markdown_hash',$hash),
+                ('markdown_group_count',$count),('markdown_revision',$revision)
+            """, ("$data", data), ("$hash", Digest(packed, data)), ("$count", count), ("$revision", revision));
+        Remember(snapshot.Graph.WorkspaceId, revision, ids.Where(p => !IsSymbol(p.Key)).ToDictionary(), bindings);
+    }
+
+    private static Catalog Read(Func<string,object> meta, CancellationToken token)
+    {
+        var revision = (byte[])meta("markdown_revision");
+        if (revision.Length != 16) throw new InvalidDataException();
+        if (recent is { } cached && revision.AsSpan().SequenceEqual(cached.Revision)) return cached;
+        var packed = (byte[])meta("symbol_ids");
+        var data = (byte[])meta("markdown_bindings");
+        if (!Digest(packed, data).AsSpan().SequenceEqual((byte[])meta("markdown_hash"))) throw new InvalidDataException();
+        using var table = new BinaryReader(new MemoryStream(packed), Encoding);
+        var paths = Paths(table);
+        var start = (int)table.BaseStream.Position;
+        using var reader = new SnapshotDecoder(new MemoryStream(IndexDatabase.Expand(data)), token);
+        var workspace = reader.Required();
+        var bindings = reader.RequiredItems(() =>
         {
-            payload = [.. "MGF1"u8, .. new byte[32], .. filter, .. payload];
-            SHA256.HashData(payload.AsSpan(36), payload.AsSpan(4, 32));
+            var ordinal = reader.Read7BitEncodedInt();
+            var (key, sid) = ordinal == 0 ? (reader.Required(), 0) :
+                Entry(packed.AsSpan(checked(start + (ordinal - 1) * Stride), Stride));
+            var kind = (HarnessNodeKind)reader.Read7BitEncodedInt();
+            return new Binding(new(key, reader.Required(), reader.Required(), reader.Text(),
+                reader.Text(), reader.Text(), reader.Text(), reader.Text()), kind, sid);
+        });
+        if (reader.BaseStream.Position != reader.BaseStream.Length) throw new InvalidDataException();
+        return Remember(workspace, revision, paths, bindings);
+    }
+
+    internal static Dictionary<string,int> Select(HarnessGraphEnvelope graph, HashSet<string> names,
+        Dictionary<string,HarnessNode> nodes, List<IndexReuseSymbol> catalog, List<HarnessSymbolOccurrence> occurrences,
+        IReadOnlyList<IndexFile> files, HashSet<string> links, Func<string,object> meta, CancellationToken token)
+    {
+        var cache = Read(meta, token);
+        if (cache.Workspace != graph.WorkspaceId) throw new InvalidDataException();
+        var workspace = Guid.ParseExact(graph.WorkspaceId[3..], "N");
+        var ids = new Dictionary<string,int>(cache.Paths);
+        var projects = graph.Variants.ToDictionary(v => v.Id, v => v.ProjectId);
+        var sources = files.ToDictionary(f => f.SourceId);
+        if (links.Count > 0)
+        {
+            var targets = links.GetAlternateLookup<ReadOnlySpan<char>>();
+            foreach (var file in files)
+            {
+                if (file.Deleted || file.Kind != "source" || !targets.Contains(Path.GetFileName(file.RelativePath.AsSpan()))) continue;
+                names.Add(file.SourceId);
+                var id = "cli-file:" + file.SourceId;
+                nodes.Add(id, new(id, HarnessNodeKind.SourceFile, file.RelativePath, graph.WorkspaceId, Location(file.SourceId)));
+            }
         }
-        return payload;
-    }
-
-    internal static IEnumerable<(int Ordinal, string? Key, HarnessNodeKind Kind, string Full, string ShortName)> Matches(
-        int mask, string workspace, HashSet<string> names, Func<string,object> meta, CancellationToken token)
-    {
-        if (names.Count == 0) yield break;
-        var requested = 0;
-        foreach (var name in names) requested |= 1 << Bucket(name);
-        for (var bucket = 0; bucket < 8; bucket++)
+        var selected = names.SelectMany(key => cache.Names[key]).Distinct();
+        foreach (var group in selected.GroupBy(b => (b.Symbol.NodeId, b.Symbol.VariantId)))
         {
-            if ((mask & requested & (1 << bucket)) == 0) continue;
-            var data = (byte[])meta("markdown_group_" + bucket);
-            if (data.AsSpan().StartsWith("MGF1"u8))
-            {
-                if (data.Length <= 36 + FilterBits / 8 ||
-                    !data.AsSpan(4, 32).SequenceEqual(SHA256.HashData(data.AsSpan(36)))) throw new InvalidDataException();
-                if (!names.Any(name => bucket == Bucket(name) && Maybe(data, name))) continue;
-                data = data[(36 + FilterBits / 8)..];
-            }
-            var bytes = IndexDatabase.Expand(data);
-            using var stream = new MemoryStream(bytes);
-            using var reader = new SnapshotDecoder(stream, token);
-            if (reader.Required() != workspace) throw new InvalidDataException();
-            var count = reader.Read7BitEncodedInt() - 1;
-            if (count is < 0 or > IndexSnapshotValidator.MaximumCollectionItems) throw new InvalidDataException();
-            for (var i = 0; i < count; i++)
-            {
-                token.ThrowIfCancellationRequested();
-                var ordinal = reader.Read7BitEncodedInt();
-                var offset = (int)stream.Position;
-                if (ordinal == 0) stream.Position += 32;
-                var kind = (HarnessNodeKind)reader.Read7BitEncodedInt();
-                var full = reader.Required();
-                var shortName = reader.Required();
-                var matched = names.Contains(shortName) ? shortName : names.Contains(full) ? full : null;
-                if (matched == null || bucket != Bucket(matched)) continue;
-                var key = ordinal == 0 ? "hsym_" + Convert.ToHexStringLower(bytes.AsSpan(offset, 32)) : null;
-                yield return (ordinal, key, kind, full, shortName);
-            }
-            if (stream.Position != stream.Length) throw new InvalidDataException();
-        }
-    }
-
-    private static int Offset(long size, long start, int ordinal)
-    {
-        if (ordinal < 1 || ordinal > (size - start) / Stride) throw new InvalidDataException();
-        return checked((int)(start + (ordinal - 1L) * Stride));
-    }
-
-    private static (string Key, int Id) At(BinaryReader table, long start, int ordinal)
-    {
-        table.BaseStream.Position = Offset(table.BaseStream.Length, start, ordinal);
-        return Entry(table);
-    }
-
-    internal static Dictionary<string,int> Select(SqliteConnection connection, long row, int mask,
-        Dictionary<string,HarnessNode> nodes, List<IndexReuseSymbol> catalog,
-        string workspace, HashSet<string> names, Func<string,object> meta, CancellationToken token)
-    {
-        using var table = new BinaryReader(new SqliteBlob(connection, "meta", "value", row, true), Encoding);
-        var ids = Paths(table);
-        var start = table.BaseStream.Position;
-        foreach (var (ordinal, value, kind, full, shortName) in Matches(mask, workspace, names, meta, token))
-        {
-            var key = value;
-            if (ordinal != 0)
-            {
-                var entry = At(table, start, ordinal);
-                key = entry.Key;
-                ids[key] = entry.Id;
-            }
-            catalog.Add(new(key!, full, shortName, null, null, null, null, null));
-            nodes.TryAdd(key!, new(key!, kind, full, null, null));
+            token.ThrowIfCancellationRequested();
+            var (id, variant) = group.Key;
+            var first = group.First();
+            var locations = group.Select(b => b.Symbol.SourceId).OfType<string>().Distinct().Select(Location).ToArray();
+            var primary = locations.FirstOrDefault();
+            nodes.TryAdd(id, new(id, first.Kind, first.Symbol.FullName, variant == null ? null : projects[variant], primary));
+            if (first.Sid > 0) ids[id] = first.Sid;
+            if (variant != null)
+                occurrences.Add(new(HarnessIdentity.SymbolOccurrenceId(workspace, id, variant), id, variant, primary, locations));
+            catalog.AddRange(group.Select(b => b.Symbol));
         }
         return ids;
+
+        HarnessLocation Location(string source) => new(source, null, sources[source].ContentHash, null);
     }
 }
 
 public sealed partial class IndexReader
 {
-    internal IndexSnapshot ForMarkdown(HashSet<string> names, IEnumerable<string> links,
+    internal IndexSnapshot ForMarkdown(HashSet<string> names, HashSet<string> links,
         IReadOnlySet<string> changed, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var targets = links.Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
-        if (names.Any(n => n.StartsWith("hsym_", StringComparison.Ordinal)) ||
-            targets.Count > 0 && Files(token).Any(f => f.Kind == "source" && targets.Contains(Path.GetFileName(f.RelativePath))) ||
-            IndexDatabase.Scalar(connection, transaction, """
-                SELECT rowid FROM meta WHERE key='symbol_ids' AND EXISTS(SELECT 1 FROM meta WHERE key='markdown_group_mask')
-                  AND (SELECT value FROM meta WHERE key='markdown_unscoped')='1'
-                  AND EXISTS (SELECT 1 FROM meta WHERE key='document_ids')
-                """) is not long row)
+        if (IndexDatabase.Scalar(connection, transaction, """
+            SELECT 1 FROM meta WHERE key='markdown_group_mask' OR key='markdown_unscoped' AND value='0'
+            """) != null)
             return ForUpdate(true, token);
         try
         {
             if (ReferenceChanges.RequiresCatalog(IndexDatabase.Scalar(connection, transaction, ReferenceChanges.NameChanges), names))
                 return ForUpdate(true, token);
             var header = ReadSourceHeader(token, false);
-            if (!int.TryParse((string)Meta("markdown_group_mask"), out var mask) || mask is < 0 or > MarkdownBindings.AllGroups)
-                throw Invalid();
-            if (IndexDatabase.Scalar(connection, transaction, MarkdownBindings.StoredMask) is not long saved || saved != mask)
-                return ForUpdate(true, token);
             var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token, changed: changed);
             if (docs.Partition == null && docs.Documents.Count > 0) return ForUpdate(true, token);
             if (docs.Graph.WorkspaceId != header.Graph.WorkspaceId ||
@@ -280,20 +224,21 @@ public sealed partial class IndexReader
 
             var nodes = header.Graph.Nodes.Concat(docs.Graph.Nodes).ToDictionary(n => n.Id);
             var catalog = new List<IndexReuseSymbol>();
+            var occurrences = new List<HarnessSymbolOccurrence>();
             if (!int.TryParse((string)Meta("markdown_group_count"), out var count) || count + docs.Graph.Nodes.Count + (docs.Partition?.Nodes ?? 0) != NodeCount)
                 throw Invalid();
-            var all = MarkdownBindings.Select(connection, row, mask, nodes, catalog, header.Graph.WorkspaceId, names, Meta, token);
+            var all = MarkdownBindings.Select(header.Graph, names, nodes, catalog, occurrences, Files(token), links, Meta, token);
             var documentIds = Unpack<Dictionary<string,int>>("document_ids");
             foreach (var pair in documentIds) all.Add(pair.Key,pair.Value);
             if (nodes.Count > NodeCount) throw Invalid();
-            if (nodes.Count == NodeCount)
-                return ForUpdate(true, token);
             var selected = docs with
             {
                 Graph = header.Graph with
                 {
-                    Nodes = nodes.Values.ToArray(), Markdown = docs.Graph.Markdown, Edges = docs.Graph.Edges
+                    Nodes = nodes.Values.ToArray(), Markdown = docs.Graph.Markdown, Edges = docs.Graph.Edges,
+                    SymbolOccurrences = occurrences
                 },
+                Partition = (docs.Partition ?? new([], 0, 0, 0)) with { Revision = (byte[])Meta("markdown_revision") },
                 Catalog = catalog, OptionsHash = header.OptionsHash, MarkdownIds = (all, documentIds),
                 OmittedCodeNodes = NodeCount - nodes.Count, DeferredCodeEdges = edges,
                 DeferredSearchLength = long.Parse((string)Meta("code_search_length")) + (docs.Partition?.Search ?? 0)
@@ -301,7 +246,7 @@ public sealed partial class IndexReader
             return ReadSnapshot(true, true, token, selected: selected);
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException
-            or KeyNotFoundException or OverflowException or FormatException or InvalidOperationException or System.Text.Json.JsonException)
+            or KeyNotFoundException or OverflowException or FormatException or InvalidOperationException or InvalidCastException or System.Text.Json.JsonException)
         {
             throw Invalid();
         }
