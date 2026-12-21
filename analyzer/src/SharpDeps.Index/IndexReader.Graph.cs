@@ -34,6 +34,8 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         internal readonly Dictionary<Edge,string> Sites = [];
         internal CsrGraphCache? Graph;
         internal CsrGraphCache? PreviousGraph;
+        internal CsrGraphCache Adjacency(IndexReader reader, CancellationToken token)
+            => Graph ??= CsrGraphCache.Load(reader, token, PreviousGraph);
         internal FreshnessChecker? Freshness;
         internal (string Path, SourceFile? File) LastEdit;
     }
@@ -44,7 +46,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
     private readonly Dictionary<string,SourceFile> sources = [];
     private bool remapped;
     private List<(int Start, int Length)>? qualifiers;
-    private CsrGraphCache Graph => cache.Graph ??= CsrGraphCache.Load(reader,token,cache.PreviousGraph);
+    private CsrGraphCache Graph => cache.Adjacency(reader, token);
     private bool Flag(string name) => args.TryGetProperty(name,out var v) && v.GetBoolean();
     private int Number(string name,int fallback) => args.TryGetProperty(name,out var v) ? v.GetInt32() : fallback;
     private string Text(string name,string fallback = "") => args.TryGetProperty(name,out var v) ? v.GetString()! : fallback;

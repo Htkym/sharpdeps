@@ -44,7 +44,7 @@ public static partial class CliApplication
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
             using var session = new IndexToolSession(workspace.IndexPath);
-            var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace), token));
+            var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace, session), token));
             if (host.Has("trusted") && File.Exists(workspace.IndexPath)) _ = pending.Value;
             try
             {
@@ -66,7 +66,7 @@ public static partial class CliApplication
         }
     }
 
-    private static CliCoordinator? StartMcpOwner(CliArguments host, CliWorkspace workspace)
+    private static CliCoordinator? StartMcpOwner(CliArguments host, CliWorkspace workspace, IndexToolSession session)
     {
         if (!host.Has("trusted") || workspace.WorktreeReadonly ||
             !host.Has("allow-mutations") && !File.Exists(workspace.IndexPath)) return null;
@@ -86,7 +86,7 @@ public static partial class CliApplication
             }
             var writer = OpenWriter(update.Options);
             CliCoordinator owner;
-            try { owner = new CliCoordinator(writer); }
+            try { owner = new CliCoordinator(writer, queries: session); }
             catch { writer.Dispose(); throw; }
             if (writer.CanReadSnapshot) owner.StartWatch(WithWorkspace(update, writer.WorkspaceUuid), WatchResync);
             return owner;

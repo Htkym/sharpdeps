@@ -680,6 +680,11 @@ public sealed class IndexStoreTests
         var original = Packed();
         Assert.Equal(IndexDatabase.Scalar(db,null,"SELECT count(*) FROM edges"),(long)BitConverter.ToInt32(original));
         Assert.Contains("mentions_symbol?", Read());
+        IndexDatabase.Execute(db,null,"""
+            INSERT INTO edges SELECT 7000000,dst_sid,kind_id,site_file_id,first_line,1,1 FROM edges;
+            DELETE FROM edges WHERE src_sid=7000000;
+            """);
+        Assert.Equal(0L, IndexDatabase.Scalar(db,null,"SELECT count(*) FROM csr_overrides"));
         IndexDatabase.Execute(db,null,"UPDATE edges SET hit_count=9001,first_line=7 WHERE kind_id=4; DELETE FROM edges WHERE kind_id=17");
         var updated = Read();
         Assert.Contains("App.cs:7 (x9001)",updated);

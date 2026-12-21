@@ -10,6 +10,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
 {
     private readonly IndexWriter writer;
     private readonly CoordinatorExecutor? executor;
+    private readonly IndexToolSession? queries;
     private readonly Func<CoordinatorUpdate, CancellationToken, Task<CliIndexBuild>> build;
     private readonly CancellationTokenSource lifetime = new();
     private readonly CancellationTokenSource admission = new();
@@ -49,9 +50,11 @@ internal sealed class CliCoordinator : IAsyncDisposable
     }
 
     internal CliCoordinator(IndexWriter writer,
-        Func<CoordinatorUpdate, CancellationToken, Task<CliIndexBuild>>? build = null)
+        Func<CoordinatorUpdate, CancellationToken, Task<CliIndexBuild>>? build = null,
+        IndexToolSession? queries = null)
     {
         this.writer = writer;
+        this.queries = queries;
         executor = build is null ? new CoordinatorExecutor(writer) : null;
         this.build = build ?? executor!.BuildAsync;
         var instance = Guid.NewGuid();
@@ -218,6 +221,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         try
                         {
                             built?.AdoptCommittedState?.Invoke();
+                            if (built != null) queries?.Prepare(writer.WorkspaceUuid, operation.Token);
                         }
                         catch (Exception)
                         {

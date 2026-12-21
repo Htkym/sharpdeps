@@ -13,6 +13,13 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
 
     public string Query(string root, string tool, JsonElement arguments, bool json = false,
         CancellationToken token = default)
+        => Access(arguments.GetProperty("workspaceUuid").GetGuid(), token,
+            (reader, cache) => new GraphQuery(reader, IndexPaths.Absolute(root), arguments, token, cache).Run(tool, json));
+
+    internal void Prepare(Guid workspace, CancellationToken token)
+        => Access(workspace, token, (reader, cache) => cache.Adjacency(reader, token));
+
+    private T Access<T>(Guid workspace, CancellationToken token, Func<IndexReader, GraphQuery.Cache, T> action)
     {
         token.ThrowIfCancellationRequested();
         var path = IndexPaths.Absolute(indexPath);
@@ -37,7 +44,13 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
                 IndexDatabase.InspectHeader(path);
                 slot = new Slot(IndexDatabase.Open(path, true));
             }
-            var result = IndexReader.Query(slot, path, IndexPaths.Absolute(root), tool, arguments, json, token);
+            T result;
+            using (var transaction = slot.Connection.BeginTransaction(deferred: true))
+            {
+                IndexDatabase.CheckMetadata(slot.Connection, transaction, HarnessIdentity.WorkspaceId(workspace));
+                var reader = new IndexReader(slot.Connection, transaction, path);
+                result = action(reader, slot.GetCache(reader));
+            }
             lock (gate)
             {
                 if (!disposed && idle == null)
@@ -61,7 +74,7 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
         }
     }
 
-    internal sealed class Slot(SqliteConnection connection)
+    private sealed class Slot(SqliteConnection connection)
     {
         internal readonly SqliteConnection Connection = connection;
         private (long Version, long Epoch) version;
@@ -116,17 +129,4 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandleEx(IntPtr handle, int informationClass,
         out FileIdentity information, uint bufferSize);
-}
-
-public sealed partial class IndexReader
-{
-    internal static string Query(IndexToolSession.Slot slot, string path, string root, string tool,
-        JsonElement arguments, bool json, CancellationToken token)
-    {
-        using var transaction = slot.Connection.BeginTransaction(deferred: true);
-        var workspace = HarnessIdentity.WorkspaceId(arguments.GetProperty("workspaceUuid").GetGuid());
-        IndexDatabase.CheckMetadata(slot.Connection, transaction, workspace);
-        var reader = new IndexReader(slot.Connection, transaction, path);
-        return new GraphQuery(reader, root, arguments, token, slot.GetCache(reader)).Run(tool, json);
-    }
 }

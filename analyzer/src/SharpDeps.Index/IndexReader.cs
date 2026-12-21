@@ -13,7 +13,7 @@ public sealed partial class IndexReader : IDisposable
     private IndexSnapshot? snapshot;
     private IReadOnlyList<IndexFile>? manifest;
     private bool disposed;
-    private IndexReader(SqliteConnection connection, SqliteTransaction transaction, string path)
+    internal IndexReader(SqliteConnection connection, SqliteTransaction transaction, string path)
     {
         this.connection = connection;
         this.transaction = transaction;

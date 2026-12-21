@@ -427,12 +427,14 @@ internal static class GraphProjection
         if (changed == null)
         {
             using var adjacency = PhaseMetrics.Measure("projection.adjacency");
-            static string Track(string row,string hits) => $"""
-                INSERT OR REPLACE INTO csr_overrides
-                VALUES ({row}.src_sid,{row}.dst_sid,{row}.kind_id,{hits},{row}.certainty);
+            const string added = """
+                INSERT OR REPLACE INTO csr_overrides VALUES (NEW.src_sid,NEW.dst_sid,NEW.kind_id,NEW.hit_count,NEW.certainty);
                 """;
-            var added = Track("NEW","NEW.hit_count");
-            var deleted = Track("OLD","0");
+            var deleted = $"""
+                DELETE FROM csr_overrides WHERE src_sid=OLD.src_sid AND dst_sid=OLD.dst_sid AND kind_id=OLD.kind_id;
+                INSERT INTO csr_overrides SELECT OLD.src_sid,OLD.dst_sid,OLD.kind_id,0,OLD.certainty
+                    WHERE OLD.src_sid<={next} AND OLD.dst_sid<={next};
+                """;
             insert($"""
                 CREATE INDEX IF NOT EXISTS idx_symbols_test ON symbols(sid) WHERE is_test=1;
                 CREATE TRIGGER csr_insert AFTER INSERT ON edges BEGIN {added} END;
