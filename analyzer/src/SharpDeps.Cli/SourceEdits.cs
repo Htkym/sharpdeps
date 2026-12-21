@@ -188,9 +188,7 @@ public static partial class CliIndexer
         if (previous.DeferredCodeEdges == null || previous.SourceLayouts is not { } layouts ||
             !hashes.Keys.All(layouts.ContainsKey)) return null;
         var edits = previous.EditProofs!;
-        var headers = JsonSerializer.Deserialize<PackageCheck[]>(edits.PackageInputs);
-        if (headers == null || !headers.SelectMany(h => h.Packages).Select(p => p.SourceId)
-                .Order(StringComparer.Ordinal).SequenceEqual(previous.StoredPackageBodies.Select(b => b.SourceId).Order(StringComparer.Ordinal))) return null;
+        if (RetainedPackages(previous, edits) is not { } headers) return null;
         var graph = previous.Graph;
         var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
             && d.Code != "cli.semanticGraphReused").ToList();
@@ -204,6 +202,14 @@ public static partial class CliIndexer
         {
             SyncMode = "tier1a-local", ChangedPaths = plan.Changed, PreviousSnapshot = previous
         };
+    }
+
+    private static PackageCheck[]? RetainedPackages(IndexSnapshot snapshot, SourceEdits edits)
+    {
+        var headers = JsonSerializer.Deserialize<PackageCheck[]>(edits.PackageInputs);
+        return headers != null && headers.SelectMany(h => h.Packages).Select(p => p.SourceId)
+            .Order(StringComparer.Ordinal).SequenceEqual(snapshot.StoredPackageBodies.Select(b => b.SourceId).Order(StringComparer.Ordinal))
+            ? headers : null;
     }
 
     private static void VerifyRetained(CliIndexOptions options, SyncPlan plan, IndexSnapshot snapshot,

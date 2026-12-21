@@ -131,8 +131,7 @@ public static partial class CliIndexer
                     cached.Values.ToList(),projectVariants,all,token);
                 if (partition == null || partition.References is not { Added.Length: 0, Removed.Length: 0 }) return null;
             }
-            var packages = System.Text.Json.JsonSerializer.Deserialize<PackageCheck[]>(edits.PackageInputs);
-            if (packages == null || packages.Length != 0) return null;
+            if (RetainedPackages(previous, edits) is not { } packages) return null;
             var diagnostics = previous.Graph.Diagnostics!.Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
                 && d.Code != "cli.semanticGraphReused").ToList();
             var variantId = projectVariants.Single(p => p.Key == key);
