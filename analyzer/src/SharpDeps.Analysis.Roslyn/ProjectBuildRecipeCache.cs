@@ -303,8 +303,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         if (!projectErrors.IsEmpty) SemanticLoader.AddCompilationErrors(projectErrors, limitations.Add);
         var profile = SemanticLoader.BuildProfile(recipes.OrderBy(r => r.Variant.ProjectName, StringComparer.Ordinal)
             .Select(r => new SemanticVariantInfo(r.Variant.ProjectName, r.Variant.ProjectPath, r.Variant.TargetFramework)).ToArray(), options);
-        var report = new SemanticProbeReport("semantic-probe-1", DateTimeOffset.UtcNow.ToString("O"),
-            SemanticEnvironment.Describe(Path.GetDirectoryName(options.TargetPath)!), options.TargetPath, options.Configuration, profile,
+        var report = new SemanticProbeReport(SemanticEnvironment.Describe(Path.GetDirectoryName(options.TargetPath)!), profile,
             variants.Values.OrderBy(v => v.ProjectName, StringComparer.Ordinal).ToArray(), [], [], limitations.ToArray(),
             new(variants.Count, variants.Count, variants.Count, 0, 0, 0));
         var extracted = variants.Keys.ToDictionary(id => id, id => built[id], StringComparer.Ordinal);

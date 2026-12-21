@@ -1,7 +1,6 @@
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Core.Diagnostics;
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -126,7 +125,6 @@ public static class SemanticLoader
 
         var diagnostics = new ConcurrentQueue<WorkspaceDiagnostic>();
         static ProbeDiagnostic Describe(WorkspaceDiagnostic diagnostic) => new(diagnostic.Kind.ToString(), diagnostic.Message);
-        var limitations = new List<ProbeLimitation>();
 
         var owner = new Lazy<MSBuildWorkspace>(() =>
         {
@@ -171,25 +169,16 @@ public static class SemanticLoader
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            limitations.Add(new ProbeLimitation("semantic.loadFailed", error.Message, null));
             workspace?.Dispose();
-            var failures = diagnostics.Select(Describe).ToArray();
-            return new SemanticColdLoad(null, null, options, failures, new SemanticLoadResult(
-                new SemanticProbeReport(
-                    SchemaVersion: "semantic-probe-1",
-                    CreatedAt: DateTimeOffset.UtcNow.ToString("O"),
-                    Environment: SemanticEnvironment.Describe(Path.GetDirectoryName(targetPath) ?? targetPath),
-                    TargetPath: targetPath,
-                    Configuration: options.Configuration,
-                    Profile: new SemanticProfileInfo(options.Configuration, options.Platform, string.Empty, []),
-                    Variants: [],
-                    References: [],
-                    Diagnostics: failures,
-                    Limitations: limitations,
-                    Coverage: new ProbeCoverage(0, 0, 0, 0, 0, 0)),
+            var report = new SemanticProbeReport(
+                SemanticEnvironment.Describe(Path.GetDirectoryName(targetPath) ?? targetPath),
+                new SemanticProfileInfo(options.Configuration, options.Platform, string.Empty, []),
+                [], [], diagnostics.Select(Describe).ToArray(),
+                [new ProbeLimitation("semantic.loadFailed", error.Message, null)],
+                new ProbeCoverage(0, 0, 0, 0, 0, 0));
+            return new(null, null, new(report,
                 new Dictionary<string, Compilation>(),
-                new Dictionary<string, IReadOnlyDictionary<string, string>>(),
-                []));
+                new Dictionary<string, IReadOnlyDictionary<string, string>>(), []));
         }
         catch
         {
@@ -210,7 +199,7 @@ public static class SemanticLoader
                 _ => true
             }).Select(Describe);
             var result = await EvaluateAsync(selected, options, relevant, cancellationToken);
-            return new SemanticColdLoad(workspace, selected, options, result.Report.Diagnostics, result);
+            return new(workspace, selected, result);
         }
         catch
         {
@@ -267,12 +256,15 @@ public static class SemanticLoader
         CancellationToken cancellationToken)
     {
         var targetPath = Path.GetFullPath(options.TargetPath);
+        var projects = solution.Projects.OrderBy(project => project.Name, StringComparer.Ordinal).ToArray();
+        var identities = projects.ToDictionary(project => project.Id, project => ResolveVariant(project, options));
+        string KeyOf(Project project) => identities[project.Id].Key;
         var limitations = new List<ProbeLimitation>();
         var addedReferences = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var errors = new ConcurrentDictionary<string, Diagnostic[]>(StringComparer.OrdinalIgnoreCase);
         var compilations = await BuildCompilationsAsync(
             solution,
-            options,
+            KeyOf,
             addedReferences,
             errors,
             limitations,
@@ -285,12 +277,14 @@ public static class SemanticLoader
         var loadedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var generatedDocuments = new List<GeneratedSourceDocumentInfo>();
 
-        foreach (var project in solution.Projects.OrderBy(entry => entry.Name, StringComparer.Ordinal))
+        var profile = new List<SemanticVariantInfo>();
+        foreach (var project in projects)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var targetFramework = TryGetTargetFramework(project);
-            var variantKey = VariantKeyFor(project, options);
+            var (targetFramework, variantKey) = identities[project.Id];
+            if (project.Language == LanguageNames.CSharp)
+                profile.Add(new(project.Name, project.FilePath ?? string.Empty, targetFramework));
 
             if (project.FilePath is not null)
             {
@@ -387,7 +381,7 @@ public static class SemanticLoader
                     continue;
                 }
 
-                var targetFrameworkValue = TryGetTargetFramework(target);
+                var (targetFrameworkValue, targetKey) = identities[target.Id];
                 string resolution;
                 string? note;
                 if (targetFramework is null || targetFrameworkValue is null)
@@ -416,11 +410,7 @@ public static class SemanticLoader
                         SourceTargetFramework: targetFramework ?? "(not specified)",
                         TargetProjectName: target.Name,
                         TargetProjectPath: target.FilePath ?? string.Empty,
-                        TargetVariantKey: ProjectVariantResolver.VariantKey(
-                            target.FilePath ?? target.Name,
-                            targetFrameworkValue,
-                            options.Configuration,
-                            options.Platform),
+                        TargetVariantKey: targetKey,
                         TargetTargetFramework: targetFrameworkValue,
                         Resolution: resolution,
                         Note: note));
@@ -476,10 +466,10 @@ public static class SemanticLoader
 
         AddCompilationErrors(projectErrors, limitations.Add);
 
-        if (solution.Projects.Any(project => project.Language != LanguageNames.CSharp))
+        var otherProjects = projects.Where(project => project.Language != LanguageNames.CSharp).ToArray();
+        if (otherProjects.Length > 0)
         {
-            var otherLanguages = solution.Projects
-                .Where(project => project.Language != LanguageNames.CSharp)
+            var otherLanguages = otherProjects
                 .Select(project => project.Language)
                 .Distinct()
                 .OrderBy(language => language, StringComparer.Ordinal)
@@ -488,7 +478,7 @@ public static class SemanticLoader
                 new ProbeLimitation(
                     "semantic.nonCSharpProjects",
                     $"Non-C# projects are out of the semantic scope: {string.Join(", ", otherLanguages)}.",
-                    solution.Projects.Count(project => project.Language != LanguageNames.CSharp)));
+                    otherProjects.Length));
         }
 
         if (diagnostics.Length > 0)
@@ -504,12 +494,8 @@ public static class SemanticLoader
         var failed = variants.Count(variant => variant.LoadState == "failed");
 
         var report = new SemanticProbeReport(
-            SchemaVersion: "semantic-probe-1",
-            CreatedAt: DateTimeOffset.UtcNow.ToString("O"),
             Environment: SemanticEnvironment.Describe(Path.GetDirectoryName(targetPath) ?? targetPath),
-            TargetPath: targetPath,
-            Configuration: options.Configuration,
-            Profile: BuildProfile(solution, options),
+            Profile: BuildProfile(profile.ToArray(), options),
             Variants: variants,
             References: references,
             Diagnostics: diagnostics,
@@ -523,9 +509,7 @@ public static class SemanticLoader
                 Unresolved: unresolvedReferences));
 
         using var referenceMetrics = PhaseMetrics.Measure("semantic.reference-map");
-        var referenceMap = Symbols.SemanticReferenceMap.Build(
-            solution,
-            project => VariantKeyFor(project, options));
+        var referenceMap = Symbols.SemanticReferenceMap.Build(solution, KeyOf);
 
         return new SemanticLoadResult(report, compilations, referenceMap, generatedDocuments);
     }
@@ -657,7 +641,7 @@ public static class SemanticLoader
 
     private static async Task<IReadOnlyDictionary<string, Compilation>> BuildCompilationsAsync(
         Solution solution,
-        SemanticLoadOptions options,
+        Func<Project, string> variantKey,
         Dictionary<string, int> addedReferences,
         ConcurrentDictionary<string, Diagnostic[]> errors,
         List<ProbeLimitation> limitations,
@@ -682,7 +666,7 @@ public static class SemanticLoader
                 }
                 foreach (var project in wave)
                 {
-                    var key = VariantKeyFor(project, options);
+                    var key = variantKey(project);
                     var direct = project.ProjectReferences.Select(r => r.ProjectId).ToHashSet();
                     var parents = direct.Where(Scheduled).Select(id => builds[id]).ToArray();
                     var indirect = TransitiveClosure(solution, direct).Where(Scheduled).Select(id => builds[id]).ToArray();
@@ -850,20 +834,6 @@ public static class SemanticLoader
         }
     }
 
-    internal static SemanticProfileInfo BuildProfile(Solution solution, SemanticLoadOptions options)
-    {
-        var variants = solution.Projects
-            .Where(project => project.Language == LanguageNames.CSharp)
-            .OrderBy(project => project.Name, StringComparer.Ordinal)
-            .Select(project => new SemanticVariantInfo(
-                project.Name,
-                project.FilePath ?? string.Empty,
-                TryGetTargetFramework(project)))
-            .ToArray();
-
-        return BuildProfile(variants, options);
-    }
-
     internal static SemanticProfileInfo BuildProfile(SemanticVariantInfo[] variants, SemanticLoadOptions options)
     {
         var profileHash = Identity.ProfileHash(
@@ -882,11 +852,14 @@ public static class SemanticLoader
 
     /// <summary>Variant key of a loaded project: path + TFM + configuration + platform.</summary>
     internal static string VariantKeyFor(Project project, SemanticLoadOptions options)
-        => ProjectVariantResolver.VariantKey(
-            project.FilePath ?? project.Name,
-            TryGetTargetFramework(project),
-            options.Configuration,
-            options.Platform);
+        => ResolveVariant(project, options).Key;
+
+    private static (string? Framework, string Key) ResolveVariant(Project project, SemanticLoadOptions options)
+    {
+        var framework = TryGetTargetFramework(project);
+        return (framework, ProjectVariantResolver.VariantKey(project.FilePath ?? project.Name, framework,
+            options.Configuration, options.Platform));
+    }
 
     private static string ToProjectRelativePath(Project project, string? documentPath)
     {
@@ -938,7 +911,7 @@ public static class SemanticLoader
             }
         }
 
-        return TargetFrameworkFromPath(project.OutputFilePath);
+        return null;
     }
 
     private static string? TargetFrameworkFromSymbol(string symbol)

@@ -39,7 +39,7 @@ internal sealed partial class ProjectBuildRecipeCache
                 r with { SupportsLiteralReuse = states[r.Variant.VariantKey].SupportsLiteralReuse }, StringComparer.Ordinal);
             PhaseMetrics.Decision("semantic.design-time", "compiler");
             loaded = true;
-            return new(null, null, options, [], batch.Loaded) { Recipes = captured };
+            return new(null, null, batch.Loaded) { Recipes = captured };
         }
         catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
         {

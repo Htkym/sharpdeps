@@ -290,6 +290,25 @@ public sealed class SemanticLoaderIntegrationTests
     }
 
     [Fact]
+    public async Task WorkspaceFailuresPreserveAllDiagnosticsAndIdentifyMissingProjects()
+    {
+        using var workspace = new Microsoft.CodeAnalysis.AdhocWorkspace();
+        var project = Path.Combine(RepositoryRoot, "Missing.csproj");
+        ProbeDiagnostic[] diagnostics = [new("Warning", "SDK warning"), new("Failure", $"Could not load '{project}'.")];
+        var load = await SemanticLoader.EvaluateAsync(workspace.CurrentSolution, new(project), diagnostics,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(diagnostics, load.Report.Diagnostics);
+        Assert.Contains(load.Report.Limitations, limitation => limitation is { Code: "semantic.workspaceDiagnostics", Count: 2 });
+        var failed = Assert.Single(load.Report.Variants);
+        Assert.Equal(project, failed.ProjectPath);
+        Assert.Equal(diagnostics[1].Message, failed.FailureReason);
+        Assert.Equal("failed", failed.LoadState);
+        Assert.Equal(1, load.Report.Coverage.Failed);
+        Assert.Empty(load.Compilations);
+    }
+
+    [Fact]
     public async Task FailsCleanlyForAMissingTarget()
     {
         await Assert.ThrowsAsync<FileNotFoundException>(
