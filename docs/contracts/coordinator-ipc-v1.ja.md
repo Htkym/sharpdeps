@@ -1,28 +1,20 @@
 # SharpDeps coordinator／local IPC契約 v1
 
-CLI の `sync` と `watch` は同じ索引の書き込みロックを使います。MCP から更新する場合も CLI を経由します。保存済みの索引に対する照会と Quick／Semantic の解析は別に実行します。現在の索引形式は[保存契約](index-storage-v2.ja.md)、MCP の入口は [MCP 契約](mcp-stdio-v2.ja.md)を参照してください。
+CLI の `sync`、`watch`、MCP サーバー、VS Code の更新操作は、同じ索引の書き込みロックを使います。確定済みの索引の検索には、このロックは不要です。
 
-## 起動と保存読取り
+## 起動と更新
 
-```text
-sharpdeps watch --root ROOT_ABS --target App.csproj --trusted
-sharpdeps coordinator-status --root ROOT_ABS --quiet
-sharpdeps sync --root ROOT_ABS --target App.csproj --trusted --timeout-seconds 180
+```sh
+sharpdeps watch --root "$PWD" --target App.csproj --trusted
+sharpdeps sync --root "$PWD" --check --json
+sharpdeps sync --root "$PWD" --target App.csproj --trusted --timeout-seconds 180
 ```
 
-`watch` は起動時に保存済みの入力を照合し、以後は通知を受けたときと前の処理が終わってから 30 秒後に差分を確認します。自動で対象を一つに絞れない場合は `--target` で指定します。すべての入力を解析し直すには `sync --trusted --full` を使います。監視の条件と対象外の入力は[監視の仕様](saved-input-watch-v1.ja.md)を参照してください。
+`watch` は起動時、保存通知を受けたとき、定期確認時に入力を照合します。信頼済みの MCP サーバーも、既存の解析条件が一致すれば同じ監視を開始します。停止方法と対象外の入力は[監視の仕様](saved-input-watch-v1.ja.md)を参照してください。
 
-書き込みには各クライアントで `--trusted` が必要です。`coordinator-status` は更新を管理するプロセスの状態を、`status` は保存済みの索引の状態を返します。`watch` を終了すると監視は停止します。更新を依頼したクライアントでの Ctrl-C、タイムアウト、接続断は、そのクライアントの応答待ちを取り消します。
+通常の `sync` は所有者の情報を検査して書き込みロックを取得します。ロックを取得できれば、そのプロセスで更新を担当します。使用中で有効な所有者がいる場合に限り、ローカル IPC で更新を依頼します。`--timeout-seconds 0` を指定した場合は専有が必要です。
 
-`sync` で更新を共有するときは、所有者の情報があれば検証し、OS の書き込みロックの取得を試みる。VS Code の `index` と `update` もこの手順を使う。ロックを取得できれば、そのプロセスで更新する。前の所有者の接続先が残っていても、そこへ更新は送らない。ロックが使用中で有効な所有者の情報があるときだけ、専用の IPC で更新を依頼する。更新のために起動した所有者は、他のクライアントからすでに受け付けた依頼を処理してから終了する。
-
-保存済みの索引に対するクエリは所有者を起動せず、確定済みの世代を固定して読み取る。更新後のクエリは新しいリーダーを開く。既存のリーダーやカーソルが参照する世代は途中で置き換えない。
-
-更新の状態は `idle`、`dirty`、`updating`、`degraded`、`stopping` で表します。`idle` でも現在の入力と索引の一致は保証されません。状態を照会したときの `configurationProof` は `unverified` です。
-
-信頼済みの `verify-query` は保存済みのスナップショット ID と世代を照合し、直近の更新で得た情報を使って入力の集合、設定、バリアント、参照、SDK を再評価します。照合の前後で所有者が同じリビジョンの `idle` にあり、照合に必要な情報がそろって結果が一致し、応答が 64 KiB に収まる場合だけ、照会用の入力一覧を返します。接続が切れるとその検査だけを取り消します。保存済みの索引を読む際に `refresh` を指定しても自動では更新せず、`UPDATE_REQUIRED` を返します。
-
-監視中も同じ状態名と通信形式を使います。OS の通知を使えない場合は定期確認を続け、待機中の状態を `degraded` として表示します。監視中の失敗は `errorCode` に記録し、次に監視からの更新が成功したときに消します。入力検査や SDK の選択に失敗した場合も、停止後も、確定済みの世代は読み取れます。VS Code で自動反映を有効にしても、拡張機能は監視を起動しません。CLI に対する信頼を取り消すには監視を停止します。制約は[主操作の契約](saved-primary-action-v1.ja.md)を参照してください。
+クライアントでの Ctrl-C、タイムアウト、切断は、そのクライアントの待機を取り消します。共有中の処理を別のクライアントが待っている場合は続行します。`sync --check` は索引の鮮度を確認します。実行中の所有者に状態を尋ねる内部の `status` と用途が異なります。
 
 ## 所有と回復
 
@@ -54,7 +46,9 @@ SDK登録はprocess全体に固定される。ownerは実SDK path/versionに固�
 
 local .NET named pipeを`CurrentUserOnly`で使用する。Windowsはlocal named pipe、Unixは.NETのlocal pipe実装を使う。TCPやremote shellを開かない。endpointは固定prefixとowner instanceから作り、descriptor中の任意command／URLを実行しない。
 
-一connectionにつき`status`、`update`、trustedな`verify-query`のいずれかを一回送る。frameは4-byte little-endian lengthとstrict UTF-8 JSON。protocol、owner instance、workspace UUID、root/index、request IDを照合する。未知field、duplicate key、不正UTF-8、深すぎるJSONを拒否する。updateは解析条件とtrustだけを受け取り、本文やshell commandを受け取らない。client cancelはconnection closeで伝える。
+接続ごとに `status`、`update`、`refresh` のいずれかを 1 回だけ送ります。後の 2 つには信頼の指定が必要です。`update` は解析条件を受け取ります。`refresh` は引数を取らず、監視中の対象と構成を保ったまま文書の更新を依頼します。監視していない所有者は `INDEX_BUSY` を返します。
+
+フレームは 4 バイトのリトルエンディアンの長さと UTF-8 の JSON で構成します。プロトコル、所有者のインスタンス、ワークスペース UUID、ルートと索引のパス、依頼 ID を照合します。未知のフィールド、重複キー、不正な UTF-8、入れ子が深すぎる JSON は拒否します。ソース本文やシェルコマンドは送りません。
 
 | 上限                                  |                    値 |
 | ------------------------------------- | --------------------: |
@@ -67,7 +61,7 @@ local .NET named pipeを`CurrentUserOnly`で使用する。Windowsはlocal named
 | handshake                             |                   3秒 |
 | ownerの一抽出                         |                3600秒 |
 | 更新connection全体（queue待ちを含む） |     handshake後3605秒 |
-| status／verify-query connection全体   |                 305秒 |
+| status の接続全体   |                 305秒 |
 | client応答待ち                        | 1〜3600秒、既定1800秒 |
 
 responseは元request ID、owner instance、captured／desired revision、owner状態、committed結果またはerror codeを返す。ownerが返したrevisionと保存generationは別の値である。

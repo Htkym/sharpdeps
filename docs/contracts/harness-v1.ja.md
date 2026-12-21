@@ -6,7 +6,7 @@
 
 既存Identity、TypeScript identity、AnalysisSnapshot、CodeMapJsonContext、report-v2.schema.json、legacyAdapterと旧providerは変更しません。旧wrk/prj/var/ty/mb/docなどの16桁hashは現在の意味を保ちます。新graphのformatはsharpdeps-harness-graph、schemaVersionは1、identityVersionはsharpdeps-harness/1です。旧reportのschemaVersion 2や旧CodeMapReportと同じserializerへ混ぜません。
 
-DTOはContracts/Harness、pure identity helperはCore/Identity/HarnessIdentityに置きます。Contracts/Core/QuickへMarkdown、MSBuild、SQLite、VS CodeやNode依存を追加しません。旧reportの形式とQuick／Semanticの実行境界を維持します。保存とUIの現在の接続は[保存Query provider契約](saved-query-provider-v1.ja.md)に従います。
+データ型は `Contracts/Harness`、識別子を組み立てる関数は `Core/Identity/HarnessIdentity` にあります。Contracts と Core に Markdown、MSBuild、SQLite、VS Code、Node.js の依存関係を追加しません。表示側は[保存済み索引の読み取り](saved-query-provider-v1.ja.md)に従います。
 
 ## durable identity
 
@@ -47,7 +47,7 @@ JSON property名はcamelCase、enum値はC# enum名の文字列です。新Harne
 | Index、Update、Watch、Restore、WriteStore | 許可    | 拒否      |
 | 未知の操作                                | 拒否    | 拒否      |
 
-ReadSavedは保存済みの検証された結果だけを対象にします。workspaceのsource読取り、解析、更新、sidecar/DBの作成・migration・cache書込みを含めません。既存trustDecisionのQuick/Semantic gateとメッセージを維持します。helperはC#とTypeScriptで同じ操作表を持ち、CLI/storage/watchの入口で操作前に明示適用します。保存表示だけでsource読取りや更新の権限を得ることはありません。
+`ReadSaved` は保存済みの結果を読み取るための権限です。ワークスペースのソースを読む操作、解析や更新の実行、索引の作成や移行は含みません。各操作の前に対象のワークスペースと信頼の状態を確認します。
 
 trust gateはOS sandboxではありません。信頼して実行するMSBuild/analyzer/generatorのnetworkやroot外アクセスを防ぐ機構ではありません。root/path検証、保存snapshot検証、各processの権限はそれぞれの入口で別に扱います。workspace trustを外部AIへのsource送信許可とみなしません。
 

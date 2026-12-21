@@ -24,7 +24,7 @@ To create the same index from a terminal, run the following commands from the wo
 
 ```sh
 dotnet restore App.slnx
-sharpdeps sync --root . --target App.slnx --trusted
+sharpdeps sync --root "$PWD" --target App.slnx --trusted
 ```
 
 The extension does not restore packages or download a runtime. To use a different compatible CLI for reading and updating a trusted workspace, set `sharpdeps.savedIndexCliPath` to an absolute `SharpDeps.Cli.dll` path. Clear the setting to use the bundled version again.

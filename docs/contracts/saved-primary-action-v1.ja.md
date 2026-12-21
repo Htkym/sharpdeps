@@ -1,25 +1,15 @@
-# 保存表示の操作と信頼の制約
+# 依存関係マップの更新と信頼
 
-この文書は拡張機能の保存表示と更新処理の技術的な参照資料です。利用手順は[操作ガイド](../guide.ja.md)、同梱 reader と外部 CLI の役割は[保存 Query provider](saved-query-provider-v1.ja.md)を参照してください。
+マップを開く操作は確定済みの索引を読みます。再読み込みだけでビルドは始まりません。索引がない場合は信頼済みのワークスペースで作成できます。操作名は[VS Code ガイド](../guide.ja.md)を参照してください。
 
-## 表示と更新
+## 更新と取り消し
 
-主ボタンは表示中の provider に応じて動作します。legacy は Analyze、stale では Update analysis、失敗時は Retry analysis、実行中は Cancel を表示します。Quick／Semantic の選択は legacy に適用します。
+コマンドパレットとマップからの更新は同じ処理を使います。解析対象、ビルド構成、プラットフォーム、プロジェクト、対象フレームワークを選択してから CLI を起動します。更新中に別の対象を選んだ場合やパネルを閉じた場合は、古い要求の結果を新しい表示に反映しません。
 
-saved 表示は Update saved index、更新失敗後は Retry update、選択中・更新中は Cancel update を表示します。取消要求後から helper の終了までは操作を無効にして Cancelling を表示します。Refresh は保存 Query の再読取りであり、更新を開始しません。
+取り消すと拡張機能は起動した CLI に停止を要求します。ほかのクライアントと処理を共有している場合は、取り消した後に新しい世代が確定することがあります。再読み込みで保存結果を確認してください。
 
-更新では host が明示的に target、configuration、platform、project、TFM を選択します。保存 variant から更新条件を推測しません。主ボタンとコマンドパレットは同じ host の経路を使い、古い analysisId の要求を現在の provider へ適用しません。保存した画面状態から実行状態や権限を復元することもありません。
+## 信頼の範囲
 
-## 取消と世代
+ソースの位置を開く操作、カーソル位置からの移動、索引の更新には信頼が必要です。拡張機能は CLI の起動前と終了後にワークスペースの状態を確認します。別に起動した CLI や MCP サーバーの監視を止めるには、該当するプロセスか接続を終了してください。
 
-取消はこの caller の AbortSignal から CLI の stdin EOF へ伝えます。共有処理の終了を待つ間も、現在の reader と stale 表示を保持します。取消は rollback や保存世代の不変を保証しません。取消や結果未確認の更新後は、Refresh で保存世代を確認してください。
-
-更新成功時は helper の終了後に workspace／snapshot／generation の完全一致を確認し、新しい reader の結果を採用します。root の除去、provider の切替、panel の破棄は既存の解放処理を使います。コピーと JSON 出力の範囲は[保存 Query 出力](saved-query-export-v1.ja.md)を参照してください。
-
-## 実行中に信頼を取り消す場合
-
-saved 更新は起動前と child 終了後に現在の workspace trust を確認します。待機中の trust 変更を EOF 取消へ接続する listener はありません。`onDidGrantWorkspaceTrust` は操作の可否を再表示するために使います。
-
-同じ extension host 内で信頼を取り消した直後に、実行中の更新が必ず止まるとは扱わないでください。取消、明示的に起動した owner／watch の停止、ウィンドウの再読み込みを行い、新しい host の信頼状態と保存世代を確認してください。別の client が既に受理された共有更新を利用している場合もあります。
-
-workspace trust は OS の sandbox や外部 AI への送信許可ではありません。保存表示だけでソースの読取り、MSBuild や generator の実行、索引への書込みが許可されるわけではありません。
+[索引の読み取り](saved-query-provider-v1.ja.md) · [更新処理の共有](coordinator-ipc-v1.ja.md) · [コピーと出力](saved-query-export-v1.ja.md)

@@ -17,6 +17,7 @@ node_modules
 package-lock.json
 *.md
 .local
+.yomiyasu
 .playwright-mcp
 .playwright-cli
 

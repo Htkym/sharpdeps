@@ -39,4 +39,6 @@
 
 `inspect` の応答が `maxChars` に収まらない場合は、関連するメンバーの名前を `型名.メンバー名` に短縮します。照会した宣言の完全修飾名、シンボル ID、参照箇所は短縮しません。それでも収まらない場合は末尾に省略を示す案内が出ます。`#sid` を使って `read` または `relations` で続きを確認できます。
 
-ソースを読むには `--trusted` が必要です。この指定があると `check_docs` と `locate` の `scope=docs` は変更された Markdown を同期します。ビルドを伴う同期には `--allow-mutations` も必要です。メインの索引を借りている Git 作業ツリーでは更新できません。作業ツリーに専用の索引を作るには CLI で `sharpdeps sync --trusted --local-index` を実行します。
+ソースを読むには `--trusted` が必要です。この指定があると `check_docs` と `locate` の `scope=docs` は変更された Markdown を同期します。既存の索引と自動選択した解析条件が一致すれば、保存の監視も始まります。監視中はプロジェクトのビルド処理やソースジェネレーターが動く場合があります。
+
+クライアントから `sync` で更新を要求するには `--trusted --allow-mutations` を指定してください。`checkOnly: true` は更新を行いません。メインの索引を参照する Git 作業ツリーでは、明示的な同期で作業ツリー専用の `.sharpdeps/overlay.sqlite` に差分を書き込みます。独立した索引と監視が必要な場合は先に CLI で `sharpdeps sync --trusted --local-index` を実行します。

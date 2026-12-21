@@ -2,21 +2,21 @@
 
 この契約は固定Markdown runtimeのfactsからHarness graphを作る現行adapterを記述します。CLIの索引作成は準備済みfactsを文書・節の照合、投影、mention解決へ渡します。利用手順は[CLI契約](cli-skill-v1.ja.md)、永続IDは[Markdown identity契約](markdown-identity-mentions-v1.ja.md)を参照してください。
 
-新しい `SharpDeps.Analysis.Markdown` はnet10の独立adapterです。Contracts/Coreと固定runtime packageだけを参照し、Quick、既存solution/host/report v2、共通identityを変更しません。parserの手動copy、独立parser、renderer、MSBuild、SQLiteは導入しません。
+`SharpDeps.Analysis.Markdown` は .NET 11 のライブラリです。Contracts と Core、固定した Syntamark を使って、文書から見出し、リンク、シンボルへの言及を取り出します。
 
 ## 固定artifactと起動
 
-`Syntamark [2.0.0]` をexact参照します。同じバージョンの `Syntamark.Source [2.0.0]` も検証用に復元しますが、そのソースはコンパイルしません。native YAMLを使い、YamlDotNetへの参照は持ちません。MD-06では共有componentのソースとpackを別のrepoへ移管し、対応するruntime/source候補を新しいimmutable版で作成しました。`markdown-runtime-pin.json` は選択版、移管先source commitと旧commitの対応、canonical hash、parser/contract/profile、依存identity、両nupkgとruntime DLL hashを固定します。MD-05のpreview.1は保持し、再pack・上書きしません。
+`Syntamark` と `Syntamark.Source` はどちらも 3.0.0 に固定します。ソースパッケージは照合用に復元し、コンパイルには含めません。YAML の解析には Syntamark の機能を使います。固定値は [markdown-runtime-pin.json](markdown-runtime-pin.json) にあります。
 
-restore後に `Verify-ConsumerArtifacts.mjs` で同pair、feedの両artifact、実際のrestored runtime/Source nupkg、runtime DLL、依存が空であることを確認します。trusted Index入口では、ロード済みruntime DLL hashとcallerが期待したParserVersionを照合し、不一致・確認不能を拒否します。parse後もfactsのparser/contract/profileと`native-yaml/1`を確認します。startupのassembly hash読取りはconsumer hostのI/Oで、共有parserのI/Oではありません。
+復元後に `Verify-ConsumerArtifacts.mjs` でランタイム、ソース、DLL と依存関係を照合します。実行時は `MarkdownRuntimePin` がロード済み DLL のハッシュを初回だけ検査し、結果をプロセス内で共有します。呼び出し側のパーサーバージョンは毎回検査し、不一致の場合は処理を中止します。
 
-固定artifactは`eng/markdown/feed`に保存し、`NuGet.Config`のexact package mappingで復元します。2.0.0では正式GitHub Releaseのsealed原本を保存しており、その原本はNuGet署名付き版と署名以外のpayloadが一致します。metadataの`sourceRepository`は移管先の`Htkym/syntamark`を示し、`source-history.json`は元の履歴対応を保持します。SyntamarkはCLI／MCPの依存であり、VSIXへ同梱するQuick／Semantic／QueryHostの直接依存ではありません。
+`eng/markdown/feed` の原本を `NuGet.Config` のパッケージソースの対応付けで選択します。CLI、MCP、VS Code の同梱 CLI は同じランタイムを使います。
 
 ## 元factsを保持する投影
 
 `LithoSharpMarkdownAdapter.Analyze` は供給本文とopaque scope/source/versionを公開facadeへ渡します。`MarkdownGraphProjection.Facts` とtyped bindingはfrontmatter、heading、section、link、fence、text region、diagnostics、coverageを元の不変DTOとして保持します。raw UTF-16 span、decoded source segments、Atomic/Unknown、`Map` のRawFragmentsを独自の1:1位置へ変換しません。
 
-現行pinはSyntamark 2.0.0、ContractVersion 2.0、legacy profileの`lithosharp-markdown/1`です。`Prepare`はfactsと補助構文木を一度取得し、`Project`と`ResolvePrepared`が同じ入力へ再利用します。補助構文木が不足しても、完全なfactsを不足したfactsへ置き換えません。準備済み入力はworkspace、scope/source/version、原文、parser stampに加え、`MaxInputUtf16`、`MaxOutputItems`、`MaxNestingDepth`、`MaxScanUnits`、`ProfileId`、`OptionsSchemaVersion`、`FrontMatterRecovery`、`InputKind`の8項目へ結び付けます。差異がある入力への流用を拒否します。
+現行pinはSyntamark 3.0.0、ContractVersion 2.0、legacy profileの`lithosharp-markdown/1`です。`Prepare`はfactsと補助構文木を一度取得し、`Project`と`ResolvePrepared`が同じ入力へ再利用します。補助構文木が不足しても、完全なfactsを不足したfactsへ置き換えません。準備済み入力はworkspace、scope/source/version、原文、parser stampに加え、`MaxInputUtf16`、`MaxOutputItems`、`MaxNestingDepth`、`MaxScanUnits`、`ProfileId`、`OptionsSchemaVersion`、`FrontMatterRecovery`、`InputKind`の8項目へ結び付けます。差異がある入力への流用を拒否します。
 
 document、section、frontmatter、code fence、link target nodeとcontains/markdown-link edgeを新harness envelopeへ投影します。heading本文/level/anchor、section direct/subtree span、link label/target/reference/image、fence info/content/closing stateはtyped bindingから読めます。原文全体のTextHashとfenceの原文ContentSpanのhashを区別します。検索fieldは元のtext projectionを保持します。
 
@@ -34,4 +34,4 @@ parse Failedはgraph Failed、Partial/unknown mappingと未完了identity/target
 
 ## trust
 
-Index入口はread/write policyでuntrustedを拒否します。既存Quick/Semantic gateを変更せず、workspace trustをOS sandboxや外部AI送信許可とは扱いません。cancel時は結果を返しません。
+索引の更新にはワークスペースの信頼が必要です。信頼の指定が外部サービスへの送信を許可することはありません。取り消した処理の結果は返しません。
