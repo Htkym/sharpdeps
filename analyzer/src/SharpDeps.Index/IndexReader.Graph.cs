@@ -350,7 +350,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             results.Add(target);
             var count = 0;
             foreach (var path in Graph.Shortest(source.Sid,target.Sid,direction,
-                e => e.Certainty == 1 && (kinds.Count != 0 ? Include(e) : e.Kind is <= 15 or 20 or >= 23 && Visible(e)),token))
+                e => e.Certainty == 1 && (kinds.Count != 0 ? Include(e) : e.Kind is <= 15 or 19 or 20 or >= 23 && Visible(e)),token))
             {
                 output.AppendLine($"path {++count} ({path.Length} hops)");
                 var id = source.Sid;

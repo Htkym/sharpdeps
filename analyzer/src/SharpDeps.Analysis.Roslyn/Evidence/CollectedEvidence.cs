@@ -130,6 +130,13 @@ internal sealed class EvidenceTree(SymbolResolver resolver, SourceDocumentRegist
         var document = Document(variant, tree);
         var lines = tree.GetLineSpan(syntax.Span, _token);
         var span = Position(syntax.Span, lines);
+        var mapped = documents.MappedLocationFor(syntax, lines);
+        if (document.Origin == "generatedSource" && mapped != null && documents.RazorExpression(mapped, syntax) is { } razor)
+        {
+            document = documents.RazorDocument(razor);
+            span = razor.ToPhysicalSpan();
+            mapped = null;
+        }
         if (!_relations.TryGetValue((source.TypeId, targetId), out var relation))
             _relations[(source.TypeId, targetId)] = relation = Identity.RelationId("symbolResolved", source.TypeId, targetId, profileHash);
         var id = Identity.EvidenceId(relation, kind, document.Id, $"{span.StartLine}:{span.StartCharacter}:{span.Length}");
@@ -139,7 +146,7 @@ internal sealed class EvidenceTree(SymbolResolver resolver, SourceDocumentRegist
         return new CollectedEvidence(
             new EvidenceRecord(id, relation, source.TypeId, targetId, source.TypeId, source.MemberId,
                 targetId, resolver.ResolveMemberId(member, variant), kind, document.Origin, document.Id,
-                span, documents.MappedLocationFor(syntax, lines), hash, "resolved", source.PublicSurface, null),
+                span, mapped, hash, "resolved", source.PublicSurface, null),
             SourceVariantId: variant,
             SourceNamespaceId: source.NamespaceId,
             TargetVariantId: targetType?.ProjectVariantId,

@@ -4,14 +4,30 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 using System.Collections.Concurrent;
+using SharpDeps.Analysis.Contracts;
 
 public sealed partial class SourceDocumentRegistry
 {
     private readonly ConcurrentDictionary<string, SourceText> _razor = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<SyntaxTree, string> _markupPaths = new();
 
-    internal SharpDeps.Analysis.Contracts.SourceDocument RazorDocument(SymbolDeclarationLocation location)
+    internal SourceDocument RazorDocument(SymbolDeclarationLocation location)
         => _byPath[Path.GetFullPath(location.RelativePath, _rootDirectory)];
+
+    internal SymbolDeclarationLocation? RazorExpression(MappedLocation mapped, SyntaxNode syntax)
+    {
+        if (!mapped.RelativePath.EndsWith(".razor", StringComparison.OrdinalIgnoreCase)) return null;
+        var path = Path.GetFullPath(mapped.RelativePath, _rootDirectory);
+        if (!_razor.TryGetValue(path, out var text) || !_byPath.TryGetValue(path, out var document)
+            || (uint)mapped.Line >= text.Lines.Count) return null;
+        var line = text.Lines[mapped.Line];
+        if ((uint)mapped.Character > line.Span.Length) return null;
+        var start = line.Start + mapped.Character;
+        var length = syntax.Span.Length;
+        if (length > text.Length - start || text.ToString(new(start, length)) != syntax.ToString()) return null;
+        var end = text.Lines.GetLinePosition(start + length);
+        return new(document.Id, document.RelativePath, start, length, mapped.Line, mapped.Character, end.Line, end.Character);
+    }
 
     internal SymbolDeclarationLocation? RazorLocation(SyntaxTree tree, TextSpan span, string? hint)
     {
