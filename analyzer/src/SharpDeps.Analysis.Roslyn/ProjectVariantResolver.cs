@@ -11,35 +11,6 @@ namespace SharpDeps.Analysis.Roslyn;
 /// </remarks>
 public static class ProjectVariantResolver
 {
-    public sealed record TargetFrameworkSelection(
-        IReadOnlyList<string> TargetFrameworks,
-        string Source);
-
-    /// <summary>Reads TargetFramework / TargetFrameworks without inventing a value.</summary>
-    public static TargetFrameworkSelection SelectTargetFrameworks(
-        string? targetFramework,
-        string? targetFrameworks)
-    {
-        if (!string.IsNullOrWhiteSpace(targetFramework))
-        {
-            return new TargetFrameworkSelection([targetFramework.Trim()], "targetFramework");
-        }
-
-        if (!string.IsNullOrWhiteSpace(targetFrameworks))
-        {
-            var parsed = targetFrameworks
-                .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            if (parsed.Length > 0)
-            {
-                return new TargetFrameworkSelection(parsed, "targetFrameworks");
-            }
-        }
-
-        return new TargetFrameworkSelection([], "notSpecified");
-    }
-
     public static string VariantKey(string projectPath, string? targetFramework, string configuration, string? platform)
         => string.Join(
             '|',
@@ -165,15 +136,10 @@ public static class ProjectVariantResolver
             return (requested.Major - candidate.Major) * 10 + (requested.Minor - candidate.Minor);
         }
 
-        if (requested.Family == "net" && candidate.Family == "netstandard")
+        if (requested.Family is "net" or "netcoreapp" && candidate.Family == "netstandard")
         {
             // netstandard2.0/2.1 are consumable from .NET 5+. MSBuild prefers the
             // highest compatible netstandard, so a higher version ranks better.
-            return 100 - (candidate.Major * 10 + candidate.Minor);
-        }
-
-        if (requested.Family == "netcoreapp" && candidate.Family == "netstandard")
-        {
             return 100 - (candidate.Major * 10 + candidate.Minor);
         }
 

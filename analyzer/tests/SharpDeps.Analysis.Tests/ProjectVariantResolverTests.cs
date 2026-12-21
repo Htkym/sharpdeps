@@ -3,33 +3,26 @@ using Xunit;
 
 namespace SharpDeps.Analysis.Tests;
 
+[Collection("semantic")]
 public sealed class ProjectVariantResolverTests
 {
-    [Fact]
-    public void PrefersTargetFrameworkOverTargetFrameworks()
+    [Theory]
+    [InlineData("<TargetFramework>net11.0</TargetFramework><TargetFrameworks>net8.0;netstandard2.0</TargetFrameworks>", "net11.0")]
+    [InlineData("", null)]
+    public async Task LoaderUsesTheEvaluatedFrameworkAndLeavesMissingFrameworksUnknown(string properties, string? expected)
     {
-        var selection = ProjectVariantResolver.SelectTargetFrameworks("net10.0", "net8.0;netstandard2.0");
-
-        Assert.Equal(["net10.0"], selection.TargetFrameworks);
-        Assert.Equal("targetFramework", selection.Source);
-    }
-
-    [Fact]
-    public void SplitsTargetFrameworksAndKeepsOrder()
-    {
-        var selection = ProjectVariantResolver.SelectTargetFrameworks(null, "netstandard2.0; net10.0 ");
-
-        Assert.Equal(["netstandard2.0", "net10.0"], selection.TargetFrameworks);
-        Assert.Equal("targetFrameworks", selection.Source);
-    }
-
-    [Fact]
-    public void ReportsMissingTargetFrameworkInsteadOfInventingOne()
-    {
-        var selection = ProjectVariantResolver.SelectTargetFrameworks(null, null);
-
-        Assert.Empty(selection.TargetFrameworks);
-        Assert.Equal("notSpecified", selection.Source);
+        Assert.True(SemanticEnvironment.TryRegister(TestPaths.RepositoryRoot, out var reason), reason);
+        var directory = Directory.CreateTempSubdirectory("sd-framework-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "App.csproj");
+            File.WriteAllText(path, $"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>{properties}</PropertyGroup></Project>""");
+            var load = await SemanticLoader.LoadAsync(new(path), TestContext.Current.CancellationToken);
+            var variant = Assert.Single(load.Report.Variants);
+            Assert.Equal(expected, variant.TargetFramework);
+            Assert.Equal(ProjectVariantResolver.VariantKey(path, expected, "Debug", null), variant.VariantKey);
+        }
+        finally { directory.Delete(true); }
     }
 
     [Fact]
@@ -56,6 +49,7 @@ public sealed class ProjectVariantResolverTests
     [InlineData("net10.0", "net10.0", "exact")]
     [InlineData("net10.0", "net8.0", "compatible")]
     [InlineData("net8.0", "netstandard2.0", "compatible")]
+    [InlineData("netcoreapp3.1", "netstandard2.0", "compatible")]
     [InlineData("netstandard2.0", "netstandard2.0", "exact")]
     public void ResolvesCompatibleTargets(string source, string candidate, string expectedResolution)
     {
