@@ -590,14 +590,21 @@ export function activate(context: vscode.ExtensionContext) {
       if (ticket !== requestGeneration) return;
       if (expected) throw error;
       output.appendLine(error instanceof Error ? error.message : 'Saved index unavailable.');
+      const moved = error instanceof QueryClientError && error.code === 'WORKTREE_BASE_CHANGED';
+      if (moved && savedProvider?.root === root) {
+        savedProvider.markStale('unknown');
+        CodeMapPanel.currentPanel?.notifyStale(savedProvider.analysisId, 'unknown');
+      }
       if (
         error instanceof QueryClientError &&
-        error.code === 'INDEX_MISSING' &&
+        (moved || error.code === 'INDEX_MISSING' || error.code === 'INDEX_NO_SNAPSHOT') &&
         vscode.workspace.isTrusted
       ) {
         const create = await vscode.window.showInformationMessage(
-          'SharpDeps: This workspace has no index. Creating one evaluates the selected project and can run project code.',
-          'Create Index'
+          moved
+            ? 'SharpDeps: The main index changed. Update this worktree to load its changes.'
+            : 'SharpDeps: This workspace has no index. Creating one evaluates the selected project and can run project code.',
+          moved ? 'Update Saved Index' : 'Create Index'
         );
         if (create && requestGeneration === ticket && inWorkspace(root))
           await updateCurrentSavedIndex(undefined, requestedTarget ?? vscode.Uri.file(root));

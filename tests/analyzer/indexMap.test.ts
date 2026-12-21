@@ -251,3 +251,163 @@ public static class End {public static int Read()=>1; public static int Follow()
     client.dispose();
   }
 }, 120000);
+
+it('shares the main snapshot with VS Code and refreshes only the worktree overlay', async () => {
+  const main = fixture(),
+    work = fixture();
+  const signal = new AbortController().signal;
+  const write = (root: string, name: string, text: string) =>
+    fs.writeFileSync(path.join(root, name), text);
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: main.root, windowsHide: true, stdio: 'pipe' });
+  const run = (root: string, ...args: string[]) =>
+    JSON.parse(
+      execFileSync(dotnetPath, [cliPath, ...args, '--root', root, '--json'], {
+        encoding: 'utf8',
+        windowsHide: true
+      })
+    );
+  const sync = (root: string) =>
+    runSavedUpdate({
+      dotnetPath,
+      cliPath,
+      requestId,
+      signal,
+      current: () => true,
+      selection: {
+        root,
+        target: path.join(root, 'App.csproj'),
+        configuration: 'Debug',
+        timeoutSeconds: 60
+      }
+    });
+  const mainDb = path.join(main.root, '.sharpdeps', 'index.sqlite');
+  const check = () => readSavedIndexStatus({ ...work, signal });
+  const file = 'namespace Demo; public static class Store { public static int Get() => 1; }';
+  write(main.root, '.gitignore', '.sharpdeps/\nbin/\nobj/\n');
+  write(
+    main.root,
+    'NuGet.Config',
+    '<configuration><packageSources><clear/></packageSources></configuration>'
+  );
+  write(
+    main.root,
+    'App.csproj',
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>'
+  );
+  write(main.root, 'Store.cs', file);
+  for (const name of ['First', 'Second'])
+    write(
+      main.root,
+      name + '.cs',
+      'namespace Demo; public partial class Shared {public int ' + name + '() => Store.Get();}'
+    );
+  git('init', '-q');
+  git('add', '.');
+  git(
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '-qm',
+    'Base'
+  );
+  git('worktree', 'add', '-q', '--detach', work.root);
+  execFileSync(dotnetPath, ['restore', 'App.csproj', '--verbosity', 'quiet'], {
+    cwd: main.root,
+    windowsHide: true,
+    timeout: 60000
+  });
+  const initial = await sync(main.root);
+  const saved = fs.readFileSync(mainDb);
+  expect(await check()).toMatchObject(initial);
+  const primary = run(main.root, 'locate', 'Demo.Shared').results[0].path;
+  const survivor = primary === 'First.cs' ? 'Second.cs' : 'First.cs';
+  fs.unlinkSync(path.join(work.root, primary));
+  const added = 'namespace Demo; public class Added { public int Use() => Store.Get(); }';
+  write(work.root, 'Added.cs', added);
+  const first = await sync(work.root);
+  expect(first.workspaceId).toBe(initial.workspaceId);
+  expect(first.generation).toBeGreaterThan(initial.generation);
+  expect(await check()).toMatchObject({ ...first, freshness: 'fresh' });
+  expect(run(work.root, 'locate', 'Demo.Shared').results[0]).toMatchObject({
+    kind: 'class',
+    path: survivor
+  });
+  expect(fs.existsSync(path.join(work.root, '.sharpdeps', 'index.sqlite'))).toBe(false);
+  expect(fs.statSync(path.join(work.root, '.sharpdeps', 'overlay.sqlite')).size).toBeLessThan(
+    2_000_000
+  );
+  const provider = await SavedQueryProvider.create(new QueryClient(work), work.root);
+  expect(provider.analysisState('worktree').queryMetadata).toMatchObject(first);
+  const id = await provider.typeAt('Added.cs', added.indexOf('Use'), added);
+  expect(id).toBeTruthy();
+  const details = await provider.handle({
+    type: 'getEntityDetails',
+    analysisId: provider.analysisId,
+    requestId,
+    entityId: id!,
+    filters: {}
+  });
+  expect(details).toMatchObject({
+    type: 'details',
+    dependencies: expect.arrayContaining([expect.objectContaining({ name: 'Get' })])
+  });
+  const survivorText = fs.readFileSync(path.join(work.root, survivor), 'utf8');
+  expect(
+    await provider.typeAt(survivor, survivorText.indexOf('Shared'), survivorText)
+  ).toBeTruthy();
+  expect(fs.readFileSync(mainDb).equals(saved)).toBe(true);
+  write(main.root, 'Store.cs', file.replace('=> 1', '=> 2') + ' public class MainOnly {}');
+  const moved = await sync(main.root);
+  expect(moved.workspaceId).toBe(initial.workspaceId);
+  const latest = fs.readFileSync(mainDb);
+  const stale = new QueryClient(work);
+  await expect(stale.ready).rejects.toMatchObject({ code: 'WORKTREE_BASE_CHANGED' });
+  stale.dispose();
+  expect(provider.analysisState('worktree').queryMetadata).toMatchObject(first);
+  provider.dispose();
+  const extra =
+    'namespace Demo; public partial class Shared { public int Third() => new Added().Use(); }';
+  write(work.root, 'Extra.cs', extra);
+  const next = await sync(work.root);
+  expect(next.generation).toBeGreaterThan(Math.max(first.generation, moved.generation));
+  expect(await check()).toMatchObject({ ...next, freshness: 'fresh' });
+  const contents = run(work.root, 'read', 'Demo.Shared', '--trusted').text;
+  expect(contents).toContain(survivor);
+  expect(contents).toContain('Extra.cs');
+  expect(contents).not.toContain(primary);
+  const refreshed = await SavedQueryProvider.create(new QueryClient(work), work.root);
+  expect(refreshed.analysisState('worktree').queryMetadata).toMatchObject(next);
+  const shared = await refreshed.typeAt(survivor, survivorText.indexOf('Shared'), survivorText);
+  expect(shared).toBeTruthy();
+  expect(await refreshed.typeAt('Extra.cs', extra.indexOf('Third'), extra)).toBe(shared);
+  const projection = await refreshed.handle({
+    type: 'getProjection',
+    analysisId: refreshed.analysisId,
+    requestId,
+    scope: { kind: 'root' },
+    granularity: 'type',
+    filters: {}
+  });
+  if (projection.type !== 'projection') throw new Error(JSON.stringify(projection));
+  expect(projection.projection.nodes.map((n) => n.name).sort()).toEqual([
+    'Demo.Added',
+    'Demo.Shared',
+    'Demo.Store'
+  ]);
+  expect(fs.readFileSync(mainDb).equals(latest)).toBe(true);
+  const sibling = fixture();
+  git('worktree', 'add', '-q', '--detach', sibling.root);
+  const copied = path.join(sibling.root, '.sharpdeps', 'overlay.sqlite');
+  fs.mkdirSync(path.dirname(copied));
+  fs.copyFileSync(path.join(work.root, '.sharpdeps', 'overlay.sqlite'), copied);
+  const foreign = new QueryClient(sibling);
+  await expect(foreign.ready).rejects.toMatchObject({ code: 'INDEX_INVALID_SNAPSHOT' });
+  foreign.dispose();
+  await expect(sync(sibling.root)).rejects.toMatchObject({ code: 'INDEX_INVALID_SNAPSHOT' });
+  refreshed.dispose();
+}, 120000);

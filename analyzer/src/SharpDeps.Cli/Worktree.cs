@@ -26,10 +26,13 @@ public static partial class CliIndexer
         WorktreeDelta? previous = null;
         if (File.Exists(path))
         {
-            using var prior = IndexReader.Open(path, uuid, token);
-            if (prior.Meta("overlay_base") is not string parent) throw new CliIndexException("INDEX_INVALID_SNAPSHOT");
-            if (parent == (string)reader.Meta("snapshot_id")) previous = prior.Delta([]);
-            generation = Math.Max(generation, prior.Generation);
+            try
+            {
+                using var prior = IndexReader.Open(path, uuid, token);
+                if (prior.OverlayBase() == (string)reader.Meta("snapshot_id")) previous = prior.Delta([]);
+                generation = Math.Max(generation, prior.Generation);
+            }
+            catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { }
         }
         var saved = reader.Files(token).Where(f => !f.Deleted).ToDictionary(f => f.RelativePath);
         var paths = WalkInputs(root, path, token, null).ToDictionary(p => Relative(root,p));
@@ -90,10 +93,11 @@ public static partial class CliIndexer
             if (deleted.Any(p => File.Exists(InsideRoot(root,p)) && Included(p)))
                 throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
         });
-        reader.AttachOverlay(path);
+        using var merged = IndexReader.Open(workspace.IndexPath, uuid, token);
+        merged.AttachOverlay(path);
         var graph = snapshot.Graph;
         return new(graph.WorkspaceId,graph.SnapshotId,next,graph.Coverage.ToString(),"worktree-overlay",
-            IndexFileKinds.TrackedCount(reader.Files(token)),reader.NodeCount,reader.EdgeCount);
+            IndexFileKinds.TrackedCount(merged.Files(token)),merged.NodeCount,merged.EdgeCount);
     }
 
     private static string Relative(string root, string path) => Path.GetRelativePath(root,path).Replace('\\','/');

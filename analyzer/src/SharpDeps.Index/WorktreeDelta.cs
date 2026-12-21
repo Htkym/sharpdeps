@@ -34,6 +34,18 @@ public sealed partial class IndexReader
         return result;
     }
 
+    private static void RequireOwner(string path, object? root)
+    {
+        if (root is not string saved || !string.Equals(saved, Path.GetDirectoryName(Path.GetDirectoryName(path)),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) throw Invalid();
+    }
+
+    internal string OverlayBase()
+    {
+        RequireOwner(IndexPath, Meta("workspace_root"));
+        return Meta("overlay_base") as string ?? throw Invalid();
+    }
+
     internal void AttachOverlay(string? path)
     {
         if (path == null || !File.Exists(path)) return;
@@ -42,6 +54,7 @@ public sealed partial class IndexReader
         IndexPaths.RejectLinks(path + "-shm");
         IndexPaths.RejectLinks(path + "-wal");
         IndexDatabase.Execute(connection, transaction, "PRAGMA query_only=OFF; ATTACH DATABASE $path AS delta", ("$path",path));
+        RequireOwner(path, IndexDatabase.Scalar(connection,transaction,"SELECT value FROM delta.meta WHERE key='workspace_root'"));
         if (IndexDatabase.Scalar(connection, transaction, """
             SELECT 1 WHERE (SELECT value FROM delta.meta WHERE key='workspace_id')=(SELECT value FROM main.meta WHERE key='workspace_id')
             AND (SELECT value FROM delta.meta WHERE key='schema_version')=(SELECT value FROM main.meta WHERE key='schema_version')
@@ -52,12 +65,21 @@ public sealed partial class IndexReader
                 UNION ALL SELECT * FROM delta.files;
             CREATE TEMP VIEW all_files AS SELECT * FROM files UNION ALL SELECT * FROM main.stored_files
                 WHERE file_id NOT IN (SELECT file_id FROM delta.tombstones) UNION ALL SELECT * FROM delta.stored_files;
+            CREATE TEMP TABLE promoted AS SELECT * FROM (
+                SELECT p.*,row_number() OVER (PARTITION BY p.sid ORDER BY p.file_role,p.file_id,p.start_line) AS priority
+                FROM main.symbol_partials p JOIN main.symbols s USING(sid)
+                WHERE s.file_id IN (SELECT file_id FROM delta.tombstones) AND p.file_id NOT IN (SELECT file_id FROM delta.tombstones)
+                    AND p.sid NOT IN (SELECT sid FROM delta.symbols)) WHERE priority=1;
             CREATE TEMP VIEW masked_symbols AS SELECT sid FROM main.symbols WHERE file_id IN (SELECT file_id FROM delta.tombstones)
-                AND sid NOT IN (SELECT sid FROM delta.symbols);
+                AND sid NOT IN (SELECT sid FROM delta.symbols UNION ALL SELECT sid FROM promoted);
             CREATE TEMP VIEW symbols AS SELECT * FROM main.symbols WHERE file_id NOT IN (SELECT file_id FROM delta.tombstones)
-                AND sid NOT IN (SELECT sid FROM delta.symbols) UNION ALL SELECT * FROM delta.symbols;
+                AND sid NOT IN (SELECT sid FROM delta.symbols) UNION ALL SELECT * FROM delta.symbols
+                UNION ALL SELECT s.sid,s.project_id,p.file_id,s.kind,s.name,s.full_name,s.signature,s.route,
+                    p.start_line,p.end_line,s.in_degree,s.is_test,p.file_role=4,NULL FROM promoted p JOIN main.symbols s USING(sid);
             CREATE TEMP VIEW symbol_partials AS SELECT * FROM main.symbol_partials WHERE file_id NOT IN (SELECT file_id FROM delta.tombstones)
-                AND sid NOT IN (SELECT sid FROM masked_symbols) UNION ALL SELECT * FROM delta.symbol_partials;
+                AND (sid,file_id,start_line) NOT IN (SELECT sid,file_id,start_line FROM promoted) UNION ALL SELECT * FROM delta.symbol_partials
+                UNION ALL SELECT sid,file_id,CASE WHEN is_generated THEN 4 ELSE 3 END,start_line,end_line FROM main.symbols
+                    WHERE sid IN (SELECT sid FROM delta.symbols) AND file_id NOT IN (SELECT file_id FROM delta.tombstones);
             CREATE TEMP VIEW hidden_edges AS SELECT e.* FROM main.edges e WHERE site_file_id IN (SELECT file_id FROM delta.tombstones)
                 OR src_sid IN (SELECT sid FROM masked_symbols) OR dst_sid IN (SELECT sid FROM masked_symbols)
                 OR (src_sid,dst_sid,kind_id) IN (SELECT src_sid,dst_sid,kind_id FROM delta.edges);
@@ -99,7 +121,7 @@ public sealed partial class IndexReader
         var saved = Snapshot(token);
         if (path == null || !File.Exists(path)) return saved;
         using var reader = OpenSaved(path, saved.Graph.WorkspaceId, token);
-        if ((string)reader.Meta("overlay_base") != saved.Graph.SnapshotId) throw BaseChanged();
+        if (reader.OverlayBase() != saved.Graph.SnapshotId) throw BaseChanged();
         var added = reader.Snapshot(token);
         var masked = reader.Masked("main", token);
         var hidden = saved.Files.Where(f => masked.Contains(f.RelativePath)).Select(f => f.SourceId).ToHashSet();
