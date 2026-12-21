@@ -96,6 +96,12 @@ it('uses the same CLI index for command-line search, VS Code navigation and trus
   const snapshot = provider.analysisState('fixture').queryMetadata!;
   expect(snapshot).toMatchObject(first);
   expect(snapshot.variantIds).toHaveLength(2);
+  const scoped = await client.request({
+    requestId,
+    kind: 'Browse',
+    scope: { variantIds: [snapshot.variantIds[0]], kind: 'Namespace' }
+  });
+  expect(scoped.items.filter((i) => i.node)).toHaveLength(1);
   const analysisId = provider.analysisId;
   const map = (granularity: string) =>
     provider.handle({
@@ -172,4 +178,76 @@ it('uses the same CLI index for command-line search, VS Code navigation and trus
   });
   refreshed.dispose();
   provider.dispose();
+}, 120000);
+
+it('keeps incoming and outgoing call chains within the matched target framework', async () => {
+  const launch = fixture();
+  const { root } = launch;
+  const target = path.join(root, 'Multi.csproj');
+  fs.writeFileSync(
+    target,
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>net10.0;net11.0</TargetFrameworks></PropertyGroup></Project>'
+  );
+  fs.writeFileSync(
+    path.join(root, 'NuGet.Config'),
+    '<configuration><packageSources><clear/></packageSources></configuration>'
+  );
+  fs.writeFileSync(
+    path.join(root, 'Use.cs'),
+    `public static class Gateway {
+public static int Start(){
+#if NET10_0
+return Relay.Step();
+#else
+return 0;
+#endif
+}}
+public static class Relay {
+public static int Step(){
+#if NET11_0
+return End.Read();
+#else
+return End.Follow();
+#endif
+}}
+public static class End {public static int Read()=>1; public static int Follow()=>2;}`
+  );
+  execFileSync(dotnetPath, ['restore', target, '--verbosity', 'quiet'], {
+    cwd: root,
+    windowsHide: true,
+    timeout: 60000
+  });
+  await runSavedUpdate({
+    ...launch,
+    requestId,
+    signal: new AbortController().signal,
+    current: () => true,
+    selection: { root, target, configuration: 'Debug', timeoutSeconds: 60 }
+  });
+  const client = new QueryClient(launch);
+  try {
+    const { variantIds } = (await client.ready).snapshot;
+    expect(variantIds).toHaveLength(2);
+    const scope = { variantIds, includeExternal: false };
+    const members = (
+      await client.request({ kind: 'Browse', requestId, scope: { ...scope, kind: 'Member' } })
+    ).items.filter((i) => i.node);
+    for (const dependents of [false, true]) {
+      const start = dependents ? 'Read' : 'Start';
+      const nodeId = members.find((i) => i.label === start)!.id;
+      const reply = await client.request({
+        kind: 'Impact',
+        scope,
+        nodeId,
+        requestId,
+        dependents,
+        budget: { maxDepth: 3, maxNodes: 20, maxEdges: 20 }
+      });
+      expect(reply.items.filter((i) => i.node).map((i) => i.label)).toEqual(
+        dependents ? [start, 'Step'] : [start, 'Step', 'Follow']
+      );
+    }
+  } finally {
+    client.dispose();
+  }
 }, 120000);

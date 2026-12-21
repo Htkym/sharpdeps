@@ -444,6 +444,7 @@ export class QueryClient implements SavedQueryClient {
     if ([...selected].some((id) => !this.variants.has(id)))
       throw new QueryClientError('QUERY_VARIANT_UNKNOWN');
     const combined = selected.size === this.variants.size;
+    const selectedProjects = new Set([...selected].map((id) => this.variants.get(id)!.projectId));
     const reply = this.empty(
       { ...ready.snapshot, variantIds: [...selected], variantCount: selected.size },
       request.requestId
@@ -464,11 +465,8 @@ export class QueryClient implements SavedQueryClient {
       if (!combined) {
         const occurrences = this.occurrences.get(node.id);
         if (occurrences && !occurrences.some((o) => selected.has(o.variantId))) return;
-        if (
-          node.kind === 'Project' &&
-          ![...selected].some((id) => this.variants.get(id)?.projectId === node.id)
-        )
-          return;
+        const owner = this.ancestor(node.id, 'Project');
+        if (owner && !selectedProjects.has(owner)) return;
       }
       if (scope.includeExternal === false && node.kind === 'ExternalSymbol') return;
       if (scope.kind && node.kind !== scope.kind) return;
@@ -538,13 +536,31 @@ export class QueryClient implements SavedQueryClient {
       visible.set(nodeId, this.nodeItem(origin, selected));
       const incoming = request.dependents;
       const adjacent = incoming ? this.incoming : this.outgoing;
-      let frontier: string[] = [nodeId];
+      type Hop = { id: string; occurrence?: QueryOccurrence };
+      let frontier: Hop[] = [{ id: nodeId }];
+      const expanded = new Set<string>();
+      const occurrenceOf = (id: string, occurrenceId: string | undefined) =>
+        occurrenceId === undefined
+          ? undefined
+          : this.occurrences.get(id)?.find((o) => o.id === occurrenceId);
       for (let depth = 0; depth < (budget?.maxDepth ?? 1) && frontier.length; depth++) {
-        const next: string[] = [];
-        for (const id of frontier) {
+        const next: Hop[] = [];
+        for (const { id, occurrence } of frontier) {
+          const key = occurrence?.id ?? id;
+          if (expanded.has(key)) continue;
+          expanded.add(key);
           for (const sourceId of [id, ...(this.children.get(id) ?? [])]) {
             for (const edge of adjacent.get(sourceId) ?? []) {
               if (!allowed(edge) || shown.has(edge.id)) continue;
+              if (occurrence) {
+                const atSource = incoming ? edge.targetOccurrenceId : edge.sourceOccurrenceId;
+                if (
+                  id === sourceId
+                    ? occurrence.id !== atSource
+                    : occurrence.variantId !== occurrenceOf(sourceId, atSource)?.variantId
+                )
+                  continue;
+              }
               const other = incoming ? edge.sourceNodeId : edge.targetNodeId;
               const node = this.nodes.get(other)!;
               const item = match(node);
@@ -559,7 +575,10 @@ export class QueryClient implements SavedQueryClient {
                   continue;
                 }
                 visible.set(other, { ...item, certainty: edge.certainty });
-                if (edge.certainty === 'Resolved') next.push(other);
+              }
+              if (edge.certainty === 'Resolved') {
+                const atTarget = incoming ? edge.sourceOccurrenceId : edge.targetOccurrenceId;
+                next.push({ id: other, occurrence: occurrenceOf(other, atTarget) });
               }
               appendEdge(edge, incoming ? other : id, incoming ? id : other);
             }
