@@ -20,7 +20,8 @@ public static class HarnessGraphProjector
     public static HarnessGraphEnvelope Project(Guid workspaceUuid, string snapshotId, long generation,
         HarnessCoverage coverage, IReadOnlyList<HarnessProjectVariant> projects,
         SymbolIndex index, IReadOnlyList<CollectedEvidence> evidence, OperationCollectionStats stats,
-        CancellationToken cancellationToken = default, IReadOnlySet<string>? utf8BomSources = null)
+        CancellationToken cancellationToken = default, IReadOnlySet<string>? utf8BomSources = null,
+        IEnumerable<JavaScriptSource>? javaScript = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (generation < 0 || string.IsNullOrWhiteSpace(snapshotId) || !Enum.IsDefined(coverage))
@@ -207,6 +208,18 @@ public static class HarnessGraphProjector
             routes.Add(name, occurrence);
         }
 
+        var scripts = JavaScriptSource.Index(javaScript, workspaceId, nodes, cancellationToken);
+        var addresses = evidence.Where(e => e.Evidence.Kind == "http_base")
+            .GroupBy(e => e.Evidence.SourceEntityId)
+            .ToDictionary(g => g.Key, g => g.Select(e => e.Route!).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray());
+        foreach (var group in evidence.Where(e => e.Evidence.Kind == "hub_method" && e.CanonicalSourceMemberId is not null)
+            .GroupBy(e => e.Route!, StringComparer.OrdinalIgnoreCase))
+        {
+            var methods = group.Select(e => symbols.GetValueOrDefault(e.CanonicalSourceMemberId!)).OfType<HarnessSymbolOccurrence>()
+                .DistinctBy(m => m.LogicalSymbolId).Take(2).ToArray();
+            if (methods.Length == 1) routes.Add(group.Key, methods[0]);
+        }
+
         var parallel = evidence.Count >= 1024 && Environment.ProcessorCount > 1;
         if (!parallel)
             ProjectRange(0, evidence.Count, projection);
@@ -253,7 +266,7 @@ public static class HarnessGraphProjector
             {
                 var entry = evidence[i];
                 cancellationToken.ThrowIfCancellationRequested();
-                if (entry.Producer == "roslyn-di-registration" || entry.Evidence.Kind == "calls_registration") continue;
+                if (entry.Producer == "roslyn-di-registration" || entry.Evidence.Kind is "calls_registration" or "hub_method" or "http_base") continue;
                 if (entry.HarnessDeclarationOwners is { Count: > 0 } owners)
                 {
                     foreach (var owner in owners)
@@ -278,8 +291,19 @@ public static class HarnessGraphProjector
                 throw new ArgumentException("Evidence source and owner belong to different variants.", nameof(evidence));
             var targetKey = entry.CanonicalTargetMemberId ?? record.TargetMemberId ?? record.TargetEntityId;
             var target = symbols.GetValueOrDefault(targetKey);
-            if (entry.Route is { } route)
+            string? script = null;
+            if (record.Kind == "calls_js")
             {
+                if (entry.Route is null || !scripts.TryGetValue(entry.Route, out script) || script is null) return;
+            }
+            else if (entry.Route is { } route)
+            {
+                if (record.Kind == "calls_relative" && addresses.TryGetValue(record.SourceEntityId, out var paths))
+                {
+                    var slash = route.IndexOf('/');
+                    if (paths.Length != 1 || slash < 0) return;
+                    route = route[..slash] + paths[0] + route[(slash + 1)..];
+                }
                 target = routes.GetValueOrDefault(route);
                 if (target is null)
                 {
@@ -290,7 +314,7 @@ public static class HarnessGraphProjector
             }
             if (target is null && entry.TargetIsExternal && entry.TargetSymbol is { } external)
                 target = External(part, external, entry.SourceVariantId);
-            if (target is null)
+            if (target is null && script is null)
             {
                 Count("roslyn.missingTarget", 1);
                 return;
@@ -313,6 +337,7 @@ public static class HarnessGraphProjector
                 {
                     "memberAccess" => "references_member",
                     "implements_explicitly" => "implements",
+                    "calls_relative" => "calls_endpoint",
                     _ => record.Kind
                 },
                 _ => throw new ArgumentException("Unsupported access provenance.", nameof(evidence))
@@ -323,9 +348,9 @@ public static class HarnessGraphProjector
             void ProjectEdge(string kind)
             {
                 var producer = entry.Producer ?? "roslyn";
-                var id = HarnessIdentity.EdgeId(workspaceId, source.Id, target.Id, kind, location.SourceId,
+                var id = HarnessIdentity.EdgeId(workspaceId, source.Id, script ?? target!.Id, kind, location.SourceId,
                     location.ContentHash!, location.RawSpan, producer);
-                var edge = new HarnessEdge(id, source.LogicalSymbolId, target.LogicalSymbolId, source.Id, target.Id,
+                var edge = new HarnessEdge(id, source.LogicalSymbolId, script ?? target!.LogicalSymbolId, source.Id, target?.Id,
                     source.VariantId, kind, certainty, producer, location, record.Origin,
                     kind == "calls" && certainty == HarnessCertainty.Resolved && producer == "roslyn-operation"
                         && location.RawSpan is not null && !string.IsNullOrEmpty(location.ContentHash)

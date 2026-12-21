@@ -6,6 +6,7 @@ using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Analysis.Roslyn.Evidence;
 using SharpDeps.Analysis.Roslyn.Symbols;
+using SharpDeps.Index;
 using Xunit;
 
 namespace SharpDeps.Analysis.Tests;
@@ -648,6 +649,245 @@ public sealed class HarnessGraphProjectorTests : IDisposable
             Assert.Equal(3, graph.Edges.Count(e => e.Kind == "registers_" + lifetime));
         Assert.Single(graph.Edges, e => e.Kind == "registers_http_client");
         Assert.Single(graph.Edges, e => e.Kind == "registers_hosted");
+    }
+
+    [Fact]
+    public void JavaScriptImportsAndCallsPreserveModuleIdentity()
+    {
+        var sample = Collect("""
+            using Microsoft.JSInterop;
+            public class Viewer
+            {
+                public async System.Threading.Tasks.Task Render(IJSRuntime js, string dynamicName)
+                {
+                    var module = await js.InvokeAsync<IJSObjectReference>("import", "./modules/player.js?version=2");
+                    await module.InvokeVoidAsync("play");
+                    await module.InvokeAsync<bool>("stop");
+                    await js.InvokeVoidAsync("dashboard.refresh");
+                    await js.InvokeAsync<string>("format");
+                    await js.InvokeVoidAsync("play");
+                    await js.InvokeVoidAsync("wrong");
+                    await js.InvokeVoidAsync(dynamicName);
+                }
+            }
+            """);
+        var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(_root), _root);
+        var token = TestContext.Current.CancellationToken;
+        var graph = HarnessGraphProjector.Project(Workspace, "snapshot", 1, HarnessCoverage.CompleteWithinScope,
+            sample.Projects, sample.Index, sample.Evidence, sample.Stats, token, javaScript:
+            [
+                Script("Client/wwwroot/modules/player.js", """
+                    export async function play() { }
+                    export const stop = async () => true;
+                    const text = "export function wrong() {}";
+                    """),
+                Script("wwwroot/other.js", "export function play() {} export function format() {}"),
+                Script("wwwroot/global.js", "window.dashboard.refresh = function () {};")
+            ]);
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var targets = graph.Edges.Where(e => e.Kind == "calls_js").Select(e => nodes[e.TargetNodeId]).ToArray();
+        Assert.Equal(["Client/wwwroot/modules/player.js", "dashboard.refresh", "format", "play", "stop"],
+            targets.Select(n => n.Name).Order(StringComparer.Ordinal));
+        Assert.Equal("Client/wwwroot/modules/player.js", nodes[targets.Single(n => n.Name == "play").ParentId!].Name);
+        Assert.DoesNotContain(graph.Nodes, n => n.Name == "wrong");
+
+        var path = Path.Combine(_root, ".sharpdeps", "index.sqlite");
+        var files = sample.Index.Documents.Concat(documents.Documents).Select(d => new IndexFile(
+            d.Id, d.RelativePath, "source", d.ContentHash, d.ByteLength!.Value, File.ReadAllText(Path.Combine(_root, d.RelativePath)).Length));
+        using (var writer = IndexWriter.Open(_root, path, Workspace, true))
+            writer.WriteFull(new(graph, files.ToArray(), [], [], []), token);
+        var rows = IndexTools.Query(_root, path, "relations", JsonSerializer.SerializeToElement(new
+        {
+            workspaceUuid = Workspace, symbol = "Viewer.Render", edgeKinds = new[] { "calls_js" }
+        }), cancellationToken: token);
+        Assert.Contains("calls_js Client/wwwroot/modules/player.js.stop", rows, StringComparison.Ordinal);
+        var location = IndexTools.Query(_root, path, "locate", JsonSerializer.SerializeToElement(new
+        {
+            workspaceUuid = Workspace, queries = new[] { "stop" }
+        }), cancellationToken: token);
+        Assert.Contains("Client/wwwroot/modules/player.js:2", location, StringComparison.Ordinal);
+        Assert.DoesNotContain("wwwroot/other.js.play", rows, StringComparison.Ordinal);
+
+        JavaScriptSource Script(string path, string text)
+        {
+            var file = Path.Combine(_root, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, text);
+            var document = documents.Register(file);
+            return new(document.Id, path, document.ContentHash, text);
+        }
+    }
+
+    [Fact]
+    public void DynamicComponentsAndNavigationMatchPageRoutes()
+    {
+        const string markup = """
+            @page "/start"
+            <DynamicComponent Type="typeof(Details)" />
+            <NavLink href="/items/7" />
+            <MudNavLink Href="/items/9" />
+            """;
+        var sample = Collect("""
+            #pragma checksum "Page.razor" "{8829d00f-11b8-4213-878b-770e8597ac16}" "01"
+            using Microsoft.AspNetCore.Components;
+            using Microsoft.AspNetCore.Components.Rendering;
+            using Microsoft.AspNetCore.Components.Routing;
+            public interface IDialogService
+            {
+                void ShowAsync<T>() where T : IComponent;
+                void Ignore<T>();
+            }
+            public sealed class Dialog : ComponentBase { }
+            public sealed class MudNavLink : ComponentBase { }
+            [Route("/items/{id:int}")]
+            public sealed class Details : ComponentBase { }
+            [Route("/start")]
+            public partial class Page : ComponentBase
+            {
+                void Open(IDialogService dialogs, NavigationManager navigation, int id)
+                {
+                    dialogs.ShowAsync<Dialog>();
+                    dialogs.Ignore<Dialog>();
+                    navigation.NavigateTo($"/items/{id}?sort=asc");
+                    navigation.NavigateTo("/missing");
+                }
+                protected override void BuildRenderTree(RenderTreeBuilder b)
+                {
+                    b.OpenComponent<DynamicComponent>(0);
+                    b.AddComponentParameter(1, "Type", typeof(Details));
+                    b.CloseComponent();
+                    b.OpenComponent<NavLink>(2);
+                    b.AddAttribute(3, "href", "/items/7");
+                    b.CloseComponent();
+                    b.OpenComponent<MudNavLink>(4);
+                    b.AddComponentParameter(5, "Href", "/items/9");
+                    b.CloseComponent();
+                    b.OpenElement(6, "a");
+                    b.AddAttribute(7, "href", "/items/7");
+                    b.CloseElement();
+                }
+            }
+            """, includeDeclarations: true, razor: markup);
+        var graph = Project(sample);
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var source = sample.Index.Documents.Single(d => d.RelativePath == "Page.razor").Id;
+        Assert.Equal(["Details", "Dialog", "MudNavLink"], graph.Edges.Where(e => e.Kind == "renders_component")
+            .Select(e => nodes[e.TargetNodeId].Name).Order());
+        var links = graph.Edges.Where(e => e.Kind == "calls_endpoint").ToArray();
+        Assert.Equal(3, links.Length);
+        Assert.All(links, e => Assert.Equal("GET /items/{id:int}", nodes[e.TargetNodeId].Name));
+        Assert.Equal([markup.IndexOf("<NavLink", StringComparison.Ordinal), markup.IndexOf("<MudNavLink", StringComparison.Ordinal)],
+            links.Where(e => e.Evidence!.SourceId == source).Select(e => e.Evidence!.RawSpan!.Value.Start).Order());
+    }
+
+    [Fact]
+    public void TypedHttpClientsComposeOnlyRelativeUrisWithTheirOwnBaseAddress()
+    {
+        var graph = Project(Collect("""
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.AspNetCore.Builder;
+            using Microsoft.AspNetCore.Routing;
+            using System.Net.Http;
+            public static class ApiRoutes { public const string Prefix = "/api/v1"; }
+            public class Orders(HttpClient client)
+            {
+                public void Read(int id) => client.GetAsync($"orders/{id}");
+                public void Health() => client.GetAsync("/health");
+            }
+            public interface IProducts { }
+            public class Products(HttpClient client) : IProducts
+            {
+                public void List() => client.GetAsync("products");
+            }
+            public class Setup
+            {
+                public void Bind(IServiceCollection services, IEndpointRouteBuilder app)
+                {
+                    services.AddHttpClient<Orders>(c => c.BaseAddress = new System.Uri("https://example.test" + ApiRoutes.Prefix + "/"));
+                    services.AddHttpClient<IProducts, Products>().ConfigureHttpClient(c =>
+                    {
+                        c.BaseAddress = new System.Uri("https://example.test/store/old");
+                    });
+                    app.MapGet(ApiRoutes.Prefix + "/orders/{id:int}", () => 1);
+                    app.MapGet("/orders/{id:int}", () => 2);
+                    app.MapGet("/store/products", () => 3);
+                    app.MapGet("/health", () => 4);
+                    app.MapGet(ApiRoutes.Prefix + "/health", () => 5);
+                }
+                public void Constant(HttpClient http, int id) => http.GetAsync($"{ApiRoutes.Prefix}/orders/{id}");
+            }
+            """, includeDeclarations: true, includeDi: true));
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        Assert.Equal(["Constant GET /api/v1/orders/{id:int}", "Health GET /health", "List GET /store/products",
+            "Read GET /api/v1/orders/{id:int}"], graph.Edges.Where(e => e.Kind == "calls_endpoint")
+            .Select(e => nodes[e.SourceNodeId].Name + " " + nodes[e.TargetNodeId].Name).Order());
+    }
+
+    [Fact]
+    public void ConnectsHubAndClientMethodsByDirectionAndRejectsAmbiguousNames()
+    {
+        var graph = Project(Collect("""
+            using Microsoft.AspNetCore.SignalR;
+            using Microsoft.AspNetCore.SignalR.Client;
+            public interface INotifications { void Changed(); }
+            public class Updates : Hub<INotifications>
+            {
+                public void Save() { }
+                [HubMethodName("ping")] public void SendPing() { }
+                public void Duplicate() { }
+            }
+            public class Other : Hub { public void Duplicate() { } }
+            public class Connection
+            {
+                public void Listen(HubConnection hub)
+                {
+                    hub.InvokeAsync("Save");
+                    hub.InvokeAsync("ping");
+                    hub.InvokeAsync("Duplicate");
+                    hub.On("Changed", () => { });
+                    hub.On("Save", () => { });
+                }
+            }
+            namespace Microsoft.AspNetCore.SignalR.Client
+            {
+                public class HubConnection { }
+                public static class HubConnectionExtensions
+                {
+                    public static void InvokeAsync(this HubConnection hub, string methodName) { }
+                    public static void On(this HubConnection hub, string methodName, System.Action action) { }
+                }
+            }
+            """, includeDeclarations: true));
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        Assert.Equal(["INotifications.Changed", "Updates.Save", "Updates.SendPing"], graph.Edges
+            .Where(e => e.Kind == "calls_endpoint")
+            .Select(e => nodes[nodes[e.TargetNodeId].ParentId!].Name + "." + nodes[e.TargetNodeId].Name).Order());
+    }
+
+    [Fact]
+    public void LinksPolymorphicDtosDbSetsAndEntityConfigurations()
+    {
+        var graph = Project(Collect("""
+            using Microsoft.EntityFrameworkCore;
+            using System.Text.Json.Serialization;
+            [JsonDerivedType(typeof(Order), "order")]
+            public abstract class Message { }
+            public class Order : Message { }
+            public class Database : DbContext { public DbSet<Order> Orders { get; set; } }
+            public class Unrelated { public DbSet<Order> Orders { get; set; } }
+            public class Mapping : IEntityTypeConfiguration<Order> { }
+            namespace Microsoft.EntityFrameworkCore
+            {
+                public class DbContext { }
+                public class DbSet<T> { }
+                public interface IEntityTypeConfiguration<T> { }
+            }
+            """, includeDeclarations: true));
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var dto = Assert.Single(graph.Edges, e => e.Kind == "serializes_polymorphic");
+        Assert.Equal(("Message", "Order"), (nodes[dto.SourceNodeId].Name, nodes[dto.TargetNodeId].Name));
+        Assert.Equal(["Database", "Mapping"], graph.Edges.Where(e => e.Kind == "persists_entity"
+            && nodes[e.TargetNodeId].Name == "Order").Select(e => nodes[e.SourceNodeId].Name).Order());
     }
 
     [Fact(DisplayName = "Razor partials and injected and rendered dependencies retain markup positions")]
