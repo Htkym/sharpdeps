@@ -144,7 +144,7 @@ public static partial class CliIndexer
                         {
                             if (!ExcludedDirectories.Contains(child.Name)) subdirs.Add(child);
                         }
-                        else if (entry is FileInfo file && IsInput(file.Name)) names.Add(file);
+                        else if (entry is FileInfo file && IsInput(file.FullName)) names.Add(file);
                     }
                     lock (pending)
                     {

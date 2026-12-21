@@ -308,7 +308,7 @@ public static partial class CliIndexer
                 try
                 {
                     var headers = CliProjectReuse.ReadHeaders(previous, root, token).ToDictionary(c => c.Recipe.Variant.VariantKey);
-                    var changed = plan.Changed.Where(p => !IsMarkdown(p)).Select(p => InsideRoot(root, p)).ToHashSet(PathComparer);
+                    var changed = plan.Changed.Where(p => !IsMarkdown(p) && !IsJavaScript(p)).Select(p => InsideRoot(root, p)).ToHashSet(PathComparer);
                     var extraction = Task.Run(() => CliProjectReuse.Read(previous, token), token);
                     if (plan.Changed is [var path] && IsRazor(path) &&
                         TryReuseRazorMarkup(previous, await Capture(InsideRoot(root, path), "razor"), await extraction,
@@ -357,8 +357,9 @@ public static partial class CliIndexer
                 if (!SemanticEnvironment.TryRegister(Path.GetDirectoryName(semanticTarget)!, out var registrationFailure))
                     throw new CliIndexException("CLI_TARGET_SDK_UNAVAILABLE", registrationFailure ?? "No target MSBuild SDK is available.");
             }
-            using var compiler = warmed is null && !scoped && options.TargetFramework is null && SemanticEnvironment.SupportsThreadedBuild
-                ? new ProjectBuildRecipeCache() : null;
+            var canCompile = warmed is null && !scoped && options.TargetFramework is null && SemanticEnvironment.SupportsThreadedBuild;
+            using var localCompiler = canCompile && session == null ? new ProjectBuildRecipeCache() : null;
+            var compiler = canCompile ? session?.Acquire(previous?.Graph.Generation ?? 0) ?? localCompiler : null;
             compiler?.PrepareSdk(token);
             var gitWorkspace = warmed == null && IsGitWorkspace(root);
             using var prepared = warmed is null && !gitWorkspace && !scoped
@@ -381,7 +382,7 @@ public static partial class CliIndexer
             }
             else paths = plan?.Inputs ?? WalkInputs(root, options.IndexPath, token, outputs,
                 warmed is null ? gitWorkspace : null).ToArray();
-            var selected = paths.Where(path => (!scoped || IsMarkdown(path)) &&
+            var selected = paths.Where(path => (!scoped || IsMarkdown(path) || IsJavaScript(path)) &&
                 (outputs == null || !outputs.Any(output => path.StartsWith(output + Path.DirectorySeparatorChar,
                     OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))));
             if (warmed != null)
@@ -399,7 +400,7 @@ public static partial class CliIndexer
                     if (!PathComparer.Equals(path, existing.AbsolutePath)) throw new CliIndexException("CLI_PATH_ALIAS");
                     return;
                 }
-                var kind = IsMarkdown(path) ? "markdown" : IsRazor(path) ? "razor" : "configuration";
+                var kind = IsMarkdown(path) ? "markdown" : IsRazor(path) ? "razor" : IsJavaScript(relative) ? "javascript" : "configuration";
                 capturedFiles[index] = await CaptureNew(path, relative, kind, cancellation);
             });
             foreach (var captured in capturedFiles)
@@ -791,7 +792,9 @@ public static partial class CliIndexer
                 using (PhaseMetrics.Measure("graph.project"))
                     return HarnessGraphProjector.Project(options.WorkspaceUuid, snapshotId, generation,
                         HarnessCoverage.Partial, projects, symbols, evidence, stats, token,
-                        sourceOffsets.Where(p => p.Value == 1).Select(p => p.Key).ToHashSet(StringComparer.Ordinal));
+                        sourceOffsets.Where(p => p.Value == 1).Select(p => p.Key).ToHashSet(StringComparer.Ordinal),
+                        manifest.Values.Where(i => i.File.Kind == "javascript")
+                            .Select(i => new JavaScriptSource(i.File.SourceId, i.File.RelativePath, i.File.ContentHash, i.Text)));
             }
 
             async Task SaveRecipes()
@@ -907,7 +910,8 @@ public static partial class CliIndexer
         }
 
         // SourceFile nodes expose actual manifest metadata and retain project-path to persisted-ID binding.
-        var sourceNodes = manifest.Values.Where(input => !markdownOnly || deltaPaths.Contains(input.File.RelativePath)).Select(input => new HarnessNode("cli-file:" + input.File.SourceId,
+        var sourceNodes = manifest.Values.Where(input => input.File.Kind != "javascript" &&
+            (!markdownOnly || deltaPaths.Contains(input.File.RelativePath))).Select(input => new HarnessNode("cli-file:" + input.File.SourceId,
             HarnessNodeKind.SourceFile, input.File.RelativePath,
             input.File.Kind == "project" ? input.File.SourceId : workspaceId,
             new(input.File.SourceId, null, input.File.ContentHash, new(0, input.Text.Length)))).ToArray();
@@ -1488,8 +1492,11 @@ public static partial class CliIndexer
     }
 
     internal static bool IsInput(string path) => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
-        || IsMarkdown(path) || IsRazor(path) || IsConfiguration(path)
+        || IsMarkdown(path) || IsRazor(path) || IsJavaScript(path) || IsConfiguration(path)
         || Path.GetFileName(path).Equals("project.assets.json", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsJavaScript(string path) => path.EndsWith(".js", StringComparison.OrdinalIgnoreCase)
+        && ("/" + path.Replace('\\', '/')).Contains("/wwwroot/", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsRazor(string path) => path.EndsWith(".razor", StringComparison.OrdinalIgnoreCase);
     internal static bool IsMarkdown(string path)
     {

@@ -25,7 +25,7 @@ public static partial class CliIndexer
         var before = old.Evidence.Where(Here).ToArray();
         var after = next.Evidence.Where(Here).ToArray();
         var local = before.Concat(after).ToArray();
-        if (local.Length > SourceDelta.MaxComparedEdges || local.Any(e => e.Evidence.Kind == "maps_route" || e.Evidence.MappedLocation != null ||
+        if (local.Length > SourceDelta.MaxComparedEdges || local.Any(e => e.Route != null || e.Evidence.Kind == "maps_route" || e.Evidence.MappedLocation != null ||
             e.Evidence.PhysicalSpan == null || e.Producer == "roslyn-di-registration")) return null;
         var difference = before.Select(e => e.TargetSymbol).OfType<HarnessTargetSymbol>().ToHashSet();
         difference.SymmetricExceptWith(after.Select(e => e.TargetSymbol).OfType<HarnessTargetSymbol>().Distinct());

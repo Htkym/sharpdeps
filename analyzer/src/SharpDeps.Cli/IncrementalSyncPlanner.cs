@@ -142,7 +142,7 @@ internal static class IncrementalSyncPlanner
         var paths = changed.Concat(discovered.Except(prior.Keys))
             .Concat(previous.Where(f => f.Kind == "markdown" && !discovered.Contains(f.RelativePath)).Select(f => f.RelativePath))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        rebuild = missingPackages || paths.Any(path => !CliIndexer.IsMarkdown(path)
+        rebuild = missingPackages || paths.Any(path => !CliIndexer.IsMarkdown(path) && !CliIndexer.IsJavaScript(path)
             && (!prior.TryGetValue(path, out var saved) || saved.File.Kind is not ("source" or "razor")
                 || !saved.Info.Exists));
         return new(generation, inputs, paths, rebuild, inventory.TrackedKey) { DirectoryTimes = inventory.DirectoryTimes };

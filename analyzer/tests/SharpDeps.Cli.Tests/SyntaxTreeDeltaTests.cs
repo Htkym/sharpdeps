@@ -8,6 +8,44 @@ using Xunit;
 public sealed partial class IncrementalSyncTests
 {
     [Fact]
+    public async Task JavaScriptChangesRefreshTheExportAndRemoveTheOldInteropCall()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        File.WriteAllText(Path.Combine(fixture.Root, "App/App.cs"), """
+            namespace Microsoft.JSInterop {
+                public interface IJSRuntime { void InvokeAsync<T>(string identifier); }
+            }
+            class App {
+                void Show(Microsoft.JSInterop.IJSRuntime js) => js.InvokeAsync<int>("refresh");
+            }
+            """);
+        var web = Directory.CreateDirectory(Path.Combine(fixture.Root, "App/wwwroot/modules"));
+        var path = Path.Combine(web.FullName, "screens.js");
+        File.WriteAllText(path, "export function refresh() {}");
+        File.WriteAllText(Path.Combine(fixture.Root, "ignored.js"), "export function refresh() {}");
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var initial = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        initial.Publish(writer, token);
+        Assert.Single(initial.Snapshot.Graph.Edges, e => e.Kind == "calls_js");
+        File.WriteAllText(path, "export function refreshLater() {}");
+        using var executor = new CoordinatorExecutor(writer);
+        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        try
+        {
+            Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d is { Code: "cli.projectCollectorsExtracted", Count: 0 });
+            delta.Publish(writer, token);
+            delta.AdoptCommittedState!();
+        }
+        finally { delta.DiscardPreparedState!(); }
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.DoesNotContain(reader.Snapshot(token).Graph.Edges, e => e.Kind == "calls_js");
+        Assert.NotEmpty(reader.Search("refreshLater", token: token));
+    }
+
+    [Fact]
     public async Task BodyEditReusesUnchangedTreesButPrivateOverloadRebindsUnchangedCallSite()
     {
         using var fixture = new Fixture();
