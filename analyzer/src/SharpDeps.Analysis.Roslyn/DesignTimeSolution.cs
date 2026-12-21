@@ -16,12 +16,7 @@ internal static class DesignTimeSolution
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    private static readonly Lock buildManagerInitialization = new();
-
-    private static BuildManager CreateBuildManager()
-    {
-        lock (buildManagerInitialization) return new();
-    }
+    private static readonly SemaphoreSlim strictBuild = new(1, 1);
 
     internal sealed class Evaluation(ProjectCollection collection, string path, Dictionary<string, int> indices,
         ProjectInstance[] projects, TimeSpan[] durations) : IDisposable
@@ -126,6 +121,7 @@ internal static class DesignTimeSolution
     internal static async Task<Command[]?> TryBuildAsync(IReadOnlyDictionary<string, string> properties, string path,
         SemanticLoadMetrics? progress, CancellationToken token, Evaluation? prepared = null)
     {
+        await strictBuild.WaitAsync(token).ConfigureAwait(false);
         try
         {
             using var created = prepared is null ? TryEvaluate(properties, path, token) : null;
@@ -137,7 +133,7 @@ internal static class DesignTimeSolution
             var projects = evaluation.Projects;
             var commands = new Command[projects.Length];
             var logger = new BuildDiagnostics();
-            using var manager = CreateBuildManager();
+            using var manager = new BuildManager();
             manager.BeginBuild(new BuildParameters(evaluation.Collection)
             {
                 OnlyLogCriticalEvents = true,
@@ -184,6 +180,7 @@ internal static class DesignTimeSolution
             PhaseMetrics.Decision("semantic.design-time", "workspace");
             return null;
         }
+        finally { strictBuild.Release(); }
     }
 
     internal static Solution? TryOpen(Command[] commands, MSBuildWorkspace workspace, CancellationToken token)

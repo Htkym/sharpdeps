@@ -39,8 +39,11 @@ public sealed class SemanticSessionWorkspaceTests
             await OracleProcess.ExecuteAsync(root.FullName, ["restore", target, "--verbosity", "quiet"], token);
             Assert.True(SemanticEnvironment.TryRegister(root.FullName, out var reason), reason);
             using var workspace = MSBuildWorkspace.Create();
-            var commands = await DesignTimeSolution.TryBuildAsync(workspace.Properties, target, null, token);
-            Assert.NotNull(commands);
+            var builds = await Task.WhenAll(
+                DesignTimeSolution.TryBuildAsync(workspace.Properties, target, null, token),
+                DesignTimeSolution.TryBuildAsync(workspace.Properties, target, null, token));
+            Assert.All(builds, result => Assert.NotNull(result));
+            var commands = builds[0]!;
             using var compiler = new ProjectBuildRecipeCache();
             var options = new SemanticLoadOptions(target);
             using var cold = await compiler.TryLoadAsync(commands, options, token);
