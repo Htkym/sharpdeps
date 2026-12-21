@@ -1,4 +1,5 @@
 node_modules/
+__pycache__/
 out/
 media/workers/elkLayout.worker.js
 media/workers/elkLayout.worker.js.map

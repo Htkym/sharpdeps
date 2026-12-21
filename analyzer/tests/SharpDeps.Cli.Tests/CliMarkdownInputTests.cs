@@ -156,7 +156,7 @@ public sealed class CliMarkdownInputTests
         }
     }
 
-    private static async Task RunGit(string cwd, params string[] args)
+    internal static async Task RunGit(string cwd, params string[] args)
     {
         var start = new ProcessStartInfo("git")
         {

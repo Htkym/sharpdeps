@@ -152,6 +152,10 @@ internal static class CliPaths
 
 internal sealed record CliWorkspace(string Root, string IndexPath, bool WorktreeReadonly)
 {
+    internal string BaseRoot => WorktreeReadonly ? Path.GetDirectoryName(Path.GetDirectoryName(IndexPath)!)! : Root;
+
+    internal string? OverlayPath => WorktreeReadonly ? CliPaths.InRoot(Root, ".sharpdeps/overlay.sqlite") : null;
+
     private const string DefaultIndex = ".sharpdeps/index.sqlite";
 
     internal static CliWorkspace Resolve(CliArguments options)

@@ -885,21 +885,7 @@ public static partial class CliIndexer
             using (PhaseMetrics.Measure("catalog.build"))
                 catalogSymbols = MakeCatalog(graph, symbols, evidence, manifest.Values.Where(i => i.File.Kind == "project")
                     .ToDictionary(i => i.File.SourceId, i => i.File.RelativePath, StringComparer.Ordinal));
-            var testVariants = variants.Where(v => v.Kind == "test").Select(v => v.VariantKey).ToHashSet();
-            var typeById = symbols.Types.ToDictionary(t => t.Id);
-            var attributes = symbols.Types.ToDictionary(t => t.Id, t => new SearchSymbol(testVariants.Contains(t.ProjectVariantId),
-                t.Kind == "interface", t.Accessibility == "public", t.FullName));
-            foreach (var member in symbols.Members)
-                attributes[member.Id] = new(testVariants.Contains(member.ProjectVariantId),
-                    typeById.TryGetValue(member.TypeId, out var parent) && parent.Kind == "interface", false, member.Signature);
-            classification = graph.LegacyReferences.Where(r => attributes.ContainsKey(r.LegacyId)).GroupBy(r => r.NodeId)
-                .ToDictionary(g => g.Key, g =>
-                {
-                    if (g.Count() == 1) return attributes[g.First().LegacyId];
-                    var group = g.Select(r => attributes[r.LegacyId]).ToArray();
-                    return new SearchSymbol(group.All(s => s.Test), group.All(s => s.Contract), group.Any(s => s.Public),
-                        string.Join(" ", group.Select(s => s.Signature).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)));
-                });
+            classification = Classify(graph, symbols, variants);
             if (warmed is not null)
             {
                 deltaPaths.UnionWith(previous!.Files.Where(f => f.Kind == IndexFileKinds.GeneratedSource).Select(f => f.RelativePath));
@@ -1694,6 +1680,26 @@ public static partial class CliIndexer
     }
 
     private readonly record struct SearchSymbol(bool Test, bool Contract, bool Public, string Signature);
+
+    private static Dictionary<string, SearchSymbol> Classify(HarnessGraphEnvelope graph, SymbolIndex symbols,
+        IEnumerable<ProjectVariantInfo> variants)
+    {
+        var testVariants = variants.Where(v => v.Kind == "test").Select(v => v.VariantKey).ToHashSet();
+        var typeById = symbols.Types.ToDictionary(t => t.Id);
+        var attributes = symbols.Types.ToDictionary(t => t.Id, t => new SearchSymbol(testVariants.Contains(t.ProjectVariantId),
+            t.Kind == "interface", t.Accessibility == "public", t.FullName));
+        foreach (var member in symbols.Members)
+            attributes[member.Id] = new(testVariants.Contains(member.ProjectVariantId),
+                typeById.TryGetValue(member.TypeId, out var parent) && parent.Kind == "interface", false, member.Signature);
+        return graph.LegacyReferences.Where(r => attributes.ContainsKey(r.LegacyId)).GroupBy(r => r.NodeId)
+            .ToDictionary(g => g.Key, g =>
+            {
+                if (g.Count() == 1) return attributes[g.First().LegacyId];
+                var group = g.Select(r => attributes[r.LegacyId]).ToArray();
+                return new SearchSymbol(group.All(s => s.Test), group.All(s => s.Contract), group.Any(s => s.Public),
+                    string.Join(" ", group.Select(s => s.Signature).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)));
+            });
+    }
 
     private static IReadOnlyList<IndexSearchText> MakeSearch(HarnessGraphEnvelope graph,
         IReadOnlyDictionary<string, InputText> manifest, IEnumerable<MarkdownGraphProjection> markdown,

@@ -94,6 +94,9 @@ public sealed class OperationDependencyCollector
         _endpoints = source._endpoints;
     }
 
+    internal OperationCollectionResult CollectTrees(SymbolIndexInput input, SyntaxTree[] trees, CancellationToken token)
+        => CollectCore([input], trees, token, collectDeclarations: true);
+
     internal OperationCollectionResult CollectProject(SymbolIndexInput input, CancellationToken token,
         OperationPartition? prior = null, CollectedEvidence[]? saved = null,
         IReadOnlyDictionary<string, string>? hashes = null)

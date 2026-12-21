@@ -31,7 +31,11 @@ public static partial class CliApplication
                 if (!options.Has("trusted"))
                     throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
                 var workspace = CliWorkspace.Resolve(options);
-                if (workspace.WorktreeReadonly) throw new CliFailure("WORKTREE_READONLY", 5);
+                if (workspace.WorktreeReadonly)
+                {
+                    if (options.Command == "watch") throw new CliFailure("WORKTREE_WATCH_REQUIRES_LOCAL_INDEX", 5);
+                    return await SyncReply(stdout, options, await CliIndexer.SyncWorktree(workspace, options, token));
+                }
                 if (options.Command == "sync")
                     return await IndexAsync(options, workspace.Root, workspace.IndexPath, stdout, stderr, token);
                 var update = CoordinatorUpdate.Parse(options, workspace.Root, workspace.IndexPath, Guid.Empty);
@@ -95,7 +99,8 @@ public static partial class CliApplication
         "INDEX_MISSING" => ": run sharpdeps sync --trusted in the workspace.",
         "WORKSPACE_UNTRUSTED" => ": use --trusted only for a trusted workspace.",
         "MCP_MUTATIONS_DISABLED" => ": authorized builds require sharpdeps mcp --trusted --allow-mutations.",
-        "WORKTREE_READONLY" => ": main checkout index is read-only. Run sharpdeps sync --trusted --local-index here.",
+        "WORKTREE_WATCH_REQUIRES_LOCAL_INDEX" => ": use sync --trusted here or watch --trusted --local-index.",
+        "WORKTREE_BASE_CHANGED" => ": run sharpdeps sync --trusted in this worktree.",
         "INDEX_OPEN_FAILED" => ": check the saved index and directory permissions.",
         "TIMEOUT" => ": run 'sharpdeps sync --check' before retrying.",
         "SYMBOL_AMBIGUOUS" or "SYMBOL_NOT_FOUND" or "QUERY_ARGUMENT_INVALID" when error is IndexStoreException => ": " + error.Message,

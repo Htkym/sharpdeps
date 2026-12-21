@@ -24,11 +24,11 @@ public sealed partial class IndexReader : IDisposable
 
     public string IndexPath { get; }
     public int SchemaVersion => IndexDatabase.CurrentSchemaVersion;
-    public long Generation { get; }
+    public long Generation { get; private set; }
     public string ManifestHash => (string)Meta("manifest");
     public string? OptionsHash => (string)Meta("options_hash") is { Length: > 0 } hash ? hash : null;
-    public int NodeCount => Convert.ToInt32(Meta("node_count"));
-    public int EdgeCount => Convert.ToInt32(Meta("edge_count"));
+    public int NodeCount => Count("node_count", "symbols");
+    public int EdgeCount => Count("edge_count", "edges");
     public IReadOnlyDictionary<string,long> ExternalInputs => SyncInputs.External((byte[])Meta("inputs"));
     internal IReadOnlyList<HarnessGraphDiagnostic> Diagnostics => Snapshot().Graph.Diagnostics ?? [];
     internal SQLitePCL.sqlite3 Handle => connection.Handle ?? throw new ObjectDisposedException(nameof(IndexReader));
@@ -66,7 +66,7 @@ public sealed partial class IndexReader : IDisposable
     {
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed, this);
-        return manifest ??= Array.AsReadOnly(SyncInputs.Manifest((byte[])Meta("manifest_files"), () => (byte[])Meta("manifest_documents")).ToArray());
+        return manifest ??= Array.AsReadOnly(MergedFiles(token).ToArray());
     }
 
     public IndexSnapshot Snapshot(CancellationToken token = default)

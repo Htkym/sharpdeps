@@ -8,9 +8,10 @@ using Edge = SharpDeps.Index.CsrGraphCache.Edge;
 public static class IndexTools
 {
     public static string Query(string root, string indexPath, string tool, JsonElement arguments,
-        bool json = false, CancellationToken cancellationToken = default)
+        bool json = false, CancellationToken cancellationToken = default, string? overlay = null)
     {
         using var reader = IndexReader.Open(indexPath,arguments.GetProperty("workspaceUuid").GetGuid(),cancellationToken);
+        reader.AttachOverlay(overlay);
         return new GraphQuery(reader,IndexPaths.Absolute(root),arguments,cancellationToken,new()).Run(tool,json);
     }
 }
@@ -57,8 +58,8 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
     internal string Run(string tool, bool json)
     {
         var epoch = reader.Generation;
-        var mode = Flag("worktreeReadonly") ? "worktree-readonly" : "local";
-        if (mode != "local") output.AppendLine("mode: worktree-readonly");
+        var mode = reader.HasOverlay ? "worktree-overlay" : Flag("worktreeReadonly") ? "worktree-readonly" : "local";
+        if (mode != "local") output.AppendLine("mode: " + mode);
         var max = Number("maxChars",tool == "inspect" ? 5000 : tool == "read" ? 8000 : 20000);
         if (tool == "status")
         {
@@ -170,6 +171,14 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             if (Match(symbol)) yield return symbol;
             yield break;
         }
+        if (reader.HasOverlay)
+        {
+            using var exactQuery = reader.Command("SELECT sid FROM symbols WHERE name=$q COLLATE NOCASE OR full_name=$q COLLATE NOCASE", ("$q",query));
+            using var matches = exactQuery.ExecuteReader();
+            var selected = new List<int>();
+            while (matches.Read()) selected.Add(matches.GetInt32(0));
+            (cache.Catalog ??= [])[query.ToLowerInvariant()] = selected.ToArray();
+        }
         if (cache.Catalog is null && cache.DocumentCatalog is null)
         {
             using var docs = reader.Command("SELECT value FROM meta WHERE key='document_names'");
@@ -194,13 +203,15 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         }
         var pattern = SearchTokenizer.Match(query);
         if (pattern.Length == 0) yield break;
-        using var command = reader.Command("""
+        const string search = """
             SELECT s.sid,bm25(search_fts,0,0,0,10,1) * (1+log2(1+s.in_degree)+
                 CASE WHEN s.kind=1 OR s.name LIKE '%Service' THEN 1 ELSE 0 END) AS score
             FROM search_fts JOIN symbols s ON s.sid=search_fts.rowid
             WHERE search_fts MATCH $q AND ($scope='all' OR CASE WHEN s.kind IN (10,11) THEN 'docs' ELSE 'code' END=$scope) AND ($tests OR s.is_test=0)
-            ORDER BY score,s.sid LIMIT $limit
-            """, ("$q",pattern), ("$scope",scope), ("$tests",Flag("includeTests")), ("$limit",limit));
+            """;
+        var sql = reader.HasOverlay ? search + " AND s.sid NOT IN (SELECT sid FROM delta.symbols) UNION ALL "
+            + search.Replace("FROM search_fts", "FROM delta.search_fts", StringComparison.Ordinal) : search;
+        using var command = reader.Command(sql + " ORDER BY 2,1 LIMIT $limit", ("$q",pattern), ("$scope",scope), ("$tests",Flag("includeTests")), ("$limit",limit));
         using var rows = command.ExecuteReader();
         while (rows.Read()) yield return Get(rows.GetInt32(0));
     }

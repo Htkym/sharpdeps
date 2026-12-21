@@ -43,8 +43,8 @@ public sealed partial class CliTests
         Assert.DoesNotContain("INDEX_MISSING", result.Json);
     }
 
-    [Fact(DisplayName = "A Git worktree can query the main index but must opt in to its own writer")]
-    public async Task WorktreeReadOnly()
+    [Fact(DisplayName = "A Git worktree shares the main snapshot until sync and validates the reverse pointer")]
+    public async Task WorktreePointers()
     {
         using var main = new Fixture();
         using var worktree = new Fixture(seed: false);
@@ -58,12 +58,70 @@ public sealed partial class CliTests
         var status = await Run("sync", "--check", "--root", worktree.Root);
         Assert.Equal(0, status.Exit);
         Assert.Contains("worktree-readonly", status.Json);
-        Assert.Equal("WORKTREE_READONLY", Code((await Run("sync", "--trusted", "--root", worktree.Root)).Json));
+        Assert.Equal("WORKSPACE_UNTRUSTED", Code((await Run("sync", "--root", worktree.Root)).Json));
+        Assert.Equal("WORKTREE_WATCH_REQUIRES_LOCAL_INDEX", Code((await Run("watch", "--trusted", "--root", worktree.Root)).Json));
         var local = CliWorkspace.Resolve(CliArguments.Parse(["sync", "--trusted", "--local-index", "--root", worktree.Root]));
         Assert.False(local.WorktreeReadonly);
         Assert.True(CliPaths.SamePath(worktree.IndexPath, local.IndexPath));
         Assert.False(File.Exists(worktree.IndexPath));
         File.WriteAllText(Path.Combine(git, "gitdir"), Path.Combine(main.Root, ".git"));
         Assert.Equal("WORKTREE_INVALID", Code((await Run("sync", "--check", "--root", worktree.Root)).Json));
+    }
+
+    [Fact]
+    public async Task WorktreeOverlayMergesSearchAndBothDirectionsAndRejectsAnotherBase()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var main = new Fixture(false);
+        using var branch = new Fixture(false);
+        Task Git(params string[] args) => CliMarkdownInputTests.RunGit(main.Root,args);
+        File.WriteAllText(Path.Combine(main.Root,".gitignore"), ".sharpdeps/\nbin/\nobj/\n");
+        File.WriteAllText(Path.Combine(main.Root,"App.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>
+            """);
+        File.WriteAllText(Path.Combine(main.Root,"App.cs"),"class App { public int Run() => Store.Get(); }");
+        File.WriteAllText(Path.Combine(main.Root,"Store.cs"),"static class Store { public static int Get() => 1; }");
+        File.WriteAllText(Path.Combine(main.Root,"Old.cs"),"class ObsoleteWidget { }");
+        await Git("init","-q");
+        await Git("add",".");
+        await Git("-c","user.name=Fixture","-c","user.email=test@example.invalid","-c","commit.gpgsign=false","commit","-qm","Seed");
+        await Git("worktree","add","--detach",branch.Root);
+        if (OperatingSystem.IsWindows())
+            foreach (var file in Directory.EnumerateFiles(Path.Combine(main.Root,".git","objects"),"*",SearchOption.AllDirectories))
+                File.SetAttributes(file,FileAttributes.Normal);
+        await OracleProcess.ExecuteAsync(main.Root,["restore","App.csproj","-v:q"],token);
+        Assert.Equal(0,(await Run("sync","--trusted","--root",main.Root)).Exit);
+        var before = File.ReadAllBytes(main.IndexPath);
+        async Task<JsonElement> Query(params string[] args)
+        {
+            var result = await Run([.. args,"--root",branch.Root]);
+            Assert.True(result.Exit == 0,result.Json);
+            return JsonElement.Parse(result.Json);
+        }
+        File.WriteAllText(Path.Combine(branch.Root,"QueueReader.cs"),"class QueueReader { public int Load() => Store.Get(); }");
+        var updated = await Query("sync","--trusted");
+        Assert.Equal("worktree-overlay",updated.GetProperty("syncMode").GetString());
+        Assert.False(File.Exists(branch.IndexPath));
+        Assert.True(new FileInfo(Path.Combine(branch.Root,".sharpdeps","overlay.sqlite")).Length < 2_000_000);
+        var found = await Query("locate","Queue");
+        Assert.Contains("QueueReader",found.GetProperty("text").GetString());
+        Assert.Contains("QueueReader.Load",(await Query("relations","Store.Get","--direction","incoming")).GetProperty("text").GetString());
+        Assert.Contains("Store.Get",(await Query("relations","QueueReader.Load")).GetProperty("text").GetString());
+        File.WriteAllText(Path.Combine(branch.Root,"App.cs"),"class App { public int Run() => new QueueReader().Load(); }");
+        File.Delete(Path.Combine(branch.Root,"Old.cs"));
+        await Query("sync","--trusted");
+        Assert.Empty((await Query("locate","ObsoleteWidget")).GetProperty("results").EnumerateArray());
+        var callers = (await Query("relations","Store.Get","--direction","incoming")).GetProperty("text").GetString();
+        Assert.DoesNotContain("App.Run",callers);
+        Assert.Contains("QueueReader.Load",callers);
+        var map = await Query("relations","--map");
+        Assert.Contains(map.GetProperty("nodes").EnumerateArray(),n => n.GetProperty("name").GetString() == "QueueReader");
+        Assert.DoesNotContain(map.GetProperty("nodes").EnumerateArray(),n => n.GetProperty("name").GetString() == "ObsoleteWidget");
+        Assert.Equal(before, File.ReadAllBytes(main.IndexPath));
+        File.AppendAllText(Path.Combine(main.Root,"Store.cs"),"\nclass Next {}");
+        Assert.Equal(0,(await Run("sync","--trusted","--root",main.Root)).Exit);
+        Assert.Equal("WORKTREE_BASE_CHANGED",Code((await Run("locate","App","--root",branch.Root)).Json));
+        await Query("sync","--trusted");
+        Assert.Empty((await Query("locate","Next")).GetProperty("results").EnumerateArray());
     }
 }

@@ -118,13 +118,13 @@ public static partial class CliApplication
                 if (input.TryGetProperty("checkOnly", out var check) && check.GetBoolean()) tool = "status";
                 else
                 {
-                    if (workspace.WorktreeReadonly) throw new CliFailure("WORKTREE_READONLY", 5);
                     if (!host.Has("trusted") || !host.Has("allow-mutations"))
                         throw new CliFailure("MCP_MUTATIONS_DISABLED", 5);
                     var full = input.TryGetProperty("full", out var value) && value.GetBoolean();
                     if (owner != null) return (await UpdateResidentAsync(owner, workspace, full, token), false);
                     using var output = new StringWriter();
-                    var exit = await RunAsync(["sync", "--root", workspace.Root, "--index", workspace.IndexPath,
+                    var exit = await RunAsync(["sync", "--root", workspace.Root,
+                        .. workspace.WorktreeReadonly ? Array.Empty<string>() : new[] { "--index", workspace.IndexPath },
                         "--trusted", "--quiet", .. full ? new[] { "--full" } : Array.Empty<string>()], output, TextWriter.Null, token);
                     return (output.ToString().Trim(), exit != 0);
                 }
@@ -149,20 +149,19 @@ public static partial class CliApplication
             if (owner != null) await UpdateResidentAsync(owner, workspace, false, token);
             else await IncrementalSyncPlanner.SyncMarkdownAsync(workspace.Root, workspace.IndexPath, token);
         }
-        var indexRoot = workspace.WorktreeReadonly ? Path.GetDirectoryName(Path.GetDirectoryName(workspace.IndexPath)!)! : workspace.Root;
-        var uuid = CliWorkspaceState.Open(indexRoot, false).WorkspaceUuid;
+        var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
         if (options.Has("map"))
         {
             using var reader = IndexReader.Open(workspace.IndexPath, uuid, token);
-            return Map(reader.Snapshot(token));
+            return Map(reader.MapSnapshot(workspace.OverlayPath, token));
         }
         var arguments = input.EnumerateObject().ToDictionary(item => item.Name, item => item.Value);
         arguments["workspaceUuid"] = JsonSerializer.SerializeToElement(uuid);
         arguments["trusted"] = JsonSerializer.SerializeToElement(trusted);
         arguments["worktreeReadonly"] = JsonSerializer.SerializeToElement(workspace.WorktreeReadonly);
         var request = JsonSerializer.SerializeToElement(arguments);
-        return session is null
-            ? IndexTools.Query(workspace.Root, workspace.IndexPath, tool, request, options.Has("json"), token)
+        return session is null || workspace.WorktreeReadonly
+            ? IndexTools.Query(workspace.Root, workspace.IndexPath, tool, request, options.Has("json"), token, workspace.OverlayPath)
             : session.Query(workspace.Root, tool, request, options.Has("json"), token);
     }
 

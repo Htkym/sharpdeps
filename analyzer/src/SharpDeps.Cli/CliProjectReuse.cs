@@ -70,6 +70,17 @@ internal static class CliProjectReuse
             project with { Rebound = true, Extraction = project.Extraction with { Evidence = evidence } };
     }
 
+    internal static Symbols RefreshSymbols(Symbols previous, SymbolIndex current, IReadOnlySet<string> changed)
+    {
+        var replaced = current.Types.Select(t => t.Id).ToHashSet();
+        foreach (var type in previous.Types)
+            if (type.Declarations.Any(d => changed.Contains(d.RelativePath))) replaced.Add(type.Id);
+        return new(current.Namespaces.Concat(previous.Namespaces).DistinctBy(n => n.Id).ToArray(),
+            current.Types.Concat(previous.Types.Where(t => !replaced.Contains(t.Id))).ToArray(),
+            current.Members.Concat(previous.Members.Where(m => !replaced.Contains(m.TypeId))).ToArray(),
+            current.Summary.HasTopLevelStatements);
+    }
+
     internal static IndexProject[] Store(IEnumerable<Cached> projects, string root,
         IReadOnlyList<IndexProject>? previous, IReadOnlySet<string> reused, Func<string,IndexReference> reference)
     {

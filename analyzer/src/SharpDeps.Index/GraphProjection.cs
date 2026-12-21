@@ -236,6 +236,11 @@ internal static class GraphProjection
             }
         }
 
+        if (snapshot.Overlay != null)
+            foreach (var node in graph.Nodes)
+                if (!ids.ContainsKey(node.Id) && snapshot.Overlay.Ids.TryGetValue(node.Id, out var sid))
+                    ids.Add(node.Id, sid);
+
         void WriteSymbols()
         {
             using var writing = PhaseMetrics.Measure("projection.symbols");
@@ -246,7 +251,7 @@ internal static class GraphProjection
                 var sid = ids[node.Id];
                 var primary = locations[0];
                 if (tokens is not { } terms) continue;
-                if (previous?.ContainsKey(node.Id) == true) RemoveSymbol(sid);
+                if (changed != null && previous?.ContainsKey(node.Id) == true) RemoveSymbol(sid);
                 var file = fileIds[primary.Source];
                 insert("""
                     INSERT INTO symbols VALUES($sid,$project,$file,$kind,$name,$full,$signature,$route,$start,$end,0,$test,$generated,$outline)
@@ -261,7 +266,7 @@ internal static class GraphProjection
                     ("$sid",sid), ("$file",file), ("$scope",kind is 10 or 11 ? "docs" : "code"),
                     ("$title",terms.Title), ("$body",terms.Body));
             }
-            if ((priorDocuments ?? previous) is { } removedCandidates)
+            if (changed != null && (priorDocuments ?? previous) is { } removedCandidates)
             {
                 foreach (var (key,id) in removedCandidates)
                     if (!key.StartsWith(':') && !ids.ContainsKey(key)) RemoveSymbol(id);
@@ -422,9 +427,8 @@ internal static class GraphProjection
         if (!markdownOnly)
         foreach (var node in graph.Nodes)
             if (node.Kind == HarnessNodeKind.Member && node.ParentId is {} parent && ids.TryGetValue(parent, out var owner)
-                && ids.TryGetValue(node.Id, out var member))
+                && ids.TryGetValue(node.Id, out var member) && positions.TryGetValue(node.Id, out var pos))
             {
-                var pos = positions[node.Id];
                 edges[(owner,member,20)] = (fileIds[pos.Source],pos.First,1,1);
             }
         var retainedEdges = new HashSet<(int Source, int Target, int Kind)>();

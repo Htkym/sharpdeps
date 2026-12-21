@@ -126,7 +126,7 @@ public static class SymbolIndexBuilder
         => Build(documents, inputs, null, cancellationToken);
 
     internal static SymbolIndex Build(SourceDocumentRegistry documents, IReadOnlyList<SymbolIndexInput> inputs,
-        INamedTypeSymbol? selected, CancellationToken cancellationToken)
+        INamedTypeSymbol? selected, CancellationToken cancellationToken, IReadOnlySet<string>? selectedPaths = null)
     {
         var namespaces = new List<IndexedNamespace>();
         var types = new List<IndexedType>();
@@ -147,6 +147,9 @@ public static class SymbolIndexBuilder
 
             foreach (var typeSymbol in selected is null ? EnumerateTypes(input.Compilation.Assembly.GlobalNamespace) : [selected])
             {
+                if (selectedPaths != null && !typeSymbol.DeclaringSyntaxReferences.Any(r => selectedPaths.Contains(r.SyntaxTree.FilePath)))
+                    continue;
+
                 // Implicit types stay out of the model, except the synthesized entry
                 // point that owns top-level statements: those statements are real code
                 // and must not disappear from the graph.

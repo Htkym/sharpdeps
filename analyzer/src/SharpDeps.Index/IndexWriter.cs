@@ -253,7 +253,7 @@ public sealed partial class IndexWriter : IDisposable
                 {
                     var loaded = markdownOnly ? previous!.MarkdownIds : null;
                     var priorDocuments = loaded?.Documents;
-                    var previousIds = changed is null ? null : loaded?.All ?? IndexDatabase.SymbolIds(connection, transaction, out priorDocuments);
+                    var previousIds = changed is null ? snapshot.Overlay?.Ids : loaded?.All ?? IndexDatabase.SymbolIds(connection, transaction, out priorDocuments);
                     Dictionary<string, int>? retained = null;
                     if (snapshot.Partition != null)
                     {
@@ -269,6 +269,13 @@ public sealed partial class IndexWriter : IDisposable
 
                 }
                 var variants = graph.Variants.Select(v => v.Id).Order(StringComparer.Ordinal).ToArray();
+                if (snapshot.Overlay is { } overlay)
+                {
+                    Meta("overlay_base", overlay.Snapshot);
+                    Execute("CREATE TABLE IF NOT EXISTS tombstones(file_id INTEGER PRIMARY KEY, path TEXT NOT NULL); DELETE FROM tombstones");
+                    foreach (var path in overlay.Masked)
+                        Execute("INSERT INTO tombstones VALUES($id,$path)", ("$id", overlay.Ids[":" + path]), ("$path", path));
+                }
                 Meta("workspace_root", CanonicalRoot);
                 Meta("updated_utc", DateTimeOffset.UtcNow.ToString("o"));
                 Meta("state_epoch", graph.Generation);
