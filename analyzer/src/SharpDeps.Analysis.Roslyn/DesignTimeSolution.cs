@@ -16,6 +16,13 @@ internal static class DesignTimeSolution
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
+    private static readonly Lock buildManagerInitialization = new();
+
+    private static BuildManager CreateBuildManager()
+    {
+        lock (buildManagerInitialization) return new();
+    }
+
     internal sealed class Evaluation(ProjectCollection collection, string path, Dictionary<string, int> indices,
         ProjectInstance[] projects, TimeSpan[] durations) : IDisposable
     {
@@ -130,7 +137,7 @@ internal static class DesignTimeSolution
             var projects = evaluation.Projects;
             var commands = new Command[projects.Length];
             var logger = new BuildDiagnostics();
-            using var manager = new BuildManager();
+            using var manager = CreateBuildManager();
             manager.BeginBuild(new BuildParameters(evaluation.Collection)
             {
                 OnlyLogCriticalEvents = true,
