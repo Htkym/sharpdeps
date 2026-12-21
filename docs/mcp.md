@@ -106,12 +106,21 @@ When you omit `--root`, SharpDeps searches parent directories for an index, Git 
 | MCP tool | Example arguments | Result |
 | --- | --- | --- |
 | `locate` | `{"queries":["OrderStore","保存"]}` | Ranked names, routes and Markdown sections |
-| `inspect` | `{"queries":["IOrderStore"]}` | Declaration, callers, implementations and linked docs |
+| `inspect` | `{"queries":["IOrderStore"]}` | Declarations, callers, implementations and linked docs for up to eight symbols |
 | `relations` | `{"symbol":"OrderStore","direction":"incoming","edgeKinds":["calls"]}` | Named edges, counts and locations |
+| `relations` | `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` | Test classes, routes and Markdown files affected by a change |
 | `read` | `{"targets":["#42"],"startLine":6,"endLine":12}` | Verified source lines in a trusted workspace |
 | `check_docs` | `{"pathPrefix":"docs/"}` | Broken links and unresolved explicit symbol references |
 | `sync` | `{"checkOnly":true}` | Index epoch, freshness and database size |
 
+For an interface, `inspect` shows up to four implementations in `impl_bridge` and reports how many more it found. Use `relations` with `edgeKinds:["implements"]` to list them. Other filters include `binds_options`, `calls_js`, `serializes_polymorphic` and `persists_entity`.
+
 If an `inspect` response would exceed `maxChars`, SharpDeps shortens related member names to `Type.Member` where possible. Each link keeps its symbol ID and source location. The main declaration keeps its full name. If the response still exceeds the limit, use `read` or `relations` with the symbol ID.
 
-By default, queries omit tests. Use `includeTests` for test callers. A missing edge does not prove the absence of a dependency. Project selection, generated code and dynamic routing can limit the graph.
+Check `[stale-lines]` before citing a saved location. In trusted workspaces, `read` and `inspect` can locate an edited C# or Razor declaration. The `dirty-remapped` header means the source lines are current but callers still reflect the saved index. If the declaration is ambiguous or missing, sync before citing it.
+
+### Select tests after an edit
+
+Run `sharpdeps relations --impact OrderStore.Save src/Orders.cs` or use the MCP example above. SharpDeps follows dependencies back up to eight hops from the named symbols, IDs or workspace-relative paths. Use each class in `affectedTests` with `--filter-class`, starting with the closest. Check `affectedEndpoints` for routes to exercise and `affectedDocs` for documents to review. The default JSON response fits in 2 KB. If `truncated` is true, narrow the inputs or set `limit` to request up to 256 results per category.
+
+Other queries omit tests by default. Use `includeTests` for test callers. A missing edge does not prove the absence of a dependency. Project selection, generated code and dynamic routing can limit the graph.

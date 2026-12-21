@@ -112,6 +112,7 @@ sharpdeps mcp --index .sharpdeps/v5.sqlite
 ```sh
 sharpdeps locate 保存 --scope docs
 sharpdeps relations IOrderStore --direction incoming --edge-kind calls --include-tests
+sharpdeps relations --impact OrderStore.Save src/Orders.cs
 sharpdeps read "#42" --trusted --start-line 6 --end-line 12
 sharpdeps check-docs --path-prefix docs/
 sharpdeps sync --check-only --json
@@ -119,6 +120,16 @@ sharpdeps sync --check-only --json
 
 CLI の `check-docs` は MCP の `check_docs` に対応します。MCP の `sync` に `{"checkOnly":true}` を渡すと、ビルドせずに索引の状態を確認できます。
 
-検索結果は既定でテストを除外します。対象プロジェクトの選択や動的に構築されるルートによっては、依存関係の一部が表示されません。
+`inspect` には名前や ID を 8 件まで渡せます。`impl_bridge` には実装先を最大 4 件と、残りの件数を表示します。ほかの実装先を調べるには `relations` に `edgeKinds:["implements"]` を指定してください。
+
+`[stale-lines]` が付いた行番号は引用前に確認してください。信頼済みの作業ディレクトリでは、`read` と `inspect` が編集後の C# や Razor の宣言を探します。`dirty-remapped` が表示された場合、ソースの行番号は現在のものですが、呼び出し元の情報は再同期するまで変わりません。
+
+### 変更後に実行するテストを選ぶ
+
+CLI の `relations --impact` に対応する MCP の引数は `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` です。変更したシンボルやファイルを起点に、最大 8 ホップまで依存関係を逆にたどります。
+
+`affectedTests` には変更箇所に近い順にテストクラスの完全修飾名が並びます。実行対象の指定には `--filter-class` を使えます。確認するルートは `affectedEndpoints`、見直す文書は `affectedDocs` で分かります。既定の応答は 2 KB 以内です。`truncated` が `true` なら起点を絞るか、`limit` で項目ごとの件数を 256 件まで指定してください。
+
+ほかの検索では既定でテストを除外します。対象プロジェクトの選択や動的に構築されるルートによっては、依存関係の一部が表示されません。
 
 [MCP の引数](contracts/mcp-stdio-v2.ja.md) · [差分同期](contracts/incremental-update-v2.ja.md) · [保存形式](contracts/index-storage-v2.ja.md)
