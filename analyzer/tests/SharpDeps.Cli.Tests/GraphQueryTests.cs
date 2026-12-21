@@ -7,6 +7,97 @@ using Xunit;
 public sealed partial class IncrementalSyncTests
 {
     [Fact]
+    public async Task DirtyDeclarationsFollowTheirSignatureAndReportStaleCallersWithoutChangingTheIndex()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        var app = Path.Combine(fixture.Root, "App");
+        File.WriteAllText(Path.Combine(app, "App.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk.Razor">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+              <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup>
+            </Project>
+            """);
+        var code = Path.Combine(app, "App.cs");
+        var markup = Path.Combine(app, "Page.razor");
+        File.WriteAllText(code, """
+            namespace App;
+            public class Service
+            {
+                public int Read(int x) => x;
+                public string Read(string x) => x;
+                public string Read(ref string x) => x;
+                public int Read<T>(int x) => x;
+            }
+            public partial class Page { public string Label() => "one"; }
+            """);
+        File.WriteAllText(markup, "@page \"/prices\"\n<p>@Label()</p>\n@code { public int Count() => 1; }\n");
+        await fixture.Restore(token);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+        using var session = new IndexToolSession(options.IndexPath);
+        var matches = Query("locate", "App.Service.Read");
+        var id = "#" + matches.GetProperty("results").EnumerateArray().Single(s => s.GetProperty("startLine").GetInt32() == 6)
+            .GetProperty("sid").GetInt32();
+        var generic = "#" + matches.GetProperty("results").EnumerateArray().Single(s => s.GetProperty("startLine").GetInt32() == 7)
+            .GetProperty("sid").GetInt32();
+        File.WriteAllText(code, """
+            namespace App;
+            class Other { public string Read(ref string x) => "wrong"; }
+            public class Service
+            {
+                public string Read(string x) => "other overload";
+                public int Read(int x) => 42;
+                public string Read(ref string x)
+                {
+                    return "changed";
+                }
+                public int Read<T>(int x) => 6;
+            }
+            public partial class Page { public string Label() => "two"; }
+            """);
+        File.WriteAllText(markup, "@page \"/prices\"\n\n<p>@Label()</p>\n@code {\n    public int Count() => 7;\n}\n");
+        foreach (var tool in new[] { "locate", "inspect" })
+        {
+            var summary = Query(tool, id, false).GetProperty("text").GetString();
+            Assert.Contains("[stale-lines]", summary);
+            Assert.DoesNotContain("changed", summary);
+        }
+        foreach (var tool in new[] { "read", "inspect" })
+        {
+            var result = Query(tool, id);
+            var text = result.GetProperty("text").GetString();
+            Assert.Contains("[dirty-remapped: run sync to refresh callers]", text);
+            Assert.Contains("App/App.cs:7-10", text);
+            Assert.Contains("return \"changed\";", text);
+            Assert.DoesNotContain("other overload", text);
+            Assert.Equal(7, result.GetProperty("results")[0].GetProperty("startLine").GetInt32());
+            Assert.Equal(matches.GetProperty("epoch").GetInt64(), result.GetProperty("epoch").GetInt64());
+        }
+        var page = Query("inspect", "App.Page").GetProperty("text").GetString();
+        Assert.Contains("@Label()", page);
+        Assert.Contains("App/App.cs:13-13", page);
+        var count = Query("read", "App.Page.Count").GetProperty("text").GetString();
+        Assert.Contains("Page.razor:5-5", count);
+        Assert.Contains("=> 7;", count);
+        Assert.Contains("Read<T>(int x) => 6;", Query("read", generic).GetProperty("text").GetString());
+        var stamp = File.GetLastWriteTimeUtc(code);
+        File.WriteAllText(code,File.ReadAllText(code).Replace("changed","another"));
+        File.SetLastWriteTimeUtc(code,stamp);
+        Assert.Contains("return \"another\";", Query("read", id).GetProperty("text").GetString());
+
+        File.WriteAllText(code, "namespace App; class Service { public string Read(string x) => \"wrong\"; }");
+        var deleted = Query("read", id).GetProperty("text").GetString();
+        Assert.Contains("[stale-lines]", deleted);
+        Assert.DoesNotContain("wrong", deleted);
+
+        JsonElement Query(string tool, string name, bool trusted = true) => JsonElement.Parse(session.Query(fixture.Root, tool,
+            JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid,
+                queries = new[] { name }, targets = new[] { name }, trusted }), true, token));
+    }
+
+    [Fact]
     public async Task ImpactFindsOnlyReachableTestClassesRoutesAndDocuments()
     {
         using var fixture = new Fixture();

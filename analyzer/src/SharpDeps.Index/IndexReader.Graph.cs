@@ -3,7 +3,6 @@ namespace SharpDeps.Index;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using SharpDeps.Analysis.Core.Text;
 using Edge = SharpDeps.Index.CsrGraphCache.Edge;
 
 public static class IndexTools
@@ -23,7 +22,9 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
     internal sealed record Symbol(int Sid, string Name, string FullName, string Kind, string Path, int StartLine,
         int EndLine, bool IsTest, int Degree)
     {
-        public override string ToString() => $"{Kind} {FullName} [#{Sid}] at {Path}:{StartLine}-{EndLine}";
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool StaleLines { get; init; }
+        public override string ToString() => $"{Kind} {FullName} [#{Sid}] at {Path}:{StartLine}-{EndLine}" + (StaleLines ? " [stale-lines]" : "");
     }
 
     internal sealed class Cache
@@ -35,10 +36,14 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         internal Dictionary<string,int[]>? Catalog;
         internal Dictionary<string,int[]>? DocumentCatalog;
         internal Dictionary<int,(int Kind, string Value)>? ImpactTargets;
+        internal (string Path, SourceFile? File) LastEdit;
     }
 
     private readonly StringBuilder output = new();
     private readonly List<Symbol> results = [];
+    private readonly Dictionary<string,bool> stale = [];
+    private readonly Dictionary<string,SourceFile> sources = [];
+    private bool remapped;
     private List<(int Start, int Length)>? qualifiers;
     private CsrGraphCache Graph => cache.Graph ??= CsrGraphCache.Load(reader,token);
     private bool Flag(string name) => args.TryGetProperty(name,out var v) && v.GetBoolean();
@@ -71,7 +76,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             case "locate":
                 foreach (var query in Terms("queries"))
                 {
-                    var matches = Find(query,Number("limit",10)).ToArray();
+                    var matches = Find(query,Number("limit",10)).Select(Summary).ToArray();
                     if (matches.Length == 0) output.AppendLine($"No match: {query}");
                     foreach (var symbol in matches)
                     {
@@ -86,14 +91,15 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             case "read":
                 var bodies = new StringBuilder();
                 if (tool == "inspect") qualifiers = [];
+                if (tool == "read" && !Flag("trusted")) throw new IndexStoreException("WORKSPACE_UNTRUSTED","Source access requires --trusted.");
                 foreach (var query in Terms(tool == "read" ? "targets" : "queries"))
                 {
                     var symbol = Resolve(query);
+                    var header = output.Length;
+                    symbol = Flag("trusted") ? Source(symbol,tool == "read",bodies,max) : Summary(symbol);
                     results.Add(symbol);
-                    output.AppendLine($"# {symbol}");
+                    output.Insert(header, $"# {symbol}{Environment.NewLine}");
                     if (tool == "inspect") Inspect(symbol);
-                    if (Flag("trusted")) Source(symbol,tool == "read",bodies,max);
-                    else if (tool == "read") throw new IndexStoreException("WORKSPACE_UNTRUSTED","Source access requires --trusted.");
                 }
                 for (var i = (qualifiers?.Count ?? 0) - 1; i >= 0 && output.Length + bodies.Length > max; i--)
                 {
@@ -101,6 +107,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
                     output.Remove(prefix.Start, prefix.Length);
                 }
                 output.Append(bodies);
+                if (remapped) output.Insert(0, "[dirty-remapped: run sync to refresh callers]\n");
                 break;
             case "relations":
                 if (Text("mode") == "impact") return Impact(epoch, mode);
@@ -135,7 +142,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             ORDER BY e.dst_sid,e.kind_id LIMIT 5
             """, ("$sid",sid), ("$tests", Flag("includeTests")));
         using var rows = command.ExecuteReader();
-        while (rows.Read()) output.AppendLine($"  -> {Get(rows.GetInt32(0))}");
+        while (rows.Read()) output.AppendLine($"  -> {Summary(Get(rows.GetInt32(0)))}");
     }
 
     private Symbol Get(int sid)
@@ -258,7 +265,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
                 var impls = implementations.OrderByDescending(e => Graph.InDegree(e.Source)).Take(4).ToArray();
                 foreach (var impl in impls)
                 {
-                    output.Append($"=> {Get(impl.Source)}");
+                    output.Append($"=> {Summary(Get(impl.Source))}");
                     foreach (var reg in Graph.Adjacent(sid,"outgoing").Where(e => e.Kind is >= 6 and <= 10 && e.Target == impl.Source))
                         output.Append($" ({reg.Name} at {Site(reg)})");
                     output.AppendLine();
@@ -387,10 +394,35 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         }
     }
 
-    private void Source(Symbol symbol, bool read, StringBuilder bodies, int max)
+    private Symbol Summary(Symbol symbol)
+    {
+        var path = symbol.Path;
+        if (!stale.TryGetValue(path, out var changed))
+        {
+            using var command = reader.Command("SELECT size,mtime_ns,sha256 FROM files WHERE path=$path AND kind<>4", ("$path",path));
+            using var rows = command.ExecuteReader();
+            if (rows.Read())
+            {
+                IndexSnapshotValidator.ValidateRelativePath(path);
+                var file = new FileInfo(IndexPaths.Absolute(Path.Combine(root,path)));
+                changed = !file.Exists || file.Length != rows.GetInt64(0) || file.Length > IndexSnapshotValidator.MaximumInputFileBytes;
+                if (!changed && Flag("trusted"))
+                {
+                    using var stream = file.OpenRead();
+                    changed = !SHA256.HashData(stream).AsSpan().SequenceEqual((byte[])rows[2]);
+                }
+                else if (!changed) changed = (file.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100 != rows.GetInt64(1);
+            }
+            stale.Add(path,changed);
+        }
+        return changed ? symbol with { StaleLines = true } : symbol;
+    }
+
+    private Symbol Source(Symbol symbol, bool read, StringBuilder bodies, int max)
     {
         using var cmd = reader.Command("""
-            SELECT f.path,p.start_line,p.end_line,f.kind,f.sha256,f.size,p.outline_blob FROM (
+            SELECT f.path,p.start_line,p.end_line,f.kind,f.sha256,f.size,p.outline_blob,p.role,
+                   (SELECT signature FROM symbols WHERE sid=$id) FROM (
               SELECT file_id,start_line,end_line,outline_blob,0 AS role FROM symbols WHERE sid=$id
               UNION ALL SELECT file_id,start_line,end_line,NULL,file_role FROM symbol_partials WHERE sid=$id
             ) p JOIN all_files f USING(file_id) ORDER BY role,path,start_line
@@ -403,31 +435,42 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             if (generated && !Flag("includeGenerated")) continue;
             var first = rows.GetInt32(1);
             var last = rows.GetInt32(2);
-            if (path != symbol.Path) output.AppendLine($"partial: {path}:{first}-{last}");
+            var partial = rows.GetInt32(7) != 0;
+            if (!sources.TryGetValue(path, out var source))
+            {
+                var hash = (byte[])rows[4];
+                var size = rows.GetInt64(5);
+                source = generated ? new SourceFile(reader.StoredBody(hash,size), false)
+                    : SourceFile.Open(root,path,hash,size,cache.LastEdit.Path == path ? cache.LastEdit.File : null,token);
+                sources.Add(path,source);
+                stale[path] = source.Changed;
+                if (source.Changed) cache.LastEdit = (path,source);
+            }
+            if (source.Changed)
+            {
+                var span = source.Locate(path,symbol,rows[8] as string,token);
+                if (span == null)
+                {
+                    output.AppendLine($"[stale-lines] Cannot identify a unique declaration in {path}. Run sync.");
+                    symbol = symbol with { StaleLines = true };
+                    continue;
+                }
+                (first,last) = span.Value;
+                if (!partial) symbol = symbol with { StartLine = first, EndLine = last, StaleLines = !read };
+                else if (!read) symbol = symbol with { StaleLines = true };
+                remapped = true;
+            }
+            if (partial) output.AppendLine($"partial: {path}:{first}-{last}" + (source.Changed && !read ? " [stale-lines]" : ""));
             if (bodies.Length >= max) continue;
-            if (!read && !Flag("includeBody") && last-first >= 80)
+            if (!source.Changed && !read && !Flag("includeBody") && last-first >= 80)
             {
                 if (rows[6] is byte[] outline)
                     bodies.AppendLine($"## outline {path}").AppendLine(Encoding.UTF8.GetString(IndexDatabase.Expand(outline,65536)));
                 else bodies.AppendLine($"Use read #{symbol.Sid} for {path}");
                 continue;
             }
-            var hash = (byte[])rows[4];
-            var size = rows.GetInt64(5);
-            string text;
-            if (generated) text = reader.StoredBody(hash,size);
-            else
-            {
-                IndexSnapshotValidator.ValidateRelativePath(path);
-                var absolute = IndexPaths.Absolute(Path.Combine(root,path));
-                using var file = File.OpenRead(absolute);
-                if (file.Length != size || size > IndexSnapshotValidator.MaximumInputFileBytes) throw Stale(path);
-                var bytes = new byte[checked((int)size)];
-                file.ReadExactly(bytes);
-                if (!SHA256.HashData(bytes).AsSpan().SequenceEqual(hash)) throw Stale(path);
-                text = SourceTextEncoding.Decode(bytes);
-            }
-            var lines = GraphProjection.LineStarts(text);
+            var text = source.Text;
+            var lines = source.Lines;
             first = Number("startLine",first);
             last = Math.Min(Number("endLine",last),lines.Length);
             if (first < 1 || first > last) throw new IndexStoreException("QUERY_ARGUMENT_INVALID","Use a valid 1-based line range.");
@@ -435,7 +478,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             var end = last == lines.Length ? text.Length : lines[last];
             bodies.AppendLine($"## {path}:{first}-{last}").Append(text.AsSpan(start,Math.Min(max,end-start))).AppendLine();
         }
-        static IndexStoreException Stale(string path) => new("SOURCE_CHANGED_SINCE_STAGING",$"stale: {path}. Run sharpdeps sync.");
+        return symbol;
     }
 
     private void CheckDocs()

@@ -543,12 +543,12 @@ internal static class GraphProjection
             return new(location.SourceId, files[location.SourceId].RelativePath, span.Start, span.Length, Line(lines, span.Start),
                 Line(lines, span.Length == 0 ? span.Start : span.End - 1));
         }
+    }
 
-        static int Line(int[] lines, int offset)
-        {
-            var i = Array.BinarySearch(lines, offset);
-            return i < 0 ? ~i : i + 1;
-        }
+    internal static int Line(int[] lines, int offset)
+    {
+        var i = Array.BinarySearch(lines, offset);
+        return i < 0 ? ~i : i + 1;
     }
 
     internal static HashSet<string> Anchors(IEnumerable<HarnessNode> sections)

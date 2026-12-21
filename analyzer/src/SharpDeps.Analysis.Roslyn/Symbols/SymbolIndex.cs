@@ -489,10 +489,14 @@ public static class SymbolIndexBuilder
             .Select(parameter => parameter.Type.ToDisplayString(DisplayFormat))
             .ToArray();
 
+    private static readonly SymbolDisplayFormat ParameterFormat = DisplayFormat.WithParameterOptions(
+        SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeParamsRefOut);
+
     private static string MemberSignatureOf(ISymbol member) => member switch
     {
         IMethodSymbol method =>
-            $"({string.Join(", ", ParameterTypeKeys(method))})"
+            (method.Arity == 0 ? "" : $"`{method.Arity}")
+            + $"({string.Join(", ", method.Parameters.Select(p => p.ToDisplayString(ParameterFormat)))})"
             + $" -> {method.ReturnType.ToDisplayString(DisplayFormat)}",
         IPropertySymbol property => property.Type.ToDisplayString(DisplayFormat),
         IFieldSymbol field => field.Type.ToDisplayString(DisplayFormat),
