@@ -102,6 +102,7 @@ jobs:
         with:
           dotnet-version: |
             11.0.101
+            10.0.404
             10.0.405
           skip-lts-prepass: true
       - name: Prepare semantic fixture
@@ -153,6 +154,18 @@ jobs:
           dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/cli
           node scripts/check-release.js --vsix sharpdeps-check.vsix --cli-package "artifacts/cli/SharpDeps.$version.nupkg" > artifacts/cli/candidate-identity.json
           node scripts/check-mcp-mutation.js "artifacts/cli/SharpDeps.$version.nupkg" "$version" > artifacts/cli/mutation-helper.json
+
+      - name: Verify incremental indexing with the installed tool
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          cli="$RUNNER_TEMP/v2-tool/sharpdeps"
+          dotnet tool install SharpDeps --tool-path "$RUNNER_TEMP/v2-tool" --source "$PWD/artifacts/cli" --version "$version" --no-cache
+          python3 comparison/v2/verify.py "$RUNNER_TEMP/v2-standalone" "$cli" | tee artifacts/cli/sync.jsonl
+          python3 comparison/v2/edits.py "$RUNNER_TEMP/v2-mcp" "$cli" | tee artifacts/cli/edits.jsonl
+          python3 comparison/v2/queries.py "$RUNNER_TEMP/v2-queries" "$cli" | tee artifacts/cli/queries.jsonl
+          python3 comparison/v2/worktree.py "$RUNNER_TEMP/v2-standalone" "$RUNNER_TEMP/v2-tree" "$cli" | tee artifacts/cli/worktree.jsonl
+          python3 comparison/v2/fullstack.py "$RUNNER_TEMP/v2-fullstack" "$cli" | tee artifacts/cli/fullstack.log
+        shell: bash
 
       - name: Upload CLI candidate
         uses: actions/upload-artifact@v7.0.2

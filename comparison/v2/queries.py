@@ -5,6 +5,7 @@ import statistics
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from verify import corpus, inputs, launch, reference, sync
@@ -17,6 +18,46 @@ def summarize(samples):
     ordered = sorted(samples)
     return {"min": min(ordered), "median": statistics.median(ordered),
             "p95": ordered[math.ceil(.95 * len(ordered)) - 1], "max": max(ordered)}
+
+
+@contextmanager
+def client(root, cli, *flags):
+    sequence = itertools.count(1)
+    with subprocess.Popen([*launch(cli), "mcp", "--root", root, "--trusted", *flags], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, encoding="utf-8") as process:
+        def call(tool, arguments):
+            start = time.perf_counter_ns()
+            result = rpc(process, "tools/call", {"name": tool, "arguments": arguments}, next(sequence))
+            elapsed = elapsed_ms(start)
+            assert not result["isError"], result
+            return result["content"][0]["text"], elapsed
+
+        try:
+            init = rpc(process, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                       "clientInfo": {"name": "sharpdeps-query-verification", "version": "2"}}, next(sequence))
+            rpc(process, "notifications/initialized", {})
+            listed = rpc(process, "tools/list", {}, next(sequence))
+            size = len(json.dumps(listed, ensure_ascii=False, separators=(",", ":")).encode()) + len(init["instructions"].encode())
+            assert size <= 5000
+            yield call, size
+        finally:
+            process.stdin.close()
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise
+        assert process.returncode == 0
+
+
+def check_impact(first, epoch):
+    expected = json.loads(first)
+    assert expected["epoch"] == epoch and not expected["truncated"]
+    assert expected["affectedTests"] == ["Area25.DashboardTests"]
+    assert expected["affectedEndpoints"] == ["GET /dashboard"]
+    assert sorted(expected["affectedDocs"]) == sorted(f"Guide{i}.md" for i in range(26))
+    assert len(first.encode()) <= 2048
+    return expected
 
 
 def measure(root, cli, epoch):
@@ -36,30 +77,10 @@ def measure(root, cli, epoch):
     ]
     warmup, edits = 4, 20
     samples = {label: [] for label, _, _ in cases}
-    sequence = itertools.count(1)
-    with subprocess.Popen([*launch(cli), "mcp", "--root", root, "--trusted"], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, encoding="utf-8") as process:
-        def call(tool, arguments):
-            start = time.perf_counter_ns()
-            result = rpc(process, "tools/call", {"name": tool, "arguments": arguments}, next(sequence))
-            elapsed = elapsed_ms(start)
-            assert not result["isError"], result
-            return result["content"][0]["text"], elapsed
-
+    with client(root, cli) as (call, size):
         try:
-            init = rpc(process, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
-                       "clientInfo": {"name": "sharpdeps-query-verification", "version": "2"}}, next(sequence))
-            rpc(process, "notifications/initialized", {})
-            listed = rpc(process, "tools/list", {}, next(sequence))
-            size = len(json.dumps(listed, ensure_ascii=False, separators=(",", ":")).encode()) + len(init["instructions"].encode())
-            assert size <= 5000
             first, first_ms = call("relations", cases[2][2])
-            expected = json.loads(first)
-            assert expected["epoch"] == epoch and not expected["truncated"]
-            assert expected["affectedTests"] == ["Area25.DashboardTests"]
-            assert expected["affectedEndpoints"] == ["GET /dashboard"]
-            assert sorted(expected["affectedDocs"]) == sorted(f"Guide{i}.md" for i in range(26))
-            assert len(first.encode()) <= 2048
+            expected = check_impact(first, epoch)
 
             for i in range(warmup + edits):
                 shift = 1 + i % 3
@@ -79,13 +100,6 @@ def measure(root, cli, epoch):
                         samples[label].append(ms)
         finally:
             source.write_bytes(original)
-            process.stdin.close()
-            try:
-                process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                raise
-        assert process.returncode == 0
     return {"tools_and_instructions_bytes": size, "impact_bytes": len(first.encode()), "impact": expected,
             "first_impact_ms": first_ms, "warmup_edits": warmup, "measured_edits": edits,
             "warm_ms": {key: summarize(values) for key, values in samples.items()}, "samples_ms": samples}

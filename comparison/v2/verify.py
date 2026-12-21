@@ -91,6 +91,15 @@ def inputs(root):
         return paths
 
 
+def check_call(db, target):
+    rows = db.execute("""
+        SELECT d.name FROM edges e
+        JOIN symbols s ON e.src_sid=s.sid JOIN symbols d ON e.dst_sid=d.sid
+        WHERE s.full_name='Area25.Device25.Normalize' AND e.kind_id=4
+    """).fetchall()
+    assert rows == ([(target,)] if target else []), (rows, target)
+
+
 def verify(root, cli):
     corpus(root, reference(cli))
     before = sync(root, cli)
@@ -100,15 +109,21 @@ def verify(root, cli):
     source = root / "Area25/Device25.cs"
     metrics = root / ".sharpdeps/metrics"
     text = source.read_text()
-    for number in (101, 102):
-        source.write_text(text.replace("value + 100", f"value + {number}"))
+    base_edges = before["edges"]
+    revisions = ("value + 101", "value + 102", "Limit(value) - 31", "Scale(value) - 32", "value + 100")
+    for body in revisions:
+        source.write_text(text.replace("value + 100", body))
         after = sync(root, cli, "--metrics-directory", metrics)
         assert after["syncMode"] == "tier1a-local" and after["epoch"] == before["epoch"] + 1
         assert after["snapshotId"] != before["snapshotId"] and after["files"] == len(paths)
+        target = body.partition("(")[0] if "(" in body else None
+        assert after["edges"] == base_edges + int(target is not None)
+        with closing(sqlite3.connect((root / ".sharpdeps/index.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+            check_call(db, target)
         assert inputs(root) == paths
         before = after
     logs = list(metrics.glob("*.jsonl"))
-    assert len(logs) == 2
+    assert len(logs) == len(revisions)
     for log in logs:
         phases = {json.loads(line)["payload"].get("phase") for line in log.read_text(encoding="utf-8-sig").splitlines()}
         assert "writer.commit" in phases and phases.isdisjoint({"graph.project", "projection.adjacency"})

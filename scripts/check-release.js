@@ -119,6 +119,7 @@ async function checkPublishedTool(sealed, published) {
 
 function artifactIdentity(file) {
   const bytes = fs.readFileSync(file);
+  assert.ok(bytes.length <= 30_000_000, `Distribution exceeds 30 MB: ${file}`);
   return { file: path.basename(file), bytes: bytes.length, sha256: hash(bytes) };
 }
 
