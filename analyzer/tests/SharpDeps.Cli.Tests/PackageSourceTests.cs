@@ -87,6 +87,48 @@ public sealed class PackageSourceTests
             Assert.Single(reader.Snapshot().Graph.Edges, e => e.Id == httpGet.Id).HttpGetDeclaration);
     }
 
+    [Theory]
+    [InlineData(10)]
+    [InlineData(11)]
+    public async Task CliVerifiesNuGetSourcesWithTheProjectSdk(int sdk)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var dir = Directory.CreateTempSubdirectory("sd-package-sdk-");
+        try
+        {
+            var root = dir.CreateSubdirectory("workspace").FullName;
+            var feed = dir.CreateSubdirectory("feed").FullName;
+            var cache = dir.CreateSubdirectory("packages").FullName;
+            File.WriteAllText(Path.Combine(root, "global.json"),
+                JsonSerializer.Serialize(new { sdk = new { version = $"{sdk}.0.100", rollForward = "latestFeature" } }));
+            File.WriteAllText(Path.Combine(root, "App.csproj"), $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net{sdk}.0</TargetFramework></PropertyGroup>
+                  <ItemGroup><PackageReference Include="Fixture" Version="1.0.0" /></ItemGroup>
+                </Project>
+                """);
+            const string source = "public class RestoredFromArchive { }";
+            using (var zip = ZipFile.Open(Path.Combine(feed, "Fixture.1.0.0.nupkg"), ZipArchiveMode.Create))
+            {
+                Write("Fixture.nuspec", "<package><metadata><id>Fixture</id><version>1.0.0</version><authors>Test</authors><description>Source</description></metadata></package>");
+                Write("build/Fixture.targets", """<Project><ItemGroup><Compile Include="$(MSBuildThisFileDirectory)Source.cs" /></ItemGroup></Project>""");
+                Write("build/Source.cs", source);
+
+                void Write(string name, string text)
+                {
+                    using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                    writer.Write(text);
+                }
+            }
+            await OracleProcess.ExecuteAsync(root, ["restore", "App.csproj", "--source", feed, "-p:NuGetAudit=false"], token, cache);
+            await OracleProcess.ExecuteAsync(root,
+                [typeof(CliIndexer).Assembly.Location, "sync", "--trusted", "--root", root, "--json", "--quiet"], token, cache);
+            using var reader = IndexReader.Open(Path.Combine(root, ".sharpdeps", "index.sqlite"), CliWorkspaceState.Open(root, false).WorkspaceUuid);
+            Assert.Equal(source, Assert.Single(reader.Snapshot(token).StoredPackageBodies).Body);
+        }
+        finally { dir.Delete(true); }
+    }
+
     [Fact]
     public void SignedRestorePackageUsesNuGetContentHashRatherThanRawArchiveHash()
     {
