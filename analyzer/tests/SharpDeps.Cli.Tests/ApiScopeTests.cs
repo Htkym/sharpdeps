@@ -54,8 +54,8 @@ public sealed partial class IncrementalSyncTests
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = options.IndexPath, Pooling = false }.ToString());
         db.Open();
         using var query = db.CreateCommand();
-        query.CommandText = "SELECT count(*) FROM meta WHERE key='member_insertion'";
-        Assert.Equal(1L, query.ExecuteScalar());
+        query.CommandText = "SELECT sid FROM symbols WHERE full_name='Library.Threshold'";
+        var newMemberId = Assert.IsType<long>(query.ExecuteScalar());
         if (largeGraph)
         {
             using var cached = db.CreateCommand();
@@ -135,7 +135,7 @@ public sealed partial class IncrementalSyncTests
         var consumer = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
         consumer.Publish(writer, token);
         consumer.DiscardPreparedState!();
-        Assert.Equal(0L, query.ExecuteScalar());
+        Assert.Equal(newMemberId, query.ExecuteScalar());
         using var final = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
         var result = final.Snapshot(token).Graph;
         Assert.Equal(expectedErrors, result.Diagnostics!.SingleOrDefault(d => d.Code == "cli.compilerErrors")?.Count ?? 0);
@@ -214,7 +214,7 @@ public sealed partial class IncrementalSyncTests
             if (errors == 0)
             {
                 Assert.Equal("tier1b-cascade", delta.SyncMode);
-                Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.projectCollectorsReused" && d.Count == (linked ? 1 : 2));
+                Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.projectCollectorsReused" && d.Count == 2);
             }
             delta.Publish(writer, token);
         }

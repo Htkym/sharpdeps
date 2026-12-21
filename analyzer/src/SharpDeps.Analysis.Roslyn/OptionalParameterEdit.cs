@@ -12,16 +12,6 @@ internal sealed record OptionalParameterEdit(BaseMethodDeclarationSyntax Method,
 {
     internal bool Constructor => Method is ConstructorDeclarationSyntax;
     internal bool NullableDefault => Method.ParameterList.Parameters[^1].Type is NullableTypeSyntax;
-    internal string ParameterName => Method.ParameterList.Parameters[^1].Identifier.ValueText;
-    internal SyntaxToken Identifier => Method is ConstructorDeclarationSyntax ctor ? ctor.Identifier : ((MethodDeclarationSyntax)Method).Identifier;
-    internal string MemberName => Constructor ? WellKnownMemberNames.InstanceConstructorName : Identifier.ValueText;
-
-    internal bool RequiresConstructorRebind(byte[] filter) => Constructor && (
-        ProjectBuildRecipe.CheckBinding(filter, ":" + Identifier.ValueText) ||
-        ProjectBuildRecipe.CheckBinding(filter, ProjectBuildRecipe.MemberCref(Identifier.ValueText)) ||
-        ProjectBuildRecipe.CheckBinding(filter, ProjectBuildRecipe.CreationArity(Method.ParameterList.Parameters.Count)) ||
-        ProjectBuildRecipe.CheckBinding(filter, ProjectBuildRecipe.CreationArgument(ParameterName)));
-
     internal static OptionalParameterEdit? Find(SyntaxTree tree, int length, string hash, CancellationToken token,
         bool constructors = false)
     {

@@ -609,33 +609,6 @@ public sealed class IndexStoreTests
         Assert.Equal(expected, sameGenerationNewReader.Search("Service").ToArray());
     }
 
-    [Fact(DisplayName = "A changed signature keeps its Markdown slot and a new member takes the last slot")]
-    public void MemberEditsKeepOrdinals()
-    {
-        const string path = "部品/Service.cs";
-        var token = TestContext.Current.CancellationToken;
-        static string Key(int n) => "hsym_" + n.ToString("x64");
-
-        Gen.Int[0, 100].Array[16].Sample(input =>
-        {
-            var order = Enumerable.Range(1, input.Length).OrderBy(n => input[n - 1]).ToArray();
-            var slot = 1 + input[0] % (order.Length - 1);
-            var prior = order.ToDictionary(Key, n => n);
-            prior.Add(":" + path, input[1]);
-            foreach (var append in new[] { true, false })
-            {
-                var old = append ? null : Key(order[slot]);
-                var changed = MarkdownBindings.ChangeMember(MarkdownBindings.Pack(prior, out _), path,
-                    Key(order[0]), Key(0), old, input[2], token);
-                var expected = prior.ToDictionary(p => p.Key == old ? Key(0) : p.Key, p => p.Value);
-                if (append) expected.Add(Key(0), Math.Max(prior.Values.Max(), input[2]) + 1);
-                Assert.Equal((input[1], order[0], expected[Key(0)], append ? order.Length + 1 : slot + 1),
-                    (changed.File, changed.Owner, changed.Sid, changed.Ordinal));
-                Assert.Equal(MarkdownBindings.Pack(expected, out _), changed.Table);
-            }
-        }, iter: 60);
-    }
-
     [Fact(DisplayName = "Mixed identifiers, routes and Japanese substrings survive FTS delta updates")]
     public void TokenizerRecall()
     {

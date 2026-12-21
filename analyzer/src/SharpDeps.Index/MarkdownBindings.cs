@@ -11,59 +11,15 @@ internal static class MarkdownBindings
 {
     internal const string StoredMask = """
         SELECT coalesce(sum(1 << CAST(substr(key, -1) AS INTEGER)), 0)
-        FROM meta WHERE key GLOB 'markdown_group_[0-8]'
+        FROM meta WHERE key GLOB 'markdown_group_[0-7]'
         """;
-    private const int Inserted = 8;
-    internal const int InsertionBit = 1 << Inserted;
-    internal const int AllGroups = 2 * InsertionBit - 1;
+    internal const int AllGroups = (1 << 8) - 1;
     private const int Stride = 36;
     private const int Magic = 0x31444953;
     private static readonly UTF8Encoding Encoding = new(false, true);
 
     private static bool IsSymbol(string key) => key.Length == 69 && key.StartsWith("hsym_", StringComparison.Ordinal)
         && !key.AsSpan(5).ContainsAnyExcept("0123456789abcdef");
-
-    internal static (byte[] Table, int File, int Owner, int Sid, int Ordinal) ChangeMember(
-        byte[] table, string path, string owner, string member, string? previous, int maxSid, CancellationToken token)
-    {
-        if (!IsSymbol(member) || !IsSymbol(owner) || previous != null && !IsSymbol(previous)) throw new InvalidDataException();
-        if (!table.AsSpan().StartsWith("SID1"u8)) table = Pack(Unpack(table), out _);
-        using var reader = new BinaryReader(new MemoryStream(table), Encoding);
-        var paths = Paths(reader);
-        var start = checked((int)reader.BaseStream.Position);
-        var count = (table.Length - start) / Stride;
-        if (count > IndexSnapshotValidator.MaximumCollectionItems) throw new InvalidDataException();
-        var ownerKey = Convert.FromHexString(owner.AsSpan(5));
-        var next = Convert.FromHexString(member.AsSpan(5));
-        var prior = previous == null ? null : Convert.FromHexString(previous.AsSpan(5));
-        var seen = new HashSet<(UInt128 High, UInt128 Low)>(count);
-        var ids = new HashSet<int>(count);
-        var offset = -1;
-        int? parent = null;
-        for (var at = start; at < table.Length; at += Stride)
-        {
-            token.ThrowIfCancellationRequested();
-            var sid = BinaryPrimitives.ReadInt32LittleEndian(table.AsSpan(at));
-            var key = table.AsSpan(at + sizeof(int), SHA256.HashSizeInBytes);
-            var value = (BinaryPrimitives.ReadUInt128BigEndian(key), BinaryPrimitives.ReadUInt128BigEndian(key[16..]));
-            if (!seen.Add(value) || !ids.Add(sid) || key.SequenceEqual(next))
-                throw new InvalidDataException();
-            if (key.SequenceEqual(ownerKey)) parent = sid;
-            if (prior != null && key.SequenceEqual(prior)) offset = at;
-            maxSid = Math.Max(maxSid, sid);
-        }
-        if (parent == null || !paths.TryGetValue(":" + path, out var file) || paths.Keys.Any(IsSymbol))
-            throw new InvalidDataException();
-        if (previous == null)
-        {
-            offset = table.Length;
-            Array.Resize(ref table, checked(offset + Stride));
-            BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(offset), checked(Math.Max(maxSid, paths.Values.Max()) + 1));
-        }
-        if (offset < 0) throw new InvalidDataException();
-        next.CopyTo(table, offset + sizeof(int));
-        return (table, file, parent.Value, BinaryPrimitives.ReadInt32LittleEndian(table.AsSpan(offset)), (offset - start) / Stride + 1);
-    }
 
     internal static byte[] Pack(Dictionary<string, int> ids, out Dictionary<int,int> ordinals)
     {
@@ -183,13 +139,6 @@ internal static class MarkdownBindings
         }
     }
 
-    internal static void Insert(string workspace, MemberInsertion added, int ordinal, GraphProjection.Insert execute, CancellationToken token)
-    {
-        var payload = Encode(workspace, [added.Binding], _ => (ordinal, added.Member.Kind), token);
-        execute("INSERT INTO meta VALUES($name,$data)", ("$name", "markdown_group_" + Inserted), ("$data", payload));
-        execute("UPDATE meta SET value=value | $bit WHERE key='markdown_group_mask'", ("$bit", InsertionBit));
-    }
-
     private static byte[] Encode(string workspace, IndexReuseSymbol[] symbols,
         Func<IndexReuseSymbol, (int Ordinal, HarnessNodeKind Kind)> resolve, CancellationToken token)
     {
@@ -225,9 +174,9 @@ internal static class MarkdownBindings
         int mask, string workspace, HashSet<string> names, Func<string,object> meta, CancellationToken token)
     {
         if (names.Count == 0) yield break;
-        var requested = InsertionBit;
+        var requested = 0;
         foreach (var name in names) requested |= 1 << Bucket(name);
-        for (var bucket = 0; bucket <= Inserted; bucket++)
+        for (var bucket = 0; bucket < 8; bucket++)
         {
             if ((mask & requested & (1 << bucket)) == 0) continue;
             var data = (byte[])meta("markdown_group_" + bucket);
@@ -254,7 +203,7 @@ internal static class MarkdownBindings
                 var full = reader.Required();
                 var shortName = reader.Required();
                 var matched = names.Contains(shortName) ? shortName : names.Contains(full) ? full : null;
-                if (matched == null || bucket != Inserted && bucket != Bucket(matched)) continue;
+                if (matched == null || bucket != Bucket(matched)) continue;
                 var key = ordinal == 0 ? "hsym_" + Convert.ToHexStringLower(bytes.AsSpan(offset, 32)) : null;
                 yield return (ordinal, key, kind, full, shortName);
             }
@@ -334,8 +283,6 @@ public sealed partial class IndexReader
             if (!int.TryParse((string)Meta("markdown_group_count"), out var count) || count + docs.Graph.Nodes.Count + (docs.Partition?.Nodes ?? 0) != NodeCount)
                 throw Invalid();
             var all = MarkdownBindings.Select(connection, row, mask, nodes, catalog, header.Graph.WorkspaceId, names, Meta, token);
-            if (ReadInsertion(token) is { } added && (names.Contains(added.Binding.ShortName) || names.Contains(added.Binding.FullName)))
-                return ForUpdate(true, token);
             var documentIds = Unpack<Dictionary<string,int>>("document_ids");
             foreach (var pair in documentIds) all.Add(pair.Key,pair.Value);
             if (nodes.Count > NodeCount) throw Invalid();

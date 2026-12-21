@@ -729,11 +729,30 @@ public static partial class CliIndexer
                 symbolParts[key] = cached[key].Extraction.Symbols;
                 extractions[key] = cached[key].Extraction;
             }
+            var rebind = new HashSet<string>();
+            if (syncMode == "tier1b-cascade" && plan?.Changed is [var modified] && previous != null
+                && previous.Files.SingleOrDefault(f => f.RelativePath == modified) is { Kind: "source", Utf16Length: { } size } priorSource
+                && inputs.Where(i => cached[i.VariantId].Recipe.Sources.Contains(manifest[modified].AbsolutePath, PathComparer)).ToArray() is [var owner]
+                && owner.Compilation.SyntaxTrees.SingleOrDefault(t => PathComparer.Equals(t.FilePath, manifest[modified].AbsolutePath)) is { } memberTree
+                && OptionalParameterEdit.Find(memberTree, size, priorSource.ContentHash, token, constructors: true) is { } parameter
+                && parameter.Verify(owner.Compilation.GetSemanticModel(memberTree), cached[owner.VariantId].ApiHash, token) is { } method
+                && parameter.CanReuseCalls(owner.Compilation.GetSemanticModel(memberTree), method, token))
+            {
+                foreach (var input in inputs.Where(i => i != owner))
+                {
+                    var saved = cached[input.VariantId];
+                    if (saved.Recipe.Variant.ErrorDiagnosticCount == 0 && saved.Generated.Length == 0 && saved.Extraction.Operations != null
+                        && saved.Packages.Length == 0 && variants.Any(v => v.VariantKey == input.VariantId &&
+                            v.ErrorDiagnosticCount == 0 && v.GeneratedDocumentCount == 0))
+                        rebind.Add(input.VariantId);
+                }
+            }
             var work = inputs.OrderByDescending(input => input.Compilation.SyntaxTrees.Sum(t => (long)t.Length)).ToArray();
             await Parallel.ForEachAsync(work, token, (input, cancellation) =>
             {
                 using var symbolMetrics = PhaseMetrics.Measure("collector.symbol-index");
-                symbolParts[input.VariantId] = CliProjectReuse.CaptureSymbols(SymbolIndexBuilder.Build(documents, [input], cancellation));
+                symbolParts[input.VariantId] = rebind.Contains(input.VariantId) ? cached[input.VariantId].Extraction.Symbols
+                    : CliProjectReuse.CaptureSymbols(SymbolIndexBuilder.Build(documents, [input], cancellation));
                 return ValueTask.CompletedTask;
             });
             var symbols = CliProjectReuse.CombineSymbols(symbolParts.Values, documents, variants.Count);
@@ -746,14 +765,16 @@ public static partial class CliIndexer
                 plan.Changed.All(path => manifest.TryGetValue(path, out var current) && current.File.Kind == "source");
             var savedOperations = localSourceEdit && inputs.Length == 1
                 ? cached[inputs[0].VariantId].Extraction : null;
-            var priorHashes = savedOperations?.Operations == null ? null :
+            var priorHashes = savedOperations?.Operations == null && rebind.Count == 0 ? null :
                 previous!.Files.Where(f => !f.Deleted).ToDictionary(f => f.SourceId, f => f.ContentHash);
             await Parallel.ForEachAsync(work, token, (input, cancellation) =>
             {
                 using var collectorMetrics = PhaseMetrics.Measure("collector.declaration-operation");
                 var collector = new OperationDependencyCollector(resolver, documents, symbols, loaded.Report.Profile.ProfileHash);
-                var collected = collector.CollectProject(input, cancellation, savedOperations?.Operations,
-                    savedOperations?.Evidence, priorHashes);
+                var consumer = rebind.Contains(input.VariantId);
+                var priorFacts = consumer ? cached[input.VariantId].Extraction : savedOperations;
+                var collected = collector.CollectProject(input, cancellation, priorFacts?.Operations,
+                    priorFacts?.Evidence, priorHashes, rebindOperations: consumer);
                 PhaseMetrics.Count("operations.trees-reused", collected.ReusedTrees);
                 var ownEvidence = collected.Declarations.Concat(collected.HarnessEvidence ?? collected.Evidence).ToArray();
                 extractions[input.VariantId] = new(symbolParts[input.VariantId], ownEvidence, collected.Stats, collected.Partition);
@@ -809,8 +830,7 @@ public static partial class CliIndexer
                     var recipe = projectMap is null
                         ? (coldLoad?.Recipes?[key] ?? cached[key].Recipe) with { Variant = variant }
                         : ProjectBuildRecipe.Capture(projectMap[key], variant, loadOptions);
-                    recipe = recipe.WithSyntaxInputs(input.Compilation, generatedByVariant.GetValueOrDefault(key) ?? [],
-                        extractions[key].Evidence, cancellation);
+                    recipe = recipe.WithSyntaxInputs(input.Compilation, generatedByVariant.GetValueOrDefault(key) ?? [], cancellation);
                     var apiHash = apiHashes?.GetValueOrDefault(key) ?? PublicApiHashBuilder.Compute(input.Compilation, cancellation);
                     built[key] = new(recipe, apiHash,
                         (generatedByVariant.GetValueOrDefault(key) ?? []).Select(d => d with { Text = null }).ToArray(),
@@ -856,14 +876,14 @@ public static partial class CliIndexer
             diagnostics["cli.semanticVariantsLoaded"] = inputs.Length;
             if (warmed is not null)
                 diagnostics["cli.semanticWorkspaceReused"] = 1;
-            diagnostics["cli.projectCollectorsExtracted"] = inputs.Length;
-            if (reused.Count > 0)
-                diagnostics["cli.projectCollectorsReused"] = reused.Count;
+            diagnostics["cli.projectCollectorsExtracted"] = inputs.Length - rebind.Count;
+            if (reused.Count + rebind.Count > 0)
+                diagnostics["cli.projectCollectorsReused"] = reused.Count + rebind.Count;
             foreach (var project in projects)
             {
                 var variant = HarnessIdentity.VariantId(options.WorkspaceUuid, project.ProjectId, project.TargetFramework,
                     project.Configuration, project.Platform, project.RuntimeIdentifier);
-                diagnostics[(reused.Contains(project.Key) ? "cli.projectReused." : "cli.projectExtracted.") + variant] = 1;
+                diagnostics[(reused.Contains(project.Key) || rebind.Contains(project.Key) ? "cli.projectReused." : "cli.projectExtracted.") + variant] = 1;
             }
             if (loaded.Report.Diagnostics.Count != 0)
                 diagnostics["cli.loaderDiagnostics"] = loaded.Report.Diagnostics.Count;
@@ -880,8 +900,9 @@ public static partial class CliIndexer
                 .Select(d => new HarnessGraphDiagnostic(d.Key, d.Value)).ToArray())
             };
 
-            PhaseMetrics.Count("projects.extracted", inputs.Length);
-            PhaseMetrics.Count("projects.reused", reused.Count);
+            PhaseMetrics.Count("projects.extracted", inputs.Length - rebind.Count);
+            PhaseMetrics.Count("projects.reused", reused.Count + rebind.Count);
+            PhaseMetrics.Count("projects.operations-rebound", rebind.Count);
             using (PhaseMetrics.Measure("catalog.build"))
                 catalogSymbols = MakeCatalog(graph, symbols, evidence, manifest.Values.Where(i => i.File.Kind == "project")
                     .ToDictionary(i => i.File.SourceId, i => i.File.RelativePath, StringComparer.Ordinal));

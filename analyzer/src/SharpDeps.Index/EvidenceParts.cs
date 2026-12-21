@@ -131,16 +131,15 @@ public sealed partial class IndexReader
     private IndexSnapshot ReadEvidence(bool forUpdate, bool markdownOnly, CancellationToken token)
     {
         var rebound = ReadMap("rebound_sources");
-        var addition = ReadInsertion(token);
         var deltas = new List<SourceDelta>();
         using (var command = Command("SELECT value FROM meta WHERE key GLOB 'body:*' ORDER BY key"))
         using (var rows = command.ExecuteReader())
             while (ReadRow(rows, token))
             {
-                if (deltas.Count >= SourceDelta.MaxChanges || addition != null) throw Invalid();
+                if (deltas.Count >= SourceDelta.MaxChanges) throw Invalid();
                 deltas.Add(SourceDelta.Decode((byte[])rows[0]));
             }
-        var extra = addition?.EdgeChange ?? deltas.Sum(d => d.EdgeChange);
+        var extra = deltas.Sum(d => d.EdgeChange);
         IndexSnapshot code;
         if (IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='markdown_inputs'") is byte[] inputs)
         {
@@ -152,7 +151,7 @@ public sealed partial class IndexReader
             code = markdownOnly ? lookup with { DeferredSearchLength = length }
                 : EvidenceParts.Merge(lookup, (byte[])Meta("evidence"), token);
             if (!markdownOnly && EvidenceParts.SearchLength(code.SearchText) +
-                (addition?.SearchChange ?? deltas.Sum(d => d.SearchChange)) != length) throw Invalid();
+                deltas.Sum(d => d.SearchChange) != length) throw Invalid();
         }
         else code = SavedEvidence.Decode((byte[])Meta("evidence"), token, rebound: rebound);
         if (IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='code_edge_count'") is not string count)
@@ -169,12 +168,6 @@ public sealed partial class IndexReader
             throw Invalid();
         var relations = forUpdate ? null : RelationChunk.Read((byte[])Meta("relations"), graph, deferred - extra, rebound,
             key => (byte[])Meta(key), token);
-        if (addition != null)
-        {
-            code = addition.Apply(code, rebound, relations);
-            graph = code.Graph;
-            relations = graph.Edges;
-        }
         foreach (var delta in deltas)
         {
             code = delta.Apply(code, rebound, relations);
@@ -210,17 +203,6 @@ public sealed partial class IndexReader
             Documents = docs.Documents, Aliases = docs.Aliases,
             SearchText = code.SearchText.Concat(docs.SearchText).OrderBy(t => t.NodeId, StringComparer.Ordinal).ToArray()
         };
-    }
-
-    private MemberInsertion? ReadInsertion(CancellationToken token)
-    {
-        using var command = Command("SELECT key,value FROM meta WHERE key IN ('member_insertion','member_replacement')");
-        using var rows = command.ExecuteReader();
-        if (!ReadRow(rows, token)) return null;
-        if (rows[1] is not byte[] bytes) throw Invalid();
-        var edit = MemberInsertion.Decode(bytes);
-        if ((edit.Previous == null) != (rows.GetString(0) == "member_insertion") || ReadRow(rows, token)) throw Invalid();
-        return edit;
     }
 
     internal SourceEdits? EditProofs => field ??= IndexDatabase.Scalar(connection, transaction,

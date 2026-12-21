@@ -115,7 +115,6 @@ public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<Ind
     internal IReadOnlyDictionary<string, string>? ReboundSources { get; init; }
     internal SourceDelta? SourceDelta { get; init; }
     internal bool HasSourceDeltas { get; init; }
-    internal MemberInsertion? Insertion { get; init; }
     internal bool ContentOnly { get; init; }
     internal long? DeferredSearchLength { get; init; }
     internal int? DeferredNodeCount { get; init; }

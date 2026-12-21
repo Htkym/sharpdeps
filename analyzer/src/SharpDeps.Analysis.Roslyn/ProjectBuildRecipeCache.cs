@@ -45,10 +45,10 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
     public CompilerSettings? Settings { get; init; }
 
     internal ProjectBuildRecipe WithSyntaxInputs(Compilation compilation,
-        IReadOnlyCollection<GeneratedSourceDocumentInfo> generated, CollectedEvidence[] evidence, CancellationToken token)
+        IReadOnlyCollection<GeneratedSourceDocumentInfo> generated, CancellationToken token)
     {
         var edit = ProjectBuildRecipeCache.EditFor(compilation);
-        var filter = CaptureBindings(compilation, generated, evidence, edit?.Body.SyntaxTree, token);
+        var filter = CaptureBindings(compilation, generated, edit?.Body.SyntaxTree, token);
         var reusable = Additional.Any(path => path.EndsWith(".razor", StringComparison.OrdinalIgnoreCase)) ||
             filter != null && generated.Count > 0 && generated.All(d => d.GeneratorIdentity == RegexIdentity);
         return this with
@@ -59,7 +59,7 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
     }
 
     private byte[]? CaptureBindings(Compilation compilation, IReadOnlyCollection<GeneratedSourceDocumentInfo> generated,
-        CollectedEvidence[] evidence, SyntaxTree? edited, CancellationToken token)
+        SyntaxTree? edited, CancellationToken token)
     {
         const string interop = "Microsoft.Interop.LibraryImportGenerator/Microsoft.Interop.LibraryImportGenerator";
         if (!SupportsLiteralReuse || Variant.ErrorDiagnosticCount != 0 ||
@@ -79,16 +79,8 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
                         names.Add(":" + part.ValueText);
             foreach (var identifier in root.DescendantTokens(descendIntoTrivia: true))
             {
-                if (identifier.IsKind(SyntaxKind.NewKeyword) && identifier.Parent is ImplicitObjectCreationExpressionSyntax creation)
-                {
-                    names.Add(CreationArity(creation.ArgumentList.Arguments.Count));
-                    foreach (var argument in creation.ArgumentList.Arguments)
-                        if (argument.NameColon is { } named) names.Add(CreationArgument(named.Name.Identifier.ValueText));
-                }
                 if (!identifier.IsKind(SyntaxKind.IdentifierToken)) continue;
                 var name = identifier.ValueText;
-                if (identifier.Parent is IdentifierNameSyntax { Parent: NameMemberCrefSyntax { Parameters: not null } })
-                    names.Add(MemberCref(name));
                 var key = name.EndsWith("Attribute", StringComparison.Ordinal) ? name[..^9] : name;
                 if (key is "LibraryImport")
                 {
@@ -103,10 +95,6 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
             }
         }
         if (generated.Any(d => d.GeneratorIdentity == interop) && !imports) return null;
-        foreach (var row in evidence)
-            if (!row.TargetIsExternal && row.Evidence.Kind == "constructs" &&
-                (row.CanonicalTargetMemberId ?? row.Evidence.TargetMemberId) is { } constructor)
-                names.Add(ConstructorBinding(constructor));
         var bits = prior?.ToArray() ?? new byte[Math.Clamp(names.Count * 2, 64, 16384)];
         foreach (var name in names) CheckBinding(bits, name, add: true);
         return bits;
@@ -127,11 +115,6 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
                 or SpecialType.System_UIntPtr || type is INamedTypeSymbol { TypeArguments: [{ SpecialType: SpecialType.System_Byte }] } span
                 && SymbolEqualityComparer.Default.Equals(span.OriginalDefinition, compilation.GetTypeByMetadataName("System.Span`1")));
     }
-
-    internal static string ConstructorBinding(string id) => "c:" + id;
-    internal static string CreationArity(int count) => "n:" + count.ToString(System.Globalization.CultureInfo.InvariantCulture);
-    internal static string CreationArgument(string name) => "a:" + name;
-    internal static string MemberCref(string name) => "~:" + name;
 
     internal static bool CheckBinding(byte[] bits, string name, bool add = false)
     {

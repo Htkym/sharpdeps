@@ -75,7 +75,7 @@ public sealed class SemanticSessionWorkspaceTests
                 var before = loaded.Compilations[key];
                 var original = before.SyntaxTrees.ToDictionary(tree => tree.FilePath);
                 recipe = (recipe with { Variant = Assert.Single(loaded.Report.Variants) })
-                    .WithSyntaxInputs(before, loaded.GeneratedDocuments, [], token);
+                    .WithSyntaxInputs(before, loaded.GeneratedDocuments, token);
                 var hash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(input)));
                 var changes = new ProjectBuildRecipeCache.Changes(new HashSet<string> { input },
                     new Dictionary<string, byte[]> { [key] = PublicApiHashBuilder.Compute(before, token) },

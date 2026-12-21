@@ -101,7 +101,7 @@ public sealed class OperationDependencyCollector
 
     internal OperationCollectionResult CollectProject(SymbolIndexInput input, CancellationToken token,
         OperationPartition? prior = null, CollectedEvidence[]? saved = null,
-        IReadOnlyDictionary<string, string>? hashes = null)
+        IReadOnlyDictionary<string, string>? hashes = null, bool rebindOperations = false)
     {
         var trees = input.EvidenceTrees(_documents);
         if (_externalTypes is not null || trees.Length < 2)
@@ -151,7 +151,7 @@ public sealed class OperationDependencyCollector
             {
                 var slice = prior.Trees[i];
                 var doc = documents[i];
-                if (hashes.TryGetValue(doc.Id, out var hash) && !HasFactory(saved.AsSpan(first, slice.Primary)))
+                if (!rebindOperations && hashes.TryGetValue(doc.Id, out var hash) && !HasFactory(saved.AsSpan(first, slice.Primary)))
                 {
                     var primary = new ArraySegment<CollectedEvidence>(saved, first, slice.Primary);
                     var rest = new ArraySegment<CollectedEvidence>(saved, extra, slice.Additional);

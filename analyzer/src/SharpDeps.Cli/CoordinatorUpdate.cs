@@ -140,12 +140,6 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
                 }
                 previous = !full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } codePlan
                     && codePlan.Generation == reader.Generation ? reader.ForCodeUpdate(token) : reader.ForUpdate(false, token);
-                if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false } edit &&
-                    edit.Generation == reader.Generation && await CliIndexer.TryInsertMemberAsync(options, edit, previous, token) is { } added)
-                {
-                    semanticSession.Clear();
-                    return added;
-                }
             }
             catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { }
         }

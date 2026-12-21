@@ -126,7 +126,7 @@ public sealed partial class IndexWriter : IDisposable
                 previous.DeferredCodeEdges + (snapshot.SourceDelta?.EdgeChange ?? 0) != snapshot.DeferredCodeEdges || !previous.Projects.Select(p => p.Path)
                     .SequenceEqual(snapshot.Projects.Select(p => p.Path))))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A content update requires matching project identities.");
-            var addedNodes = snapshot.Insertion?.NodeChange ?? snapshot.SourceDelta?.NodeChange ?? 0;
+            var addedNodes = snapshot.SourceDelta?.NodeChange ?? 0;
             if (snapshot.DeferredNodeCount.HasValue && (!snapshot.ContentOnly ||
                 previous!.DeferredNodeCount + addedNodes != snapshot.DeferredNodeCount || snapshot.TotalNodes < graph.Nodes.Count))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A source edit must retain the existing graph.");
@@ -189,7 +189,7 @@ public sealed partial class IndexWriter : IDisposable
                     foreach (var file in verified)
                     {
                         if (file.Kind != "source" || !previous!.SourceLayouts!.TryGetValue(file.SourceId, out var shape)
-                            || snapshot.Insertion == null && snapshot.SourceDelta == null && !EvidenceParts.Matches(shape, sourceLines[file.SourceId]))
+                            || snapshot.SourceDelta == null && !EvidenceParts.Matches(shape, sourceLines[file.SourceId]))
                             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Source layout changed.");
                         rebound[file.SourceId] = file.ContentHash;
                         Execute("UPDATE files SET sha256=$hash,size=$size,mtime_ns=$mtime WHERE path=$path",
@@ -204,16 +204,9 @@ public sealed partial class IndexWriter : IDisposable
                                 ("$time",file.MtimeNs), ("$path",file.RelativePath), ("$hash",Convert.FromHexString(file.ContentHash)));
                     }
                     Meta("rebound_sources", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(rebound)));
-                    if (snapshot.Insertion is { } added)
-                    {
-                        if (verified.Count != 1 || verified[0].SourceId != added.SourceId || snapshot.SourceLayouts == null)
-                            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A declaration must belong to the edited source.");
-                        added.Write(sourceLines[added.SourceId], Execute, Scalar,
-                            graph.WorkspaceId, cancellationToken);
-                    }
                     if (snapshot.SourceDelta is { } delta)
                     {
-                        if (snapshot.Insertion != null || verified.Count != 1 || verified[0].SourceId != delta.SourceId ||
+                        if (verified.Count != 1 || verified[0].SourceId != delta.SourceId ||
                             verified[0].Utf16Length != delta.Length || snapshot.SourceLayouts?[delta.SourceId] != EvidenceParts.Layout(sourceLines[delta.SourceId]))
                             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "The delta does not match the edited source.");
                         var length = checked(Convert.ToInt64(Scalar("SELECT value FROM meta WHERE key='code_search_length'")) + delta.SearchChange);
@@ -236,7 +229,7 @@ public sealed partial class IndexWriter : IDisposable
                         Execute("UPDATE meta SET value=value+$d WHERE key='code_edge_count'", ("$d",delta.EdgeChange));
                         Execute("UPDATE meta SET value=value+$d WHERE key='markdown_group_count'", ("$d",delta.NodeChange));
                     }
-                    if (snapshot.SourceDelta != null || snapshot.Insertion != null)
+                    if (snapshot.SourceDelta != null)
                     {
                         Meta("source_layouts", IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(snapshot.SourceLayouts)));
                     }
@@ -319,7 +312,7 @@ public sealed partial class IndexWriter : IDisposable
                         Meta("code_search_length", parts.CodeSearchLength);
                     }
                     else Execute("DELETE FROM meta WHERE key IN ('markdown_inputs','code_search_length')");
-                    Execute("DELETE FROM meta WHERE key IN ('source_layouts','rebound_sources','member_insertion','member_replacement','body_names') OR key GLOB 'body:*'");
+                    Execute("DELETE FROM meta WHERE key IN ('source_layouts','rebound_sources','body_names') OR key GLOB 'body:*'");
                     if (parts.Layouts != null) Meta("source_layouts", parts.Layouts);
                 }
                 if (snapshot.Partition is { } partition)
