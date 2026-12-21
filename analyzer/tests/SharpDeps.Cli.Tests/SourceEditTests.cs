@@ -72,7 +72,7 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
-    public async Task RepeatedTextEditsReuseAnalysisUntilAnExpressionChanges()
+    public async Task RepeatedTextEditsKeepTheDependencyGraphUntilAnExpressionChanges()
     {
         using var fixture = new Fixture();
         var token = TestContext.Current.CancellationToken;
@@ -102,11 +102,11 @@ public sealed partial class IncrementalSyncTests
         Edit("保存先名称", "Read()", "// 保存方法");
         await Verify(true);
         Edit("保存先のファイル名", "Read()", "// 保存方法");
-        await Verify(true);
+        await Verify(false, positionsOnly: true);
         Edit("名前", "Read()", "// 保存方法");
-        await Verify(true);
+        await Verify(false, positionsOnly: true);
         Edit("名前", "Read()", "// 使い方と保存方法");
-        await Verify(true);
+        await Verify(false, positionsOnly: true);
         File.AppendAllText(Path.Combine(fixture.Root, "Guide.md"), "\nMore information\n");
         await Verify(true);
         fixture.WriteLibrary("System.Math.Abs(2)", 0);
@@ -129,7 +129,7 @@ public sealed partial class IncrementalSyncTests
         var error = await Assert.ThrowsAsync<IndexStoreException>(() => executor.BuildAsync(update, token));
         Assert.Equal("INDEX_INVALID_SNAPSHOT", error.Code);
 
-        async Task Verify(bool reuse)
+        async Task Verify(bool reuse, bool positionsOnly = false)
         {
             var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
             Assert.Equal(reuse, delta.Snapshot.Graph.Diagnostics!.Any(d => d.Code == "cli.semanticGraphReused"));
@@ -139,8 +139,16 @@ public sealed partial class IncrementalSyncTests
             using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
             var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false },
                 initial.Snapshot, token, null, () => Guid.ParseExact(delta.Snapshot.Graph.SnapshotId, "N"));
+            var published = reader.Snapshot(token);
+            if (positionsOnly)
+            {
+                Assert.Equal("tier1a-local", delta.SyncMode);
+                static IEnumerable<(string, string, string)> Links(IndexSnapshot snapshot) =>
+                    snapshot.Graph.Edges.Select(e => (e.SourceNodeId, e.Kind, e.TargetNodeId)).Order();
+                Assert.Equal(Links(initial.Snapshot), Links(published));
+            }
             var differences = FullBuildOracle.Differences(new(cold.Snapshot, [], [], Environment.ProcessId),
-                new(reader.Snapshot(token), [], [], Environment.ProcessId));
+                new(published, [], [], Environment.ProcessId));
             Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(10)));
         }
     }

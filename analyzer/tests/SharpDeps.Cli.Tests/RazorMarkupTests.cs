@@ -49,7 +49,7 @@ public sealed partial class IncrementalSyncTests
         Edit("変更を保存");
         await Verify(0);
         File.WriteAllText(actions, source.Replace("Echo(text)", "Echo(text.Trim())"));
-        await Verify(2, "cli.projectCollectorsReused");
+        await Verify(1, addedCall: "Trim");
         File.WriteAllText(actions, source.Replace("Echo(text)", """Echo(text + "!")"""));
         var metrics = Path.Combine(fixture.Root, ".sharpdeps", "after-label");
         using (var run = PhaseMetrics.Start(metrics, "fixture")!)
@@ -64,11 +64,13 @@ public sealed partial class IncrementalSyncTests
             await Verify(extracted);
         }
 
-        async Task Verify(int count, string diagnostic = "cli.projectCollectorsExtracted")
+        async Task Verify(int count, string? addedCall = null)
         {
             var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
             Assert.Equal("tier1a-local", delta.SyncMode);
-            Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == diagnostic && d.Count == count);
+            Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.projectCollectorsExtracted" && d.Count == count);
+            if (addedCall != null)
+                Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d is { Code: "cli.projectCollectorsReused", Count: 1 });
             delta.Publish(writer, token);
             delta.AdoptCommittedState?.Invoke();
             delta.DiscardPreparedState?.Invoke();
@@ -76,6 +78,8 @@ public sealed partial class IncrementalSyncTests
             var cold = await CliIndexer.BuildForPublicationAsync(options with { AllowSemanticReuse = false },
                 initial.Snapshot, token, null, () => Guid.ParseExact(delta.Snapshot.Graph.SnapshotId, "N"));
             var compared = actual.Snapshot(token);
+            if (addedCall != null)
+                Assert.Contains(compared.Graph.Nodes, node => node.Name.Contains(addedCall, StringComparison.Ordinal));
             Assert.Equal(cold.Snapshot.StoredGeneratedBodies.OrderBy(b => b.SourceId),
                 compared.StoredGeneratedBodies.OrderBy(b => b.SourceId));
             var differences = FullBuildOracle.Differences(new(cold.Snapshot, [], [], Environment.ProcessId),
