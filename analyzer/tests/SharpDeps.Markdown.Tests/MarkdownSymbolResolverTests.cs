@@ -117,6 +117,12 @@ public sealed class MarkdownSymbolResolverTests
         Assert.Equal(HarnessCertainty.Candidate, plain.Certainty);
         Assert.Equal(2, plain.CandidateNodeIds.Count);
         Assert.Null(plain.TargetNodeId);
+        Assert.Equal([qualified.Id], globalResult.TokenIndex["global::Service"]);
+        Assert.Equal([qualified.Id, plain.Id], globalResult.TokenIndex["Service"]);
+        var rebound = MarkdownSymbolResolver.ReResolve(globalResult, Catalog(globalProjection, otherNamespace),
+            new([], [rootNamespace.NodeId], [], Complete: true), TestContext.Current.CancellationToken);
+        Assert.Equal(HarnessCertainty.Unresolved, rebound.Mentions[0].Certainty);
+        Assert.Equal(otherNamespace.NodeId, rebound.Mentions[1].TargetNodeId);
     }
 
     [Fact]
@@ -199,7 +205,7 @@ public sealed class MarkdownSymbolResolverTests
     [Fact]
     public void PreparedCodeSpansRetainMentionEvidenceOrderAndConservativeBindings()
     {
-        const string raw = "\uFEFF# Guide\r\n\r\n😀 `Service` and &#65;pp.Service\r\n\r\n```csharp\r\nApp.Service\r\n```\r\n";
+        const string raw = "\uFEFF# Guide\r\n\r\n😀 `Service` and &#65;pp.Service then `App.Service`\r\n\r\n```csharp\r\nApp.Service\r\n```\r\n";
         var request = new MarkdownGraphRequest(raw, Workspace, Document, "scope", "readme.md", "version-a", "snapshot-a", 1);
         var adapter = new LithoSharpMarkdownAdapter();
         var prepared = adapter.Prepare(request, true);
@@ -218,7 +224,9 @@ public sealed class MarkdownSymbolResolverTests
             Assert.Equal(legacy.Mentions[i].RawFragments, result.Mentions[i].RawFragments);
             Assert.Equal(legacy.Mentions[i].CandidateNodeIds, result.Mentions[i].CandidateNodeIds);
         }
-        var inline = Assert.Single(result.Mentions, m => m.Origin == MarkdownMentionOrigin.InlineCode);
+        Assert.Equal([MarkdownMentionOrigin.CodeFence, MarkdownMentionOrigin.InlineCode,
+            MarkdownMentionOrigin.BodyText, MarkdownMentionOrigin.InlineCode], result.Mentions.Select(m => m.Origin));
+        var inline = result.Mentions[1];
         Assert.Equal("Service", inline.Token);
         Assert.Equal(2, inline.CandidateNodeIds.Count);
         Assert.Equal(HarnessCertainty.Candidate, inline.Certainty);
@@ -238,10 +246,13 @@ public sealed class MarkdownSymbolResolverTests
 
         var scoped = MarkdownSymbolResolver.ResolvePrepared(projection, prepared, catalog, new(VariantId: Net10));
         var rebound = MarkdownSymbolResolver.ReResolve(scoped, catalog);
-        var scopedInline = Assert.Single(rebound.Mentions, m => m.Origin == MarkdownMentionOrigin.InlineCode);
-        Assert.Equal(new[] { first.NodeId }, scopedInline.CandidateNodeIds);
-        Assert.Equal(HarnessCertainty.Candidate, scopedInline.Certainty);
-        Assert.Null(scopedInline.TargetNodeId);
+        Assert.Equal(result.Mentions.Select(m => m.Origin), rebound.Mentions.Select(m => m.Origin));
+        Assert.All(rebound.Mentions.Where(m => m.Origin == MarkdownMentionOrigin.InlineCode), mention =>
+        {
+            Assert.Equal([first.NodeId], mention.CandidateNodeIds);
+            Assert.Equal(HarnessCertainty.Candidate, mention.Certainty);
+            Assert.Null(mention.TargetNodeId);
+        });
     }
 
     [Fact]
