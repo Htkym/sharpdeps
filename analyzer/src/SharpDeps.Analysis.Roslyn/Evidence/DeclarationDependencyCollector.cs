@@ -185,6 +185,7 @@ public sealed class DeclarationDependencyCollector
 
         (ISymbol? Symbol, TextSpan Span) member = declaration switch
         {
+            ConstructorDeclarationSyntax constructor => (model.GetDeclaredSymbol(constructor), constructor.Identifier.Span),
             MethodDeclarationSyntax method => (model.GetDeclaredSymbol(method),
                 method.ExplicitInterfaceSpecifier?.Span ?? method.Identifier.Span),
             PropertyDeclarationSyntax property => (model.GetDeclaredSymbol(property),

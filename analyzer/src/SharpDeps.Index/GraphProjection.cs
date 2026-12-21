@@ -41,7 +41,8 @@ internal static class GraphProjection
     internal static readonly string[] Kinds = ["", "implements", "inherits", "overrides", "calls", "instantiates",
         "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client",
         "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service",
-        "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute"];
+        "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute",
+        "binds_options", "calls_js", "serializes_polymorphic", "persists_entity"];
 
     private static class EdgeIds
     {

@@ -145,7 +145,8 @@ public sealed class OperationDependencyCollector
             {
                 var slice = prior.Trees[i];
                 var doc = documents[i];
-                if (hashes.TryGetValue(doc.Id, out var hash) && hash == doc.ContentHash)
+                if (hashes.TryGetValue(doc.Id, out var hash) && hash == doc.ContentHash
+                    && !HasFactory(saved.AsSpan(first, slice.Primary)))
                 {
                     var primary = new ArraySegment<CollectedEvidence>(saved, first, slice.Primary);
                     var rest = new ArraySegment<CollectedEvidence>(saved, extra, slice.Additional);
@@ -859,63 +860,146 @@ public sealed class OperationDependencyCollector
         ["AddScoped"] = "registers_scoped", ["TryAddScoped"] = "registers_scoped", ["AddKeyedScoped"] = "registers_scoped",
         ["AddTransient"] = "registers_transient", ["TryAddTransient"] = "registers_transient", ["AddKeyedTransient"] = "registers_transient",
         ["AddSingleton"] = "registers_singleton", ["TryAddSingleton"] = "registers_singleton", ["AddKeyedSingleton"] = "registers_singleton",
-        ["AddHostedService"] = "registers_hosted", ["AddHttpClient"] = "registers_http_client"
+        ["TryAddKeyedScoped"] = "registers_scoped", ["TryAddKeyedTransient"] = "registers_transient",
+        ["TryAddKeyedSingleton"] = "registers_singleton", ["AddHostedService"] = "registers_hosted",
+        ["AddHttpClient"] = "registers_http_client"
     };
+
+    private static bool HasFactory(ReadOnlySpan<CollectedEvidence> rows)
+    {
+        foreach (var row in rows)
+            if (row.TargetSymbol is { } target && Registrations.ContainsKey(target.Name)
+                && target.CanonicalSignature.Contains("System.Func", StringComparison.Ordinal)) return true;
+        return false;
+    }
 
     private void CollectRegistration(SemanticModel model, IInvocationOperation invocation, SymbolInfo info,
         SymbolIndexInput input, ISymbol? owner, List<CollectedEvidence> results, CancellationToken cancellationToken)
     {
-        if (!Registrations.TryGetValue(invocation.TargetMethod.Name, out var kind)) return;
-        if (info.Symbol is not IMethodSymbol bound || info.CandidateReason != CandidateReason.None
-            || !info.CandidateSymbols.IsEmpty || bound.TypeArguments.Length is < 1 or > 2) return;
-        var definition = (bound.ReducedFrom ?? bound).OriginalDefinition;
-        var assembly = definition.ContainingAssembly;
-        if (!definition.IsExtensionMethod || definition.Locations.Any(location => !location.IsInMetadata)
-            || definition.ContainingNamespace.ToDisplayString() is not ("Microsoft.Extensions.DependencyInjection"
-                or "Microsoft.Extensions.DependencyInjection.Extensions")
-            || assembly.Name is not (DiAssembly or "Microsoft.Extensions.Hosting.Abstractions" or "Microsoft.Extensions.Http")
-            || !assembly.Identity.PublicKeyToken.SequenceEqual(DiPublicKeyToken)
-            || definition.Parameters[0].Type.ToDisplayString() != "Microsoft.Extensions.DependencyInjection.IServiceCollection"
-            || definition.Parameters.Any(p => p.Type.TypeKind == TypeKind.Delegate && kind != "registers_http_client")
-            || !ConcreteNamedType(bound.TypeArguments[0], out var service)
-            || !ConcreteNamedType(bound.TypeArguments[^1], out var implementation)
-            || _resolver.DescribeHarnessTarget(service, null, input.VariantId) is not { } serviceTarget
-            || _resolver.DescribeHarnessTarget(implementation, null, input.VariantId) is not { } implementationTarget
-            || _tree.HasErrors(model, invocation.Syntax, cancellationToken))
-            return;
+        var method = invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod;
+        if (!method.IsExtensionMethod || method.Parameters is not [{ Type.Name: "IServiceCollection" }, ..]
+            || method.Parameters[0].Type.ToDisplayString() != "Microsoft.Extensions.DependencyInjection.IServiceCollection"
+            || info.Symbol is not IMethodSymbol bound || info.CandidateReason != CandidateReason.None
+            || !info.CandidateSymbols.IsEmpty || _tree.HasErrors(model, invocation.Syntax, cancellationToken)) return;
 
         if (owner is IMethodSymbol { IsImplicitlyDeclared: true, Name: "<Main>$" }) owner = owner.ContainingType;
-        var pair = new List<CollectedEvidence>(2);
-        AddEvidence(input, owner, service, invocation.Syntax, kind + "_service", pair, harnessOnly: true);
-        AddEvidence(input, owner, implementation, invocation.Syntax, kind + "_implementation", pair, harnessOnly: true);
-        if (pair.Count != 2)
+        if (!_resolver.IsExternal(method.ContainingType, input.VariantId))
         {
-            foreach (var entry in pair) _seen.Remove(entry.Evidence.Id);
+            AddEvidence(input, owner, method.ContainingType, invocation.Syntax, "calls_registration", results,
+                member: method, harnessOnly: true);
             return;
         }
-        results.Add(pair[0] with
+
+        var assembly = method.ContainingAssembly;
+        if (!Registrations.TryGetValue(method.Name, out var kind) || bound.TypeArguments.Length > 2
+            || method.Locations.Any(location => !location.IsInMetadata)
+            || method.ContainingNamespace.ToDisplayString() is not ("Microsoft.Extensions.DependencyInjection"
+                or "Microsoft.Extensions.DependencyInjection.Extensions")
+            || assembly.Name is not (DiAssembly or "Microsoft.Extensions.Hosting.Abstractions" or "Microsoft.Extensions.Http")
+            || !assembly.Identity.PublicKeyToken.SequenceEqual(DiPublicKeyToken)) return;
+
+        var types = bound.TypeArguments.Length == 0
+            ? invocation.Arguments.OrderBy(a => a.Parameter?.Ordinal).Select(a => a.Value)
+                .OfType<ITypeOfOperation>().Select(t => t.TypeOperand).ToArray()
+            : bound.TypeArguments.ToArray();
+        if (types.Length is 0 or > 2 || !RegistrationType(types[0], out var service)) return;
+        var factory = invocation.Arguments.FirstOrDefault(a => a.Parameter?.Type is INamedTypeSymbol
+            { DelegateInvokeMethod: { ReturnsVoid: false, Parameters: [{ Type.Name: "IServiceProvider" }, ..] } });
+        var implementations = factory is null ? [types[^1]] : FactoryResults(factory.Value, model.Compilation, cancellationToken);
+        var site = new List<CollectedEvidence>();
+        AddEvidence(input, owner, service, invocation.Syntax, kind + "_service", site, harnessOnly: true);
+        if (site.Count == 0) return;
+        foreach (var type in implementations)
         {
-            TargetIsExternal = _resolver.IsExternal(service, input.VariantId),
-            TargetSymbol = _resolver.IsExternal(service, input.VariantId) ? serviceTarget : null,
-            Producer = "roslyn-di-registration"
-        });
-        results.Add(pair[1] with
+            if (!RegistrationType(type, out var implementation)
+                || factory is not null && (implementation.IsAbstract || implementation.TypeKind != TypeKind.Class)
+                || bound.TypeArguments.IsEmpty && !Assignable(service, implementation)
+                || factory is not null && !model.Compilation.ClassifyCommonConversion(implementation, service).IsImplicit) continue;
+            AddEvidence(input, owner, implementation, invocation.Syntax, kind + "_implementation", site, harnessOnly: true);
+        }
+        if (site.Count == 1)
         {
-            TargetIsExternal = _resolver.IsExternal(implementation, input.VariantId),
-            TargetSymbol = _resolver.IsExternal(implementation, input.VariantId) ? implementationTarget : null,
-            Producer = "roslyn-di-registration"
-        });
+            _seen.Remove(site[0].Evidence.Id);
+            return;
+        }
+        foreach (var row in site) results.Add(row with { Producer = "roslyn-di-registration" });
     }
 
-    private static bool ConcreteNamedType(ITypeSymbol type, out INamedTypeSymbol named)
+    private static bool RegistrationType(ITypeSymbol type, out INamedTypeSymbol named)
     {
         named = null!;
-        if (type is not INamedTypeSymbol candidate || !candidate.IsReferenceType
-            || candidate.TypeKind is TypeKind.Error or TypeKind.Dynamic || candidate.IsAnonymousType) return false;
-        for (INamedTypeSymbol? current = candidate; current is not null; current = current.ContainingType)
-            if (current.Arity != 0 || current.IsUnboundGenericType) return false;
-        named = candidate;
+        if (type is not INamedTypeSymbol { IsReferenceType: true, IsAnonymousType: false } candidate
+            || candidate.TypeKind is TypeKind.Error or TypeKind.Dynamic) return false;
+        if (!candidate.IsUnboundGenericType)
+            for (var current = candidate; current is not null; current = current.ContainingType)
+                if (current.Arity != 0) return false;
+        named = candidate.OriginalDefinition;
         return true;
+    }
+
+    private static bool Assignable(INamedTypeSymbol service, INamedTypeSymbol implementation)
+    {
+        if (service.Arity != implementation.Arity) return false;
+        for (var current = implementation; current is not null; current = current.BaseType)
+            if (SymbolEqualityComparer.Default.Equals(service, current.OriginalDefinition)) return true;
+        return implementation.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(service, i.OriginalDefinition));
+    }
+
+    private static List<ITypeSymbol> FactoryResults(IOperation factory, Compilation compilation, CancellationToken token)
+    {
+        var types = new List<ITypeSymbol>();
+        var methods = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        Collect(factory, 0);
+        return types;
+
+        void Returns(IOperation operation, int depth)
+        {
+            if (operation is IReturnOperation ret) Collect(ret.ReturnedValue, depth + 1);
+            else if (operation is not (IAnonymousFunctionOperation or ILocalFunctionOperation))
+                foreach (var child in operation.ChildOperations) Returns(child, depth);
+        }
+
+        void Collect(IOperation? value, int depth)
+        {
+            if (value is null || depth > 12) return;
+            token.ThrowIfCancellationRequested();
+            switch (value)
+            {
+                case IDelegateCreationOperation d: Collect(d.Target, depth + 1); break;
+                case IConversionOperation c: Collect(c.Operand, depth + 1); break;
+                case IAnonymousFunctionOperation lambda: Returns(lambda.Body, depth); break;
+                case IConditionalOperation conditional:
+                    Collect(conditional.WhenTrue, depth + 1);
+                    Collect(conditional.WhenFalse, depth + 1);
+                    break;
+                case ICoalesceOperation fallback:
+                    Collect(fallback.Value, depth + 1);
+                    Collect(fallback.WhenNull, depth + 1);
+                    break;
+                case ISwitchExpressionOperation choice:
+                    foreach (var arm in choice.Arms) Collect(arm.Value, depth + 1);
+                    break;
+                case IObjectCreationOperation { Type: { } created }: types.Add(created); break;
+                case IInvocationOperation { TargetMethod: var method, Type: { } result }
+                    when method.Name is "GetRequiredService" or "GetService" or "GetKeyedService" or "GetRequiredKeyedService"
+                        or "CreateInstance" && method.ContainingAssembly.Name == DiAssembly
+                        && method.ContainingAssembly.Identity.PublicKeyToken.SequenceEqual(DiPublicKeyToken):
+                    types.Add(result);
+                    break;
+                case ILocalReferenceOperation local:
+                    if (local.Local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(token)
+                        is VariableDeclaratorSyntax { Initializer.Value: { } expression })
+                        Collect(compilation.GetSemanticModel(expression.SyntaxTree).GetOperation(expression, token), depth + 1);
+                    break;
+                case IMethodReferenceOperation or IInvocationOperation:
+                    var target = value is IMethodReferenceOperation reference ? reference.Method : ((IInvocationOperation)value).TargetMethod;
+                    if (methods.Add(target) && target.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(token) is { } syntax
+                        && compilation.ContainsSyntaxTree(syntax.SyntaxTree)
+                        && compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax, token) is { } body)
+                        Returns(body is ILocalFunctionOperation { Body: { } localBody } ? localBody : body, depth + 1);
+                    break;
+            }
+        }
     }
 
     /// <summary>Classifies the referenced storage, not its receiver or an index argument.</summary>

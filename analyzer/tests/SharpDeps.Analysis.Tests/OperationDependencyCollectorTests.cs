@@ -412,8 +412,8 @@ public sealed class OperationDependencyCollectorTests : IDisposable
             {
                 public void Register(IServiceCollection services)
                 {
-                    services.AddScoped<IService>(_ => new Service());
-                    services.AddScoped(typeof(IService), typeof(Service));
+                    services.AddScoped<IService>(sp => (IService)sp.GetService(typeof(IService))!);
+                    services.AddScoped(typeof(IService), typeof(Unrelated));
                     services.AddScoped<IService, Box<int>>();
                     services.AddScoped<Box<int>, Box<int>>();
                     services.AddScoped<IService, Outer<int>.Nested>();

@@ -463,6 +463,92 @@ public sealed class HarnessGraphProjectorTests : IDisposable
     }
 
     [Fact]
+    public void ProjectsFactoryImplementationsOpenGenericsAndNestedRegistrationSites()
+    {
+        const string source = """
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection.Extensions;
+            public interface IService { }
+            public class Controller : IService { }
+            public class Other : IService { }
+            public interface IRepository<T> { }
+            public class EfRepository<T> : IRepository<T> { }
+            public static class Services
+            {
+                static IService Create(System.IServiceProvider sp) => sp.GetRequiredService<Controller>();
+                public static void AddApp(this IServiceCollection services)
+                {
+                    services.AddScoped<IService>(sp => sp.GetRequiredService<Controller>());
+                    services.TryAddScoped<IService>(sp => sp.GetService<Controller>()!);
+                    services.AddSingleton<IService>(sp => new Controller());
+                    services.AddTransient<IService>(sp => ActivatorUtilities.CreateInstance<Controller>(sp));
+                    services.AddKeyedScoped<IService>("a", (sp, key) => sp.GetKeyedService<Controller>(key)!);
+                    services.AddKeyedSingleton<IService>("b", (sp, key) => sp.GetRequiredKeyedService<Controller>(key));
+                    services.AddKeyedTransient<IService>("c", (sp, key) => new Controller());
+                    services.AddScoped<IService>(Create);
+                    services.TryAddSingleton<IService>(sp => { var controller = sp.GetRequiredService<Controller>(); return controller; });
+                    services.AddTransient<IService>(sp => { _ = new Other(); return new Controller(); });
+                    services.AddScoped<IService>(sp => sp == null ? new Controller() : new Other());
+                    services.AddScoped(typeof(IRepository<>), typeof(EfRepository<>));
+                }
+                public static void AddAll(this IServiceCollection services) => services.AddApp();
+                public static void Configure(IServiceCollection services) => services.AddAll();
+            }
+            """;
+        var graph = Project(Collect(source, includeDeclarations: true, includeDi: true));
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var direct = graph.Edges.Where(e => e.Producer == "roslyn-di-registration").ToArray();
+        var factories = direct.Where(e => nodes[e.SourceNodeId].Name == "IService").ToArray();
+        var expected = source.Split('\n').Where(line => line.TrimStart().StartsWith("services.", StringComparison.Ordinal)
+            && line.Contains("<IService>", StringComparison.Ordinal)).Select(line => line.Trim().TrimEnd(';')).Order();
+        Assert.Equal(expected, factories.Where(e => nodes[e.TargetNodeId].Name == "Controller").Select(Site).Order());
+        Assert.All(factories, edge => Assert.Equal(Site(edge).Contains("Scoped", StringComparison.Ordinal)
+            ? "registers_scoped" : Site(edge).Contains("Singleton", StringComparison.Ordinal)
+                ? "registers_singleton" : "registers_transient", edge.Kind));
+        Assert.Contains("new Controller() : new Other()", Site(Assert.Single(factories, e => nodes[e.TargetNodeId].Name == "Other")));
+        Assert.Contains(direct, e => nodes[e.SourceNodeId].Name == "IRepository<T>" && nodes[e.TargetNodeId].Name == "EfRepository<T>");
+        Assert.Equal(["services.AddAll()", "services.AddApp()"], graph.Edges
+            .Where(e => e.Kind == "registers_scoped" && e.Producer == "roslyn-di-summary").Select(Site).Distinct().Order());
+        Assert.Contains(graph.Edges, e => e.Kind == "implements" && nodes[e.SourceNodeId].Name == "Controller" &&
+            nodes[e.TargetNodeId].Name == "IService");
+
+        string Site(HarnessEdge edge) => source.Substring(edge.Evidence!.RawSpan!.Value.Start, edge.Evidence.RawSpan.Value.Length);
+    }
+
+    [Fact]
+    public void LinksConfigurationValidatorsAndInjectedOptionsToTheirType()
+    {
+        const string source = """
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.Configuration;
+            using Microsoft.Extensions.Options;
+            public class Settings { }
+            [OptionsValidator]
+            public partial class Validator : IValidateOptions<Settings>
+            {
+                public ValidateOptionsResult Validate(string name, Settings settings) => ValidateOptionsResult.Success;
+            }
+            public class Primary(IOptions<Settings> settings) { }
+            public class Consumer
+            {
+                public Consumer(IOptionsMonitor<Settings> settings) { }
+                public void Configure(IServiceCollection services, IConfiguration config)
+                {
+                    services.Configure<Settings>(config.GetSection("Site:Default"));
+                    services.AddOptions<Settings>().BindConfiguration("Site:Next");
+                }
+            }
+            """;
+        var graph = Project(Collect(source, includeDeclarations: true, includeDi: true));
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var bindings = graph.Edges.Where(e => e.Kind == "binds_options" && nodes[e.TargetNodeId].Name == "Settings").ToArray();
+        Assert.Equal(["Configure", "Configure", "Consumer", "Primary", "Validator"],
+            bindings.Select(e => nodes[e.SourceNodeId].Name).Order());
+        Assert.Equal(["Site:Default", "Site:Next"], bindings.Where(e => nodes[e.SourceNodeId].Name == "Configure")
+            .Select(e => source.Substring(e.Evidence!.RawSpan!.Value.Start, e.Evidence.RawSpan.Value.Length).Trim('"')).Order());
+    }
+
+    [Fact]
     public void InheritedImplementationUsesDeclaringProject()
     {
         var sample = Collect("public interface IService { void Save(); } public class Service : Base, IService { }",

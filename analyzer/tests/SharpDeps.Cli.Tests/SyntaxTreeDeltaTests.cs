@@ -66,6 +66,52 @@ public sealed partial class IncrementalSyncTests
         }
     }
 
+    [Fact]
+    public async Task EditingFactoryBodyRebindsRegistrationInAnotherTree()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var app = Path.Combine(fixture.Root, "App");
+        File.WriteAllText(Path.Combine(app, "App.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+              <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(app, "App.cs"), """
+            using Microsoft.Extensions.DependencyInjection;
+            interface IService { }
+            class First : IService { }
+            class Other : IService { }
+            class Startup
+            {
+                void Configure(IServiceCollection services) => services.AddScoped<IService>(Factory.Create);
+            }
+            """);
+        var file = Path.Combine(app, "Factory.cs");
+        const string factory = "class Factory { public static IService Create(System.IServiceProvider p) => new First(); }";
+        File.WriteAllText(file, factory);
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
+        full.Publish(writer, token);
+        Assert.Equal("First", Implementation(full.Snapshot));
+        File.WriteAllText(file, factory.Replace("First", "Other"));
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var update = await CliIndexer.BuildForPublicationAsync(options, reader.Snapshot(token), token);
+        Assert.Equal("tier1a-local", update.SyncMode);
+        update.Publish(writer, token);
+        using var latest = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.Equal("Other", Implementation(latest.Snapshot(token)));
+
+        static string Implementation(IndexSnapshot snapshot)
+        {
+            var registration = Assert.Single(snapshot.Graph.Edges, e => e.Kind == "registers_scoped");
+            return snapshot.Graph.Nodes.Single(n => n.Id == registration.TargetNodeId).Name;
+        }
+    }
+
     private static HashSet<string> PositiveCounters(string metrics)
         => File.ReadLines(Assert.Single(Directory.GetFiles(metrics, "*.jsonl")))
             .Select(line => JsonElement.Parse(line).GetProperty("payload"))

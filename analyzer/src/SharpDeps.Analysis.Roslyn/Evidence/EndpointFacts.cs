@@ -10,6 +10,16 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
 {
     internal void CollectDeclaration(SymbolIndexInput input, ISymbol symbol, SyntaxNode syntax, List<CollectedEvidence> results)
     {
+        if (symbol is INamedTypeSymbol type && syntax is TypeDeclarationSyntax { ParameterList: { } parameters })
+            foreach (var parameter in type.InstanceConstructors.SelectMany(c => c.Parameters))
+                if (parameter.DeclaringSyntaxReferences.FirstOrDefault() is { } reference
+                    && reference.SyntaxTree == syntax.SyntaxTree && parameters.Span.Contains(reference.Span))
+                    Options(input, type, reference.GetSyntax(), parameter.Type, results);
+        if (symbol is IMethodSymbol { MethodKind: MethodKind.Constructor } constructor)
+            foreach (var parameter in constructor.Parameters)
+                if (parameter.DeclaringSyntaxReferences.FirstOrDefault() is { } reference)
+                    Options(input, symbol.ContainingType, reference.GetSyntax(), parameter.Type, results);
+
         foreach (var attribute in symbol.GetAttributes())
         {
             if (attribute.ApplicationSyntaxReference is not { } reference || reference.SyntaxTree != syntax.SyntaxTree
@@ -17,9 +27,15 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
             var name = attribute.AttributeClass?.ToDisplayString();
             if (name == "Microsoft.AspNetCore.Components.InjectAttribute" && symbol is IPropertySymbol property)
             {
+                Options(input, symbol.ContainingType, syntax, property.Type, results);
                 Add(input, symbol.ContainingType, syntax, results, "injects_service", property.Type, hint: property.Name);
                 continue;
             }
+            if (name == "Microsoft.Extensions.Options.OptionsValidatorAttribute" && symbol is INamedTypeSymbol validator)
+                foreach (var contract in validator.AllInterfaces)
+                    if (contract is { Name: "IValidateOptions", TypeArguments: [var options] }
+                        && contract.ContainingNamespace.ToDisplayString() == "Microsoft.Extensions.Options")
+                        Add(input, symbol, reference.GetSyntax(), results, "binds_options", options);
             var template = Template(attribute);
             if (name == "Microsoft.AspNetCore.Components.RouteAttribute" && template is not null)
             {
@@ -53,12 +69,31 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
             .Select(Template).OfType<string>();
     }
 
+    private void Options(SymbolIndexInput input, INamedTypeSymbol owner, SyntaxNode syntax, ITypeSymbol type,
+        List<CollectedEvidence> results)
+    {
+        if (type is INamedTypeSymbol { Name: "IOptions" or "IOptionsMonitor" or "IOptionsSnapshot", TypeArguments: [var options] }
+            && type.ContainingNamespace.ToDisplayString() == "Microsoft.Extensions.Options")
+            Add(input, owner, syntax, results, "binds_options", options);
+    }
+
     internal void CollectInvocation(SemanticModel model, IInvocationOperation call, SymbolIndexInput input, ISymbol? owner,
         List<CollectedEvidence> results, CancellationToken token)
     {
         var method = call.TargetMethod;
         switch (method.Name)
         {
+            case "Configure" or "BindConfiguration"
+                when method.ContainingNamespace.ToDisplayString() == "Microsoft.Extensions.DependencyInjection"
+                    && method.TypeArguments is [var options]:
+                var section = method.Name == "BindConfiguration"
+                    ? call.Arguments.FirstOrDefault(a => a.Parameter?.Name == "configSectionPath")?.Value
+                    : call.Arguments.Select(a => Unwrap(a.Value)).OfType<IInvocationOperation>()
+                        .FirstOrDefault(a => a.TargetMethod.Name == "GetSection"
+                            && a.TargetMethod.ContainingNamespace.ToDisplayString() == "Microsoft.Extensions.Configuration")
+                        ?.Arguments.FirstOrDefault()?.Value;
+                if (section?.ConstantValue.Value is string) Add(input, owner, section.Syntax, results, "binds_options", options);
+                break;
             case "OpenComponent" when method.ContainingType.ToDisplayString() == "Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder":
                 var child = method.TypeArguments.FirstOrDefault()
                     ?? call.Arguments.Select(a => a.Value).OfType<ITypeOfOperation>().FirstOrDefault()?.TypeOperand;
@@ -114,6 +149,12 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
         results.Add(new(new(id, relation, sourceId, targetId, sourceId, member, targetId, null, kind,
             document.Origin, document.Id, span, null, document.ContentHash, "resolved", false, null),
             key, null, null, null, false, member, Producer: "roslyn-endpoint", Route: route));
+    }
+
+    private static IOperation Unwrap(IOperation value)
+    {
+        while (value is IConversionOperation conversion) value = conversion.Operand;
+        return value;
     }
 
     private static string Normalize(string verb, string path) => $"{verb} /{path.Trim('/')}";

@@ -125,6 +125,7 @@ public static class HarnessGraphProjector
             }
         }
 
+        var callers = evidence.Where(e => e.Evidence.Kind == "calls_registration").ToLookup(e => e.CanonicalTargetMemberId);
         foreach (var group in evidence.Where(entry => entry.Producer == "roslyn-di-registration").GroupBy(entry =>
             (entry.SourceVariantId, Owner: entry.CanonicalSourceMemberId ?? entry.Evidence.SourceMemberId ?? entry.Evidence.SourceEntityId,
                 entry.Evidence.SourceEntityId, entry.Evidence.DocumentId, entry.Evidence.SourceContentHash,
@@ -133,9 +134,8 @@ public static class HarnessGraphProjector
             cancellationToken.ThrowIfCancellationRequested();
             var pair = group.ToArray();
             var service = pair.FirstOrDefault(entry => entry.Evidence.Kind.EndsWith("_service", StringComparison.Ordinal));
-            var implementation = pair.FirstOrDefault(entry => entry.Evidence.Kind.EndsWith("_implementation", StringComparison.Ordinal));
-            if (pair.Length != 2 || service is null || implementation is null
-                || implementation.Evidence.Kind != service.Evidence.Kind[..^8] + "_implementation"
+            if (pair.Length < 2 || service is null
+                || pair.Any(entry => entry != service && entry.Evidence.Kind != service.Evidence.Kind[..^8] + "_implementation")
                 || pair.Any(entry => entry.Evidence.Confidence != "resolved" || entry.Access is not null
                     || entry.HarnessDeclarationOwners is not null || entry.Evidence.PhysicalSpan is null
                     || string.IsNullOrEmpty(entry.Evidence.SourceContentHash)
@@ -151,14 +151,41 @@ public static class HarnessGraphProjector
                 continue;
             }
             var source = symbols.GetValueOrDefault(service.Evidence.TargetEntityId) ?? External(projection, service.TargetSymbol!, service.SourceVariantId);
-            var target = symbols.GetValueOrDefault(implementation.Evidence.TargetEntityId) ?? External(projection, implementation.TargetSymbol!, implementation.SourceVariantId);
             var kind = service.Evidence.Kind[..^8];
-            var span = service.Evidence.PhysicalSpan!;
-            var location = new HarnessLocation(group.Key.DocumentId, null, group.Key.SourceContentHash, Raw(group.Key.DocumentId, span.Start, span.Length));
-            var id = HarnessIdentity.EdgeId(workspaceId, source.Id, target.Id, kind, location.SourceId,
-                location.ContentHash!, location.RawSpan, service.Producer! + registrationVariant.Id);
-            edges.Add(new(id, source.LogicalSymbolId, target.LogicalSymbolId, source.Id, target.Id,
-                source.VariantId, kind, HarnessCertainty.Resolved, service.Producer!, location, service.Evidence.Origin));
+            foreach (var implementation in pair.Where(e => e != service))
+            {
+                var target = symbols.GetValueOrDefault(implementation.Evidence.TargetEntityId)
+                    ?? External(projection, implementation.TargetSymbol!, implementation.SourceVariantId);
+                Register(service, service.Producer!);
+                if (callers.Contains(group.Key.Owner))
+                {
+                    var visited = new HashSet<string>(StringComparer.Ordinal);
+                    var pending = new Queue<string>();
+                    pending.Enqueue(group.Key.Owner);
+                    while (pending.TryDequeue(out var owner))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (!visited.Add(owner)) continue;
+                        foreach (var caller in callers[owner])
+                        {
+                            Register(caller, "roslyn-di-summary");
+                            if (caller.CanonicalSourceMemberId is { } next) pending.Enqueue(next);
+                        }
+                    }
+                }
+
+                void Register(CollectedEvidence entry, string producer)
+                {
+                    var site = entry.Evidence;
+                    var span = site.PhysicalSpan!;
+                    var location = new HarnessLocation(site.DocumentId, null, site.SourceContentHash,
+                        Raw(site.DocumentId, span.Start, span.Length));
+                    var id = HarnessIdentity.EdgeId(workspaceId, source.Id, target.Id, kind, location.SourceId,
+                        location.ContentHash!, location.RawSpan, producer + registrationVariant.Id);
+                    edges.Add(new(id, source.LogicalSymbolId, target.LogicalSymbolId, source.Id, target.Id,
+                        source.VariantId, kind, HarnessCertainty.Resolved, producer, location, site.Origin));
+                }
+            }
         }
 
         var routes = new Dictionary<string, HarnessSymbolOccurrence>(StringComparer.OrdinalIgnoreCase);
@@ -226,7 +253,7 @@ public static class HarnessGraphProjector
             {
                 var entry = evidence[i];
                 cancellationToken.ThrowIfCancellationRequested();
-                if (entry.Producer == "roslyn-di-registration") continue;
+                if (entry.Producer == "roslyn-di-registration" || entry.Evidence.Kind == "calls_registration") continue;
                 if (entry.HarnessDeclarationOwners is { Count: > 0 } owners)
                 {
                     foreach (var owner in owners)
