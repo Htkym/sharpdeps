@@ -760,7 +760,7 @@ public static partial class CliIndexer
                     : CliProjectReuse.CaptureSymbols(SymbolIndexBuilder.Build(documents, [input], cancellation));
                 return ValueTask.CompletedTask;
             });
-            var symbols = CliProjectReuse.CombineSymbols(symbolParts.Values, documents, variants.Count);
+            var symbols = CliProjectReuse.CombineSymbols(symbolParts.Values, documents);
             var resolver = new SymbolResolver(loaded.DefiningVariantByAssembly)
             {
                 ErrorFreeVariants = variants.Where(v => v.ErrorDiagnosticCount == 0).Select(v => v.VariantKey).ToHashSet(StringComparer.Ordinal),
@@ -1293,9 +1293,6 @@ public static partial class CliIndexer
         return path.Length == prefix.Length + 36 && path.StartsWith(prefix, comparison) && path.EndsWith(".tmp", comparison)
             && Guid.TryParseExact(path.Substring(prefix.Length, 32), "N", out _);
     }
-
-    internal static bool IsWatchDirectory(string name)
-        => !ExcludedDirectories.Contains(name) || name.Equals("obj", StringComparison.OrdinalIgnoreCase);
 
     internal static bool IsWatchExcluded(string root, string path, string indexPath)
         => IsIndexOutput(path, indexPath)

@@ -162,13 +162,6 @@ public sealed class SymbolResolver
     public bool IsExternal(ITypeSymbol? type, string ownerVariantKey)
         => Normalize(type) is { } target && DeclaringVariantOf(target, ownerVariantKey) is null;
 
-    public bool TryResolveTypeId(ITypeSymbol? type, string ownerVariantKey, out string typeId)
-    {
-        var resolved = ResolveTypeId(type, ownerVariantKey);
-        typeId = resolved ?? string.Empty;
-        return resolved is not null;
-    }
-
     private string? DeclaringVariantOf(INamedTypeSymbol type, string ownerVariantKey)
     {
         var assemblyName = type.ContainingAssembly?.Name;

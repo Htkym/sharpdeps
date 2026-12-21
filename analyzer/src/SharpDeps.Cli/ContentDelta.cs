@@ -105,7 +105,7 @@ public static partial class CliIndexer
                 Members = originalSymbols.Members.Select(m => members.GetValueOrDefault(m.Id,m)).ToArray()
             };
             var all = CliProjectReuse.CombineSymbols(cached.Select(p => p.Key == key ? symbols : p.Value.Extraction.Symbols),
-                documents,cached.Count);
+                documents);
             var resolver = new SymbolResolver(loaded.DefiningVariantByAssembly)
             {
                 ErrorFreeVariants = cached.Where(p => p.Value.Recipe.Variant.ErrorDiagnosticCount == 0).Select(p => p.Key).ToHashSet(),

@@ -95,7 +95,7 @@ public sealed class UnionEvidenceTests
     {
         Assert.Equal(new[] { ("Caller", "class"), ("Error", "record"), ("Extensions", "class"), ("Ok", "record"), ("Plain", "struct"),
             ("Result", "union"), ("Transform", "delegate") },
-            snapshot.Types.Where(type => type.IsExternal is not true).OrderBy(type => type.Name, StringComparer.Ordinal)
+            snapshot.Types.OrderBy(type => type.Name, StringComparer.Ordinal)
                 .Select(type => (type.Name, type.Kind)));
     }
 }

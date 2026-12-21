@@ -91,7 +91,7 @@ public sealed class SymbolIndexTests : IDisposable
             ("Two.cs", "namespace Sample; file class Same { }"));
         Assert.Equal(2, index.Types.Where(type => type.Name == "Same").Select(type => type.Id).Distinct().Count());
         Assert.Equal("Sample", Assert.Single(index.Namespaces).Name);
-        Assert.Equal(4, index.Namespaces[0].TypeCount);
+        Assert.Equal(4, index.Types.Count(t => t.NamespaceId == index.Namespaces[0].Id));
     }
 
     [Fact]
@@ -195,20 +195,21 @@ public sealed class SymbolIndexTests : IDisposable
         var notifier = Assert.Single(index.Types, entry => entry.Name == "Notifier");
         var recorded = Assert.Single(index.Types, entry => entry.Name == "Recorded");
 
-        Assert.True(inner.IsNested);
         Assert.Equal(outer.Id, inner.ContainingTypeId);
-        Assert.False(outer.IsNested);
+        var parent = Assert.Single(outer.Declarations);
+        var child = Assert.Single(inner.Declarations);
+        Assert.Equal(parent.DocumentId, child.DocumentId);
+        Assert.True(parent.Start < child.Start && child.Start + child.Length < parent.Start + parent.Length);
+        Assert.Null(outer.ContainingTypeId);
 
-        Assert.True(generic.IsGeneric);
         Assert.Equal(1, generic.Arity);
 
-        Assert.True(fileLocal.IsFileLocal);
         Assert.Equal("file", fileLocal.Accessibility);
 
         Assert.Equal("enum", kind.Kind);
         Assert.Equal("delegate", notifier.Kind);
         Assert.Equal("record", recorded.Kind);
-        Assert.True(index.Summary.HasTopLevelStatements);
+        Assert.Contains(index.Types, type => type.Name == "Program");
     }
 
     [Fact]
@@ -239,28 +240,6 @@ public sealed class SymbolIndexTests : IDisposable
         Assert.Equal(2, shared.Length);
         Assert.NotEqual(shared[0].Id, shared[1].Id);
         Assert.NotEqual(shared[0].ContainingTypeId, shared[1].ContainingTypeId);
-    }
-
-    [Fact]
-    public void FindsTheInnermostTypeAtAPosition()
-    {
-        var index = BuildFromSource((
-            "Nested.cs",
-            "namespace Sample;\n\npublic sealed class Outer\n{\n    public sealed class Inner\n    {\n    }\n}\n"));
-
-        var outer = Assert.Single(index.Types, entry => entry.Name == "Outer");
-        var inner = Assert.Single(index.Types, entry => entry.Name == "Inner");
-        var outerDeclaration = Assert.Single(outer.Declarations);
-
-        // Inside the nested declaration the innermost type wins.
-        Assert.Equal(inner.Id, index.PositionIndex.FindTypeIdAt(inner.Declarations[0].DocumentId, inner.Declarations[0].Start + 1));
-
-        // Before the nested type, the outer type owns the position.
-        Assert.Equal(outer.Id, index.PositionIndex.FindTypeIdAt(outerDeclaration.DocumentId, outerDeclaration.Start + 1));
-
-        // Positions outside any declaration have no owner.
-        Assert.Null(index.PositionIndex.FindTypeIdAt(outerDeclaration.DocumentId, 0));
-        Assert.Null(index.PositionIndex.FindTypeIdAt("doc_missing", 10));
     }
 
     [Fact]

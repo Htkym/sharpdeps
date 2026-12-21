@@ -1,8 +1,3 @@
-// Collects namespace/type/member declarations with their owning project variant,
-// containment, flags (partial, nested, file-local, generic, top-level), declaration
-// locations, and the source documents they live in. The position index answers
-// "which type is at this offset" for editor-driven lookups.
-
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
 using Microsoft.CodeAnalysis;
@@ -27,9 +22,7 @@ public sealed record SymbolDeclarationLocation(
 public sealed record IndexedNamespace(
     string Id,
     string ProjectVariantId,
-    string Name,
-    int TypeCount,
-    string? RepresentativeDocumentId);
+    string Name);
 
 public sealed record IndexedType(
     string Id,
@@ -42,10 +35,6 @@ public sealed record IndexedType(
     string Kind,
     string Accessibility,
     bool IsPartial,
-    bool IsNested,
-    bool IsFileLocal,
-    bool IsExternal,
-    bool IsGeneric,
     int Arity,
     IReadOnlyList<SymbolDeclarationLocation> Declarations,
     string? AssemblyIdentity,
@@ -66,24 +55,11 @@ public sealed record IndexedMember(
     string? HarnessSignature = null,
     IReadOnlyList<SymbolDeclarationLocation>? HarnessDeclarations = null);
 
-public sealed record SymbolIndexSummary(
-    int ProjectVariantCount,
-    int NamespaceCount,
-    int TypeCount,
-    int MemberCount,
-    int PartialTypeCount,
-    int NestedTypeCount,
-    int FileLocalTypeCount,
-    int GenericTypeCount,
-    bool HasTopLevelStatements);
-
 public sealed record SymbolIndex(
     IReadOnlyList<IndexedNamespace> Namespaces,
     IReadOnlyList<IndexedType> Types,
     IReadOnlyList<IndexedMember> Members,
-    IReadOnlyList<SourceDocument> Documents,
-    SymbolPositionIndex PositionIndex,
-    SymbolIndexSummary Summary);
+    IReadOnlyList<SourceDocument> Documents);
 
 /// <summary>One project variant and the compilation that represents it.</summary>
 public sealed record SymbolIndexInput(string VariantId, string ProjectName, Compilation Compilation)
@@ -128,22 +104,12 @@ public static class SymbolIndexBuilder
     internal static SymbolIndex Build(SourceDocumentRegistry documents, IReadOnlyList<SymbolIndexInput> inputs,
         INamedTypeSymbol? selected, CancellationToken cancellationToken, IReadOnlySet<string>? selectedPaths = null)
     {
-        var namespaces = new List<IndexedNamespace>();
+        var namespaces = new Dictionary<string, IndexedNamespace>(StringComparer.Ordinal);
         var types = new List<IndexedType>();
         var members = new List<IndexedMember>();
-        var typeCountByNamespace = new Dictionary<string, int>(StringComparer.Ordinal);
-        var representativeByNamespace = new Dictionary<string, string>(StringComparer.Ordinal);
-        var namespaceNames = new Dictionary<string, string>(StringComparer.Ordinal);
-        var hasTopLevelStatements = false;
-
         foreach (var input in inputs)
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            if (ContainsTopLevelStatements(input.Compilation))
-            {
-                hasTopLevelStatements = true;
-            }
 
             foreach (var typeSymbol in selected is null ? EnumerateTypes(input.Compilation.Assembly.GlobalNamespace) : [selected])
             {
@@ -176,7 +142,6 @@ public static class SymbolIndexBuilder
                     ? null
                     : Identity.TypeId(input.VariantId, TypeKeyOf(containingType));
                 var declarations = CollectDeclarations(typeSymbol, documents, input.VariantId, cancellationToken);
-                var isFileLocal = typeSymbol.IsFileLocal;
                 var typeKey = TypeKeyOf(typeSymbol);
                 var type = new IndexedType(
                     Id: Identity.TypeId(input.VariantId, typeKey),
@@ -189,10 +154,6 @@ public static class SymbolIndexBuilder
                     Kind: KindOf(typeSymbol),
                     Accessibility: AccessibilityOf(typeSymbol),
                     IsPartial: IsPartial(typeSymbol),
-                    IsNested: containingType is not null,
-                    IsFileLocal: isFileLocal,
-                    IsExternal: false,
-                    IsGeneric: typeSymbol.Arity > 0,
                     Arity: typeSymbol.Arity,
                     Declarations: declarations,
                     AssemblyIdentity: typeSymbol.ContainingAssembly?.Identity.ToString(),
@@ -201,12 +162,8 @@ public static class SymbolIndexBuilder
 
                 types.Add(type);
 
-                if (namespaceId is not null)
-                {
-                    namespaceNames[namespaceId] = namespaceName;
-                    typeCountByNamespace[namespaceId] = typeCountByNamespace.GetValueOrDefault(namespaceId) + 1;
-                    representativeByNamespace.TryAdd(namespaceId, declarations.FirstOrDefault()?.DocumentId ?? string.Empty);
-                }
+                if (namespaceId != null)
+                    namespaces.TryAdd(namespaceId, new(namespaceId, input.VariantId, namespaceName));
 
                 foreach (var member in typeSymbol.GetMembers().Concat(
                     typeSymbol.GetTypeMembers().Where(nested => nested.IsExtension).SelectMany(block => block.GetMembers())))
@@ -255,46 +212,15 @@ public static class SymbolIndexBuilder
                             : harnessDeclarations));
                 }
             }
-
-            // Namespaces are derived from the declared types so the set matches what
-            // the model can actually contain.
-            foreach (var namespaceName in types
-                         .Where(type => type.ProjectVariantId == input.VariantId)
-                         .Select(type => type.NamespaceId is not null ? namespaceNames[type.NamespaceId] : string.Empty)
-                         .Where(name => name.Length > 0)
-                         .Distinct(StringComparer.Ordinal))
-            {
-                var namespaceId = Identity.NamespaceId(input.VariantId, namespaceName);
-                namespaces.Add(new IndexedNamespace(
-                    namespaceId,
-                    input.VariantId,
-                    namespaceName,
-                    typeCountByNamespace.GetValueOrDefault(namespaceId),
-                    representativeByNamespace.GetValueOrDefault(namespaceId)));
-            }
         }
 
-        var positionIndex = SymbolPositionIndex.Build(types);
-        var summary = new SymbolIndexSummary(
-            ProjectVariantCount: inputs.Count,
-            NamespaceCount: namespaces.Count,
-            TypeCount: types.Count,
-            MemberCount: members.Count,
-            PartialTypeCount: types.Count(type => type.IsPartial),
-            NestedTypeCount: types.Count(type => type.IsNested),
-            FileLocalTypeCount: types.Count(type => type.IsFileLocal),
-            GenericTypeCount: types.Count(type => type.IsGeneric),
-            HasTopLevelStatements: hasTopLevelStatements);
-
         return new SymbolIndex(
-            namespaces.OrderBy(node => node.ProjectVariantId, StringComparer.Ordinal)
+            namespaces.Values.OrderBy(node => node.ProjectVariantId, StringComparer.Ordinal)
                 .ThenBy(node => node.Name, StringComparer.Ordinal)
                 .ToArray(),
             types.OrderBy(type => type.Id, StringComparer.Ordinal).ToArray(),
             members.OrderBy(member => member.Id, StringComparer.Ordinal).ToArray(),
-            documents.Documents,
-            positionIndex,
-            summary);
+            documents.Documents);
     }
 
     /// <summary>Stable declaration key: documentation id first, structural key second.</summary>
@@ -405,10 +331,6 @@ public static class SymbolIndexBuilder
             .ThenBy(location => location.Start)
             .ToArray();
     }
-
-    private static bool ContainsTopLevelStatements(Compilation compilation)
-        => compilation.SyntaxTrees.Any(tree =>
-            tree.GetRoot().ChildNodes().Any(node => node is Microsoft.CodeAnalysis.CSharp.Syntax.GlobalStatementSyntax));
 
     /// <summary>The compiler-generated type that owns top-level statements.</summary>
     internal static bool IsTopLevelEntryPoint(INamedTypeSymbol type)

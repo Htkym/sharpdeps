@@ -186,7 +186,7 @@ public static partial class CliIndexer
             ? CliProjectReuse.RefreshSymbols(headers[pair.Key].Extraction.Symbols,
                 SymbolIndexBuilder.Build(documents,[pair.Value],null,token,updatedPaths),changedPaths)
             : headers[pair.Key].Extraction.Symbols);
-        var symbols = CliProjectReuse.CombineSymbols(parts,documents,units.Count);
+        var symbols = CliProjectReuse.CombineSymbols(parts,documents);
         var resolver = new SymbolResolver(resolverMap) { IndexedVariants = units.Keys.ToHashSet(),
             ErrorFreeVariants = variants.Where(v => v.ErrorDiagnosticCount == 0).Select(v => v.VariantKey).ToHashSet() };
         var profile = SemanticLoader.BuildProfile(variants.Select(v => new SemanticVariantInfo(v.ProjectName,v.ProjectPath,

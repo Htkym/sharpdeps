@@ -14,7 +14,7 @@ internal static class CliProjectReuse
         || code.StartsWith("cli.projectExtracted.", StringComparison.Ordinal)
         || code.StartsWith("cli.projectReused.", StringComparison.Ordinal);
     internal sealed record Symbols(IndexedNamespace[] Namespaces, IndexedType[] Types,
-        IndexedMember[] Members, bool HasTopLevelStatements);
+        IndexedMember[] Members);
     internal sealed record Extraction(Symbols Symbols, CollectedEvidence[] Evidence, OperationCollectionStats Stats,
         OperationPartition? Operations = null);
     internal sealed record PackageInput(string Path, string SourceId, string EvidenceHash, int Offset);
@@ -77,8 +77,7 @@ internal static class CliProjectReuse
             if (type.Declarations.Any(d => changed.Contains(d.RelativePath))) replaced.Add(type.Id);
         return new(current.Namespaces.Concat(previous.Namespaces).DistinctBy(n => n.Id).ToArray(),
             current.Types.Concat(previous.Types.Where(t => !replaced.Contains(t.Id))).ToArray(),
-            current.Members.Concat(previous.Members.Where(m => !replaced.Contains(m.TypeId))).ToArray(),
-            current.Summary.HasTopLevelStatements);
+            current.Members.Concat(previous.Members.Where(m => !replaced.Contains(m.TypeId))).ToArray());
     }
 
     internal static IndexProject[] Store(IEnumerable<Cached> projects, string root,
@@ -121,21 +120,15 @@ internal static class CliProjectReuse
     }
 
     internal static Symbols CaptureSymbols(SymbolIndex symbols) => new(
-        symbols.Namespaces.ToArray(), symbols.Types.ToArray(), symbols.Members.ToArray(), symbols.Summary.HasTopLevelStatements);
+        symbols.Namespaces.ToArray(), symbols.Types.ToArray(), symbols.Members.ToArray());
 
-    internal static SymbolIndex CombineSymbols(IEnumerable<Symbols> parts, SourceDocumentRegistry documents, int variantCount)
-        => CombineSymbols(parts, documents.Documents, variantCount);
-
-    internal static SymbolIndex CombineSymbols(IEnumerable<Symbols> parts, IReadOnlyList<SourceDocument> documents, int variantCount)
+    internal static SymbolIndex CombineSymbols(IEnumerable<Symbols> parts, SourceDocumentRegistry documents)
     {
         var all = parts.ToArray();
         var namespaces = all.SelectMany(p => p.Namespaces).OrderBy(n => n.ProjectVariantId, StringComparer.Ordinal)
             .ThenBy(n => n.Name, StringComparer.Ordinal).ToArray();
         var types = all.SelectMany(p => p.Types).OrderBy(t => t.Id, StringComparer.Ordinal).ToArray();
         var members = all.SelectMany(p => p.Members).OrderBy(m => m.Id, StringComparer.Ordinal).ToArray();
-        return new(namespaces, types, members, documents, SymbolPositionIndex.Build(types),
-            new(variantCount, namespaces.Length, types.Length, members.Length, types.Count(t => t.IsPartial),
-                types.Count(t => t.IsNested), types.Count(t => t.IsFileLocal), types.Count(t => t.IsGeneric),
-                all.Any(p => p.HasTopLevelStatements)));
+        return new(namespaces, types, members, documents.Documents);
     }
 }

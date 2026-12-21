@@ -15,7 +15,7 @@ using static CliProjectReuse;
 
 internal static class ProjectCache
 {
-    private const byte CurrentVersion = 11;
+    private const byte CurrentVersion = 12;
 
     internal sealed record Header(ProjectBuildRecipe Recipe, byte[] ApiHash, GeneratedSourceDocumentInfo[] Generated,
         CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages,
@@ -167,14 +167,13 @@ internal static class ProjectCache
             var symbols = project.Extraction.Symbols;
             w.Items(symbols.Namespaces, x =>
             {
-                w.Text(x.Id); w.Text(x.ProjectVariantId); w.Text(x.Name); w.Write7BitEncodedInt(x.TypeCount);
-                w.Text(x.RepresentativeDocumentId);
+                w.Text(x.Id); w.Text(x.ProjectVariantId); w.Text(x.Name);
             });
             w.Items(symbols.Types, x =>
             {
                 w.Text(x.Id); w.Text(x.ProjectVariantId); w.Text(x.NamespaceId); w.Text(x.ContainingTypeId);
                 w.Text(x.Name); w.Text(x.FullName); w.Text(x.DocumentationId); w.Text(x.Kind); w.Text(x.Accessibility);
-                w.Write(x.IsPartial); w.Write(x.IsNested); w.Write(x.IsFileLocal); w.Write(x.IsExternal); w.Write(x.IsGeneric);
+                w.Write(x.IsPartial);
                 w.Write7BitEncodedInt(x.Arity); w.Items(x.Declarations, Declaration);
                 w.Text(x.AssemblyIdentity); w.Text(x.SymbolKey); w.Text(x.Outline);
             });
@@ -184,7 +183,6 @@ internal static class ProjectCache
                 w.Text(x.Accessibility); w.Text(x.DocumentationId); w.Write7BitEncodedInt(x.Arity); w.Text(x.Signature);
                 w.Items(x.Declarations, Declaration); w.Text(x.HarnessSignature); w.Items(x.HarnessDeclarations, Declaration);
             });
-            w.Write(symbols.HasTopLevelStatements);
             w.Items(project.Extraction.Evidence, Evidence);
             var stats = project.Extraction.Stats;
             w.Write(stats.BodiesScanned); w.Write(stats.UnresolvedOperations);
@@ -273,13 +271,13 @@ internal static class ProjectCache
         var projects = r.RequiredItems(() =>
         {
             var header = ReadHeader(r);
-            var namespaces = r.RequiredItems(() => new IndexedNamespace(r.Required(), r.Required(), r.Required(), N(), r.Text()));
+            var namespaces = r.RequiredItems(() => new IndexedNamespace(r.Required(), r.Required(), r.Required()));
             var types = r.RequiredItems(() => new IndexedType(r.Required(), r.Required(), r.Text(), r.Text(),
-                r.Required(), r.Required(), r.Text(), r.Required(), r.Required(), r.ReadBoolean(), r.ReadBoolean(),
-                r.ReadBoolean(), r.ReadBoolean(), r.ReadBoolean(), N(), r.RequiredItems(Declaration), r.Text(), r.Required(), r.Text()));
+                r.Required(), r.Required(), r.Text(), r.Required(), r.Required(), r.ReadBoolean(),
+                N(), r.RequiredItems(Declaration), r.Text(), r.Required(), r.Text()));
             var members = r.RequiredItems(() => new IndexedMember(r.Required(), r.Required(), r.Required(), r.Required(),
                 r.Required(), r.Required(), r.Text(), N(), r.Required(), r.RequiredItems(Declaration), r.Text(), r.Items(Declaration)));
-            var symbols = new Symbols(namespaces, types, members, r.ReadBoolean());
+            var symbols = new Symbols(namespaces, types, members);
             var evidence = r.RequiredItems(Evidence);
             var stats = new OperationCollectionStats(r.ReadInt32(), r.ReadInt32(), r.ReadInt32(), r.ReadInt32());
             return new Cached(header.Recipe, header.ApiHash, header.Generated, new(symbols, evidence, stats, header.Operations),

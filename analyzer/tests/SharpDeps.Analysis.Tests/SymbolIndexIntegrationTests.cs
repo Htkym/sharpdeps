@@ -68,13 +68,19 @@ public sealed class SymbolIndexIntegrationTests
 
         var inner = index.Types.Where(type => type.Name == "Inner").ToArray();
         Assert.NotEmpty(inner);
-        Assert.All(inner, type => Assert.True(type.IsNested));
+        Assert.All(inner, type =>
+        {
+            var owner = Assert.Single(index.Types, t => t.Id == type.ContainingTypeId);
+            Assert.Equal(type.ProjectVariantId, owner.ProjectVariantId);
+            var declaration = Assert.Single(type.Declarations);
+            Assert.Contains(owner.Declarations, outer => outer.DocumentId == declaration.DocumentId &&
+                outer.Start < declaration.Start && declaration.Start + declaration.Length < outer.Start + outer.Length);
+        });
 
         var generic = index.Types.Where(type => type.Name == "GenericThing").ToArray();
         Assert.NotEmpty(generic);
         Assert.All(generic, type =>
         {
-            Assert.True(type.IsGeneric);
             Assert.Equal(1, type.Arity);
         });
 
@@ -82,14 +88,12 @@ public sealed class SymbolIndexIntegrationTests
         Assert.NotEmpty(fileLocal);
         Assert.All(fileLocal, type =>
         {
-            Assert.True(type.IsFileLocal);
             Assert.Equal("file", type.Accessibility);
         });
 
         Assert.Contains(index.Types, type => type.Kind == "enum");
         Assert.Contains(index.Types, type => type.Kind == "delegate");
         Assert.Contains(index.Types, type => type.Kind == "record");
-        Assert.False(index.Summary.HasTopLevelStatements);
     }
 
     [Fact]
@@ -197,23 +201,4 @@ public sealed class SymbolIndexIntegrationTests
             second.Index.Documents.Select(document => document.Id).OrderBy(id => id, StringComparer.Ordinal));
     }
 
-    [Fact]
-    public async Task AnswersPositionLookupsFromTheIndex()
-    {
-        var fixture = await BuildIndexAsync();
-        var inner = fixture.Index.Types.First(type => type.Name == "Inner");
-        var declaration = Assert.Single(inner.Declarations);
-
-        // The same file is indexed once per variant, so every variant's type is a
-        // candidate and the innermost of each variant is returned.
-        var found = fixture.Index.PositionIndex.FindTypesAt(declaration.DocumentId, declaration.Start + 2);
-        Assert.Contains(found, span => span.TypeId == inner.Id);
-        Assert.All(found, span => Assert.Equal("Inner", span.FullName.Split('.').Last().Split('+').Last()));
-
-        var outer = fixture.Index.Types.First(type => type.Name == "Shapes");
-        var outerFound = fixture.Index.PositionIndex.FindTypesAt(outer.Declarations[0].DocumentId, outer.Declarations[0].Start + 2);
-        Assert.Contains(outerFound, span => span.TypeId == outer.Id);
-
-        Assert.Null(fixture.Index.PositionIndex.FindTypeIdAt(declaration.DocumentId, declaration.Start + declaration.Length + 100_000));
-    }
 }
