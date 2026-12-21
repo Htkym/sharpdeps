@@ -144,6 +144,7 @@ async function verify(executable, scratch) {
     const schemaBytes =
       Buffer.byteLength(JSON.stringify(listing)) + Buffer.byteLength(initialized.instructions);
     assert.ok(schemaBytes <= 5000);
+    assert.ok(!fs.existsSync(path.join(root, '.sharpdeps')), 'Discovery created an index');
     const cold = text(await request('tools/call', { name: 'sync', arguments: {} }));
     assert.match(cold, /tier2-full/);
     const baseline = text(

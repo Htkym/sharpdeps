@@ -44,16 +44,17 @@ public static partial class CliApplication
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
             using var session = new IndexToolSession(workspace.IndexPath);
-            var pending = Task.Run(() => StartMcpOwner(host, workspace), token);
+            var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace), token));
+            if (host.Has("trusted") && File.Exists(workspace.IndexPath)) _ = pending.Value;
             try
             {
-                await using var adapter = new McpQueryAdapter(async (tool, input, ct) =>
-                    await CallAsync(host, workspace, tool, input, ct, session, await pending));
+                await using var adapter = new McpQueryAdapter((tool, input, ct) =>
+                    CallAsync(host, workspace, tool, input, ct, session, pending));
                 return await McpHost.RunAsync(adapter, token);
             }
             finally
             {
-                if (await pending is { } owner) await owner.DisposeAsync();
+                if (pending.IsValueCreated && await pending.Value is { } owner) await owner.DisposeAsync();
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return 130; }
@@ -75,9 +76,13 @@ public static partial class CliApplication
             if (File.Exists(workspace.IndexPath))
             {
                 var id = CliWorkspaceState.Open(workspace.Root, false).WorkspaceUuid;
-                var saved = SyncInputs.Load(workspace.IndexPath, id);
-                if (saved.OptionsHash != IncrementalSyncPlanner.OptionsHash(update.Options with { WorkspaceUuid = id },
-                    workspace.Root, update.Options.Target)) return null;
+                try
+                {
+                    var saved = SyncInputs.Load(workspace.IndexPath, id);
+                    if (saved.OptionsHash != IncrementalSyncPlanner.OptionsHash(update.Options with { WorkspaceUuid = id },
+                        workspace.Root, update.Options.Target)) return null;
+                }
+                catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT" && host.Has("allow-mutations")) { }
             }
             var writer = OpenWriter(update.Options);
             CliCoordinator owner;
@@ -108,7 +113,7 @@ public static partial class CliApplication
     }
 
     internal static async Task<(string Text, bool Error)> CallAsync(CliArguments host, CliWorkspace workspace,
-        string tool, JsonElement input, CancellationToken token, IndexToolSession? session = null, CliCoordinator? owner = null)
+        string tool, JsonElement input, CancellationToken token, IndexToolSession? session = null, Lazy<Task<CliCoordinator?>>? pending = null)
     {
         try
         {
@@ -121,7 +126,8 @@ public static partial class CliApplication
                     if (!host.Has("trusted") || !host.Has("allow-mutations"))
                         throw new CliFailure("MCP_MUTATIONS_DISABLED", 5);
                     var full = input.TryGetProperty("full", out var value) && value.GetBoolean();
-                    if (owner != null) return (await UpdateResidentAsync(owner, workspace, full, token), false);
+                    if (pending != null && await pending.Value is { } writer)
+                        return (await UpdateResidentAsync(writer, workspace, full, token), false);
                     using var output = new StringWriter();
                     var exit = await RunAsync(["sync", "--root", workspace.Root,
                         .. workspace.WorktreeReadonly ? Array.Empty<string>() : new[] { "--index", workspace.IndexPath },
@@ -129,6 +135,7 @@ public static partial class CliApplication
                     return (output.ToString().Trim(), exit != 0);
                 }
             }
+            var owner = pending?.IsValueCreated == true ? await pending.Value : null;
             return (await QueryAsync(host, workspace, tool, input, token, session, owner), false);
         }
         catch (Exception error) when (error is not OutOfMemoryException and not OperationCanceledException)
