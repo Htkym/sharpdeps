@@ -129,8 +129,11 @@ public sealed class DeclarationDependencyCollector
 
     internal void Visit(SemanticModel model, SymbolIndexInput input, SyntaxNode node)
     {
-        if (_memberFacts is not null && node is MemberDeclarationSyntax or VariableDeclaratorSyntax or GenericNameSyntax)
-            CollectMemberFacts(model, input, node, _memberFacts);
+        if (_memberFacts is not null && node is GenericNameSyntax { Identifier.ValueText: "IHubContext" } hub
+            && model.GetTypeInfo(hub).Type is INamedTypeSymbol { TypeArguments.Length: > 0 } context
+            && context.ContainingNamespace.ToDisplayString() == "Microsoft.AspNetCore.SignalR"
+            && hub.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } containingType)
+            _endpoints.Add(input, model.GetDeclaredSymbol(containingType), hub, _memberFacts, "uses_hub_context", context.TypeArguments[0]);
         if (node is BaseTypeDeclarationSyntax type) CollectTypeDeclaration(model, input, type, _results);
         if (node is DelegateDeclarationSyntax declaration) CollectDelegate(model, input, declaration, _results);
     }
@@ -151,71 +154,49 @@ public sealed class DeclarationDependencyCollector
                 ? entry with { HttpGetDeclaration = declaration } : entry).Concat(_memberFacts ?? []).ToArray()) : null);
     }
 
-    private void CollectMemberFacts(SemanticModel model, SymbolIndexInput input, SyntaxNode declaration,
+    private void CollectTypeFacts(SymbolIndexInput input, INamedTypeSymbol namedType, TypeDeclarationSyntax syntax,
         List<CollectedEvidence> results)
     {
-        if (declaration is GenericNameSyntax { Identifier.ValueText: "IHubContext" } hub
-            && model.GetTypeInfo(hub).Type is INamedTypeSymbol { TypeArguments.Length: > 0 } context
-            && context.ContainingNamespace.ToDisplayString() == "Microsoft.AspNetCore.SignalR"
-            && hub.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } containingType)
-            _endpoints.Add(input, model.GetDeclaredSymbol(containingType), hub, results, "uses_hub_context", context.TypeArguments[0]);
-
-        if (declaration is TypeDeclarationSyntax syntax && model.GetDeclaredSymbol(syntax) is { } namedType)
+        foreach (var contract in namedType.AllInterfaces)
         {
-            foreach (var contract in namedType.AllInterfaces)
+            if (_resolver.IsExternal(contract, input.VariantId)) continue;
+            foreach (var target in contract.GetMembers())
             {
-                if (_resolver.IsExternal(contract, input.VariantId)) continue;
-                foreach (var target in contract.GetMembers())
-                {
-                    if (target is not (IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol or IEventSymbol)
-                        || namedType.FindImplementationForInterfaceMember(target) is not { } source
-                        || source.ContainingType.TypeKind == TypeKind.Interface
-                        || source is IMethodSymbol { ExplicitInterfaceImplementations.Length: > 0 }
-                            or IPropertySymbol { ExplicitInterfaceImplementations.Length: > 0 }
-                            or IEventSymbol { ExplicitInterfaceImplementations.Length: > 0 }
-                        || source.DeclaringSyntaxReferences.FirstOrDefault() is not { } reference) continue;
-                    var site = reference.GetSyntax(_metadataCancellationToken);
-                    var span = source.Locations.FirstOrDefault(l => l.SourceTree == site.SyntaxTree)?.SourceSpan ?? site.Span;
-                    AddMemberFact(input, source, target, site, span, "implements", results);
-                }
+                if (target is not (IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol or IEventSymbol)
+                    || namedType.FindImplementationForInterfaceMember(target) is not { } source
+                    || source.ContainingType.TypeKind == TypeKind.Interface
+                    || source is IMethodSymbol { ExplicitInterfaceImplementations.Length: > 0 }
+                        or IPropertySymbol { ExplicitInterfaceImplementations.Length: > 0 }
+                        or IEventSymbol { ExplicitInterfaceImplementations.Length: > 0 }
+                    || source.DeclaringSyntaxReferences.FirstOrDefault() is not { } reference) continue;
+                var site = reference.GetSyntax(_metadataCancellationToken);
+                var span = source.Locations.FirstOrDefault(l => l.SourceTree == site.SyntaxTree)?.SourceSpan ?? site.Span;
+                AddMemberFact(input, source, target, site, span, "implements", results);
             }
-            _endpoints.CollectDeclaration(input, namedType, syntax, results);
-            return;
         }
+        _endpoints.CollectDeclaration(input, namedType, syntax, results);
+    }
 
-        (ISymbol? Symbol, TextSpan Span) member = declaration switch
-        {
-            ConstructorDeclarationSyntax constructor => (model.GetDeclaredSymbol(constructor), constructor.Identifier.Span),
-            MethodDeclarationSyntax method => (model.GetDeclaredSymbol(method),
-                method.ExplicitInterfaceSpecifier?.Span ?? method.Identifier.Span),
-            PropertyDeclarationSyntax property => (model.GetDeclaredSymbol(property),
-                property.ExplicitInterfaceSpecifier?.Span ?? property.Identifier.Span),
-            IndexerDeclarationSyntax indexer => (model.GetDeclaredSymbol(indexer),
-                indexer.ExplicitInterfaceSpecifier?.Span ?? indexer.ThisKeyword.Span),
-            EventDeclarationSyntax @event => (model.GetDeclaredSymbol(@event),
-                @event.ExplicitInterfaceSpecifier?.Span ?? @event.Identifier.Span),
-            VariableDeclaratorSyntax variable when variable.Parent?.Parent is EventFieldDeclarationSyntax
-                => (model.GetDeclaredSymbol(variable), variable.Identifier.Span),
-            _ => (null, default)
-        };
-        if (member.Symbol is null || member.Symbol.IsImplicitlyDeclared) return;
-        _endpoints.CollectDeclaration(input, member.Symbol, declaration, results);
-        switch (member.Symbol)
+    private void CollectMemberFacts(SymbolIndexInput input, ISymbol symbol, SyntaxNode declaration, TextSpan span,
+        List<CollectedEvidence> results)
+    {
+        _endpoints.CollectDeclaration(input, symbol, declaration, results);
+        switch (symbol)
         {
             case IMethodSymbol method:
-                AddMemberFact(input, method, method.OverriddenMethod, declaration, member.Span, "overrides", results);
+                AddMemberFact(input, method, method.OverriddenMethod, declaration, span, "overrides", results);
                 foreach (var target in method.ExplicitInterfaceImplementations)
-                    AddMemberFact(input, method, target, declaration, member.Span, "implements_explicitly", results);
+                    AddMemberFact(input, method, target, declaration, span, "implements_explicitly", results);
                 break;
             case IPropertySymbol property:
-                AddMemberFact(input, property, property.OverriddenProperty, declaration, member.Span, "overrides", results);
+                AddMemberFact(input, property, property.OverriddenProperty, declaration, span, "overrides", results);
                 foreach (var target in property.ExplicitInterfaceImplementations)
-                    AddMemberFact(input, property, target, declaration, member.Span, "implements_explicitly", results);
+                    AddMemberFact(input, property, target, declaration, span, "implements_explicitly", results);
                 break;
             case IEventSymbol @event:
-                AddMemberFact(input, @event, @event.OverriddenEvent, declaration, member.Span, "overrides", results);
+                AddMemberFact(input, @event, @event.OverriddenEvent, declaration, span, "overrides", results);
                 foreach (var target in @event.ExplicitInterfaceImplementations)
-                    AddMemberFact(input, @event, target, declaration, member.Span, "implements_explicitly", results);
+                    AddMemberFact(input, @event, target, declaration, span, "implements_explicitly", results);
                 break;
         }
     }
@@ -272,6 +253,8 @@ public sealed class DeclarationDependencyCollector
             return;
         }
 
+        if (_memberFacts is not null && declaration is TypeDeclarationSyntax named)
+            CollectTypeFacts(input, type, named, _memberFacts);
         var sourceTypeId = Identity.TypeId(input.VariantId, SymbolIndexBuilder.TypeKeyOf(type));
         if (!_typesById.ContainsKey(sourceTypeId))
         {
@@ -373,208 +356,57 @@ public sealed class DeclarationDependencyCollector
         CollectAttributes(model, input, declaration.AttributeLists, sourceTypeId, null, publicSurface, results);
     }
 
-    private void CollectMember(
-        SemanticModel model,
-        SymbolIndexInput input,
-        MemberDeclarationSyntax member,
-        string sourceTypeId,
-        List<CollectedEvidence> results)
+    private void CollectMember(SemanticModel model, SymbolIndexInput input, MemberDeclarationSyntax member,
+        string sourceTypeId, List<CollectedEvidence> results)
     {
         switch (member)
         {
             case MethodDeclarationSyntax method:
-            {
-                var symbol = model.GetDeclaredSymbol(method);
-                Emit(
-                    model,
-                    input,
-                    [method.ReturnType],
-                    method.ParameterList.Parameters,
-                    sourceTypeId,
-                    symbol,
-                    method.ConstraintClauses,
-                    method.AttributeLists,
-                    results);
-                return;
-            }
-
+                Emit(method, method.ReturnType, method.ExplicitInterfaceSpecifier?.Span ?? method.Identifier.Span,
+                    method.ParameterList.Parameters, method.ConstraintClauses);
+                break;
             case ConstructorDeclarationSyntax constructor:
-            {
-                Emit(
-                    model,
-                    input,
-                    [],
-                    constructor.ParameterList.Parameters,
-                    sourceTypeId,
-                    model.GetDeclaredSymbol(constructor),
-                    SyntaxFactory.List<TypeParameterConstraintClauseSyntax>(),
-                    constructor.AttributeLists,
-                    results);
-                return;
-            }
-
+                Emit(constructor, null, constructor.Identifier.Span, constructor.ParameterList.Parameters);
+                break;
             case PropertyDeclarationSyntax property:
-            {
-                var symbol = model.GetDeclaredSymbol(property);
-                Emit(
-                    model,
-                    input,
-                    [property.Type],
-                    null,
-                    sourceTypeId,
-                    symbol,
-                    SyntaxFactory.List<TypeParameterConstraintClauseSyntax>(),
-                    property.AttributeLists,
-                    results);
-                return;
-            }
-
+                Emit(property, property.Type, property.ExplicitInterfaceSpecifier?.Span ?? property.Identifier.Span);
+                break;
             case IndexerDeclarationSyntax indexer:
-            {
-                Emit(
-                    model,
-                    input,
-                    [indexer.Type],
-                    indexer.ParameterList.Parameters,
-                    sourceTypeId,
-                    model.GetDeclaredSymbol(indexer),
-                    SyntaxFactory.List<TypeParameterConstraintClauseSyntax>(),
-                    indexer.AttributeLists,
-                    results);
-                return;
-            }
-
-            case EventDeclarationSyntax eventDeclaration:
-            {
-                Emit(
-                    model,
-                    input,
-                    [eventDeclaration.Type],
-                    null,
-                    sourceTypeId,
-                    model.GetDeclaredSymbol(eventDeclaration),
-                    SyntaxFactory.List<TypeParameterConstraintClauseSyntax>(),
-                    eventDeclaration.AttributeLists,
-                    results);
-                return;
-            }
-
-            case FieldDeclarationSyntax field:
-            {
+                Emit(indexer, indexer.Type, indexer.ExplicitInterfaceSpecifier?.Span ?? indexer.ThisKeyword.Span,
+                    indexer.ParameterList.Parameters);
+                break;
+            case EventDeclarationSyntax @event:
+                Emit(@event, @event.Type, @event.ExplicitInterfaceSpecifier?.Span ?? @event.Identifier.Span);
+                break;
+            case BaseFieldDeclarationSyntax field:
                 foreach (var variable in field.Declaration.Variables)
-                {
-                    var symbol = model.GetDeclaredSymbol(variable);
-                    Emit(
-                        model,
-                        input,
-                        [field.Declaration.Type],
-                        null,
-                        sourceTypeId,
-                        symbol,
-                        SyntaxFactory.List<TypeParameterConstraintClauseSyntax>(),
-                        field.AttributeLists,
-                        results);
-                }
-
-                return;
-            }
-
-            case EventFieldDeclarationSyntax eventField:
-            {
-                foreach (var variable in eventField.Declaration.Variables)
-                {
-                    Emit(
-                        model,
-                        input,
-                        [eventField.Declaration.Type],
-                        null,
-                        sourceTypeId,
-                        model.GetDeclaredSymbol(variable),
-                        SyntaxFactory.List<TypeParameterConstraintClauseSyntax>(),
-                        eventField.AttributeLists,
-                        results);
-                }
-
-                return;
-            }
-
-            case OperatorDeclarationSyntax @operator:
-            {
-                Emit(
-                    model,
-                    input,
-                    [@operator.ReturnType],
-                    @operator.ParameterList.Parameters,
-                    sourceTypeId,
-                    model.GetDeclaredSymbol(@operator),
-                    SyntaxFactory.List<TypeParameterConstraintClauseSyntax>(),
-                    @operator.AttributeLists,
-                    results);
-                return;
-            }
-
+                    Emit(variable, field.Declaration.Type, field is EventFieldDeclarationSyntax ? variable.Identifier.Span : default);
+                break;
+            case OperatorDeclarationSyntax op:
+                Emit(op, op.ReturnType, default, op.ParameterList.Parameters);
+                break;
             case ConversionOperatorDeclarationSyntax conversion:
-            {
-                Emit(
-                    model,
-                    input,
-                    [conversion.Type],
-                    conversion.ParameterList.Parameters,
-                    sourceTypeId,
-                    model.GetDeclaredSymbol(conversion),
-                    SyntaxFactory.List<TypeParameterConstraintClauseSyntax>(),
-                    conversion.AttributeLists,
-                    results);
-                return;
-            }
-
-            default:
-                return;
-        }
-    }
-
-    /// <summary>Collects return type, parameters, constraints, and attributes of one member.</summary>
-    private void Emit(
-        SemanticModel model,
-        SymbolIndexInput input,
-        IReadOnlyList<TypeSyntax> returnTypes,
-        IReadOnlyList<ParameterSyntax>? parameters,
-        string sourceTypeId,
-        ISymbol? symbol,
-        SyntaxList<TypeParameterConstraintClauseSyntax> constraintClauses,
-        SyntaxList<AttributeListSyntax> attributes,
-        List<CollectedEvidence> results)
-    {
-        var publicSurface = PublicSurface.IsExternallyVisible(symbol);
-        var memberId = symbol is null ? null : _resolver.ResolveMemberId(symbol, input.VariantId);
-
-        foreach (var returnType in returnTypes)
-        {
-            CollectTypeSyntax(model, input, returnType, sourceTypeId, memberId, publicSurface, "signature", results);
+                Emit(conversion, conversion.Type, default, conversion.ParameterList.Parameters);
+                break;
         }
 
-        if (parameters is not null)
+        void Emit(SyntaxNode declaration, TypeSyntax? type, TextSpan memberSpan,
+            SeparatedSyntaxList<ParameterSyntax> parameters = default, SyntaxList<TypeParameterConstraintClauseSyntax> constraints = default)
         {
+            var symbol = model.GetDeclaredSymbol(declaration, _metadataCancellationToken);
+            if (_memberFacts is not null && !memberSpan.IsEmpty && symbol is { IsImplicitlyDeclared: false })
+                CollectMemberFacts(input, symbol, declaration, memberSpan, _memberFacts);
+            var visible = PublicSurface.IsExternallyVisible(symbol);
+            var id = _resolver.ResolveMemberId(symbol, input.VariantId);
+            if (type is not null)
+                CollectTypeSyntax(model, input, type, sourceTypeId, id, visible, "signature", results);
             foreach (var parameter in parameters)
-            {
-                if (parameter.Type is not null)
-                {
-                    CollectTypeSyntax(
-                        model,
-                        input,
-                        parameter.Type,
-                        sourceTypeId,
-                        memberId,
-                        publicSurface,
-                        "signature",
-                        results);
-                }
-            }
+                if (parameter.Type is { } value)
+                    CollectTypeSyntax(model, input, value, sourceTypeId, id, visible, "signature", results);
+            CollectConstraints(model, input, constraints, sourceTypeId, id, visible, results);
+            CollectAttributes(model, input, member.AttributeLists, sourceTypeId, id, visible, results,
+                symbol is IMethodSymbol { MethodKind: MethodKind.Ordinary });
         }
-
-        CollectConstraints(model, input, constraintClauses, sourceTypeId, memberId, publicSurface, results);
-        CollectAttributes(model, input, attributes, sourceTypeId, memberId, publicSurface, results,
-            symbol is IMethodSymbol { MethodKind: MethodKind.Ordinary });
     }
 
     private void CollectConstraints(
