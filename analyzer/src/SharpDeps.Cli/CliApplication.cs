@@ -124,53 +124,19 @@ public static partial class CliApplication
         var timeout = update.Options.TimeoutSeconds;
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(token);
         if (timeout != 0) operation.CancelAfter(TimeSpan.FromSeconds(timeout));
-        Task? preparation = null;
         try
         {
-            // A missing identity on an existing index is never silently replaced.
             var existed = File.Exists(indexPath);
             if (mutation == "update" && !existed) throw new CliFailure("INDEX_MISSING", 3);
-            if ((!existed || update.Full) && OperatingSystem.IsWindows())
-                preparation = Task.Run(static () => System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToUpper('a'));
-            if (existed && !update.Full)
-            {
-                var identity = Task.Factory.StartNew(() =>
-                {
-                    try { return CliWorkspaceState.Open(root, create: false).WorkspaceUuid; }
-                    catch { operation.Cancel(); throw; }
-                }, operation.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-                try { update = IncrementalSyncPlanner.Plan(update, operation.Token, identity); }
-                finally { identity.GetAwaiter().GetResult(); }
-                preparation = PendingReads(update.Options.Plan);
-                if (update.Noop is { } noop) return await SyncReply(stdout, options, noop, mutation);
-            }
-            else update = update with
+            update = update with
             {
                 Options = update.Options with { WorkspaceUuid = CliWorkspaceState.Open(root, create: !existed).WorkspaceUuid }
             };
             if (timeout == 0) return await IndexExclusiveAsync(options, update, stdout, stderr, token, mutation);
-            preparation = PrepareDocument(ref update, preparation, operation.Token);
             return await PublishSyncAsync(options, update, stdout, stderr, operation.Token, mutation);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { throw new CliFailure("TIMEOUT", 4); }
-        finally
-        {
-            if (preparation is not null)
-                await preparation.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
-    }
-
-    private static Task? PendingReads(SyncPlan? plan)
-        => plan is { Confirmation: { } checking, Previous.PendingDocument: { } reading }
-            ? Task.WhenAll(checking, reading) : plan?.Confirmation;
-
-    private static Task? PrepareDocument(ref CoordinatorUpdate update, Task? preparation, CancellationToken token)
-    {
-        if (update.Options.Plan is not { MarkdownOnly: true } plan ||
-            CliIndexer.PrepareAppendAsync(update.Options, token) is not { } pending) return preparation;
-        update = update with { Options = update.Options with { Plan = plan with { PreparedDocument = pending } } };
-        return preparation == null ? pending : Task.WhenAll(preparation, pending);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -185,14 +151,8 @@ public static partial class CliApplication
         {
             token.ThrowIfCancellationRequested();
             var discovered = CoordinatorProtocol.Discover(root, indexPath, workspaceUuid);
-            var singleDocument = update.Options.Plan is { MarkdownOnly: true, Changed.Length: 1 };
             IndexWriter writer;
-            try
-            {
-                writer = singleDocument
-                    ? IndexWriter.OpenForMarkdown(root, indexPath, workspaceUuid, isTrusted: true)
-                    : IndexWriter.Open(root, indexPath, workspaceUuid, isTrusted: true);
-            }
+            try { writer = IndexWriter.Open(root, indexPath, workspaceUuid, isTrusted: true); }
             catch (IndexStoreException error) when (error.Code == "INDEX_BUSY")
             {
                 if (discovered is not null)
@@ -203,20 +163,10 @@ public static partial class CliApplication
                 }
                 if (attempt >= 6) throw;
                 await Task.Delay(5 << attempt, token);
-                if (!update.Full && File.Exists(indexPath))
-                {
-                    update = IncrementalSyncPlanner.Plan(update, token);
-                    if (update.Noop is { } noop) return await SyncReply(stdout, options, noop, mutation);
-                }
                 continue;
             }
             using (writer)
             {
-                if (singleDocument && TryCommitDocument(writer, ref update, token) is { } document)
-                {
-                    if (!options.Has("quiet")) await stderr.WriteLineAsync($"sharpdeps: {document.UpdateMode} committed");
-                    return await SyncReply(stdout, options, document, mutation);
-                }
                 await using var owner = new CliCoordinator(writer);
                 if (!options.Has("quiet")) await stderr.WriteLineAsync("sharpdeps: extraction started (no automatic restore)");
                 try { reply = await owner.UpdateAsync(update, options.RequestId, token); }
@@ -231,60 +181,24 @@ public static partial class CliApplication
         return await SyncReply(stdout, options, result, mutation);
     }
 
-    private static CoordinatorResult? TryCommitDocument(IndexWriter writer, ref CoordinatorUpdate update, CancellationToken token)
-    {
-        var options = update.Options;
-        using var metrics = PhaseMetrics.TryStart(options.MetricsDirectory, "index.update", options.Root);
-        try
-        {
-            var plan = options.Plan!;
-            using var pending = plan is { Confirmation: not null, Previous: { } saved, Changed: [var path] }
-                ? new IndexWriter.MarkdownInputCheck(writer, saved.Files, path, token) : null;
-            if (CliIndexer.TryBuildAppend(options, writer, token) is { } build)
-            {
-                build.Publish(writer, token, pending: pending);
-                metrics?.Complete();
-                return build.Result();
-            }
-            PhaseMetrics.Count("markdown.fallback", 1);
-            metrics?.Complete();
-            plan = plan.Confirmation?.GetAwaiter().GetResult() ?? plan;
-            update = update with { Options = options with { Plan = plan with { Previous = null } } };
-            return null;
-        }
-        catch (Exception error) when (error is IndexStoreException { Code: "SOURCE_CHANGED_SINCE_STAGING" } or
-            CliIndexException { Code: "SOURCE_CHANGED_SINCE_STAGING" })
-        {
-            metrics?.Fail(false);
-            token.ThrowIfCancellationRequested();
-            update = update.RecheckInputs();
-            return null;
-        }
-        catch (Exception error)
-        {
-            metrics?.Fail(error is OperationCanceledException);
-            CliIndexDiagnostics.Attach(error, CliIndexDiagnostics.Get(error) ?? new("publication", "snapshot-validation"));
-            throw;
-        }
-    }
-
     private static async Task<int> SyncReply(TextWriter output, CliArguments options, CoordinatorResult result, string? mutation)
     {
         var syncMode = result.UpdateMode;
         var epoch = result.Generation;
         await output.WriteLineAsync(mutation is not null ? JsonSerializer.Serialize(new { apiVersion = "1", command = mutation,
             requestId = options.RequestId, result, errors = Array.Empty<QueryIssue>() }, QueryJson.Options)
-            : options.Has("json") ? SyncJson(result)
+            : options.Has("json") ? SyncJson(result, options.RequestId)
             : $"{syncMode} (epoch: {epoch}) {result.Files} files, {result.Nodes} symbols, {result.Edges} edges");
         return 0;
     }
 
-    private static string SyncJson(CoordinatorResult result)
+    private static string SyncJson(CoordinatorResult result, string requestId)
     {
         using var stream = new MemoryStream();
         using (var json = new Utf8JsonWriter(stream))
         {
             json.WriteStartObject();
+            json.WriteString("requestId", requestId);
             json.WriteString("syncMode", result.UpdateMode);
             json.WriteString("workspaceId", result.WorkspaceId);
             json.WriteString("snapshotId", result.SnapshotId);

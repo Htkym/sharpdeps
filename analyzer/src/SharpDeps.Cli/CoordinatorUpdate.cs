@@ -105,14 +105,6 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async Task<CliIndexBuild> BuildCoreAsync(CliIndexOptions options, bool full, CancellationToken token)
     {
-        if (options.Plan is { Confirmation: { } checking } candidate)
-        {
-            if (candidate.Previous?.PendingDocument is { } reading) await Task.WhenAll(checking, reading);
-            options = options with
-            {
-                Plan = (await checking) with { Previous = candidate.Previous, PreparedDocument = candidate.PreparedDocument }
-            };
-        }
         token.ThrowIfCancellationRequested();
         var directory = Path.GetDirectoryName(options.Target)!;
         if (SolutionFilterTarget.IsFilter(options.Target))
@@ -129,12 +121,6 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
             options = options with { FilterSdkDirectory = directory };
         }
 
-        if (!full && options.AllowSemanticReuse && CliIndexer.TryBuildAppend(options, writer, token) is { } fast)
-            return fast with
-            {
-                AdoptCommittedState = () => semanticSession.Adopt(fast.Snapshot.Graph.Generation, fast.SyncMode),
-                DiscardPreparedState = () => { }
-            };
         IndexSnapshot? previous = null;
         if (writer.CanReadSnapshot)
         {

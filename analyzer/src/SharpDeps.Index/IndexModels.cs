@@ -45,21 +45,11 @@ public sealed record IndexReuseSymbol(string NodeId, string FullName, string Sho
         => symbols.OrderBy(s => s.FullName, StringComparer.Ordinal).ThenBy(s => s.NodeId, StringComparer.Ordinal)
             .ThenBy(s => s.VariantId, StringComparer.Ordinal).ThenBy(s => s.SourceId, StringComparer.Ordinal).ToArray();
 }
-public sealed record IndexSectionIdentity(string LocalKey, string Token, string? HeadingKey, string? BodyHash)
-{
-    internal bool WasAppendable { get; init; }
-}
-internal sealed record ParagraphProof(int Section, int Start, int Length, int Offset, int BodyStart, int BodyEnd);
-
+public sealed record IndexSectionIdentity(string LocalKey, string Token, string? HeadingKey, string? BodyHash);
 public sealed record IndexDocumentIdentity(Guid DocumentUuid, string RelativePath, string? ExplicitId,
     string ContentHash, string ScopeId, string ParserVersion, string ContractVersion, string ProfileId,
     string OptionsHash, IReadOnlyList<IndexSectionIdentity> Sections)
 {
-    internal bool LocalKeys { get; init; }
-    internal int? TailStart { get; init; }
-    internal int? MentionCount { get; init; }
-    internal int? HeadingStart { get; init; }
-    internal ParagraphProof[]? Paragraphs { get; init; }
     internal string[]? BindingNames { get; init; }
     internal string? BindingHash { get; init; }
     public string[] Diagnostics { get; init; } = [];
@@ -131,13 +121,11 @@ public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<Ind
     internal IReadOnlyList<HarnessEdge>? ProjectedRelations { get; init; }
     internal string? TrackedKey { get; init; }
     internal DocumentPartition? Partition { get; init; }
-    internal byte[]? MarkdownProof { get; init; }
-    internal Dictionary<string,MarkdownBindings.Target[]>? LiteralBindings { get; init; }
     internal HarnessGraphEnvelope? DocumentGraph { get; init; }
     internal int OmittedCodeNodes { get; init; }
     internal int TotalNodes => DeferredNodeCount ?? checked(Graph.Nodes.Count + OmittedCodeNodes);
     internal int? DeferredCodeEdges { get; init; }
-    internal int TotalEdges => checked(Graph.Edges.Count + DeferredCodeEdges.GetValueOrDefault());
+    internal int TotalEdges => checked(Graph.Edges.Count + DeferredCodeEdges.GetValueOrDefault() + (Partition?.Edges ?? 0));
     public IReadOnlyList<IndexProject> Projects { get; init; } = [];
     public IReadOnlyList<IndexReuseSymbol> Catalog { get; init; } = [];
     public IReadOnlyDictionary<string, long> ExternalInputs { get; init; } = new Dictionary<string, long>();

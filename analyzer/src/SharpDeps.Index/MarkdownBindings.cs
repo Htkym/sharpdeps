@@ -2,7 +2,6 @@ namespace SharpDeps.Index;
 
 using Microsoft.Data.Sqlite;
 using SharpDeps.Analysis.Contracts.Harness;
-using SQLitePCL;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -222,16 +221,6 @@ internal static class MarkdownBindings
         return payload;
     }
 
-    internal sealed record Target(string Id, string Name, HarnessNodeKind Kind, int Sid);
-
-    internal static byte[] Targets(HarnessGraphEnvelope graph, Dictionary<string,HarnessNode> nodes,
-        Dictionary<string,int> ids)
-    {
-        var targets = graph.Edges.Where(e => e.Kind is "mentions_symbol" or "documents_symbol")
-            .Select(e => e.TargetNodeId).Distinct().Select(id => new Target(id, nodes[id].Name, nodes[id].Kind, ids.GetValueOrDefault(id)));
-        return IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(targets));
-    }
-
     internal static IEnumerable<(int Ordinal, string? Key, HarnessNodeKind Kind, string Full, string ShortName)> Matches(
         int mask, string workspace, HashSet<string> names, Func<string,object> meta, CancellationToken token)
     {
@@ -273,36 +262,6 @@ internal static class MarkdownBindings
         }
     }
 
-    internal static Dictionary<string,Target[]>? ForLiteral(int mask, string workspace,
-        HashSet<string> names, Func<string,object> meta, Func<sqlite3_blob> openIds, CancellationToken token)
-    {
-        var matches = Matches(mask, workspace, names, meta, token).ToList();
-        if (matches.Count == 0) return null;
-        using var table = openIds();
-        var size = raw.sqlite3_blob_bytes(table);
-        Span<byte> row = stackalloc byte[Stride];
-        if (raw.sqlite3_blob_read(table, row[..8], 0) != raw.SQLITE_OK) throw new InvalidDataException();
-        var start = 8 + PathLength(BinaryPrimitives.ReadInt32LittleEndian(row),
-            BinaryPrimitives.ReadInt32LittleEndian(row[4..]), size);
-        var result = new Dictionary<string,List<Target>>(StringComparer.Ordinal);
-        foreach (var (ordinal, value, kind, full, shortName) in matches)
-        {
-            token.ThrowIfCancellationRequested();
-            if (ordinal != 0 && raw.sqlite3_blob_read(table, row, Offset(size, start, ordinal)) != raw.SQLITE_OK)
-                throw new InvalidDataException();
-            var (key, sid) = ordinal != 0 ? Entry(row) : (value!, 0);
-            if (names.Contains(shortName)) Add(shortName);
-            if (full != shortName && names.Contains(full)) Add(full);
-            void Add(string token)
-            {
-                if (!result.TryGetValue(token, out var list)) result.Add(token, list = []);
-                list.Add(new(key, full, kind, sid));
-            }
-        }
-        return result.ToDictionary(p => p.Key, p => p.Value.DistinctBy(t => t.Id)
-            .OrderBy(t => t.Id, StringComparer.Ordinal).ToArray(), StringComparer.Ordinal);
-    }
-
     private static int Offset(long size, long start, int ordinal)
     {
         if (ordinal < 1 || ordinal > (size - start) / Stride) throw new InvalidDataException();
@@ -322,12 +281,6 @@ internal static class MarkdownBindings
         using var table = new BinaryReader(new SqliteBlob(connection, "meta", "value", row, true), Encoding);
         var ids = Paths(table);
         var start = table.BaseStream.Position;
-        var targets = JsonSerializer.Deserialize<Target[]>(IndexDatabase.Expand((byte[])meta("markdown_targets")))!;
-        foreach (var target in targets)
-        {
-            nodes.Add(target.Id, new(target.Id,target.Kind,target.Name,null,null));
-            if (target.Sid > 0) ids.Add(target.Id,target.Sid);
-        }
         foreach (var (ordinal, value, kind, full, shortName) in Matches(mask, workspace, names, meta, token))
         {
             var key = value;
@@ -346,13 +299,8 @@ internal static class MarkdownBindings
 
 public sealed partial class IndexReader
 {
-    internal IndexSnapshot? ForLiteralMarkdown(HashSet<string> names, CancellationToken token)
-        => ForMarkdown(names, [], token, literalOnly: true);
-
-    internal IndexSnapshot ForMarkdown(HashSet<string> names, IEnumerable<string> links, CancellationToken token)
-        => ForMarkdown(names, links, token, literalOnly: false)!;
-
-    private IndexSnapshot? ForMarkdown(HashSet<string> names, IEnumerable<string> links, CancellationToken token, bool literalOnly)
+    internal IndexSnapshot ForMarkdown(HashSet<string> names, IEnumerable<string> links,
+        IReadOnlySet<string> changed, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var targets = links.Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
@@ -373,20 +321,19 @@ public sealed partial class IndexReader
                 throw Invalid();
             if (IndexDatabase.Scalar(connection, transaction, MarkdownBindings.StoredMask) is not long saved || saved != mask)
                 return ForUpdate(true, token);
-            if (literalOnly && MarkdownBindings.Matches(mask, header.Graph.WorkspaceId, names, Meta, token).Any())
-                return null;
-            var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token);
+            var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token, changed: changed);
+            if (docs.Partition == null && docs.Documents.Count > 0) return ForUpdate(true, token);
             if (docs.Graph.WorkspaceId != header.Graph.WorkspaceId ||
                 docs.Graph.SnapshotId != (string)Meta("markdown_snapshot_id") ||
                 docs.Graph.Generation > Generation || docs.Graph.Generation < Generation && ReadMap("rebound_sources") == null ||
-                !int.TryParse((string)Meta("code_edge_count"), out var edges) || edges + docs.Graph.Edges.Count != EdgeCount)
+                !int.TryParse((string)Meta("code_edge_count"), out var edges) || edges + docs.TotalEdges != EdgeCount)
                 throw Invalid();
 
             var nodes = header.Graph.Nodes.Concat(docs.Graph.Nodes).ToDictionary(n => n.Id);
             var catalog = new List<IndexReuseSymbol>();
-            if (!int.TryParse((string)Meta("markdown_group_count"), out var count) || count + docs.Graph.Nodes.Count != NodeCount)
+            if (!int.TryParse((string)Meta("markdown_group_count"), out var count) || count + docs.Graph.Nodes.Count + (docs.Partition?.Nodes ?? 0) != NodeCount)
                 throw Invalid();
-            var all = MarkdownBindings.Select(connection, row, mask, nodes, catalog, header.Graph.WorkspaceId, literalOnly ? [] : names, Meta, token);
+            var all = MarkdownBindings.Select(connection, row, mask, nodes, catalog, header.Graph.WorkspaceId, names, Meta, token);
             if (ReadInsertion(token) is { } added && (names.Contains(added.Binding.ShortName) || names.Contains(added.Binding.FullName)))
                 return ForUpdate(true, token);
             var documentIds = Unpack<Dictionary<string,int>>("document_ids");
@@ -402,7 +349,7 @@ public sealed partial class IndexReader
                 },
                 Catalog = catalog, OptionsHash = header.OptionsHash, MarkdownIds = (all, documentIds),
                 OmittedCodeNodes = NodeCount - nodes.Count, DeferredCodeEdges = edges,
-                DeferredSearchLength = long.Parse((string)Meta("code_search_length"))
+                DeferredSearchLength = long.Parse((string)Meta("code_search_length")) + (docs.Partition?.Search ?? 0)
             };
             return ReadSnapshot(true, true, token, selected: selected);
         }

@@ -10,38 +10,23 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
     int NodeCount, int EdgeCount, string OptionsHash, IReadOnlyList<IndexFile> Files,
     IReadOnlyDictionary<string,long> ExternalInputs, string? TrackedKey)
 {
-    internal string? PreparedPath { get; init; }
-    internal Task<IndexSnapshot?>? PendingDocument { get; init; }
-    internal IndexSnapshot? DocumentState => PendingDocument?.GetAwaiter().GetResult();
-
     static SyncInputs() => Batteries_V2.Init();
 
     internal static SyncInputs Load(string indexPath, Guid workspace) => Load(indexPath, Task.FromResult(workspace));
 
-    internal static SyncInputs Load(string indexPath, Task<Guid> workspace,
-        Func<SyncInputs, string?>? loadDocuments = null, CancellationToken token = default)
+    internal static SyncInputs Load(string indexPath, Task<Guid> workspace, CancellationToken token = default)
     {
         var path = IndexPaths.Absolute(indexPath);
         IndexDatabase.InspectHeader(path);
         IndexPaths.RejectLinks(path + "-wal");
         IndexPaths.RejectLinks(path + "-shm");
         var result = raw.sqlite3_open_v2(path, out var db, raw.SQLITE_OPEN_READONLY, null);
-        var transferred = false;
-        try
+        using (db)
         {
             if (result != raw.SQLITE_OK) throw new IndexStoreException("INDEX_OPEN_FAILED","Cannot open the saved index.");
-            var saved = ReadInputs(db, workspace);
-            if (loadDocuments?.Invoke(saved) is not { } relative) return saved;
-            var pending = Task.Run(() =>
-            {
-                using var connection = db;
-                try { return MarkdownTransaction.Read(connection, saved, relative, [], token); }
-                catch (IndexStoreException) { return null; }
-            });
-            transferred = true;
-            return saved with { PreparedPath = relative, PendingDocument = pending };
+            token.ThrowIfCancellationRequested();
+            return ReadInputs(db, workspace);
         }
-        finally { if (!transferred) db.Dispose(); }
     }
 
     private static SyncInputs ReadInputs(sqlite3 db, Task<Guid> workspace)

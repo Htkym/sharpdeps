@@ -34,9 +34,6 @@ public sealed partial class IndexWriter : IDisposable
     public static IndexWriter Open(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted)
         => OpenCore(canonicalRoot, indexPath, workspaceUuid, isTrusted, false);
 
-    internal static IndexWriter OpenForMarkdown(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted)
-        => OpenCore(canonicalRoot, indexPath, workspaceUuid, isTrusted, true);
-
     internal static IndexWriter OpenWatch(string root, string indexPath, Guid workspaceUuid, Guid key, bool worker, bool resume = false)
     {
         if (!OperatingSystem.IsWindows() || key == Guid.Empty) throw new InvalidOperationException();
@@ -160,8 +157,6 @@ public sealed partial class IndexWriter : IDisposable
         try
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (snapshot.Partition != null)
-                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A single document requires a document update.");
             var graph = snapshot.Graph;
             IndexValidationLookups lookups;
             using (PhaseMetrics.Measure("writer.validate"))
@@ -173,7 +168,7 @@ public sealed partial class IndexWriter : IDisposable
                 throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "Staging belongs to a different workspace.");
             var markdownOnly = snapshot.DeferredCodeEdges.HasValue && !snapshot.ContentOnly;
             if (markdownOnly && (changed == null || previous == null || previous.DeferredCodeEdges != snapshot.DeferredCodeEdges ||
-                previous.OmittedCodeNodes != snapshot.OmittedCodeNodes || previous.DeferredSearchLength != snapshot.DeferredSearchLength || !ReferenceEquals(previous.Projects, snapshot.Projects)))
+                previous.Partition != snapshot.Partition || previous.OmittedCodeNodes != snapshot.OmittedCodeNodes || previous.DeferredSearchLength != snapshot.DeferredSearchLength || !ReferenceEquals(previous.Projects, snapshot.Projects)))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A partial update requires the same semantic snapshot.");
             if (snapshot.ContentOnly && (changed == null || previous == null || previous.SourceLayouts == null ||
                 previous.DeferredCodeEdges + (snapshot.SourceDelta?.EdgeChange ?? 0) != snapshot.DeferredCodeEdges || !previous.Projects.Select(p => p.Path)
@@ -183,7 +178,7 @@ public sealed partial class IndexWriter : IDisposable
             if (snapshot.DeferredNodeCount.HasValue && (!snapshot.ContentOnly ||
                 previous!.DeferredNodeCount + addedNodes != snapshot.DeferredNodeCount || snapshot.TotalNodes < graph.Nodes.Count))
                 throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A source edit must retain the existing graph.");
-            var verified = snapshot.ContentOnly ? snapshot.Files.Where(f => changed!.Contains(f.RelativePath)).ToArray()
+            var verified = snapshot.ContentOnly || snapshot.Partition != null ? snapshot.Files.Where(f => changed!.Contains(f.RelativePath)).ToArray()
                 : markdownOnly ? snapshot.Files.Where(f => f.Kind == "markdown").ToArray() : snapshot.Files;
             var sourceLines = new System.Collections.Concurrent.ConcurrentDictionary<string, int[]>(StringComparer.Ordinal);
             var unicodeLines = new System.Collections.Concurrent.ConcurrentBag<string>();
@@ -202,9 +197,20 @@ public sealed partial class IndexWriter : IDisposable
                 using var rows = keys.ExecuteReader();
                 while (rows.Read()) existing.Add(rows.GetString(0), rows[1] as byte[] ?? []);
             }
-            if (markdownOnly) BeforePublish?.Invoke();
+            if (markdownOnly)
+            {
+                BeforePublish?.Invoke();
+                foreach (var file in snapshot.Files.Where(f => !f.Deleted && f.Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource))
+                {
+                    var bytes = IndexDatabase.Scalar(connection, transaction, "SELECT body_compressed FROM generated_bodies WHERE content_hash=$hash",
+                        ("$hash", Convert.FromHexString(file.ContentHash)));
+                    if (bytes is not byte[] data || !System.Security.Cryptography.SHA256.HashData(IndexDatabase.Expand(data, file.ByteLength))
+                        .AsSpan().SequenceEqual(Convert.FromHexString(file.ContentHash)))
+                        throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Stored source changed.");
+                }
+            }
             var verifyCode = markdownOnly ? Task.Run(() => IndexPaths.VerifyInputs(CanonicalRoot,
-                snapshot.Files.Where(f => f.Kind != "markdown").ToArray(), cancellationToken, storedBodies), cancellationToken)
+                snapshot.Files.Except(verified).ToArray(), cancellationToken, storedBodies), cancellationToken)
                 : Task.CompletedTask;
             var encoding = Task.Run(() => EvidenceParts.Encode(snapshot, sourceLines, existing, cancellationToken, unicodeLines), cancellationToken);
             var manifest = Task.Run(() => (Hash: IndexStage.ComputeManifestHash(snapshot.Files),
@@ -218,9 +224,6 @@ public sealed partial class IndexWriter : IDisposable
                     throw new IndexStoreException("INDEX_GENERATION_CONFLICT", "The new snapshot must advance the current epoch.");
                 if (previous != null && (previous.Graph.Generation != prior || previous.Graph.SnapshotId != (string?)Scalar("SELECT value FROM meta WHERE key='snapshot_id'")))
                     throw new IndexStoreException("INDEX_GENERATION_CONFLICT", "The previous snapshot no longer matches the index.");
-                var keepMarkdown = snapshot.ContentOnly &&
-                    Scalar("SELECT value FROM meta WHERE key='markdown_validated'") is byte[] { Length: 64 } proof &&
-                    proof.AsSpan().SequenceEqual(MarkdownTransaction.Fingerprint(connection.Handle!, cancellationToken, previous!.Files));
                 using (PhaseMetrics.Measure("writer.project"))
                 {
                     if (snapshot.ContentOnly) UpdateContent();
@@ -254,7 +257,7 @@ public sealed partial class IndexWriter : IDisposable
                         if (verified.Count != 1 || verified[0].SourceId != added.SourceId || snapshot.SourceLayouts == null)
                             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "A declaration must belong to the edited source.");
                         added.Write(sourceLines[added.SourceId], Execute, Scalar,
-                            keepMarkdown ? graph.WorkspaceId : null, cancellationToken);
+                            graph.WorkspaceId, cancellationToken);
                     }
                     if (snapshot.SourceDelta is { } delta)
                     {
@@ -299,68 +302,19 @@ public sealed partial class IndexWriter : IDisposable
                     var loaded = markdownOnly ? previous!.MarkdownIds : null;
                     var priorDocuments = loaded?.Documents;
                     var previousIds = changed is null ? null : loaded?.All ?? IndexDatabase.SymbolIds(connection, transaction, out priorDocuments);
-                    var contentless = Scalar("SELECT value FROM meta WHERE key='fts_storage'") is "contentless";
-                    var previousSearch = previous?.SearchText;
-                    if (changed != null && contentless && previousSearch == null)
+                    Dictionary<string, int>? retained = null;
+                    if (snapshot.Partition != null)
                     {
-                        var evidence = (byte[])Scalar("SELECT value FROM meta WHERE key='evidence'")!;
-                        var saved = Scalar("SELECT value FROM meta WHERE key='markdown_inputs'") is byte[] inputs
-                            ? EvidenceParts.Merge(SavedEvidence.Decode(inputs, cancellationToken), evidence, cancellationToken)
-                            : SavedEvidence.Decode(evidence, cancellationToken);
-                        previousSearch = saved.SearchText;
-                        if (Scalar("SELECT value FROM meta WHERE key='markdown'") is byte[] docs)
-                        {
-                            byte[] Part(string key) => IndexDatabase.Scalar(connection, transaction,
-                                "SELECT value FROM meta WHERE key=$key", ("$key", key)) as byte[] ??
-                                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing document partition.");
-                            var priorDocs = DocumentPartition.Decode(docs, Part, cancellationToken, saved.Graph.SymbolOccurrences);
-                            previousSearch = previousSearch.Concat(priorDocs.SearchText).ToArray();
-                        }
-                    }
-                    var oldTerms = contentless ? previousSearch?.ToDictionary(t => t.NodeId) : null;
-                    SortedDictionary<string,List<int>>? retainedNames = null;
-                    if (markdownOnly && priorDocuments == null)
-                    {
-                        var oldCatalog = JsonSerializer.Deserialize<Dictionary<string,List<int>>>(
-                            IndexDatabase.Expand((byte[])Scalar("SELECT blob FROM exact_catalog WHERE id=1")!))!;
-                        var docIds = new HashSet<int>();
-                        using var query = IndexDatabase.Command(connection, transaction,
-                            "SELECT sid FROM symbols JOIN files USING(file_id) WHERE files.kind=3");
-                        using var rows = query.ExecuteReader();
-                        while (rows.Read()) docIds.Add(rows.GetInt32(0));
-                        retainedNames = new(StringComparer.Ordinal);
-                        foreach (var (name, ids) in oldCatalog)
-                        {
-                            ids.RemoveAll(docIds.Contains);
-                            if (ids.Count != 0) retainedNames.Add(name, ids);
-                        }
+                        retained = new(priorDocuments!);
+                        foreach (var node in previous!.Graph.Nodes) retained.Remove(node.Id);
+                        foreach (var path in changed!) retained.Remove(":" + path);
+                        priorDocuments = priorDocuments!.Where(p => !retained.ContainsKey(p.Key)).ToDictionary();
                     }
                     GraphProjection.Write(snapshot, lookups, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
-                        contentless, RemoveTerms, previous?.Projects, retainedNames, markdownOnly ? priorDocuments : null,
+                        previous?.Projects, retained, markdownOnly ? priorDocuments : null,
                         loaded == null ? 0 : Convert.ToInt32(Scalar("SELECT coalesce(max(sid),0) FROM symbols")),
                         sql => IndexDatabase.Command(connection, transaction, sql));
 
-                    bool RemoveTerms(string nodeId, int sid, (string Title, string Body)? nextTerms)
-                    {
-                        if (!contentless)
-                        {
-                            Execute("DELETE FROM search_fts WHERE rowid=$sid", ("$sid", sid));
-                            return true;
-                        }
-                        using var command = IndexDatabase.Command(connection, transaction,
-                            "SELECT name, full_name, path, symbols.kind, signature FROM symbols JOIN all_files USING(file_id) WHERE sid=$sid", ("$sid", sid));
-                        using var row = command.ExecuteReader();
-                        if (!row.Read()) throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing prior symbol.");
-                        var metadata = oldTerms!.GetValueOrDefault(nodeId);
-                        if (metadata == null && previous?.DeferredNodeCount != null)
-                            metadata = new(nodeId, row.GetString(row.GetInt32(3) <= 5 ? 1 : 0), row.GetString(4), "", "", row.GetString(2));
-                        var terms = GraphProjection.Terms(row.GetString(0), row.GetString(1), row.GetString(2), metadata);
-                        if (nextTerms == terms) return false;
-                        row.Close();
-                        Execute("INSERT INTO search_fts(search_fts,rowid,title_tokens,body_tokens) VALUES('delete',$sid,$title,$body)",
-                            ("$sid", sid), ("$title", terms.Title), ("$body", terms.Body));
-                        return true;
-                    }
                 }
                 var variants = graph.Variants.Select(v => v.Id).Order(StringComparer.Ordinal).ToArray();
                 Meta("workspace_root", CanonicalRoot);
@@ -409,7 +363,14 @@ public sealed partial class IndexWriter : IDisposable
                     Execute("DELETE FROM meta WHERE key IN ('source_layouts','rebound_sources','member_insertion','member_replacement','body_names') OR key GLOB 'body:*'");
                     if (parts.Layouts != null) Meta("source_layouts", parts.Layouts);
                 }
-                if (!snapshot.DeferredNodeCount.HasValue) Execute("DELETE FROM meta WHERE key GLOB 'md:*'");
+                if (snapshot.Partition is { } partition)
+                {
+                    partition.Verify(key => IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key=$key",
+                        ("$key", key)) as byte[] ?? throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing document."), cancellationToken);
+                    foreach (var doc in previous!.Documents.Where(d => changed!.Contains(d.RelativePath)))
+                        Execute("DELETE FROM meta WHERE key=$key", ("$key", "md:" + doc.DocumentUuid.ToString("N")));
+                }
+                else if (!snapshot.DeferredNodeCount.HasValue) Execute("DELETE FROM meta WHERE key GLOB 'md:*'");
                 if (parts.Markdown != null)
                 {
                     if (parts.DocumentParts != null)
@@ -425,10 +386,6 @@ public sealed partial class IndexWriter : IDisposable
                 }
                 else if (!snapshot.DeferredNodeCount.HasValue)
                     Execute("DELETE FROM meta WHERE key IN ('relations','markdown','code_edge_count','source_header','markdown_snapshot_id')");
-                if (keepMarkdown || parts.Markdown != null && parts.Unscoped && snapshot.OptionsHash != null &&
-                    snapshot.Documents.Any(d => d.TailStart.HasValue))
-                    Meta("markdown_validated", MarkdownTransaction.Fingerprint(connection.Handle!, cancellationToken, snapshot.Files));
-                else Execute("DELETE FROM meta WHERE key='markdown_validated'");
                 verifyCode.GetAwaiter().GetResult();
                 if (!markdownOnly) BeforePublish?.Invoke();
                 using (PhaseMetrics.Measure("writer.verify-selection"))
@@ -522,7 +479,7 @@ public sealed partial class IndexWriter : IDisposable
             if(disposed)return;disposed=true;
             try
             {
-                if (published && (opened?.Handle ?? markdownConnection) is { } database &&
+                if (published && opened?.Handle is { } database &&
                     SQLitePCL.raw.sqlite3_busy_timeout(database, 0) == SQLitePCL.raw.SQLITE_OK)
                 {
                     // A pinned reader retains its WAL. The committed generation is already durable.
@@ -532,7 +489,7 @@ public sealed partial class IndexWriter : IDisposable
             finally
             {
                 try { opened?.Dispose(); }
-                finally { try { markdownConnection?.Dispose(); } finally { lease.Dispose(); } }
+                finally { lease.Dispose(); }
             }
         }
     }

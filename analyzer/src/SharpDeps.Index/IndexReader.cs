@@ -144,7 +144,7 @@ public sealed partial class IndexReader : IDisposable
         var graph = saved.Graph;
         saved = saved with { Files = files, Projects = projects, ExternalInputs = ExternalInputs,
             GeneratedBodies = generated.Count == 0 ? null : generated, PackageBodies = packages.Count == 0 ? null : packages };
-        IndexSnapshotValidator.Validate(saved,token);
+        if (saved.Partition == null) IndexSnapshotValidator.Validate(saved,token);
         if (graph.Generation != Generation || graph.WorkspaceId != (string)Meta("workspace_id") ||
             graph.SnapshotId != (string)Meta("snapshot_id") || IndexStage.ComputeManifestHash(files) != ManifestHash) throw Invalid();
         if (forUpdate) return saved;

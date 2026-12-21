@@ -407,6 +407,7 @@ public static class IndexSnapshotValidator
             Require(documentIds.Add(id) && documentPaths.Add(document.RelativePath), "Document UUIDs and paths must be unique.");
             Require(filesByPath.TryGetValue(document.RelativePath, out var file) && !file.Deleted
                 && file.ContentHash == document.ContentHash, "Document does not match a live manifest file.");
+            if (snapshot.Partition?.Retained.ContainsKey(document.DocumentUuid) == true) continue;
             Require(nodes.TryGetValue(id, out var node) && node.Kind == HarnessNodeKind.Document
                 && node.Location?.SourceId == file.SourceId && node.Location.ContentHash == document.ContentHash,
                 "Document identity does not match its graph node/source.");

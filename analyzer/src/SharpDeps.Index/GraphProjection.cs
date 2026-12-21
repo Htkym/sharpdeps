@@ -55,26 +55,23 @@ internal static class GraphProjection
 
     internal static void Write(IndexSnapshot snapshot, IndexValidationLookups lookups, string root, IReadOnlyDictionary<string, int[]> sourceLines, Insert insert,
         HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token,
-        bool contentless, Func<string, int, (string Title, string Body)?, bool> removeTerms, IReadOnlyList<IndexProject>? priorProjects,
-        SortedDictionary<string,List<int>>? retainedNames, Dictionary<string,int>? priorDocuments, int maxSid, Func<string,SqliteCommand> query)
+        IReadOnlyList<IndexProject>? priorProjects, Dictionary<string,int>? retained, Dictionary<string,int>? priorDocuments,
+        int maxSid, Func<string,SqliteCommand> query)
     {
         var markdownOnly = snapshot.DeferredCodeEdges.HasValue;
-        if (markdownOnly)
+        if (markdownOnly && priorDocuments != null)
         {
-            if (priorDocuments == null)
-                insert("DELETE FROM edges WHERE site_file_id IN (SELECT file_id FROM files WHERE kind=3)");
-            else
-                foreach (var (key, sid) in priorDocuments)
-                    if (!key.StartsWith(':'))
-                        insert("DELETE FROM edges WHERE src_sid=$sid AND EXISTS(SELECT 1 FROM files WHERE file_id=site_file_id AND kind=3)",
-                            ("$sid", sid));
+            foreach (var (key, id) in priorDocuments)
+                if (key.StartsWith(':'))
+                    insert("DELETE FROM doc_links WHERE doc_file_id=$id", ("$id", id));
+                else insert("DELETE FROM edges WHERE src_sid=$sid", ("$sid", id));
         }
+        else insert("DELETE FROM doc_links");
         if (changed == null)
         {
-            insert(contentless ? "INSERT INTO search_fts(search_fts) VALUES('delete-all')" : "DELETE FROM search_fts");
+            insert("DELETE FROM search_fts");
             insert("DELETE FROM symbol_partials; DELETE FROM symbols; DELETE FROM files; DELETE FROM stored_files; DELETE FROM edges");
         }
-        insert("DELETE FROM doc_links");
         var stableProjects = priorProjects != null &&
             priorProjects.Select(p => p.Path).SequenceEqual(snapshot.Projects.Select(p => p.Path));
         if (!stableProjects) insert("DELETE FROM projects");
@@ -136,7 +133,7 @@ internal static class GraphProjection
                 ("$hash",Convert.FromHexString(files[source].ContentHash)), ("$body",IndexDatabase.Compress(Encoding.UTF8.GetBytes(body))));
         var declarations = graph.SymbolOccurrences.ToLookup(o => o.LogicalSymbolId);
         var publicTypes = new List<int>();
-        var codeNames = retainedNames ?? new SortedDictionary<string,List<int>>(StringComparer.Ordinal);
+        var codeNames = new SortedDictionary<string,List<int>>(StringComparer.Ordinal);
         var recoverable = true;
         var documentNames = new SortedDictionary<string,List<int>>(StringComparer.Ordinal);
         var positions = new Dictionary<string,Position>(graph.Nodes.Count);
@@ -241,7 +238,7 @@ internal static class GraphProjection
                 var sid = ids[node.Id];
                 var primary = locations[0];
                 if (tokens is not { } terms) continue;
-                var updateTerms = previous?.ContainsKey(node.Id) != true || RemoveSymbol(node.Id, sid, terms);
+                if (previous?.ContainsKey(node.Id) == true) RemoveSymbol(sid);
                 var file = fileIds[primary.Source];
                 insert("""
                     INSERT INTO symbols VALUES($sid,$project,$file,$kind,$name,$full,$signature,$route,$start,$end,0,$test,$generated,$outline)
@@ -252,7 +249,6 @@ internal static class GraphProjection
                 foreach (var pos in locations.Skip(1))
                     insert("INSERT INTO symbol_partials VALUES($sid,$file,$role,$start,$end)",
                         ("$sid",sid), ("$file",fileIds[pos.Source]), ("$role",Role(pos)), ("$start",pos.First), ("$end",pos.Last));
-                if (!updateTerms) continue;
                 insert("INSERT INTO search_fts(rowid,sid,file_id,scope,title_tokens,body_tokens) VALUES($sid,$sid,$file,$scope,$title,$body)",
                     ("$sid",sid), ("$file",file), ("$scope",kind is 10 or 11 ? "docs" : "code"),
                     ("$title",terms.Title), ("$body",terms.Body));
@@ -260,22 +256,32 @@ internal static class GraphProjection
             if ((priorDocuments ?? previous) is { } removedCandidates)
             {
                 foreach (var (key,id) in removedCandidates)
-                    if (!key.StartsWith(':') && !ids.ContainsKey(key)) RemoveSymbol(key, id);
+                    if (!key.StartsWith(':') && !ids.ContainsKey(key)) RemoveSymbol(id);
                 foreach (var (key,id) in removedCandidates)
                     if (key.StartsWith(':') && !ids.ContainsKey(key)) insert("DELETE FROM files WHERE file_id=$id; DELETE FROM stored_files WHERE file_id=$id", ("$id",id));
             }
             if (changed == null) insert("INSERT INTO search_fts(search_fts) VALUES('optimize')");
+            if (retained?.Count > 0)
+            {
+                var retainedIds = retained.Values.ToHashSet();
+                foreach (var (key, id) in retained) documentIds.TryAdd(key, id);
+                using var command = query("SELECT value FROM meta WHERE key='document_names'");
+                var saved = JsonSerializer.Deserialize<Dictionary<string,int[]>>(IndexDatabase.Expand((byte[])command.ExecuteScalar()!))!;
+                foreach (var (name,bucket) in saved)
+                    foreach (var id in bucket.Where(retainedIds.Contains))
+                    {
+                        if (!documentNames.TryGetValue(name, out var group)) documentNames.Add(name, group = []);
+                        group.Add(id);
+                    }
+            }
             insert("INSERT OR REPLACE INTO meta VALUES('document_ids',$ids),('document_names',$names)",
                 ("$ids",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentIds))),
                 ("$names",IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(documentNames))));
-            insert("INSERT OR REPLACE INTO meta VALUES('markdown_targets',$targets)",
-                ("$targets", MarkdownBindings.Targets(graph, nodes, ids)));
         }
-        bool RemoveSymbol(string key, int sid, (string Title, string Body)? nextTerms = null)
+        void RemoveSymbol(int sid)
         {
-            var removed = removeTerms(key, sid, nextTerms);
+            insert("DELETE FROM search_fts WHERE rowid=$sid", ("$sid",sid));
             insert("DELETE FROM symbols WHERE sid=$sid; DELETE FROM symbol_partials WHERE sid=$sid", ("$sid",sid));
-            return removed;
         }
         int Role(Position pos) => pos.Path.EndsWith(".razor",StringComparison.OrdinalIgnoreCase) ? 1 :
             pos.Path.EndsWith(".razor.cs",StringComparison.OrdinalIgnoreCase) ? 2 :
@@ -305,7 +311,7 @@ internal static class GraphProjection
         void PrepareCatalog(Insert insert)
         {
             using var building = PhaseMetrics.Measure("projection.catalog");
-            if (!markdownOnly || retainedNames != null)
+            if (!markdownOnly)
             {
                 var codeIds = ids.Where(pair => !documentIds.ContainsKey(pair.Key)).ToDictionary();
                 insert("INSERT OR REPLACE INTO exact_catalog VALUES(1,$blob)",
@@ -322,6 +328,26 @@ internal static class GraphProjection
                 insert("DELETE FROM generated_bodies WHERE content_hash NOT IN (SELECT sha256 FROM stored_files)");
                 insert("INSERT OR REPLACE INTO meta VALUES('public_types',$public)", ("$public",JsonSerializer.Serialize(publicTypes)));
             }
+        }
+        if (retained?.Count > 0)
+        {
+            using var command = query("""
+                SELECT d.rowid, f.path, d.raw_target, d.resolved_file_id, d.status
+                FROM doc_links d JOIN files f ON f.file_id=d.doc_file_id WHERE d.link_kind=1
+                """);
+            var updates = new List<(long Row, int? File, int Status)>();
+            using (var rows = command.ExecuteReader())
+                while (rows.Read())
+                {
+                    token.ThrowIfCancellationRequested();
+                    var issue = LinkIssue(rows.GetString(1), rows.GetString(2), out var file);
+                    var status = issue == null ? 1 : 2;
+                    if (status != rows.GetInt32(4) || (rows.IsDBNull(3) ? (int?)null : rows.GetInt32(3)) != file)
+                        updates.Add((rows.GetInt64(0), file, status));
+                }
+            foreach (var update in updates)
+                insert("UPDATE doc_links SET resolved_file_id=$file,status=$status WHERE rowid=$row",
+                    ("$file",update.File), ("$status",update.Status), ("$row",update.Row));
         }
         foreach (var (site, line, raw, kind, file, symbol, status) in links)
             insert("INSERT INTO doc_links VALUES($site,$line,$raw,$kind,$file,$sid,$status)",
@@ -393,7 +419,7 @@ internal static class GraphProjection
                 var pos = positions[node.Id];
                 edges[(owner,member,20)] = (fileIds[pos.Source],pos.First,1,1);
             }
-        var retained = new HashSet<(int Source, int Target, int Kind)>();
+        var retainedEdges = new HashSet<(int Source, int Target, int Kind)>();
         if (!markdownOnly && changed != null)
         {
             var removed = new List<(int Source, int Target, int Kind)>();
@@ -407,7 +433,7 @@ internal static class GraphProjection
                     if (!edges.TryGetValue(key, out var value))
                         removed.Add(key);
                     else if (value == (rows.GetInt32(3), rows.GetInt32(4), rows.GetInt32(5), rows.GetInt32(6)))
-                        retained.Add(key);
+                        retainedEdges.Add(key);
                 }
             }
             foreach (var key in removed)
@@ -419,7 +445,7 @@ internal static class GraphProjection
         {
             Array.Sort(ordered, static (left, right) => left.Key.CompareTo(right.Key));
             foreach (var (key,value) in ordered)
-                if (!retained.Contains(key))
+                if (!retainedEdges.Contains(key))
                     insert("INSERT OR REPLACE INTO edges VALUES($src,$dst,$kind,$file,$line,$hits,$certainty)",
                         ("$src",key.Source), ("$dst",key.Target), ("$kind",key.Kind), ("$file",value.File), ("$line",value.Line),
                         ("$hits",value.Hits), ("$certainty",value.Certainty));
@@ -492,6 +518,16 @@ internal static class GraphProjection
                 if (!File.Exists(absolute) && !Directory.Exists(absolute)) return "missing-file";
             }
             else resolved = fileId;
+            if (hash >= 0 && hash < target.Length - 1 && resolved != null && IsMarkdown(relative)
+                && !headings.ContainsKey(relative) && retained?.ContainsKey(":" + relative) == true)
+            {
+                using var command = query("SELECT name FROM symbols WHERE file_id=$file AND kind=11 ORDER BY start_line,sid");
+                command.Parameters.AddWithValue("$file", resolved);
+                using var rows = command.ExecuteReader();
+                var names = new List<string>();
+                while (rows.Read()) names.Add(rows.GetString(0));
+                headings[relative] = Anchors(names);
+            }
             if (hash >= 0 && hash < target.Length - 1 && IsMarkdown(relative)
                 && (!headings.TryGetValue(relative,out var anchors) || !anchors.Contains(Uri.UnescapeDataString(target[(hash+1)..]))))
                 return "missing-heading";
@@ -514,11 +550,14 @@ internal static class GraphProjection
     }
 
     internal static HashSet<string> Anchors(IEnumerable<HarnessNode> sections)
+        => Anchors(sections.OrderBy(n => n.Location!.RawSpan!.Value.Start).Select(n => n.Name));
+
+    private static HashSet<string> Anchors(IEnumerable<string> sections)
     {
         var anchors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var section in sections.OrderBy(n => n.Location!.RawSpan!.Value.Start))
+        foreach (var section in sections)
         {
-            var slug = Slug(section.Name);
+            var slug = Slug(section);
             if (slug.Length != 0 && !anchors.Add(slug))
                 for (var suffix = 1; !anchors.Add(slug + "-" + suffix); suffix++) { }
         }

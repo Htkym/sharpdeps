@@ -38,9 +38,7 @@ public sealed record CliIndexBuild(IndexSnapshot Snapshot, Action VerifySelectio
 
     internal string SyncMode { get; init; } = "tier2-full";
     internal string[] ChangedPaths { get; init; } = [];
-    internal string? AppendedText { get; init; }
-    internal void Publish(IndexWriter writer, CancellationToken token, Action? guard = null,
-        IndexWriter.MarkdownInputCheck? pending = null)
+    internal void Publish(IndexWriter writer, CancellationToken token, Action? guard = null)
     {
         void Verify()
         {
@@ -50,8 +48,6 @@ public sealed record CliIndexBuild(IndexSnapshot Snapshot, Action VerifySelectio
         }
         if (SyncMode == "noop")
             Verify();
-        else if (AppendedText != null)
-            writer.PublishAppend(PreviousSnapshot!, Snapshot, ChangedPaths[0], AppendedText, token, Verify, pending);
         else if (SyncMode == "tier2-full")
             writer.WriteFull(Snapshot, token, Verify);
         else
@@ -162,35 +158,27 @@ public static partial class CliIndexer
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? markdownFailure = null;
         var prepareCalls = 0;
         var preparedCacheHits = 0;
-        InputText? stagedInput = null;
-        MarkdownPreparedInput? stagedMarkdown = null;
-        IndexSnapshot? appended = null;
         if (markdownReader is not null)
         {
             var offeredPlan = options.Plan!;
             var changed = offeredPlan.Changed.ToHashSet(StringComparer.Ordinal);
+            var queries = new HashSet<string>(StringComparer.Ordinal);
+            var links = new List<string>();
+            var explicitSymbols = false;
             foreach (var path in offeredPlan.Inputs)
             {
                 if (!IsMarkdown(path) || !changed.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
                     continue;
-                stagedInput = await Capture(path, "markdown");
+                var input = await Capture(path, "markdown");
                 enterStage("markdown-extraction");
-                if (offeredPlan.Changed.Length == 1 && TryAppendMarkdown(markdownReader.Files(token),
-                    names => markdownReader.ForLiteralMarkdown(names, token), stagedInput, options.WorkspaceUuid,
-                    snapshotId, allocateIdentity, token, out var original, out _) is { } update)
-                {
-                    previous = original;
-                    appended = update;
-                    break;
-                }
-                stagedMarkdown = PrepareInput(stagedInput, checked(offeredPlan.Generation + 1));
-                break;
+                var prepared = PrepareInput(input, checked(offeredPlan.Generation + 1));
+                coldDocuments.Add(input.File.SourceId, prepared);
+                explicitSymbols |= prepared.Attributes.Any(a => a.Key == "sharpdeps.symbols");
+                queries.UnionWith(MarkdownSymbolResolver.LookupNames(prepared, token));
+                links.AddRange(prepared.Facts.Links.Select(l => l.Target).OfType<string>());
             }
-            previous ??= offeredPlan.Changed.Length == 1 && stagedMarkdown != null &&
-                !stagedMarkdown.Attributes.Any(a => a.Key == "sharpdeps.symbols")
-                ? markdownReader.ForMarkdown(MarkdownSymbolResolver.LookupNames(stagedMarkdown, token),
-                    stagedMarkdown.Facts.Links.Select(l => l.Target).OfType<string>(), token)
-                : markdownReader.ForUpdate(true, token);
+            previous = explicitSymbols ? markdownReader.ForUpdate(true, token)
+                : markdownReader.ForMarkdown(queries, links, changed, token);
             if (previous.Graph.Generation != offeredPlan.Generation)
                 throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
         }
@@ -252,8 +240,6 @@ public static partial class CliIndexer
         var savedSearch = new Dictionary<string, IndexSearchText>();
         var retainedDocuments = new List<IndexDocumentIdentity>();
         var directories = new Dictionary<string, long>(PathComparer);
-        if (appended != null)
-            return PreparePublication(appended);
         if (markdownOnly)
         {
             var saved = previous!;
@@ -268,6 +254,7 @@ public static partial class CliIndexer
                     await Capture(path, "markdown");
             var removedSources = saved.Files.Where(f => deltaPaths.Contains(f.RelativePath)).Select(f => f.SourceId).ToHashSet();
             graph = SemanticGraph(saved.Graph, snapshotId, generation, removedSources);
+            if (saved.Partition?.Retained.Count > 0) graph = graph with { Markdown = saved.Graph.Markdown };
             retainedDocuments.AddRange(saved.Documents.Where(d => !deltaPaths.Contains(d.RelativePath)));
             savedSearch = saved.SearchText.Where(s => !deltaPaths.Contains(s.Path)).ToDictionary(s => s.NodeId);
             classification = [];
@@ -965,8 +952,7 @@ public static partial class CliIndexer
         var markdown = new List<(InputText Input, MarkdownPreparedInput Prepared, string? ExplicitId)>();
         foreach (var input in manifest.Values.Where(i => !reuseDocuments && i.File.Kind == "markdown" && (!markdownOnly || deltaPaths.Contains(i.File.RelativePath))).OrderBy(i => i.File.RelativePath, StringComparer.Ordinal))
         {
-            var prepared = ReferenceEquals(input, stagedInput) ? stagedMarkdown!
-                : coldDocuments.GetValueOrDefault(input.File.SourceId) ?? PrepareInput(input, generation);
+            var prepared = coldDocuments.GetValueOrDefault(input.File.SourceId) ?? PrepareInput(input, generation);
             RequireIndexableMarkdownFacts(prepared.Facts, input.File.RelativePath);
             var ids = prepared.Attributes.Where(a => a.Key == "sharpdeps.id").ToArray();
             if (ids.Length > 1 || (ids.Length == 1 && string.IsNullOrWhiteSpace(ids[0].Source.Scalar.Text)))
@@ -1046,8 +1032,6 @@ public static partial class CliIndexer
                 .Order(StringComparer.Ordinal).ToArray();
             identities[firstChanged + i] = identities[firstChanged + i] with
             {
-                MentionCount = resolution.Mentions.Count,
-                HeadingStart = resolution.HeadingStart,
                 BindingNames = keys,
                 BindingHash = markdownOnly ? null : BindingHash(names!, keys, codeCatalog.Coverage, token),
                 Diagnostics = projection.ProjectionReasons.Concat(resolution.Reasons).Distinct(StringComparer.Ordinal).ToArray()
@@ -1082,6 +1066,7 @@ public static partial class CliIndexer
             EditProofs = editProofs,
             ProjectedRelations = semanticEdges,
             TrackedKey = trackedKey,
+            Partition = markdownOnly ? previous!.Partition : null,
             OmittedCodeNodes = markdownOnly ? previous!.OmittedCodeNodes : 0,
             DeferredSearchLength = markdownOnly ? previous!.DeferredSearchLength : null,
             DeferredCodeEdges = markdownOnly ? previous!.DeferredCodeEdges : null,
@@ -1160,15 +1145,10 @@ public static partial class CliIndexer
                 SectionTokens = sections.SectionTokens,
                 SectionIdentityTextHash = sections.TextHash
             }, prepared, true, token);
-            var tail = TailStart(input.Text, prepared);
             var identity = new IndexDocumentIdentity(uuid, input.File.RelativePath, null, input.File.ContentHash,
                 scope, sections.Snapshot.ParserVersion, sections.Snapshot.ContractVersion, sections.Snapshot.ProfileId,
                 sections.Snapshot.OptionsHash, sections.Snapshot.Sections.Select(s =>
-                    new IndexSectionIdentity(s.LocalKey, s.Token, s.HeadingKey, s.BodyHash)).ToArray())
-            {
-                TailStart = tail,
-                Paragraphs = tail == null ? null : CaptureParagraphs(input.Text, prepared, projection)
-            };
+                    new IndexSectionIdentity(s.LocalKey, s.Token, s.HeadingKey, s.BodyHash)).ToArray());
             return (identity, projection, prepared);
         }
 

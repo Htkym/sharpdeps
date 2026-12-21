@@ -18,10 +18,8 @@ internal static class SavedEvidence
         using var w = new SnapshotEncoder(output);
         var g = snapshot.Graph;
         var workspace = Guid.ParseExact(g.WorkspaceId[3..], "N");
-        var tails = lookupNodes == null && snapshot.Documents.Count != 0;
-        var localKeys = tails && snapshot.Documents is [{ LocalKeys: true }];
         Dictionary<string, int>? owners = null;
-        if (!tails && lookupNodes == null && g.SymbolOccurrences.Count >= 512)
+        if (lookupNodes == null && g.SymbolOccurrences.Count >= 512)
         {
             var variants = g.Variants.Index().ToDictionary(pair => pair.Item.Id, pair => pair.Index + 1);
             owners = new(g.SymbolOccurrences.Count, StringComparer.Ordinal);
@@ -31,7 +29,7 @@ internal static class SavedEvidence
                 if (variants.TryGetValue(occurrence.VariantId, out var number)) owners.TryAdd(occurrence.LogicalSymbolId, number);
             }
         }
-        w.Write((byte)(owners != null ? 12 : localKeys ? 11 : tails ? 10 : lookupNodes is null ? 2 : 3));
+        w.Write((byte)(owners != null ? 12 : lookupNodes is null ? 2 : 3));
         w.Text(g.WorkspaceId); w.Text(g.SnapshotId); w.Write(g.Generation); w.Write((int)g.Coverage);
         w.Items(g.Variants, v =>
         {
@@ -72,7 +70,6 @@ internal static class SavedEvidence
             if (e.SourceOccurrenceId is null) w.Text(e.VariantId);
             w.Text(e.Kind); w.Write7BitEncodedInt((int)e.Certainty); w.Text(e.Producer); Location(e.Evidence);
             w.Text(e.Origin); w.Binding(e.ExtensionBinding); w.Http(e.HttpGetDeclaration);
-            if (localKeys && e.Producer == "markdown-symbol-resolver") return;
             var derived = derivedIds && e is
                 { Producer: "roslyn-operation" or "roslyn-declaration", SourceOccurrenceId: not null,
                     TargetOccurrenceId: not null, Evidence.ContentHash: not null }
@@ -98,26 +95,10 @@ internal static class SavedEvidence
             w.Items(d.Sections, s =>
             {
                 w.Text(s.LocalKey); w.Text(s.Token); w.Text(s.HeadingKey); w.Text(s.BodyHash);
-                if (tails) w.Write(s.WasAppendable);
             });
             w.Items(d.Diagnostics, w.Text);
-            if (tails)
-            {
-                w.Write7BitEncodedInt((d.TailStart ?? -1) + 1);
-                w.Items(d.BindingNames, w.Text);
-                w.Text(d.BindingHash);
-                w.Write7BitEncodedInt((d.MentionCount ?? -1) + 1);
-                w.Write7BitEncodedInt((d.HeadingStart ?? -1) + 1);
-                w.Items(d.Paragraphs, p =>
-                {
-                    w.Write7BitEncodedInt(p.Section);
-                    w.Write7BitEncodedInt(p.Start);
-                    w.Write7BitEncodedInt(p.Length);
-                    w.Write7BitEncodedInt(p.Offset);
-                    w.Write7BitEncodedInt(p.BodyStart);
-                    w.Write7BitEncodedInt(p.BodyEnd);
-                });
-            }
+            w.Items(d.BindingNames, w.Text);
+            w.Text(d.BindingHash);
         });
         w.Items(snapshot.Aliases, a =>
         {
@@ -186,7 +167,7 @@ internal static class SavedEvidence
 
     internal static IndexSnapshot Decode(byte[] bytes, CancellationToken token,
         IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, IReadOnlyDictionary<string, string>? rebound = null,
-        IReadOnlyList<HarnessNode>? lookupNodes = null, string? partitionKey = null, bool documentPart = false)
+        IReadOnlyList<HarnessNode>? lookupNodes = null, string? partitionKey = null)
     {
         try
         {
@@ -197,8 +178,7 @@ internal static class SavedEvidence
             using var input = new MemoryStream(data);
             using var r = new SnapshotDecoder(input, token);
             var format = r.ReadByte();
-            var localKeys = format is 9 or 11 && documentPart;
-            if (lookupNodes is null ? !localKeys && format is not (2 or 4 or 5 or 6 or 7 or 8 or 10 or 12) : format != 3)
+            if (lookupNodes is null ? format is not (2 or 12) : format != 3)
                 throw new InvalidDataException();
             var id = r.Required();
             var workspace = Guid.ParseExact(id[3..], "N");
@@ -245,7 +225,6 @@ internal static class SavedEvidence
                 var variant = source is null ? r.Text() : source.VariantId;
                 var edge = new HarnessEdge("", from, to, source?.Id, target?.Id, variant, r.Required(),
                     (HarnessCertainty)r.Read7BitEncodedInt(), r.Required(), Location(), r.Text(), r.Binding(), r.Http());
-                if (localKeys && edge.Producer == "markdown-symbol-resolver") return edge;
                 return edge with { Id = r.ReadBoolean() ? r.ReadString() : EdgeId(workspace, edge) ?? throw new InvalidDataException() };
             });
             var legacy = r.RequiredItems(() =>
@@ -262,20 +241,11 @@ internal static class SavedEvidence
                 edges, legacy, markdown, diagnostics);
             var documents = r.RequiredItems(() => new IndexDocumentIdentity(new Guid(r.ReadBytes(16)), r.Required(),
                 r.Text(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(),
-                r.RequiredItems(() => new IndexSectionIdentity(r.Required(), r.Required(), r.Text(), r.Text())
-                {
-                    WasAppendable = format >= 10 && r.ReadBoolean()
-                }))
+                r.RequiredItems(() => new IndexSectionIdentity(r.Required(), r.Required(), r.Text(), r.Text())))
                 {
                     Diagnostics = r.RequiredItems(r.Required),
-                    LocalKeys = localKeys,
-                    TailStart = format >= 4 && r.Read7BitEncodedInt() is > 0 and var tail ? tail - 1 : null,
-                    BindingNames = format >= 5 ? r.Items(r.Required) : null,
-                    BindingHash = format >= 5 ? r.Text() : null,
-                    MentionCount = format >= 6 && r.Read7BitEncodedInt() is > 0 and var count ? count - 1 : null,
-                    HeadingStart = format >= 8 && r.Read7BitEncodedInt() is > 0 and var heading ? heading - 1 : null,
-                    Paragraphs = format >= 7 ? r.Items(() => new ParagraphProof(r.Read7BitEncodedInt(), r.Read7BitEncodedInt(),
-                        r.Read7BitEncodedInt(), r.Read7BitEncodedInt(), r.Read7BitEncodedInt(), r.Read7BitEncodedInt())) : null
+                    BindingNames = r.Items(r.Required),
+                    BindingHash = r.Text()
                 });
             var aliases = r.RequiredItems(() => new IndexAlias(r.Required(), r.Required(), r.Required(),
                 r.Required(), (HarnessCertainty)r.Read7BitEncodedInt()));

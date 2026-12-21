@@ -200,7 +200,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 CliIndexBuild? built = null;
                 try
                 {
-                    if (batch.VerifyWatchInputs != null || executor != null && !batch.Update.Full && Watch != null)
+                    if (batch.VerifyWatchInputs != null || executor != null && !batch.Update.Full && writer.CanReadSnapshot)
                         batch.Update = IncrementalSyncPlanner.Plan(batch.Update, operation.Token);
                     var unchanged = executor != null && batch.Update.Noop is { } previous
                         && Current(previous, operation.Token);

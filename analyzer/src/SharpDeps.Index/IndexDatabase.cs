@@ -84,7 +84,7 @@ internal static class IndexDatabase
     {
         using var transaction = c.BeginTransaction();
         Execute(c, transaction, Schema);
-        Execute(c, transaction, "INSERT INTO meta VALUES('schema_version','6'),('tool_version','2.0.0'),('state_epoch','0'),('fts_storage','contentless'),('workspace_id',$workspace),('created_utc',$utc)",
+        Execute(c, transaction, "INSERT INTO meta VALUES('schema_version','6'),('tool_version','2.0.0'),('state_epoch','0'),('workspace_id',$workspace),('created_utc',$utc)",
             ("$workspace", workspace), ("$utc", DateTimeOffset.UtcNow.ToString("o")));
         Execute(c, transaction, $"PRAGMA user_version={schemaVersion}; PRAGMA application_id={ApplicationId};");
         transaction.Commit();
@@ -130,12 +130,19 @@ internal static class IndexDatabase
         using var stream = new BrotliStream(input, CompressionMode.Decompress);
         using var result = new MemoryStream();
         Span<byte> buffer = stackalloc byte[8192];
-        int count;
-        while ((count = stream.Read(buffer)) > 0)
+        try
         {
-            if (result.Length + count > limit)
-                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Compressed input exceeds its size limit.");
-            result.Write(buffer[..count]);
+            int count;
+            while ((count = stream.Read(buffer)) > 0)
+            {
+                if (result.Length + count > limit)
+                    throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Compressed input exceeds its size limit.");
+                result.Write(buffer[..count]);
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or InvalidDataException)
+        {
+            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid compressed data.", error);
         }
         return result.ToArray();
     }
@@ -230,7 +237,6 @@ internal static class IndexDatabase
             scope UNINDEXED,
             title_tokens,
             body_tokens,
-            content='',
             tokenize='unicode61 remove_diacritics 2'
         );
         """;

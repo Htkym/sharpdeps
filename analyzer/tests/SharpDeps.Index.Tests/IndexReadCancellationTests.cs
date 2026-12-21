@@ -10,18 +10,15 @@ using Xunit;
 public sealed class IndexReadCancellationTests
 {
     [Fact]
-    public async Task CancellingDocumentPreparationReleasesTheReadConnection()
+    public void CancellingInputLoadingReleasesTheReadConnection()
     {
         using var fixture = new Fixture();
         using (var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Workspace, true))
             writer.Commit(IndexStage.Create(fixture.Snapshot), TestContext.Current.CancellationToken);
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        var inputs = SyncInputs.Load(fixture.IndexPath, Task.FromResult(fixture.Workspace), _ =>
-        {
-            cancellation.Cancel();
-            return "Guide.md";
-        }, cancellation.Token);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => inputs.PendingDocument!);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            SyncInputs.Load(fixture.IndexPath, Task.FromResult(fixture.Workspace), cancellation.Token));
         using var exclusive = File.Open(fixture.IndexPath, FileMode.Open, FileAccess.Read, FileShare.None);
     }
 

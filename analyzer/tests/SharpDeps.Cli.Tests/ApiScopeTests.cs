@@ -98,7 +98,7 @@ public sealed partial class IncrementalSyncTests
         var appended = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
         try
         {
-            Assert.NotNull(appended.AppendedText);
+            Assert.Equal("markdown-delta", appended.SyncMode);
             appended.Publish(writer, token);
             appended.AdoptCommittedState?.Invoke();
         }

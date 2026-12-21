@@ -131,7 +131,7 @@ public sealed partial class IncrementalSyncTests
             Assert.NotEmpty(prior.Search("WindyBay", token: token));
         if (appendFirst) Assert.Contains("NorthPort", Children());
         File.WriteAllText(path, original);
-        await Publish(anchor != "windybay");
+        await Publish();
         if (appendFirst)
         {
             var children = Children();
@@ -152,19 +152,18 @@ public sealed partial class IncrementalSyncTests
         if (anchor == null)
         {
             File.AppendAllText(path, "\nNext paragraph.\n");
-            await Publish(false);
+            await Publish();
         }
 
         string Children() => IndexTools.Query(fixture.Root, options.IndexPath, "relations",
             JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, symbol = "Context",
                 edgeKinds = new[] { "contains" }, direction = "outgoing" }), cancellationToken: token);
 
-        async Task Publish(bool fast = true)
+        async Task Publish()
         {
             var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
                 new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
-            if (fast) Assert.NotNull(delta.AppendedText);
-            else Assert.Null(delta.AppendedText);
+            Assert.Equal("markdown-delta", delta.SyncMode);
             delta.Publish(writer, token);
             delta.AdoptCommittedState!();
             delta.DiscardPreparedState!();
@@ -193,7 +192,7 @@ public sealed partial class IncrementalSyncTests
             var build = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
             try
             {
-                Assert.Equal(0, build.MarkdownPrepareCalls);
+                Assert.Equal(1, build.MarkdownPrepareCalls);
                 build.Publish(writer, token);
                 build.AdoptCommittedState!();
             }
@@ -394,10 +393,9 @@ public sealed partial class IncrementalSyncTests
         var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
             new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
         Assert.Equal("markdown-delta", delta.SyncMode);
-        Assert.Equal(0, delta.MarkdownPrepareCalls);
+        Assert.Equal(1, delta.MarkdownPrepareCalls);
         if (anchor == "app")
         {
-            Assert.NotNull(delta.AppendedText);
             var timestamp = File.GetLastWriteTimeUtc(path);
             File.WriteAllText(path, prefix + edit.Replace("Additional", "Mdditional").Replace("変更", "追加"));
             File.SetLastWriteTimeUtc(path, timestamp);
@@ -409,8 +407,7 @@ public sealed partial class IncrementalSyncTests
             File.SetLastWriteTimeUtc(path, timestamp);
         }
         delta.Publish(writer, token);
-        if (delta.AppendedText != null)
-            Assert.Equal("INDEX_GENERATION_CONFLICT", Assert.Throws<IndexStoreException>(() => delta.Publish(writer, token)).Code);
+        Assert.Equal("INDEX_GENERATION_CONFLICT", Assert.Throws<IndexStoreException>(() => delta.Publish(writer, token)).Code);
         delta.AdoptCommittedState!();
         delta.DiscardPreparedState!();
         using var actual = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
@@ -444,20 +441,6 @@ public sealed partial class IncrementalSyncTests
         var code = Locate("code");
         Assert.Contains("App.cs:", code);
         Assert.DoesNotContain("Guide.md:", code);
-        if (anchor != "app" || !edit.StartsWith('\n')) return;
-        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = options.IndexPath, Pooling = false
-        }.ToString());
-        db.Open();
-        using var command = db.CreateCommand();
-        command.CommandText = "UPDATE meta SET value=zeroblob(length(value)) WHERE key='markdown_validated'";
-        Assert.Equal(1, command.ExecuteNonQuery());
-        File.AppendAllText(path, "\n## Another change\n");
-        var fallback = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
-            new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
-        Assert.Null(fallback.AppendedText);
-        fallback.DiscardPreparedState!();
     }
 
     [Fact]
@@ -492,6 +475,48 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task TwoDocumentChangesRecheckIncomingAnchorsWithoutRewritingTheThirdFile()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        var path = Path.Combine(fixture.Root, "Guide.md");
+        var extra = Path.Combine(fixture.Root, "More.md");
+        File.WriteAllText(path, "# Start\n\nBefore\n");
+        File.WriteAllText(extra, "# More\n\nOldMarker\n");
+        File.WriteAllText(Path.Combine(fixture.Root, "Index.md"), "[start](Guide.md#start)\n");
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = options.IndexPath, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            CREATE TRIGGER protect_unchanged BEFORE DELETE ON symbols
+            WHEN OLD.file_id NOT IN (SELECT file_id FROM files WHERE path IN ('Guide.md','More.md'))
+            BEGIN SELECT RAISE(ABORT, 'unchanged symbol'); END;
+            """;
+        command.ExecuteNonQuery();
+        File.WriteAllText(path, "# Next\n\nAfter\n");
+        File.WriteAllText(extra, "# More\n\nNewMarker\n");
+        using var executor = new CoordinatorExecutor(writer);
+        var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+        try
+        {
+            Assert.Equal(2, delta.MarkdownPrepareCalls);
+            delta.Publish(writer, token);
+            delta.AdoptCommittedState!();
+        }
+        finally { delta.DiscardPreparedState!(); }
+        command.CommandText = "SELECT status FROM doc_links WHERE raw_target='Guide.md#start'";
+        Assert.Equal(2L, command.ExecuteScalar());
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.Empty(reader.Search("OldMarker", token: token));
+        Assert.NotEmpty(reader.Search("NewMarker", token: token));
+        Assert.Equal(3, reader.Snapshot(token).Documents.Count);
+    }
+
+    [Fact]
     public async Task AlternatingDocumentEditsKeepTheOtherDocumentsLinksAndSearchText()
     {
         using var fixture = new Fixture();
@@ -514,7 +539,7 @@ public sealed partial class IncrementalSyncTests
                 new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
             try
             {
-                Assert.NotNull(delta.AppendedText);
+                Assert.Equal("markdown-delta", delta.SyncMode);
                 delta.Publish(writer, token);
                 delta.AdoptCommittedState!();
             }
@@ -569,22 +594,8 @@ public sealed partial class IncrementalSyncTests
         }.ToString());
         db.Open();
         using var command = db.CreateCommand();
-        if (changeDocument)
-        {
-            var plan = request.Options.Plan!;
-            var preparation = CliIndexer.PrepareAppendAsync(request.Options, token);
-            Assert.NotNull(preparation);
-            Assert.NotNull(await preparation);
-            var staged = options with { Plan = plan with { PreparedDocument = preparation } };
-            command.CommandText = "UPDATE doc_links SET status=2 WHERE link_kind=1";
-            Assert.Equal(1, command.ExecuteNonQuery());
-            Assert.Null(CliIndexer.TryBuildAppend(staged, writer, token));
-            command.CommandText = "UPDATE doc_links SET status=1 WHERE link_kind=1";
-            Assert.Equal(1, command.ExecuteNonQuery());
-            request = request with { Options = staged };
-        }
         var delta = await executor.BuildAsync(request, token);
-        Assert.NotNull(delta.AppendedText);
+        Assert.Equal("markdown-delta", delta.SyncMode);
         command.CommandText = changeDocument
             ? "SELECT value FROM meta WHERE key=$key"
             : "SELECT body_compressed FROM generated_bodies WHERE content_hash=$key";

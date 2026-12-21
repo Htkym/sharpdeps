@@ -32,9 +32,7 @@ internal sealed record MemberInsertion(string SourceId, int Offset, int Length, 
                 UPDATE symbols SET signature=$new WHERE sid=$sid AND file_id=$file AND signature=$old AND full_name=$name
                 """, ("$new",Search.Signature), ("$sid",sid), ("$file",file), ("$old",old.Signature), ("$name",Binding.FullName));
             if (Convert.ToInt32(scalar("SELECT changes()")) != 1) throw Invalid();
-            var prior = GraphProjection.Terms(Member.Name, Binding.FullName, Search.Path, Search with { Signature = old.Signature });
-            execute("INSERT INTO search_fts(search_fts,rowid,title_tokens,body_tokens) VALUES('delete',$sid,$title,$body)",
-                ("$sid",sid), ("$title",prior.Title), ("$body",prior.Body));
+            execute("DELETE FROM search_fts WHERE rowid=$sid", ("$sid",sid));
         }
         else
         {

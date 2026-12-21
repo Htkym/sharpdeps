@@ -159,29 +159,6 @@ public static partial class CliApplication
         }
     }
 
-    private static async Task<CoordinatorResult?> ResumeDocumentAsync(IndexWriter writer,
-        CoordinatorUpdate selection, CancellationToken token)
-    {
-        Task? preparation = null;
-        try
-        {
-            var update = IncrementalSyncPlanner.Plan(selection, token, Task.FromResult(writer.WorkspaceUuid));
-            preparation = PendingReads(update.Options.Plan);
-            if (update.Options.Plan is not { MarkdownOnly: true, Changed.Length: 1 }) return null;
-            preparation = PrepareDocument(ref update, preparation, token);
-            return TryCommitDocument(writer, ref update, token);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or IndexStoreException
-            or CliIndexException or CliFailure)
-        {
-            return null;
-        }
-        finally
-        {
-            if (preparation != null) await preparation.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
-    }
-
     private static async Task<int> RunWatchWorkerAsync(string[] args, CancellationToken token)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -220,11 +197,7 @@ public static partial class CliApplication
             try { lifetime.Cancel(); }
             catch (ObjectDisposedException) { }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        var window = new WatchWindow(identity, revision, wake, changes, poll)
-        {
-            Resumed = revision > 0 && !poll && !selection.Full && writer.CanReadSnapshot
-                ? await ResumeDocumentAsync(writer, selection, lifetime.Token) : null
-        };
+        var window = new WatchWindow(identity, revision, wake, changes, poll);
         await using var owner = new CliCoordinator(writer, window: window);
         owner.StartWatch(selection, WatchResync);
         await Console.Out.WriteLineAsync(id.ToString("N"));
