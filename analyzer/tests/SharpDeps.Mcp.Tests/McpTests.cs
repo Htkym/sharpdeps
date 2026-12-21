@@ -14,6 +14,7 @@ public sealed class McpTests
         Assert.Equal(["locate", "inspect", "relations", "read", "check_docs", "sync"], tools.Select(tool => tool.GetProperty("name").GetString()));
         var wire = JsonSerializer.SerializeToUtf8Bytes(new { tools });
         Assert.InRange(wire.Length + Encoding.UTF8.GetByteCount(McpHost.Instructions), 1, 5000);
+        McpQueryAdapter.ValidateArguments("inspect", JsonElement.Parse("""{"queries":["A","B","C","D","E","F","G","H"]}"""));
         foreach (var tool in tools)
         {
             var readOnly = tool.TryGetProperty("annotations", out var annotations) &&
@@ -28,7 +29,7 @@ public sealed class McpTests
 
     [Theory(DisplayName = "Malformed calls cannot reach storage or change host permissions")]
     [InlineData("locate", "{}")]
-    [InlineData("inspect", """{"queries":["one","two","three","four","five"]}""")]
+    [InlineData("inspect", """{"queries":["A","B","C","D","E","F","G","H","I"]}""")]
     [InlineData("locate", """{"queries":["Service"],"trusted":true}""")]
     [InlineData("read", """{"targets":["Service"],"startLine":3,"endLine":2}""")]
     [InlineData("relations", """{"symbol":"A","edgeKinds":["unknown"]}""")]

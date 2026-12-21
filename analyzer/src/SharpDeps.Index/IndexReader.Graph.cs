@@ -249,20 +249,24 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         Facets(sid);
         if (symbol.Kind == "interface")
         {
-            var impls = Graph.Adjacent(sid,"incoming").Where(e => e.Kind == 1 && e.Certainty == 1 && Visible(e)).Take(4).ToArray();
-            if (impls.Length is > 0 and <= 3)
+            var implementations = Graph.Adjacent(sid,"incoming").Where(e => e.Kind == 1 && e.Certainty == 1 && Visible(e)).ToArray();
+            if (implementations.Length > 0)
             {
                 output.AppendLine("## impl_bridge");
+                var impls = implementations.OrderByDescending(e => Graph.InDegree(e.Source)).Take(4).ToArray();
                 foreach (var impl in impls)
                 {
                     output.Append($"=> {Get(impl.Source)}");
-                    foreach (var reg in Graph.Adjacent(sid).Where(e => e.Kind is >= 6 and <= 10 && e.Other(sid) == impl.Source))
+                    foreach (var reg in Graph.Adjacent(sid,"outgoing").Where(e => e.Kind is >= 6 and <= 10 && e.Target == impl.Source))
                         output.Append($" ({reg.Name} at {Site(reg)})");
                     output.AppendLine();
-                    foreach (var e in Members(impl.Source).SelectMany(id => Graph.Adjacent(id,"outgoing"))
-                        .Where(e => e.Kind is >= 4 and <= 15 && Visible(e)).OrderByDescending(e => e.Hits).Take(5))
-                        Show(e,e.Source);
                 }
+                if (implementations.Length > 4)
+                    output.AppendLine($"... +{implementations.Length - 4} more implementations (query relations with edgeKinds:[\"implements\"])");
+                foreach (var impl in impls)
+                    foreach (var e in Members(impl.Source).SelectMany(id => Graph.Adjacent(id,"outgoing"))
+                        .Where(e => e.Kind is >= 4 and <= 15 or >= 23 && Visible(e)).OrderByDescending(e => e.Hits).Take(5))
+                        Show(e,e.Source);
             }
         }
         else
@@ -276,7 +280,8 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             }
         }
         foreach (var pair in Members(sid).SelectMany(id => Graph.Adjacent(id).Select(e => (id,e)))
-            .Where(x => x.e.Kind < 18 && Visible(x.e)).OrderByDescending(x => x.e.Kind is 16 or 17)
+            .Where(x => x.e.Kind is < 18 or >= 23 && Visible(x.e) && !(symbol.Kind == "interface" && x.id == sid && x.e.Kind == 1))
+            .OrderByDescending(x => x.e.Kind is 16 or 17)
             .ThenByDescending(x => x.e.Hits).Take(12)) Show(pair.e,pair.id);
     }
 
@@ -293,7 +298,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             results.Add(target);
             var count = 0;
             foreach (var path in Graph.Shortest(source.Sid,target.Sid,direction,
-                e => e.Certainty == 1 && (kinds.Count != 0 ? Include(e) : (e.Kind <= 15 || e.Kind == 20) && Visible(e)),token))
+                e => e.Certainty == 1 && (kinds.Count != 0 ? Include(e) : e.Kind is <= 15 or 20 or >= 23 && Visible(e)),token))
             {
                 output.AppendLine($"path {++count} ({path.Length} hops)");
                 var id = source.Sid;

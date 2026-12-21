@@ -237,7 +237,7 @@ internal static class IndexDatabase
             scope UNINDEXED,
             title_tokens,
             body_tokens,
-            tokenize='unicode61 remove_diacritics 2'
+            tokenize='unicode61 remove_diacritics 2 tokenchars '':'''
         );
         """;
 }

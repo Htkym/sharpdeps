@@ -27,6 +27,7 @@ internal sealed class CsrGraphCache
     private readonly BitArray tests;
     private readonly int[] forward, reverse, incoming;
     internal bool IsTest(int sid) => sid >= 0 && sid < tests.Length && tests[sid];
+    internal int InDegree(int sid) => reverse[sid + 1] - reverse[sid];
 
     internal static CsrGraphCache Load(IndexReader reader, CancellationToken token)
     {

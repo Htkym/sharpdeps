@@ -9,7 +9,7 @@ public sealed partial class McpQueryAdapter
     internal static readonly JsonElement Tools = JsonElement.Parse("""
         [
             {"name": "locate", "title": "Search repository code and docs",
-             "description": "リポジトリのコードと文書をシェルなしで検索。Search the connected .NET repository by keyword, symbol, file name or URL route, including Blazor and Razor components. Japanese Markdown matches can link to C# declarations. Returns paths, lines and #IDs.",
+             "description": "名前が不明なら grep より先に使う。漢字1字、複合語、仕様用語、URL、ファイル名から Markdown と関連する C# 宣言を検索。Start here for concepts, routes or files. Returns paths, lines and #IDs.",
              "inputSchema": {"type": "object", "properties": {
                 "queries": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "scope": {"type": "string", "enum": ["all", "code", "docs"], "description": "Defaults to all. docs may refresh the trusted Markdown index."},
@@ -17,15 +17,15 @@ public sealed partial class McpQueryAdapter
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100}
             }, "additionalProperties": false, "required": ["queries"]}},
             {"name": "inspect", "title": "Inspect .NET symbols and dependencies",
-             "description": "型やメソッドの宣言、実装、呼び出し元、DI 登録を調べます。Look up a C# symbol or #ID in the connected repository without shell access. For service interfaces, check implementations, dependency injection lifetimes and registration sites with file paths and line numbers.",
+             "description": "型やメソッドの宣言、実装、呼び出し元をまとめて確認。Inspect C# symbols or #IDs for combined Blazor .razor and .razor.cs declarations, impl_bridge with DI registration sites, calls_via_interface and linked Markdown.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
-                "queries": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
+                "queries": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "includeBody": {"type": "boolean"},
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "relations", "description": "Trace the dependency graph in this repository. For a shortest path across methods, HTTP endpoints or SignalR hubs, pass symbol and to. For neighbors, use edgeKinds and depth (1 or 2).",
+            {"name": "relations", "description": "Use symbol and to for bidirectional shortest paths across methods, DI, HTTP and SignalR (up to 8 hops). Filter neighbors with edgeKinds to limit high fan-in.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "symbol": {"type": "string", "minLength": 1, "maxLength": 1024},

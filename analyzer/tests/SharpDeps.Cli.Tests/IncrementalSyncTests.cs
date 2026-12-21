@@ -25,6 +25,10 @@ public sealed partial class IncrementalSyncTests
             {
                 public void Send(string body) { }
             }
+            public class A : Handler, ISender { }
+            public class B : Handler, ISender { }
+            public class C : Handler, ISender { }
+            public class D : Handler, ISender { }
             """);
         await fixture.Restore(token);
         using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
@@ -35,6 +39,8 @@ public sealed partial class IncrementalSyncTests
                 trusted = true, maxChars }), true, token));
 
         var full = Inspect(5000).GetProperty("text").GetString()!;
+        Assert.Equal(4, full.Split("=> class ").Length - 1);
+        Assert.Contains("... +1 more implementations (query relations with edgeKinds:[\"implements\"])", full);
         Assert.Contains("Example.Orders.Notifications.Handler.Send [#", full);
         var compact = Inspect(full.Length - 5);
         Assert.False(compact.GetProperty("truncated").GetBoolean());

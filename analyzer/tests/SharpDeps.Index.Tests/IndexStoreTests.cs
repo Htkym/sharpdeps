@@ -649,12 +649,12 @@ public sealed class IndexStoreTests
             var snapshot = fixture.Snapshot(++generation, "BrowserDefinitionDraftService");
             snapshot = snapshot with
             {
-                SearchText = [snapshot.SearchText[0],snapshot.SearchText[1] with { Body = text + " /api/v1/displays BrowserDefinitionDraftService" }]
+                SearchText = [snapshot.SearchText[0],snapshot.SearchText[1] with { Body = text + " /api/v1/displays BrowserDefinitionDraftService fetchURL_data 取り込み プレビュー画面" }]
             };
             if (generation == 1) writer.WriteFull(snapshot,token);
             else writer.ApplyDelta(new(snapshot,["readme.md"]),token);
             using var reader = fixture.Reader();
-            foreach (var term in new[] {"Browser","DraftService","definition","/api/v1/displays","v1","displays"}
+            foreach (var term in new[] {"Browser","DraftService","definition","/api/v1/displays","v1","displays","fetch","URL","data","取込","プレビ","ビュー画","画"}
                 .Concat(Enumerable.Range(0,text.Length).SelectMany(start => Enumerable.Range(1,text.Length-start)
                     .Select(length => text.Substring(start,length)))))
                 Assert.Contains(reader.Search(term,token:token),h => h.NodeId == fixture.SectionId);
