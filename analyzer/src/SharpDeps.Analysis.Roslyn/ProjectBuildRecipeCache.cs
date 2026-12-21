@@ -143,11 +143,13 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
             var root = tree.GetRoot(token);
             if (root.ContainsDiagnostics) return null;
             var text = tree.GetText(token).ToString();
+            var inspectBodies = root.ContainsDirectives || !Ascii.IsValid(text) || text.AsSpan().ContainsAny('[', '\\') ||
+                text.Contains("AddValidation", StringComparison.Ordinal);
             var start = 0;
             foreach (var method in root.DescendantNodes(n => n is not MethodDeclarationSyntax).OfType<MethodDeclarationSyntax>())
             {
                 var body = (SyntaxNode?)method.Body ?? method.ExpressionBody;
-                if (body is null || !CanIgnoreBody(body)) continue;
+                if (body is null || inspectBodies && !CanIgnoreBody(body)) continue;
                 Append(text[start..body.SpanStart]);
                 start = body.Span.End;
             }
@@ -237,6 +239,8 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         var limitations = new ConcurrentBag<ProbeLimitation>();
         var projectErrors = new ConcurrentBag<(string Project, string? Framework, Diagnostic[] Errors)>();
         var verifyGenerated = new HashSet<string>(StringComparer.Ordinal);
+        var local = direct.Count == 1 && changes?.PreviousSource != null && paths.Count == 1 ? direct.Single() : null;
+        var bodyOnly = false;
         await Compile(direct);
         Dictionary<string, byte[]> hashes = new(StringComparer.Ordinal);
         var cascadeRequired = false;
@@ -245,13 +249,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             foreach (var key in direct)
             {
                 using var timing = PhaseMetrics.Measure("semantic.api-hash");
-                var state = states[key];
-                var variant = variants[key];
-                if (direct.Count == 1 && changes.PreviousSource != null && paths.Count == 1 &&
-                    (EditFor(built[key]) != null && variant.ErrorDiagnosticCount == 0 ||
-                     BodyOnly(graph[key], variant, built[key], changes.Operations(key), paths.Single(), token) &&
-                     (state.Retained.Length == variant.GeneratedDocumentCount ||
-                        OutputsMatch(state.Driver.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray(), changes.SavedGenerated(key)))))
+                if (key == local && bodyOnly && variants[key].ErrorDiagnosticCount == 0)
                 {
                     hashes[key] = changes.PreviousApi[key];
                     PhaseMetrics.Count("semantic.api-hash-reused", 1);
@@ -294,7 +292,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                 foreach (var id in boundary.Where(variants.ContainsKey))
                 {
                     var hash = PublicApiHashBuilder.Compute(built[id], token);
-                    var outputs = states[id].Driver.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray();
+                    var outputs = states[id].Outputs;
                     if (variants[id].ErrorDiagnosticCount != 0 || !hash.AsSpan().SequenceEqual(changes.PreviousApi[id]) ||
                         !OutputsMatch(outputs, changes.SavedGenerated(id)))
                         throw new InvalidDataException("A consumer changed beyond the verified API boundary.");
@@ -371,7 +369,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                     if (edit is not null) edits.Add(compilation, edit);
                     built[id] = compilation;
                     if (state is null) return ValueTask.CompletedTask;
-                    outputs = edit is null ? state.Driver.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray() : [];
+                    outputs = edit is null ? state.Outputs : [];
                     if (verifyGenerated.Contains(id) && !dependencies[id].Any(d => !direct.Contains(d) && variants.ContainsKey(d))
                         && state.Retained.Length == 0 && OutputsMatch(outputs, changes!.SavedGenerated(id)))
                         return ValueTask.CompletedTask;
@@ -384,17 +382,24 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                 {
                     using var diagnosis = PhaseMetrics.Measure("semantic.diagnostics");
                     token.ThrowIfCancellationRequested();
-                    var scoped = edit is not null && compilation.Options.GeneralDiagnosticOption != ReportDiagnostic.Error
+                    var retained = edit?.Generated ?? state.Retained;
+                    var tree = edit?.Body.SyntaxTree;
+                    if (id == local)
+                    {
+                        tree ??= BodyTree(recipe, outputs.Length + retained.Length, compilation, changes!.Operations(id), paths.Single(), token);
+                        if (tree is not null && outputs.Length != 0 && !OutputsMatch(outputs, changes!.SavedGenerated(id))) tree = null;
+                        bodyOnly = tree != null;
+                    }
+                    var scoped = tree is not null && compilation.Options.GeneralDiagnosticOption != ReportDiagnostic.Error
                         && !DiagnosticOptions.PromotesWarnings(compilation.Options.SpecificDiagnosticOptions)
-                        && compilation.Options.SyntaxTreeOptionsProvider is DiagnosticOptions { Promoted: false };
+                        && compilation.Options.SyntaxTreeOptionsProvider is null or DiagnosticOptions { Promoted: false };
                     var diagnostics = scoped
-                        ? compilation.GetSemanticModel(edit!.Body.SyntaxTree).GetDiagnostics(edit.Body.Parent!.Span, token)
+                        ? compilation.GetSemanticModel(tree!).GetMethodBodyDiagnostics(edit?.Body.Parent!.Span, token)
                         : compilation.GetDiagnostics(token);
-                    if (scoped) PhaseMetrics.Count("semantic.method-diagnostics", 1);
+                    if (scoped) PhaseMetrics.Count(edit is null ? "semantic.file-diagnostics" : "semantic.method-diagnostics", 1);
                     var errors = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
                     if (errors.Length > 0)
                         projectErrors.Add((recipe.Variant.ProjectName, recipe.Variant.TargetFramework, errors));
-                    var retained = edit?.Generated ?? state.Retained;
                     foreach (var document in retained) generated.Add(document);
                     var issues = new List<ProbeLimitation>();
                     foreach (var output in outputs)
@@ -464,14 +469,18 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
 
     internal static bool BodyOnly(ProjectBuildRecipe recipe, ProjectVariantInfo current, Compilation compilation,
         OperationPartition? prior, string path, CancellationToken token)
+        => current.ErrorDiagnosticCount == 0 &&
+            BodyTree(recipe, current.GeneratedDocumentCount, compilation, prior, path, token) is not null;
+
+    private static SyntaxTree? BodyTree(ProjectBuildRecipe recipe, int generatedCount, Compilation compilation,
+        OperationPartition? prior, string path, CancellationToken token)
     {
-        if (prior == null || recipe.Variant.ErrorDiagnosticCount != 0 || current.ErrorDiagnosticCount != 0 ||
-            recipe.Variant.GeneratedDocumentCount != current.GeneratedDocumentCount || recipe.Additional.Contains(path))
-            return false;
+        if (prior == null || recipe.Variant.ErrorDiagnosticCount != 0 ||
+            recipe.Variant.GeneratedDocumentCount != generatedCount || recipe.Additional.Contains(path)) return null;
         var index = Array.IndexOf(recipe.Sources, path);
         return (uint)index < (uint)prior.Trees.Length && prior.Trees[index].DeclarationHash is { Length: 32 } saved &&
             compilation.SyntaxTrees.ElementAtOrDefault(index) is { } tree && tree.FilePath == path &&
-            saved.AsSpan().SequenceEqual(OperationDependencyCollector.DeclarationHash(tree, token));
+            saved.AsSpan().SequenceEqual(OperationDependencyCollector.DeclarationHash(tree, token)) ? tree : null;
     }
 
     private static bool OutputsMatch(GeneratedSourceResult[] outputs, GeneratedSourceDocumentInfo[] saved)
@@ -547,12 +556,28 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             platform: recipe.Platform, nullableContextOptions: recipe.Nullable,
             warningLevel: settings?.WarningLevel ?? 4, generalDiagnosticOption: settings?.General ?? ReportDiagnostic.Default,
             specificDiagnosticOptions: settings?.Diagnostics, reportSuppressedDiagnostics: settings?.ReportSuppressed ?? false);
-        var metadataReferences = recipe.References.Select(r => metadata.GetOrAdd(r.Path, static path => MetadataReference.CreateFromFile(path))
-            .WithAliases(r.Aliases).WithEmbedInteropTypes(r.EmbedInteropTypes));
-        SyntaxTree Parse(string path) => CSharpSyntaxTree.ParseText(Read(path, recipe.ChecksumAlgorithm, token), parse, path, token);
-        var trees = recipe.Sources.Length < 32 ? recipe.Sources.Select(Parse)
-            : recipe.Sources.AsParallel().AsOrdered().WithCancellation(token).Select(Parse).AsSequential();
-        return CSharpCompilation.Create(recipe.AssemblyName, trees, metadataReferences, options);
+        var trees = new SyntaxTree[recipe.Sources.Length];
+        var references = new PortableExecutableReference[recipe.References.Length];
+        void Load(int i)
+        {
+            token.ThrowIfCancellationRequested();
+            if (i < trees.Length)
+            {
+                var path = recipe.Sources[i];
+                trees[i] = CSharpSyntaxTree.ParseText(Read(path, recipe.ChecksumAlgorithm, token), parse, path, token);
+                return;
+            }
+            i -= trees.Length;
+            var r = recipe.References[i];
+            references[i] = metadata.GetOrAdd(r.Path, static path => MetadataReference.CreateFromFile(path))
+                .WithAliases(r.Aliases).WithEmbedInteropTypes(r.EmbedInteropTypes);
+        }
+        var count = trees.Length + references.Length;
+        if (trees.Length < 32)
+            for (var i = 0; i < count; i++) Load(i);
+        else
+            Parallel.For(0, count, new ParallelOptions { CancellationToken = token }, Load);
+        return CSharpCompilation.Create(recipe.AssemblyName, trees, references, options);
     }
 
     private static CSharpCompilation WithDiagnosticOptions(CSharpCompilation compilation, ProjectBuildRecipe recipe,
@@ -566,7 +591,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         Func<string, GeneratedSourceDocumentInfo[]>? savedGenerated, CancellationToken token)
     {
         var compilation = CreateCompilation(recipe, token, out var parse);
-        compilation = WithDiagnosticOptions(compilation, recipe, token, out var configs);
+
         GeneratedSourceDocumentInfo[] retained = [];
         var analyzersToRun = recipe.Analyzers;
         if (savedGenerated is not null && recipe.GeneratorDeclarations is not null
@@ -577,7 +602,9 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             if (retained.Length > 0 && CanRetain(recipe, retained))
             {
                 PhaseMetrics.Count("semantic.generated-reused", retained.Length);
-                return new(compilation, CSharpGeneratorDriver.Create(Array.Empty<ISourceGenerator>()), [], retained, recipe.ChecksumAlgorithm);
+                if (recipe.Configs.Any(path => !OnlyBuildAndStyleSettings(Read(path, recipe.ChecksumAlgorithm, token))))
+                    compilation = WithDiagnosticOptions(compilation, recipe, token, out _);
+                return new(compilation, null, [], retained, recipe.ChecksumAlgorithm);
             }
             if (SdkRazorCompiler(recipe.Analyzers) is not { } razor ||
                 retained.Any(d => d.GeneratorIdentity != ProjectBuildRecipe.RazorIdentity))
@@ -587,6 +614,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                 analyzersToRun = recipe.Analyzers.Where(a => a != razor).ToArray();
             }
         }
+        compilation = WithDiagnosticOptions(compilation, recipe, token, out var configs);
         var shared = SharedRazorLoader(analyzersToRun);
         GeneratorLoader LoaderFor(string path)
         {
@@ -619,6 +647,18 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         {
             SupportsLiteralReuse = supportsLiteralReuse
         };
+    }
+
+    private static bool OnlyBuildAndStyleSettings(SourceText config)
+    {
+        foreach (var line in config.ToString().AsSpan().EnumerateLines())
+        {
+            var entry = line.Trim();
+            if (!entry.IsEmpty && entry[0] != '[' && !entry.SequenceEqual("is_global = true") &&
+                !entry.StartsWith("build_property.") && !entry.StartsWith("build_metadata.") &&
+                !entry.StartsWith("csharp_style_") && !entry.StartsWith("dotnet_style_")) return false;
+        }
+        return true;
     }
 
     private static bool CanRetain(ProjectBuildRecipe recipe, GeneratedSourceDocumentInfo[] generated) =>
@@ -721,13 +761,13 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         return tree.WithChangedText(next);
     }
 
-    private sealed class ProjectState(CSharpCompilation compilation, GeneratorDriver driver, AdditionalText[] additional,
+    private sealed class ProjectState(CSharpCompilation compilation, GeneratorDriver? driver, AdditionalText[] additional,
         GeneratedSourceDocumentInfo[] retained, SourceHashAlgorithm algorithm)
     {
         internal GeneratedSourceDocumentInfo[] Retained => retained;
         internal bool SupportsLiteralReuse { get; init; }
         private bool initial = true;
-        internal GeneratorDriver Driver { get; private set; } = driver;
+        internal GeneratedSourceResult[] Outputs => driver?.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray() ?? [];
 
         internal Compilation Latest { get; private set; } = null!;
 
@@ -750,7 +790,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                 return null;
             var generated = changes.SavedGenerated(recipe.Variant.VariantKey);
             if (!CanRetain(recipe, generated) || !(retained.Length > 0 ? retained.SequenceEqual(generated)
-                : OutputsMatch(Driver.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray(), generated))) return null;
+                : OutputsMatch(Outputs, generated))) return null;
 
             var updated = Update(tree, algorithm, token);
             var ranges = updated.GetText(token).GetChangeRanges(prior);
@@ -785,13 +825,17 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                     var current = additional[i];
                     if (!paths.Contains(current.Path)) continue;
                     additional[i] = new Input(current.Path, Read(current.Path, algorithm, token));
-                    Driver = Driver.ReplaceAdditionalText(current, additional[i]);
+                    driver = driver!.ReplaceAdditionalText(current, additional[i]);
                 }
             }
             initial = false;
-            Driver = Driver.RunGeneratorsAndUpdateCompilation(compilation.AddReferences(references), out var result, out _, token);
-            if (Driver.GetRunResult().Results.Any(r => r.Exception != null))
-                throw new InvalidDataException("Source generation failed.");
+            Compilation result = compilation.AddReferences(references);
+            if (driver is not null)
+            {
+                driver = driver.RunGeneratorsAndUpdateCompilation(result, out result, out _, token);
+                if (driver.GetRunResult().Results.Any(r => r.Exception != null))
+                    throw new InvalidDataException("Source generation failed.");
+            }
             Latest = retained.Length == 0 ? result : result.AddSyntaxTrees(retained.Select(d =>
                 CSharpSyntaxTree.ParseText(d.Text!, (CSharpParseOptions)compilation.SyntaxTrees.First().Options,
                     d.FilePath!, Encoding.UTF8, token)));
