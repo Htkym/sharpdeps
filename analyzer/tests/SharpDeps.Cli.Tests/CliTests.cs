@@ -1202,7 +1202,9 @@ public sealed partial class CliTests
             previous = reader.Snapshot();
         var build = await CliIndexer.BuildForPublicationAsync(new(root, project, fixture.IndexPath, fixture.Uuid,
             ProjectPaths: [project]), previous, deadline.Token);
-        Assert.Contains(build.Snapshot.Files, f => f.Kind == "reference" && f.RelativePath == ".nuget/SharpDeps.Analysis.Contracts.dll");
+        Assert.DoesNotContain(build.Snapshot.Files, f => f.Kind == "reference");
+        Assert.Contains(build.Snapshot.Projects.SelectMany(p => p.References),
+            r => r.Path == ".nuget/SharpDeps.Analysis.Contracts.dll" && r.ContentHash.Length == 64);
         var replacement = Path.Combine(root, "replacement.dll");
         File.Copy(typeof(IndexReader).Assembly.Location, replacement);
         File.Move(replacement, reference, overwrite: true);

@@ -9,7 +9,7 @@ using SharpDeps.Index;
 public static partial class CliIndexer
 {
     private static IndexSnapshot? TryRefreshContent(IndexSnapshot previous, Dictionary<string,InputText> manifest,
-        IEnumerable<IndexFile> references, IReadOnlyList<IndexProject> projects, IReadOnlyDictionary<string,long> external,
+        IReadOnlyList<IndexProject> projects, IReadOnlyDictionary<string,long> external,
         string[] changed, List<CliProjectReuse.Cached> builds, Dictionary<string,CliProjectReuse.Cached> cached,
         IReadOnlySet<string> reused, string snapshotId, long generation, List<HarnessProjectVariant> variants,
         SymbolIndex symbols, Dictionary<string,int> offsets, CancellationToken token)
@@ -18,7 +18,7 @@ public static partial class CliIndexer
             || external.Count != previous.ExternalInputs.Count
             || external.Any(e => !previous.ExternalInputs.TryGetValue(e.Key, out var stamp) || stamp != e.Value))
             return null;
-        var files = manifest.Values.Select(i => i.File).Concat(references)
+        var files = manifest.Values.Select(i => i.File)
             .OrderBy(f => f.RelativePath, StringComparer.Ordinal).ToArray();
         if (files.Length != previous.Files.Count) return null;
         SourceDelta? delta = null;

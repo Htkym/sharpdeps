@@ -95,7 +95,7 @@ internal static class IncrementalSyncPlanner
                 Options = options with { Plan = plan with { Previous = reader } },
                 Noop = !plan.Rebuild && plan.Changed.Length == 0
                     ? new(reader.WorkspaceId, reader.SnapshotId, reader.Generation, reader.Coverage.ToString(),
-                        "noop", reader.Files.Count, reader.NodeCount, reader.EdgeCount) : null
+                        "noop", IndexFileKinds.TrackedCount(reader.Files), reader.NodeCount, reader.EdgeCount) : null
             };
             transferred = plan.Confirmation != null;
             return result;

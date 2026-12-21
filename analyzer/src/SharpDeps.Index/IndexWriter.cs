@@ -289,8 +289,8 @@ public sealed partial class IndexWriter : IDisposable
                     {
                         var project = snapshot.Projects[i];
                         if (ReferenceEquals(previous!.Projects[i], project)) continue;
-                        Execute("UPDATE projects SET api_hash=$api,build_cache_blob=$cache WHERE path=$path",
-                            ("$api",project.ApiHash), ("$cache",project.EncodeCache()), ("$path",project.Path));
+                        Execute("UPDATE projects SET api_hash=$api,build_cache_blob=$cache,pe_references=$refs WHERE path=$path",
+                            ("$api",project.ApiHash), ("$cache",project.EncodeCache()), ("$refs",project.EncodeReferences()), ("$path",project.Path));
                     }
                 }
 
@@ -348,7 +348,7 @@ public sealed partial class IndexWriter : IDisposable
                             return true;
                         }
                         using var command = IndexDatabase.Command(connection, transaction,
-                            "SELECT name, full_name, path, symbols.kind, signature FROM symbols JOIN files USING(file_id) WHERE sid=$sid", ("$sid", sid));
+                            "SELECT name, full_name, path, symbols.kind, signature FROM symbols JOIN all_files USING(file_id) WHERE sid=$sid", ("$sid", sid));
                         using var row = command.ExecuteReader();
                         if (!row.Read()) throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing prior symbol.");
                         var metadata = oldTerms!.GetValueOrDefault(nodeId);

@@ -14,14 +14,21 @@ public static class MarkdownRuntimePin
     public const string ParserVersion = "1/" + CanonicalSourceHash;
     public const string ProfileId = "lithosharp-markdown/1";
 
+    private static readonly Lazy<bool> Verified = new(Verify);
+
     public static void RequireLoaded(string expectedParserVersion)
     {
         if (!string.Equals(expectedParserVersion, ParserVersion, StringComparison.Ordinal))
             throw new InvalidOperationException("The requested Markdown parser stamp differs from the fixed runtime pin.");
+        if (!Verified.Value)
+            throw new InvalidOperationException("The loaded Markdown runtime artifact cannot be verified.");
+    }
+
+    private static bool Verify()
+    {
         var path = typeof(MarkdownParser).Assembly.Location;
         using var stream = string.IsNullOrEmpty(path) ? null : File.OpenRead(path);
-        if (stream == null || Convert.ToHexStringLower(SHA256.HashData(stream)) != RuntimeAssemblySha256)
-            throw new InvalidOperationException("The loaded Markdown runtime artifact cannot be verified.");
+        return stream != null && Convert.ToHexStringLower(SHA256.HashData(stream)) == RuntimeAssemblySha256;
     }
 
     internal static void RequireFacts(MarkdownDocument facts)

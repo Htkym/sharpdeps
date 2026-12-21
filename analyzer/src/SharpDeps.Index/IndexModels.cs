@@ -10,9 +10,12 @@ public sealed record IndexFile(string SourceId, string RelativePath, string Kind
 {
     public long MtimeNs { get; init; }
 }
+public sealed record IndexReference(string Path, long MtimeNs, string ContentHash, long ByteLength);
 public sealed record IndexProject(string Name, string Path, string Tfm, byte[] CsprojHash, byte[] AssetsHash,
     byte[] ApiHash, byte[] BuildCache)
 {
+    public IndexReference[] References { get; init; } = [];
+    internal byte[] EncodeReferences() => IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(References), 1);
     private readonly byte[] bytes = BuildCache;
     private readonly int? expandedLength;
 
@@ -83,6 +86,9 @@ public sealed record IndexPackageBody(string SourceId, string Body);
 /// <summary>Input kinds whose text is retained in the snapshot, not read from disk.</summary>
 public static class IndexFileKinds
 {
+    internal static int TrackedCount(IEnumerable<IndexFile> files) =>
+        files.Count(f => !f.Deleted && f.Kind is not (GeneratedSource or PackageSource));
+
     public const string GeneratedSource = "generatedSource";
     public const string PackageSource = "packageSource";
 }

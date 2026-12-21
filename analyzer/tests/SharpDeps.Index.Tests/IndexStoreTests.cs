@@ -865,13 +865,13 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
-    public void GeneratedBodyRoundTripsAndNewIndexesUseSchema5()
+    public void GeneratedBodyRoundTripsAndNewIndexesUseSchema6()
     {
         using var fixture = new StoreFixture();
         var snapshot = WithGeneratedBody(fixture.Snapshot(1, "Before"), "public class Generated { } // café 😀\n");
         using (var writer = fixture.Writer())
         {
-            Assert.Equal(5, writer.SchemaVersion);
+            Assert.Equal(6, writer.SchemaVersion);
             writer.Commit(IndexStage.Create(snapshot));
         }
         using var reader = fixture.Reader();

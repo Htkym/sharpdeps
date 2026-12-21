@@ -1,0 +1,93 @@
+from pathlib import Path
+import json
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from contextlib import closing
+
+
+def corpus(root,reference,files=1954):
+    root.mkdir(parents=True)
+    (root/"NuGet.Config").write_text("<configuration><packageSources><clear /></packageSources></configuration>")
+    (root/"Directory.Build.props").write_text("""<Project><PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework><EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo><GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    </PropertyGroup></Project>""")
+    (root/"Services.slnx").write_text("<Solution>"+''.join(f'<Project Path="Area{i}/Area{i}.csproj"/>' for i in range(26))+"</Solution>")
+    (root/".gitignore").write_text("bin/\nobj/\n.sharpdeps/\n")
+    for i in range(26):
+        p=root/f'Area{i}'
+        p.mkdir()
+        refs='<ProjectReference Include="../Area0/Area0.csproj"/>' if i else ''
+        if i==1:
+            shutil.copy(reference,p/"SharpDeps.Analysis.Contracts.dll")
+            refs+='<Reference Include="SharpDeps.Analysis.Contracts"><HintPath>SharpDeps.Analysis.Contracts.dll</HintPath></Reference>'
+        sdk="Microsoft.NET.Sdk"
+        if i==25:
+            sdk+=".Razor"
+            refs+='<FrameworkReference Include="Microsoft.AspNetCore.App"/>'
+            (p/'Dashboard.razor').write_text('@page "/dashboard"\n<h1>@Area25.Device25.Run(42)</h1>\n')
+        (p/f'Area{i}.csproj').write_text(f'<Project Sdk="{sdk}"><ItemGroup>{refs}</ItemGroup></Project>')
+    for j in range(files):
+        i=j%26
+        methods=''.join(f'    public static int Compute{k}(int value) => Normalize(value) + Scale(value) + Limit(value) + {k};\n' for k in range(13))
+        (root/f'Area{i}/Device{j}.cs').write_text(f"""namespace Area{i};
+public static class Device{j}
+{{
+    public static int Run(int value) => Compute0(value) + Compute1(value) + Compute2(value);
+    private static int Normalize(int value) => value + 100;
+    private static int Scale(int value) => value * 3;
+    private static int Limit(int value) => value % 60;
+{methods}}}
+""")
+    for i in range(45):
+        (root/f'Guide{i}.md').write_text(f'# 機器管理 {i}\n\n' + ''.join(f'## 取り込み設定 {j}\n\n`Device{i+j}` の取り込み結果を表示する。\n\n' for j in range(30)),encoding="utf8")
+    subprocess.run(["dotnet","restore","Services.slnx","-v:q"],cwd=root,check=True)
+
+def sync(root, cli, *args):
+    start = time.perf_counter()
+    process = subprocess.run(["dotnet", cli, "sync", "--trusted", "--root", root, "--json", "--quiet", *args],
+                             stdout=subprocess.PIPE, check=True)
+    elapsed = 1000 * (time.perf_counter() - start)
+    result = json.loads(process.stdout)
+    print(json.dumps({"ms": round(elapsed, 2), **result}), flush=True)
+    return result
+
+
+def inputs(root):
+    with closing(sqlite3.connect((root / ".sharpdeps/index.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (6,)
+        assert db.execute("SELECT count(*) FROM projects").fetchone() == (26,)
+        paths = {row[0] for row in db.execute("SELECT path FROM files")}
+        assert len(paths) == 2029 and not any(path.endswith(".dll") for path in paths)
+        assert db.execute("SELECT length(pe_references) FROM projects WHERE name='Area1'").fetchone()[0] > 0
+        return paths
+
+
+def verify(root, cli):
+    corpus(root, cli.with_name("SharpDeps.Analysis.Contracts.dll"))
+    before = sync(root, cli)
+    assert before["syncMode"] == "tier2-full" and before["files"] == 2029
+    assert before["nodes"] >= 30997 and before["edges"] >= 91647
+    paths = inputs(root)
+    source = root / "Area25/Device25.cs"
+    metrics = root / ".sharpdeps/metrics"
+    text = source.read_text()
+    for number in (101, 102):
+        source.write_text(text.replace("value + 100", f"value + {number}"))
+        after = sync(root, cli, "--metrics-directory", metrics)
+        assert after["syncMode"] == "tier1a-local" and after["epoch"] == before["epoch"] + 1
+        assert after["snapshotId"] != before["snapshotId"] and after["files"] == len(paths)
+        assert inputs(root) == paths
+        before = after
+    logs = list(metrics.glob("*.jsonl"))
+    assert len(logs) == 2
+    for log in logs:
+        phases = {json.loads(line)["payload"].get("phase") for line in log.read_text(encoding="utf-8-sig").splitlines()}
+        assert "writer.commit" in phases and phases.isdisjoint({"graph.project", "projection.adjacency"})
+
+
+if __name__ == "__main__":
+    verify(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())

@@ -49,7 +49,7 @@ internal sealed class MarkdownTransaction : IDisposable
             if (Value("PRAGMA journal_mode") is not "wal")
                 throw new IndexStoreException("INDEX_WAL_UNAVAILABLE", "The index requires WAL mode.");
             if (Value("PRAGMA user_version") is not (long)IndexDatabase.CurrentSchemaVersion ||
-                Value("PRAGMA application_id") is not (long)IndexDatabase.ApplicationId || Meta("schema_version") is not "5")
+                Value("PRAGMA application_id") is not (long)IndexDatabase.ApplicationId || Meta("schema_version") is not "6")
                 throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The saved schema has changed.");
         }
         catch { Dispose(); throw; }

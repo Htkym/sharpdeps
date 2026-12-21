@@ -7,7 +7,7 @@ using System.Text.Json;
 
 internal static class IndexDatabase
 {
-    public const int CurrentSchemaVersion = 5;
+    public const int CurrentSchemaVersion = 6;
     internal const int ApplicationId = 0x53444831;
 
     public static int InspectHeader(string path)
@@ -17,7 +17,7 @@ internal static class IndexDatabase
         if (file.Read(header) != 100 || !header[..16].SequenceEqual("SQLite format 3\0"u8))
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "This index schema is not supported; retain it and rebuild into a separate index.");
         var version = BinaryPrimitives.ReadInt32BigEndian(header[60..64]);
-        if (version is >= 1 and < 5 && BinaryPrimitives.ReadInt32BigEndian(header[68..72]) == ApplicationId)
+        if (version is >= 1 and < CurrentSchemaVersion && BinaryPrimitives.ReadInt32BigEndian(header[68..72]) == ApplicationId)
             throw UpgradeRequired(version);
         if (version != CurrentSchemaVersion
             || BinaryPrimitives.ReadInt32BigEndian(header[68..72]) != ApplicationId)
@@ -58,12 +58,12 @@ internal static class IndexDatabase
     public static int CheckMetadata(SqliteConnection connection, SqliteTransaction? transaction, string? workspace)
     {
         var version = Convert.ToInt32(Scalar(connection,transaction,"PRAGMA user_version;"));
-        if (version is >= 1 and < 5 && Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) == ApplicationId)
+        if (version is >= 1 and < CurrentSchemaVersion && Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) == ApplicationId)
             throw UpgradeRequired(version);
         if (version != CurrentSchemaVersion
             || Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) != ApplicationId)
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The index schema is unsupported.");
-        if ((string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='schema_version'") != "5")
+        if ((string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='schema_version'") != "6")
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The schema version does not match the index header.");
         if (workspace != null && (string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='workspace_id'") != workspace)
             throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "The persisted workspace UUID differs.");
@@ -78,13 +78,13 @@ internal static class IndexDatabase
         """;
 
     private static IndexStoreException UpgradeRequired(int version) => new("INDEX_SCHEMA_UPGRADE_REQUIRED",
-        $"Index schema v{version} is incompatible with SharpDeps v1.0; run 'sharpdeps sync' to rebuild.");
+        $"Index schema v{version} is incompatible with SharpDeps v2.0. Retain the old database and run 'sharpdeps sync --trusted --index <new-path>'.");
 
     public static void Create(SqliteConnection c, string workspace, int schemaVersion)
     {
         using var transaction = c.BeginTransaction();
         Execute(c, transaction, Schema);
-        Execute(c, transaction, "INSERT INTO meta VALUES('schema_version','5'),('tool_version','1.0.0'),('state_epoch','0'),('fts_storage','contentless'),('workspace_id',$workspace),('created_utc',$utc)",
+        Execute(c, transaction, "INSERT INTO meta VALUES('schema_version','6'),('tool_version','2.0.0'),('state_epoch','0'),('fts_storage','contentless'),('workspace_id',$workspace),('created_utc',$utc)",
             ("$workspace", workspace), ("$utc", DateTimeOffset.UtcNow.ToString("o")));
         Execute(c, transaction, $"PRAGMA user_version={schemaVersion}; PRAGMA application_id={ApplicationId};");
         transaction.Commit();
@@ -153,7 +153,8 @@ internal static class IndexDatabase
             csproj_hash      BLOB NOT NULL,
             assets_hash      BLOB NOT NULL,
             api_hash         BLOB NOT NULL,
-            build_cache_blob BLOB NOT NULL
+            build_cache_blob BLOB NOT NULL,
+            pe_references    BLOB NOT NULL
         );
         CREATE TABLE files (
             file_id    INTEGER PRIMARY KEY,
@@ -165,6 +166,10 @@ internal static class IndexDatabase
             sha256     BLOB NOT NULL,
             is_test    INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE stored_files AS SELECT * FROM files WHERE 0;
+        CREATE UNIQUE INDEX idx_stored_id ON stored_files(file_id);
+        CREATE UNIQUE INDEX idx_stored_path ON stored_files(path);
+        CREATE VIEW all_files AS SELECT * FROM files UNION ALL SELECT * FROM stored_files;
         CREATE TABLE symbols (
             sid          INTEGER PRIMARY KEY,
             project_id   INTEGER,

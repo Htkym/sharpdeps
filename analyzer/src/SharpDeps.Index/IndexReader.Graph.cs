@@ -59,7 +59,9 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             var dirty = cache.Freshness.Dirty(mode != "local", token);
             var freshness = dirty.Length == 0 ? "fresh" : "stale";
             var dbBytes = new FileInfo(reader.IndexPath).Length;
-            if (json) return JsonSerializer.Serialize(new { epoch,mode,freshness,dirty,dbBytes });
+            if (json) return JsonSerializer.Serialize(new { workspaceId = reader.Meta("workspace_id"),
+                snapshotId = reader.Meta("snapshot_id"), epoch,mode,freshness,dirty,dbBytes,
+                files = IndexFileKinds.TrackedCount(reader.Files(token)), nodes = reader.NodeCount, edges = reader.EdgeCount });
             var detail = dirty.Length == 0 ? "" : $" ({dirty.Length} files: {string.Join(", ",dirty.Take(10))})";
             return $"{output}{freshness}{detail} (epoch: {epoch}) db: {dbBytes} B";
         }
@@ -139,7 +141,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         if (cache.Symbols.TryGetValue(sid,out var saved)) return saved;
         using var cmd = reader.Command("""
             SELECT s.name,full_name,s.kind,f.path,start_line,end_line,s.is_test,in_degree
-            FROM symbols s JOIN files f USING(file_id) WHERE sid=$id
+            FROM symbols s JOIN all_files f USING(file_id) WHERE sid=$id
             """, ("$id",sid));
         using var rows = cmd.ExecuteReader();
         if (!rows.Read()) throw new IndexStoreException("SYMBOL_NOT_FOUND","Unknown #sid. Use locate first.");
@@ -206,7 +208,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
     {
         if (cache.Sites.TryGetValue(edge, out var site)) return site;
         using var command = reader.Command("""
-            SELECT f.path,e.first_line FROM edges e JOIN files f ON e.site_file_id=f.file_id
+            SELECT f.path,e.first_line FROM edges e JOIN all_files f ON e.site_file_id=f.file_id
             WHERE e.src_sid=$src AND e.dst_sid=$dst AND e.kind_id=$kind
             """, ("$src",edge.Source), ("$dst",edge.Target), ("$kind",edge.Kind));
         using var rows = command.ExecuteReader();
@@ -326,7 +328,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             SELECT f.path,p.start_line,p.end_line,f.kind,f.sha256,f.size,p.outline_blob FROM (
               SELECT file_id,start_line,end_line,outline_blob,0 AS role FROM symbols WHERE sid=$id
               UNION ALL SELECT file_id,start_line,end_line,NULL,file_role FROM symbol_partials WHERE sid=$id
-            ) p JOIN files f USING(file_id) ORDER BY role,path,start_line
+            ) p JOIN all_files f USING(file_id) ORDER BY role,path,start_line
             """, ("$id",symbol.Sid));
         using var rows = cmd.ExecuteReader();
         while (rows.Read())
@@ -375,7 +377,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
     {
         var prefix = Text("pathPrefix");
         using var command = reader.Command("""
-            SELECT path,line,raw_target,status FROM doc_links d JOIN files f ON d.doc_file_id=f.file_id
+            SELECT path,line,raw_target,status FROM doc_links d JOIN all_files f ON d.doc_file_id=f.file_id
             WHERE d.status<>1 AND instr(path,$prefix)=1 ORDER BY path,line
             """, ("$prefix",prefix));
         using var rows = command.ExecuteReader();

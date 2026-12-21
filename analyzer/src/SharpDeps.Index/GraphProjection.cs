@@ -72,7 +72,7 @@ internal static class GraphProjection
         if (changed == null)
         {
             insert(contentless ? "INSERT INTO search_fts(search_fts) VALUES('delete-all')" : "DELETE FROM search_fts");
-            insert("DELETE FROM symbol_partials; DELETE FROM symbols; DELETE FROM files; DELETE FROM edges");
+            insert("DELETE FROM symbol_partials; DELETE FROM symbols; DELETE FROM files; DELETE FROM stored_files; DELETE FROM edges");
         }
         insert("DELETE FROM doc_links");
         var stableProjects = priorProjects != null &&
@@ -92,10 +92,10 @@ internal static class GraphProjection
             var id = projectIds.Count + 1;
             projectIds.Add(project.Path, id);
             if (compressed[id - 1] == null) continue;
-            insert("INSERT OR REPLACE INTO projects VALUES($id,$name,$path,$tfm,$csproj,$assets,$api,$cache)",
+            insert("INSERT OR REPLACE INTO projects VALUES($id,$name,$path,$tfm,$csproj,$assets,$api,$cache,$refs)",
                 ("$id",id), ("$name",project.Name), ("$path",project.Path), ("$tfm",project.Tfm),
                 ("$csproj",project.CsprojHash), ("$assets",project.AssetsHash), ("$api",project.ApiHash),
-                ("$cache",compressed[id - 1]));
+                ("$cache",compressed[id - 1]), ("$refs",project.EncodeReferences()));
         }
         var folders = projectIds.Keys.Select(p => (Path: p, Directory: p[..(p.LastIndexOf('/') + 1)]))
             .OrderByDescending(p => p.Directory.Length).ToArray();
@@ -124,7 +124,7 @@ internal static class GraphProjection
             if (changed != null && !changed.Contains(path) && (!stored || markdownOnly) && previous!.ContainsKey(":" + path)) continue;
             var stamp = stored ? 0 : file.MtimeNs != 0 ? file.MtimeNs :
                 (File.GetLastWriteTimeUtc(Path.Combine(root,path)).Ticks - DateTime.UnixEpoch.Ticks) * 100;
-            insert("INSERT OR REPLACE INTO files VALUES($id,$project,$path,$kind,$size,$time,$hash,$test)",
+            insert($"INSERT OR REPLACE INTO {(stored ? "stored_files" : "files")} VALUES($id,$project,$path,$kind,$size,$time,$hash,$test)",
                 ("$id",id), ("$project",projectId), ("$path",path), ("$kind",kind),
                 ("$size",file.ByteLength), ("$time",stamp), ("$hash",Convert.FromHexString(file.ContentHash)),
                 ("$test",project?.Contains("Tests", StringComparison.OrdinalIgnoreCase) == true));
@@ -262,7 +262,7 @@ internal static class GraphProjection
                 foreach (var (key,id) in removedCandidates)
                     if (!key.StartsWith(':') && !ids.ContainsKey(key)) RemoveSymbol(key, id);
                 foreach (var (key,id) in removedCandidates)
-                    if (key.StartsWith(':') && !ids.ContainsKey(key)) insert("DELETE FROM files WHERE file_id=$id", ("$id",id));
+                    if (key.StartsWith(':') && !ids.ContainsKey(key)) insert("DELETE FROM files WHERE file_id=$id; DELETE FROM stored_files WHERE file_id=$id", ("$id",id));
             }
             if (changed == null) insert("INSERT INTO search_fts(search_fts) VALUES('optimize')");
             insert("INSERT OR REPLACE INTO meta VALUES('document_ids',$ids),('document_names',$names)",
@@ -319,7 +319,7 @@ internal static class GraphProjection
             if (!markdownOnly)
             {
                 insert("INSERT OR REPLACE INTO meta VALUES('code_terms_recoverable',$recoverable)", ("$recoverable",recoverable ? 1 : 0));
-                insert("DELETE FROM generated_bodies WHERE content_hash NOT IN (SELECT sha256 FROM files WHERE kind=4)");
+                insert("DELETE FROM generated_bodies WHERE content_hash NOT IN (SELECT sha256 FROM stored_files)");
                 insert("INSERT OR REPLACE INTO meta VALUES('public_types',$public)", ("$public",JsonSerializer.Serialize(publicTypes)));
             }
         }

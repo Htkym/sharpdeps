@@ -85,8 +85,15 @@ public static partial class CliIndexer
                             i = Math.Max(index + 1, offset + span.End);
                         }
                     }
-                    if (method.ReturnType is not PredefinedTypeSyntax type || !type.Keyword.IsKind(SyntaxKind.StringKeyword))
-                        continue;
+                    if (method.ReturnType is not PredefinedTypeSyntax type) continue;
+                    if (type.Keyword.IsKind(SyntaxKind.IntKeyword))
+                    {
+                        if (method.ExpressionBody != null) CollectNumber(method.ExpressionBody.Expression, method);
+                        if (method.Body != null)
+                            foreach (var statement in method.Body.Statements.OfType<ReturnStatementSyntax>())
+                                CollectNumber(statement.Expression, method);
+                    }
+                    if (!type.Keyword.IsKind(SyntaxKind.StringKeyword)) continue;
                     if (method.ExpressionBody != null) Collect(method.ExpressionBody.Expression);
                     if (method.Body != null)
                         foreach (var statement in method.Body.Statements.OfType<ReturnStatementSyntax>())
@@ -95,9 +102,18 @@ public static partial class CliIndexer
                 foreach (var property in root.DescendantNodes(Container).OfType<PropertyDeclarationSyntax>())
                 {
                     if (property.Type is not PredefinedTypeSyntax type || !type.Keyword.IsKind(SyntaxKind.IntKeyword)
-                        || property.ExpressionBody?.Expression is not LiteralExpressionSyntax literal
-                        || !literal.IsKind(SyntaxKind.NumericLiteralExpression) || literal.Token.Text.Length is < 1 or > 9
-                        || literal.Token.Text.AsSpan().ContainsAnyExceptInRange('0', '9')) continue;
+                        || property.ExpressionBody == null) continue;
+                    CollectNumber(property.ExpressionBody.Expression, null);
+                }
+                void CollectNumber(ExpressionSyntax? expression, MethodDeclarationSyntax? method)
+                {
+                    if (expression is BinaryExpressionSyntax { Left: IdentifierNameSyntax left } binary &&
+                        binary.Kind() is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression or SyntaxKind.MultiplyExpression &&
+                        method?.ParameterList.Parameters.Any(p => p.Identifier.ValueText == left.Identifier.ValueText &&
+                            p.Type is PredefinedTypeSyntax parameter && parameter.Keyword.IsKind(SyntaxKind.IntKeyword)) == true)
+                        expression = binary.Right;
+                    if (expression is not LiteralExpressionSyntax literal || !literal.IsKind(SyntaxKind.NumericLiteralExpression)
+                        || literal.Token.Text.Length is < 1 or > 9 || literal.Token.Text.AsSpan().ContainsAnyExceptInRange('0', '9')) return;
                     ranges.Add(offset + literal.SpanStart);
                     ranges.Add(-literal.Span.Length);
                 }

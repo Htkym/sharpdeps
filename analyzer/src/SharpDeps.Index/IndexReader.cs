@@ -117,7 +117,7 @@ public sealed partial class IndexReader : IDisposable
         var remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
         if (!markdownOnly || saved.DeferredCodeEdges is null)
         {
-            const string fields = "SELECT name,path,tfm,csproj_hash,assets_hash,api_hash,build_cache_blob FROM projects";
+            const string fields = "SELECT name,path,tfm,csproj_hash,assets_hash,api_hash,build_cache_blob,pe_references FROM projects";
             using var command = Command(fields + (project == null ? " ORDER BY project_id" : " WHERE path=$path"));
             if (project != null) command.Parameters.AddWithValue("$path", project);
             using (var rows = command.ExecuteReader())
@@ -125,8 +125,10 @@ public sealed partial class IndexReader : IDisposable
                 {
                     var bytes = IndexDatabase.Expand((byte[])rows[6],remaining);
                     remaining -= bytes.Length;
+                    var references = IndexDatabase.Expand((byte[])rows[7], remaining);
+                    remaining -= references.Length;
                     projects.Add(new(rows.GetString(0),rows.GetString(1),rows.GetString(2),(byte[])rows[3],(byte[])rows[4],
-                        (byte[])rows[5],bytes));
+                        (byte[])rows[5],bytes) { References = JsonSerializer.Deserialize<IndexReference[]>(references) ?? throw Invalid() });
                 }
         }
         var files = Files(token);

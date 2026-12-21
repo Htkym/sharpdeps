@@ -286,6 +286,8 @@ public static partial class CliApplication
         {
             json.WriteStartObject();
             json.WriteString("syncMode", result.UpdateMode);
+            json.WriteString("workspaceId", result.WorkspaceId);
+            json.WriteString("snapshotId", result.SnapshotId);
             json.WriteNumber("epoch", result.Generation);
             json.WriteNumber("files", result.Files);
             json.WriteNumber("nodes", result.Nodes);

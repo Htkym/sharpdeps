@@ -33,7 +33,7 @@ public sealed record CliIndexOptions(string Root, string Target, string IndexPat
 public sealed record CliIndexBuild(IndexSnapshot Snapshot, Action VerifySelection)
 {
     internal CoordinatorResult Result() => new(Snapshot.Graph.WorkspaceId, Snapshot.Graph.SnapshotId,
-        Snapshot.Graph.Generation, Snapshot.Graph.Coverage.ToString(), SyncMode, Snapshot.Files.Count,
+        Snapshot.Graph.Generation, Snapshot.Graph.Coverage.ToString(), SyncMode, IndexFileKinds.TrackedCount(Snapshot.Files),
         Snapshot.TotalNodes, Snapshot.TotalEdges);
 
     internal string SyncMode { get; init; } = "tier2-full";
@@ -845,12 +845,22 @@ public static partial class CliIndexer
                     return ValueTask.CompletedTask;
                 });
                 var builds = variants.Select(v => reused.Contains(v.VariantKey) ? cached[v.VariantKey] : built[v.VariantKey]).ToList();
-                recipes = CliProjectReuse.Store(builds, root, previous?.Projects, reused);
+                var references = new ConcurrentDictionary<string, IndexReference>(PathComparer);
+                if (warmed != null)
+                    foreach (var reference in previous!.Projects.SelectMany(p => p.References))
+                        references.TryAdd(Path.GetFullPath(reference.Path, root), reference);
+                foreach (var (path, item) in referenceFiles)
+                    references[path] = new(item.File.RelativePath, item.File.MtimeNs, item.File.ContentHash, item.File.ByteLength);
+                recipes = CliProjectReuse.Store(builds, root, previous?.Projects, reused, path => references.GetOrAdd(path, p =>
+                {
+                    using var file = File.OpenRead(p);
+                    return new(p, IncrementalSyncPlanner.Timestamp(p), Convert.ToHexStringLower(SHA256.HashData(file)), file.Length);
+                }));
                 external = builds.SelectMany(p => p.Recipe.Dependencies.Concat(p.Recipe.Additional.Where(a => !IsRazor(a))))
                     .Concat(packageInputs).Distinct(PathComparer).ToDictionary(p => p, IncrementalSyncPlanner.Timestamp, PathComparer);
                 if (canRefresh)
                 {
-                    contentUpdate = TryRefreshContent(previous!, manifest, referenceFiles.Values.Select(r => r.File),
+                    contentUpdate = TryRefreshContent(previous!, manifest,
                         recipes, external, plan!.Changed, builds, cached, reused, snapshotId, generation, projects, symbols,
                         sourceOffsets, token);
                     if (contentUpdate != null)
@@ -1065,7 +1075,7 @@ public static partial class CliIndexer
             : manifest.Values.Where(i => i.File.Kind == IndexFileKinds.PackageSource)
                 .Select(i => new IndexPackageBody(i.File.SourceId, i.Text))
                 .OrderBy(b => b.SourceId, StringComparer.Ordinal).ToArray();
-        var snapshot = new IndexSnapshot(graph, manifest.Values.Select(i => i.File).Concat(referenceFiles.Values.Select(r => r.File))
+        var snapshot = new IndexSnapshot(graph, manifest.Values.Select(i => i.File)
             .OrderBy(f => f.RelativePath, StringComparer.Ordinal).ToArray(),
             identities.OrderBy(d => d.RelativePath, StringComparer.Ordinal).ToArray(), [], search, generatedBodies, packageBodies)
         {
@@ -1111,7 +1121,14 @@ public static partial class CliIndexer
                         throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
                 }
                 if (markdownOnly) VerifyMembership(options, plan!, external, publicationToken);
-                else VerifyInventory(root, options.IndexPath, directories, snapshot.Documents, external, publicationToken);
+                else
+                {
+                    var references = snapshot.Projects.SelectMany(p => p.References).Where(r => !Path.IsPathFullyQualified(r.Path))
+                        .Select(r => new IndexFile("cli-reference:" + r.Path, r.Path, "reference", r.ContentHash, r.ByteLength, null))
+                        .Concat(referenceFiles.Values.Select(r => r.File)).DistinctBy(f => f.RelativePath, PathComparer).ToArray();
+                    IndexPaths.VerifyInputs(root, references, publicationToken);
+                    VerifyInventory(root, options.IndexPath, directories, snapshot.Documents, external, publicationToken);
+                }
                 using (PhaseMetrics.Measure("package.verify-publication"))
                     CliPackageSource.Run(packageBatches, publicationToken, verify: true);
             })
@@ -1252,7 +1269,7 @@ public static partial class CliIndexer
     {
         PhaseMetrics.Count("markdown.prepare.calls", prepareCalls);
         PhaseMetrics.Count("markdown.prepared-cache.hits", preparedCacheHits);
-        PhaseMetrics.Count("files", snapshot.Files.Count);
+        PhaseMetrics.Count("files", IndexFileKinds.TrackedCount(snapshot.Files));
         PhaseMetrics.Count("input.bytes", inputBytes);
         PhaseMetrics.Count("graph.nodes", snapshot.TotalNodes);
         PhaseMetrics.Count("graph.edges", snapshot.TotalEdges);

@@ -13,7 +13,7 @@ public static partial class CliIndexer
         Dictionary<string, CliProjectReuse.Cached> projects, Dictionary<string, string> bodies)
     {
         if (input.EncodingName != "utf8" || !input.AbsolutePath.EndsWith(".razor", StringComparison.OrdinalIgnoreCase)
-            || previous.Files.Any(f => f.Kind == "reference") ||
+            || previous.Projects.Any(p => p.References.Any(r => !Path.IsPathFullyQualified(r.Path))) ||
             projects.Values.Where(p => p.Recipe.Additional.Contains(input.AbsolutePath, PathComparer)).ToArray()
                 is not [var owner] || owner.Recipe.Variant.ErrorDiagnosticCount != 0 ||
             owner.Generated.Any(d => d.GeneratorIdentity != ProjectBuildRecipe.RazorIdentity) ||

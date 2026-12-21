@@ -74,7 +74,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         string Text(int column) => raw.sqlite3_column_type(statement, column) == raw.SQLITE_TEXT
             ? raw.sqlite3_column_text(statement,column).utf8_to_string()
             : throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Missing sync metadata.");
-        if (Number(0) != IndexDatabase.CurrentSchemaVersion || Number(1) != IndexDatabase.ApplicationId || Text(2) != "5")
+        if (Number(0) != IndexDatabase.CurrentSchemaVersion || Number(1) != IndexDatabase.ApplicationId || Text(2) != "6")
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED","Unsupported index schema.");
         var uuid = HarnessIdentity.WorkspaceId(workspace.GetAwaiter().GetResult());
         if (Text(3) != uuid) throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH","The persisted workspace UUID differs.");

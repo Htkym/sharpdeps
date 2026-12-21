@@ -71,7 +71,7 @@ internal static class CliProjectReuse
     }
 
     internal static IndexProject[] Store(IEnumerable<Cached> projects, string root,
-        IReadOnlyList<IndexProject>? previous, IReadOnlySet<string> reused)
+        IReadOnlyList<IndexProject>? previous, IReadOnlySet<string> reused, Func<string,IndexReference> reference)
     {
         var saved = previous?.ToDictionary(p => p.Path, StringComparer.Ordinal);
         var groups = projects.GroupBy(c => c.Recipe.Variant.ProjectPath).ToArray();
@@ -95,7 +95,11 @@ internal static class CliProjectReuse
                 relative,
                 string.Join(";", variants.Select(v => v.Recipe.Variant.TargetFramework)),
                 FileHash(group.Key), File.Exists(assets) ? FileHash(assets) : [],
-                api, ProjectCache.Encode(variants, buffer));
+                api, ProjectCache.Encode(variants, buffer))
+            {
+                References = variants.SelectMany(v => v.Recipe.References).Select(r => r.Path)
+                    .Distinct(StringComparer.Ordinal).Select(reference).ToArray()
+            };
         }
 
         static byte[] FileHash(string path)
