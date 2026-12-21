@@ -7,7 +7,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>sharpdeps</ToolCommandName>
     <PackageId>SharpDeps</PackageId>
-    <Version>1.0.1</Version>
+    <Version>2.0.0</Version>
     <PackageType>McpServer</PackageType>
     <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackMcpServerManifest</TargetsForTfmSpecificContentInPackage>
     <PackageIcon>icon.png</PackageIcon>
@@ -32,7 +32,7 @@
     <PackageReference Include="System.Security.Cryptography.Pkcs" />
     <None Include="..\..\..\resources\icon.png" Pack="true" PackagePath="/" />
     <None Update="README.md" Pack="true" PackagePath="/" />
-    <ProjectReference Include="..\SharpDeps.Query\SharpDeps.Query.csproj" />
+    <ProjectReference Include="..\SharpDeps.Index\SharpDeps.Index.csproj" />
     <ProjectReference Include="..\SharpDeps.Analysis.Roslyn\SharpDeps.Analysis.Roslyn.csproj" />
     <ProjectReference Include="..\SharpDeps.Analysis.Markdown\SharpDeps.Analysis.Markdown.csproj" />
   </ItemGroup>

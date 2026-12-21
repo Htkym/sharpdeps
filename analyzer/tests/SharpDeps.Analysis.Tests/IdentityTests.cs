@@ -1,6 +1,4 @@
-using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Quick;
 using Xunit;
 
 namespace SharpDeps.Analysis.Tests;

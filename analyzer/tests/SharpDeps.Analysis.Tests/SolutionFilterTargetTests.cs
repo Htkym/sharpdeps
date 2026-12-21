@@ -1,12 +1,12 @@
 using System.Diagnostics;
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts;
+using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Analysis.Core.Identity;
 using Xunit;
 
 namespace SharpDeps.Analysis.Tests;
 
-public sealed class SemanticHostFilterTests
+[Collection("semantic")]
+public sealed class SolutionFilterTargetTests
 {
     [Fact]
     public async Task SiblingFilterUsesParentSourceRootAndRequestedTargetFramework()
@@ -42,22 +42,15 @@ public sealed class SemanticHostFilterTests
             File.WriteAllText(filter, """{"solution":{"path":"../solution/Target.sln","projects":["Caller/Caller.csproj"]}}""");
             var rootId = Identity.WorkspaceRootId(solution);
             var projectLogicalId = Identity.ProjectLogicalId(rootId, "Caller/Caller.csproj");
-            var variants = JsonSerializer.Serialize(new[] { new { projectLogicalId, targetFramework = "net10.0" } });
-            var output = Path.Combine(root, "reports", "probe.json");
-
             await RunDotnetAsync(solution, "restore", "Target.sln");
-            await RunDotnetAsync(solution, Path.Combine(AppContext.BaseDirectory, "sharpdeps-semantic-host.dll"),
-                "--solution", filter, "--output", output, "--project-variants", variants);
-
-            Assert.True(File.Exists(output));
-            var snapshot = JsonSerializer.Deserialize(
-                File.ReadAllText(Path.Combine(root, "reports", "report-v3.json")),
-                CodeMapJsonContext.Default.AnalysisSnapshot)!;
-            Assert.Equal("solution", snapshot.Target.Kind);
-            Assert.Equal(rootId, snapshot.Target.RootId);
-            Assert.Equal("Caller/Caller.cs", Assert.Single(snapshot.SourceManifest, document =>
-                Path.GetFileName(document.RelativePath) == "Caller.cs").RelativePath);
-            Assert.Equal("net10.0", Assert.Single(snapshot.Profile.ProjectVariants).TargetFramework);
+            Assert.True(SemanticEnvironment.TryRegister(TestPaths.RepositoryRoot, out var reason), reason);
+            var load = await SemanticLoader.LoadAsync(new(filter,
+                ProjectVariants: [new(projectLogicalId, "net10.0")]), TestContext.Current.CancellationToken);
+            var variant = Assert.Single(load.Report.Variants);
+            Assert.Equal("net10.0", variant.TargetFramework);
+            Assert.Equal(Path.Combine(caller, "Caller.csproj"), variant.ProjectPath);
+            Assert.Contains(load.Compilations[variant.VariantKey].SyntaxTrees,
+                tree => tree.FilePath == Path.Combine(caller, "Caller.cs"));
         }
         finally
         {

@@ -137,7 +137,7 @@ jobs:
             Run-SmokeStep build @('build', 'analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj', '-c', 'Release', '-o', $tool) $PWD.Path 600
             Run-SmokeStep restore @('restore', $spec.sharpdepsTarget, '--disable-parallel', '--nologo', '-p:Configuration=Release') $copy 600
             Run-SmokeStep index @('exec', (Join-Path $tool 'SharpDeps.Cli.dll'), 'sync', '--root', $copy, '--target', $spec.sharpdepsTarget, '--configuration', 'Release', '--index', '.sharpdeps/smoke.sqlite', '--timeout-seconds', '180', '--trusted') $copy 210
-            Run-SmokeStep status @('exec', (Join-Path $tool 'SharpDeps.Cli.dll'), 'status', '--root', $copy, '--index', '.sharpdeps/smoke.sqlite', '--quiet') $copy 30
+            Run-SmokeStep status @('exec', (Join-Path $tool 'SharpDeps.Cli.dll'), 'sync', '--check', '--root', $copy, '--index', '.sharpdeps/smoke.sqlite', '--quiet') $copy 30
             $summary.indexAndStatusSucceeded = $true
           }
           finally {

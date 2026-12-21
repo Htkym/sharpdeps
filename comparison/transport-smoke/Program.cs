@@ -67,7 +67,7 @@ try
     Save("helper-inputs.json", new { helper = Environment.ProcessPath, files = Manifest(AppContext.BaseDirectory) });
     var engines = payloads.SelectMany(p => Directory.GetFiles(p, "SharpDeps.*.dll")).Select(Path.GetFileName)
         .Where(n => n != "SharpDeps.Mcp.dll").Distinct().Order(StringComparer.Ordinal).ToArray();
-    Check(engines.Contains("SharpDeps.Query.dll") && engines.Contains("SharpDeps.Index.dll"), "Engine union incomplete");
+    Check(engines.Contains("SharpDeps.Cli.dll") && engines.Contains("SharpDeps.Index.dll"), "Engine union incomplete");
     foreach (var name in engines)
     {
         if (installed)

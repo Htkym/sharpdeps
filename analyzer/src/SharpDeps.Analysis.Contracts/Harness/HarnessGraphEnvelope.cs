@@ -104,7 +104,6 @@ public sealed record HarnessLegacyReference(int SchemaVersion, string LegacyId, 
 public sealed record HarnessMarkdownIdentity(string ComponentVersion, string CanonicalSourceHash,
     string ParserVersion, string ContractVersion, string ProfileId, string OptionsHash);
 
-// A new envelope; AnalysisSnapshot/report-v2 and their serializer/schema stay unchanged.
 // Producers retain separate occurrences/variant edges. Candidate evidence is never promoted to Resolved.
 public sealed record HarnessGraphDiagnostic(string Code, int Count);
 

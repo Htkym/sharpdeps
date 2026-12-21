@@ -13,7 +13,6 @@ using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Roslyn.Symbols;
 using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Index;
-using SharpDeps.Query;
 using Xunit;
 
 public sealed class PackageSourceTests
@@ -38,7 +37,7 @@ public sealed class PackageSourceTests
         var options = new CliIndexOptions(fixture.Root, fixture.ProjectPath, index, workspace, AllowSemanticReuse: true);
         using var writer = IndexWriter.Open(fixture.Root, index, workspace, true);
         var first = await CliIndexer.BuildForPublicationAsync(options, null, deadline.Token);
-        var package = Assert.Single(first.Snapshot.Files, QueryWorkspace.IsPackage);
+        var package = Assert.Single(first.Snapshot.Files, file => file.Kind == IndexFileKinds.PackageSource);
         Assert.Contains("PackageType", Assert.Single(first.Snapshot.StoredPackageBodies).Body, StringComparison.Ordinal);
         var type = Assert.Single(first.Snapshot.Graph.Nodes, n => n.Name == "PackageType");
         var occurrence = Assert.Single(first.Snapshot.Graph.SymbolOccurrences,
@@ -55,8 +54,8 @@ public sealed class PackageSourceTests
         Assert.Equal("items/{id}", httpGet.HttpGetDeclaration!.Template);
         var templateSpan = Assert.IsType<HarnessRawSpan>(httpGet.HttpGetDeclaration!.TemplateSpan);
         Assert.Equal("\"items/{id}\"", savedBody.Substring(templateSpan.Start, templateSpan.Length));
-        var workspaceReader = new QueryWorkspace(fixture.Root);
-        Assert.Equal(savedBody, Encoding.UTF8.GetString(workspaceReader.ReadStored(package, savedBody)));
+        using (var pinned = IndexReader.Open(index, workspace))
+            Assert.Equal(savedBody, Assert.Single(pinned.Snapshot().StoredPackageBodies).Body);
 
         var update = new CoordinatorUpdate(options, false);
         Assert.NotNull(IncrementalSyncPlanner.Plan(update, deadline.Token).Noop);
@@ -180,12 +179,7 @@ public sealed class PackageSourceTests
         using var reader = IndexReader.Open(index, workspace);
         var saved = reader.Snapshot();
         Assert.Equal(Assert.Single(snapshot.StoredPackageBodies), Assert.Single(saved.StoredPackageBodies));
-        var query = new QueryWorkspace(fixture.Root, _ => new([], true));
-        var freshness = query.Verify(saved);
-        Assert.Equal("unverified", freshness.State);
-        Assert.Empty(freshness.DirtyPaths);
-        Assert.Equal(["PACKAGE_INPUT_UNVERIFIED:" + first.RelativePath], freshness.Unverified);
-        Assert.Equal(info.Text, Encoding.UTF8.GetString(query.ReadStored(input, saved.StoredPackageBodies[0].Body)));
+        Assert.Equal(info.Text, Assert.Single(saved.StoredPackageBodies).Body);
     }
 
     [Theory]

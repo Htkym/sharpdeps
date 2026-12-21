@@ -114,8 +114,8 @@ internal sealed class ReplayFixture : IDisposable
         Snapshot = new(graph, sources.Values.Select(value => value.File).ToArray(), documentIdentities, [],
             nodes.Where(node => node.Kind is HarnessNodeKind.Type or HarnessNodeKind.Member)
                 .Select(node => new IndexSearchText(node.Id, node.Name, node.Signature ?? "", "", "", "")).ToArray(),
-            sources.Values.Where(value => Query.QueryWorkspace.IsGenerated(value.File)).Select(value => new IndexGeneratedBody(value.File.SourceId, value.Text)).ToArray(),
-            sources.Values.Where(value => Query.QueryWorkspace.IsPackage(value.File)).Select(value => new IndexPackageBody(value.File.SourceId, value.Text)).ToArray());
+            sources.Values.Where(value => value.File.Kind == IndexFileKinds.GeneratedSource).Select(value => new IndexGeneratedBody(value.File.SourceId, value.Text)).ToArray(),
+            sources.Values.Where(value => value.File.Kind == IndexFileKinds.PackageSource).Select(value => new IndexPackageBody(value.File.SourceId, value.Text)).ToArray());
         Publish(1);
 
         void AddType(string name, string path, Encoding encoding, string kind = "source")

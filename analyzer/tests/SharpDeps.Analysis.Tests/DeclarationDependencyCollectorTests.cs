@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using SharpDeps.Analysis.Core.Graph;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Roslyn;
@@ -658,17 +657,12 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
         Assert.Equal(new[] { "Changed", "Other", "a", "b" }, legacy
             .SelectMany(e => e.HarnessDeclarationOwners!)
             .Select(o => members[o.SourceMemberId!]).OrderBy(n => n, StringComparer.Ordinal).ToArray());
-        var relation = Assert.Single(AnalysisGraphBuilder.Build(legacy.Select(e => e.ToGraphEvidence()).ToArray(),
-            GraphGranularity.Type).Relations);
-        Assert.Equal(2, relation.EvidenceCount);
-        Assert.Equal(2, relation.DistinctSourceMemberCount);
-        Assert.Equal(2, relation.PublicSurfaceEvidenceCount);
-        Assert.Equal(new[] { "signature" }, relation.Kinds);
         Assert.All(legacy, entry =>
         {
             Assert.Equal(2, entry.HarnessDeclarationOwners!.Count);
             Assert.All(entry.HarnessDeclarationOwners, owner => Assert.True(owner.PublicSurface));
-            Assert.Equal(entry.Evidence.SourceMemberId, entry.ToGraphEvidence().SourceMemberId);
+            Assert.Equal("signature", entry.Evidence.Kind);
+            Assert.True(entry.Evidence.PublicSurface);
             var span = entry.Evidence.PhysicalSpan!;
             Assert.Equal(Identity.EvidenceId(entry.Evidence.RelationId, "signature", entry.Evidence.DocumentId,
                 $"{span.StartLine}:{span.StartCharacter}:{span.Length}"), entry.Evidence.Id);

@@ -10,7 +10,6 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Markdown;
 using SharpDeps.Index;
-using SharpDeps.Query;
 using Xunit;
 
 public sealed partial class CliTests
@@ -89,7 +88,7 @@ public sealed partial class CliTests
     }
 
     [Fact]
-    public void MarkdownContainmentReachesCandidatesWithoutExpandingThemOrBridgingVariants()
+    public async Task ReadOnlyMapKeepsCandidateAndScopedVariantIdentityWithoutSourceBodies()
     {
         using var fixture = new Fixture();
         using var original = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
@@ -137,74 +136,62 @@ public sealed partial class CliTests
                     tokens[s.Source.LocalKey], null, null)).ToArray())] };
         using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true);
         writer.Commit(IndexStage.Create(snapshot));
-        using var reader = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
-        var query = new QueryService(new PinnedQueryIndex(reader));
-        var document = HarnessIdentity.DocumentId(fixture.Uuid, documentUuid);
-        var section = Assert.Single(resolution.Mentions, m => m.Origin == MarkdownMentionOrigin.BodyText
-            && m.Token == "Service.Run").OwnerNodeId;
-        var budget = new QueryBudget(100, 100, 8, 10000, 100000, 400000);
-        foreach (var seed in new[] { document, section })
+        var result = await Run("relations", "--map", "--root", fixture.Root);
+        Assert.True(result.Exit == 0, result.Json);
+        Assert.DoesNotContain(fixture.Root, result.Json);
+        Assert.DoesNotContain("public class Service", result.Json);
+        Assert.DoesNotContain("sharpdeps:", result.Json);
+        Assert.DoesNotContain("cursorKey", result.Json);
+        var map = JsonElement.Parse(result.Json);
+        Assert.Equal(2, map.GetProperty("generation").GetInt64());
+        Assert.Equal("markdown-connectivity", map.GetProperty("snapshotId").GetString());
+        Assert.Equal(saved.Graph.WorkspaceId, map.GetProperty("workspaceId").GetString());
+        Assert.Equal(2, map.GetProperty("variants").GetArrayLength());
+        Assert.Equal(2, map.GetProperty("files").EnumerateArray().Count(f=>f.TryGetProperty("relativePath", out _)));
+        var nodes = map.GetProperty("nodes");
+        var bindings = map.GetProperty("edges").EnumerateArray()
+            .Where(e => nodes[e.GetProperty("target").GetInt32()].GetProperty("id").GetString() == target).ToArray();
+        Assert.Equal(resolution.Mentions.Where(m => m.CandidateNodeIds.Contains(target)).Select(m => m.Id).Order(),
+            bindings.Select(e => nodes[e.GetProperty("source").GetInt32()].GetProperty("id").GetString()).Order());
+        Assert.Equal(2, bindings.Length);
+        Assert.All(bindings, edge =>
         {
-            var queryRequest = new QueryRequest("candidate", QueryKind.Impact, NodeId: seed,
-                Scope: new(VariantIds: [primary.Id, alternate]), Dependents: false,
-                IncludeCandidates: true, Budget: budget);
-            var reply = query.Execute(queryRequest).Envelope;
-            Assert.Empty(reply.Errors);
-            Assert.False(reply.Truncated);
-            Assert.Contains(reply.Items, i => i.Node?.Kind == HarnessNodeKind.SymbolMention);
-            Assert.Contains(reply.Candidates, i => i.Node?.Id == target);
-            var bindings = reply.Candidates.Where(i => i.Edge?.TargetNodeId == target).ToArray();
-            Assert.Equal(seed == document ? 2 : 1, bindings.Length);
-            Assert.Equal(resolution.Mentions.Where(m => m.CandidateNodeIds.Contains(target)
-                && (seed == document || m.OwnerNodeId == seed)).Select(m => m.Id).Order(),
-                bindings.Select(i => i.Edge!.SourceNodeId).Order());
-            var binding = Assert.Single(reply.Candidates, i => i.Edge?.TargetNodeId == target
-                && i.Edge.Kind == (seed == document ? "documents_symbol" : "mentions_symbol"));
-            Assert.Equal(HarnessCertainty.Candidate, binding.Edge!.Certainty);
-            Assert.Null(binding.Edge.VariantId);
-            Assert.Null(binding.Edge.SourceOccurrenceId);
-            Assert.Null(binding.Edge.TargetOccurrenceId);
-            Assert.DoesNotContain(reply.Items.Concat(reply.Candidates), i => i.Edge?.Kind == "calls" || i.Node?.Id == tail);
-            var strict = query.Execute(queryRequest with { IncludeCandidates = false }).Envelope;
-            Assert.Contains(strict.Items, i => i.Node?.Kind == HarnessNodeKind.SymbolMention);
-            Assert.Empty(strict.Candidates);
-            Assert.DoesNotContain(strict.Items, i => i.Node?.Id == target);
-        }
-        // Only a separately complete catalog and an explicit variant may bind an occurrence.
+            Assert.Equal("Candidate", edge.GetProperty("certainty").GetString());
+            Assert.False(edge.TryGetProperty("targetOccurrence", out _));
+            Assert.False(edge.TryGetProperty("variant", out _));
+        });
+        Assert.Equal("ARGUMENT_INVALID", Code((await Run("relations", "--map", "--symbol", "Service")).Json));
         var scoped = MarkdownSymbolResolver.Resolve(projection, raw,
             catalog with { Graph = graph with { Coverage = HarnessCoverage.CompleteWithinScope } },
             new(VariantId: primary.Id));
         var scopedGraph = MarkdownSymbolResolver.ProjectGraph(graph, scoped);
         writer.Commit(IndexStage.Create(snapshot with { Graph = scopedGraph with { Generation = 3, SnapshotId = "scoped" } }));
-        using var scopedReader = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
-        var scopedQuery = new QueryService(new PinnedQueryIndex(scopedReader));
-        var selected = new QueryRequest("selected", QueryKind.Impact, NodeId: document, Dependents: false,
-            IncludeCandidates: true, Scope: new(VariantIds: [primary.Id, alternate]), Budget: budget);
-        var selectedReply = scopedQuery.Execute(selected).Envelope;
-        Assert.Empty(selectedReply.Errors);
-        Assert.Contains(selectedReply.Items, i => i.Edge?.Id == "calls-" + primary.Id);
-        Assert.DoesNotContain(selectedReply.Items.Concat(selectedReply.Candidates), i => i.Edge?.Id == "calls-" + alternate);
-        var other = scopedQuery.Execute(selected with { Scope = new(VariantIds: [alternate]) }).Envelope;
-        Assert.Empty(other.Errors);
-        Assert.DoesNotContain(other.Items.Concat(other.Candidates), i => i.Node?.Id == target || i.Node?.Id == tail);
+        var selected = await Run("relations", "--map", "--root", fixture.Root);
+        Assert.True(selected.Exit == 0, selected.Json);
+        var updated = JsonElement.Parse(selected.Json);
+        Assert.Equal(3, updated.GetProperty("generation").GetInt64());
+        var bound = Assert.Single(updated.GetProperty("edges").EnumerateArray(), e =>
+            e.GetProperty("kind").GetString() == "documents_symbol" && updated.GetProperty("nodes")[e.GetProperty("target").GetInt32()].GetProperty("id").GetString() == target);
+        Assert.Equal(Occurrence(target, primary.Id), updated.GetProperty("occurrences")[bound.GetProperty("targetOccurrence").GetInt32()].GetProperty("id").GetString());
+        Assert.Equal(primary.Id, updated.GetProperty("variants")[bound.GetProperty("variant").GetInt32()].GetProperty("id").GetString());
     }
 
     [Fact]
     public async Task TrustAndArgumentFailuresHappenBeforeAnyWorkspaceCreation()
     {
         using var fixture = new Fixture(seed: false);
-        foreach (var retired in new[] { "explore", "search", "symbol", "callers", "callees", "context", "impact", "query" })
+        foreach (var retired in new[] { "explore", "search", "symbol", "callers", "callees", "context", "impact", "query", "status", "coordinator-status", "agent-export", "agent-remove", "install", "uninstall", "prompt-context", "mutation-entry" })
             Assert.Equal("COMMAND_UNKNOWN", Code((await Run(retired, "--root",fixture.Root)).Json));
         Assert.Equal("WORKSPACE_UNTRUSTED", Code((await Run("sync","--root",fixture.Root,"--target","App.csproj")).Json));
-        var network = await Run("status", "--root", "//invalid.invalid/sharpdeps");
+        var network = await Run("sync", "--check", "--root", "//invalid.invalid/sharpdeps");
         Assert.Equal(5, network.Exit);
         Assert.Equal("ROOT_INVALID", Code(network.Json));
-        var duplicate = await Run("status", "--root", fixture.Root, "--root", fixture.Root);
+        var duplicate = await Run("sync", "--check", "--root", fixture.Root, "--root", fixture.Root);
         Assert.Equal(2, duplicate.Exit);
         Assert.Equal("ARGUMENT_DUPLICATE", Code(duplicate.Json));
         var badBudget = await Run("search", "--root", fixture.Root, "--term", "Service", "--max-nodes", "0");
         Assert.Equal(2, badBudget.Exit);
-        var outside = await Run("status", "--root", fixture.Root, "--index", "../outside.sqlite");
+        var outside = await Run("sync", "--check", "--root", fixture.Root, "--index", "../outside.sqlite");
         Assert.Equal(5, outside.Exit);
         Assert.Equal("PATH_OUTSIDE_ROOT", Code(outside.Json));
         var invalidWatchTarget = await Run("watch", "--root", fixture.Root, "--trusted", "--target", "absent.csproj");
@@ -220,11 +207,11 @@ public sealed partial class CliTests
         cancelled.Cancel();
         var output = new StringWriter();
         var errors = new StringWriter();
-        Assert.Equal(130, await CliApplication.RunAsync(["status", "--json", "--root", fixture.Root], output, errors, cancelled.Token));
+        Assert.Equal(130, await CliApplication.RunAsync(["sync", "--check", "--json", "--root", fixture.Root], output, errors, cancelled.Token));
         Assert.Equal("CANCELLED", Code(output.ToString()));
         Assert.Empty(errors.ToString());
         File.WriteAllText(Path.Combine(fixture.Root, ".sharpdeps/workspace.json"), "{\"schemaVersion\":99}");
-        var invalid = await Run("status", "--root", fixture.Root);
+        var invalid = await Run("sync", "--check", "--root", fixture.Root);
         Assert.Equal(6, invalid.Exit);
         Assert.Equal("WORKSPACE_STATE_INVALID", Code(invalid.Json));
         Assert.DoesNotContain(fixture.Root, invalid.Json, StringComparison.Ordinal);
@@ -888,7 +875,7 @@ public sealed partial class CliTests
         await Task.Delay(200, deadline.Token);
         using var afterStop = IndexReader.Open(customIndex, fixture.Uuid);
         Assert.Equal(stoppedGeneration, afterStop.Snapshot().Graph.Generation);
-        var saved = await Run("status", "--root", fixture.Root, "--index", customIndex);
+        var saved = await Run("sync", "--check", "--root", fixture.Root, "--index", customIndex);
         Assert.Equal(0, saved.Exit);
         Assert.Contains("freshness", saved.Json, StringComparison.Ordinal);
     }
@@ -1133,7 +1120,7 @@ public sealed partial class CliTests
         Assert.Contains("Read", linked);
 
         Write(".nuget/used.props", "<Project />");
-        var fresh = await Run("status", "--root", root, "--trusted");
+        var fresh = await Run("sync", "--check", "--root", root, "--trusted");
         Assert.Contains("stale", fresh.Json);
         var updated = await Run(["sync", .. scope]);
         Assert.True(updated.Exit == 0, updated.Json);

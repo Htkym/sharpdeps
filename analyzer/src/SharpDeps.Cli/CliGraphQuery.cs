@@ -3,6 +3,7 @@ namespace SharpDeps.Cli;
 using System.Diagnostics;
 using System.Text.Json;
 using SharpDeps.Index;
+using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Mcp;
 using Microsoft.Data.Sqlite;
 
@@ -23,7 +24,7 @@ internal sealed partial class CliArguments
             ("include-generated", "includeGenerated"), ("check-unlinked-public-types", "checkUnlinkedPublicTypes") })
             if (Has(option)) input[property] = true;
         var result = JsonSerializer.SerializeToElement(input);
-        if (Command is not ("status" or "sync"))
+        if (Command != "sync" && !Has("map"))
             McpQueryAdapter.ValidateArguments(Command.Replace('-', '_'), result);
         return result;
     }
@@ -126,6 +127,11 @@ public static partial class CliApplication
             await IncrementalSyncPlanner.SyncMarkdownAsync(workspace.Root, workspace.IndexPath, token);
         var indexRoot = workspace.WorktreeReadonly ? Path.GetDirectoryName(Path.GetDirectoryName(workspace.IndexPath)!)! : workspace.Root;
         var uuid = CliWorkspaceState.Open(indexRoot, false).WorkspaceUuid;
+        if (options.Has("map"))
+        {
+            using var reader = IndexReader.Open(workspace.IndexPath, uuid, token);
+            return Map(reader.Snapshot(token));
+        }
         var arguments = input.EnumerateObject().ToDictionary(item => item.Name, item => item.Value);
         arguments["workspaceUuid"] = JsonSerializer.SerializeToElement(uuid);
         arguments["trusted"] = JsonSerializer.SerializeToElement(trusted);
@@ -134,6 +140,40 @@ public static partial class CliApplication
         return session is null
             ? IndexTools.Query(workspace.Root, workspace.IndexPath, tool, request, options.Has("json"), token)
             : session.Query(workspace.Root, tool, request, options.Has("json"), token);
+    }
+
+    private static string Map(IndexSnapshot snapshot)
+    {
+        var graph = snapshot.Graph;
+        var nodes = graph.Nodes.Index().ToDictionary(x => x.Item.Id, x => x.Index);
+        var occurrences = graph.SymbolOccurrences.Index().ToDictionary(x => x.Item.Id, x => x.Index);
+        var variants = graph.Variants.Index().ToDictionary(x => x.Item.Id, x => x.Index);
+        var files = snapshot.Files.Where(f => !f.Deleted).ToArray();
+        var paths = files.Index().ToDictionary(x => x.Item.SourceId, x => x.Index);
+        object? Location(HarnessLocation? value)
+            => value is { RawSpan: { } span } && paths.TryGetValue(value.SourceId, out var file)
+                && value.ContentHash == files[file].ContentHash ? new { file, span.Start, span.Length } : null;
+
+        return JsonSerializer.Serialize(new
+        {
+            graph.WorkspaceId, graph.SnapshotId, graph.Generation, graph.Coverage,
+            variants = graph.Variants.Select(v => new { v.Id, v.ProjectId, v.TargetFramework, v.Configuration }),
+            files = files.Select(f => new { f.SourceId, relativePath = f.IsStored ? null : f.RelativePath, f.ContentHash }),
+            nodes = graph.Nodes.Select(n => new { n.Id, n.Kind, n.Name, n.ParentId, n.Signature, location = Location(n.Location) }),
+            occurrences = graph.SymbolOccurrences.Select(o => new
+            {
+                o.Id, symbol = nodes[o.LogicalSymbolId], variant = variants[o.VariantId],
+                declarations = (o.Declarations ?? (o.Location == null ? [] : [o.Location])).Select(Location).OfType<object>()
+            }),
+            edges = graph.Edges.Select(e => new
+            {
+                e.Id, source = nodes[e.SourceNodeId], target = nodes[e.TargetNodeId],
+                sourceOccurrence = e.SourceOccurrenceId is { } source ? occurrences[source] : (int?)null,
+                targetOccurrence = e.TargetOccurrenceId is { } target ? occurrences[target] : (int?)null,
+                variant = e.VariantId is { } variant ? variants[variant] : (int?)null,
+                e.Kind, e.Certainty, e.Producer, evidence = Location(e.Evidence)
+            })
+        }, Json);
     }
 
     private static ProcessStartInfo CreateChild(CliWorkspace workspace)

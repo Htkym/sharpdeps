@@ -11,10 +11,4 @@ if (args is ["--mcp-query-helper", var expected, "modern" or "legacy", var pid, 
     return await CliApplication.McpAsync(args[4..], Console.Error, cancellation.Token, expected, args[2] == "modern", parent);
 if (args is ["mcp", ..])
     return await CliApplication.McpAsync(args, Console.Error, cancellation.Token);
-if (args is ["--vscode-mutation-helper", ..])
-    return await CliMutationEntry.RunAsync(args[1..], Console.OpenStandardInput(), Console.Out,
-        Console.Error, cancellation.Token);
-if (args is ["prompt-context", ..])
-    return await CliPromptContext.RunAsync(args[1..], Console.OpenStandardInput(), Console.Out,
-        Console.Error, cancellation.Token);
 return await CliApplication.RunAsync(args, Console.Out, Console.Error, cancellation.Token);

@@ -9,6 +9,7 @@ public sealed record IndexFile(string SourceId, string RelativePath, string Kind
     long ByteLength, int? Utf16Length, bool Deleted = false)
 {
     public long MtimeNs { get; init; }
+    internal bool IsStored => Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource;
 }
 public sealed record IndexReference(string Path, long MtimeNs, string ContentHash, long ByteLength);
 public sealed record IndexProject(string Name, string Path, string Tfm, byte[] CsprojHash, byte[] AssetsHash,

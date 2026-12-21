@@ -5,7 +5,6 @@ using System.Text;
 using System.Text.Json;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Index;
-using SharpDeps.Query;
 using Xunit;
 
 [Collection("markdown-index")]
@@ -97,12 +96,6 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
                     AssertFull(incremental);
                 if (step >= 2)
                     Assert.True(Count(incremental, "cli.compilerErrors") > 0);
-                foreach (var reply in full.Queries.Values.Concat(incremental.Queries.Values))
-                {
-                    Assert.Empty(reply.Errors);
-                    Assert.False(reply.Truncated);
-                    Assert.Null(reply.NextCursor);
-                }
                 output.WriteLine($"Step {step}: extracted={Count(incremental, "cli.projectCollectorsExtracted")}, "
                     + $"collectorsReused={Count(incremental, "cli.projectCollectorsReused")}, "
                     + $"semanticReused={Count(incremental, "cli.semanticGraphReused")}.");

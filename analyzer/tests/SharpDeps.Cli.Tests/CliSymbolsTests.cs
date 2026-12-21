@@ -24,7 +24,7 @@ public sealed partial class CliTests
         Assert.Contains("public class Service", source.Json);
         var relations = await Run("relations", "--root", fixture.Root, id, "--direction", "incoming", "--depth", "2");
         Assert.Equal(0, relations.Exit);
-        var status = await Run("sync", "--root", fixture.Root, "--check-only");
+        var status = await Run("sync", "--root", fixture.Root, "--check");
         Assert.Equal(0, status.Exit);
         Assert.True(JsonElement.Parse(status.Json).GetProperty("dbBytes").GetInt64() > 0);
     }
@@ -55,7 +55,7 @@ public sealed partial class CliTests
         File.WriteAllText(Path.Combine(git, "gitdir"), pointer + "\n");
         var subdirectory = Directory.CreateDirectory(Path.Combine(worktree.Root, "src")).FullName;
         Assert.Equal(worktree.Root, CliWorkspace.FindRoot(subdirectory));
-        var status = await Run("status", "--root", worktree.Root);
+        var status = await Run("sync", "--check", "--root", worktree.Root);
         Assert.Equal(0, status.Exit);
         Assert.Contains("worktree-readonly", status.Json);
         Assert.Equal("WORKTREE_READONLY", Code((await Run("sync", "--trusted", "--root", worktree.Root)).Json));
@@ -64,6 +64,6 @@ public sealed partial class CliTests
         Assert.True(CliPaths.SamePath(worktree.IndexPath, local.IndexPath));
         Assert.False(File.Exists(worktree.IndexPath));
         File.WriteAllText(Path.Combine(git, "gitdir"), Path.Combine(main.Root, ".git"));
-        Assert.Equal("WORKTREE_INVALID", Code((await Run("status", "--root", worktree.Root)).Json));
+        Assert.Equal("WORKTREE_INVALID", Code((await Run("sync", "--check", "--root", worktree.Root)).Json));
     }
 }

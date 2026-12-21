@@ -7,8 +7,8 @@ internal sealed partial class CliArguments
     private readonly Dictionary<string, List<string>> values = new(StringComparer.Ordinal);
     private static readonly HashSet<string> Switches = new(StringComparer.Ordinal)
     {
-        "trusted", "quiet", "json", "dry-run", "allow-mutations", "local-index", "full", "check-only",
-        "include-tests", "include-generated", "include-body", "check-unlinked-public-types"
+        "trusted", "quiet", "json", "allow-mutations", "local-index", "full", "check",
+        "map", "include-tests", "include-generated", "include-body", "check-unlinked-public-types"
     };
     private static readonly HashSet<string> Repeated = new(StringComparer.Ordinal) { "project", "edge-kind", "query" };
     private static readonly string[] Index =
@@ -57,15 +57,13 @@ internal sealed partial class CliArguments
         if (parsed.Command != "mcp") allowed.Add("json");
         allowed.UnionWith(parsed.Command switch
         {
-            "help" or "doctor" or "status" or "coordinator-status" => [],
-            "agent-export" or "agent-remove" => ["client", "output-dir", "mcp-command", "dry-run"],
-            "install" or "uninstall" => ["client", "config-file", "instructions-file", "mcp-command", "dry-run"],
-            "sync" => [.. Index, "full", "check-only"],
+            "help" or "doctor" => [],
+            "sync" => [.. Index, "full", "check"],
             "watch" => Index,
             "mcp" => ["allow-mutations"],
             "locate" => ["query", "scope", "include-tests", "limit"],
             "inspect" => ["query", "include-body", "include-tests", "max-chars"],
-            "relations" => ["symbol", "direction", "edge-kind", "depth", "to", "include-tests", "limit"],
+            "relations" => ["map", "symbol", "direction", "edge-kind", "depth", "to", "include-tests", "limit"],
             "read" => ["target", "start-line", "end-line", "include-generated", "max-chars"],
             "check-docs" => ["path-prefix", "check-unlinked-public-types"],
             _ => throw new CliFailure("COMMAND_UNKNOWN", 2)
@@ -103,8 +101,11 @@ internal sealed partial class CliArguments
             list.Add(value);
         }
         ValidateRequestId(parsed.RequestId);
+        if (parsed.Has("map") && (!parsed.Has("json") || parsed.values.Keys.Any(key =>
+            key is not ("map" or "json" or "root" or "index" or "quiet" or "request-id"))))
+            throw new CliFailure("ARGUMENT_INVALID", 2);
         if (parsed.Has("tfm") && !parsed.Has("project")) throw new CliFailure("PROJECT_SELECTION_REQUIRED", 2);
-        if (parsed.Has("check-only") && (parsed.Has("full") || Index.Any(parsed.Has)))
+        if (parsed.Has("check") && (parsed.Has("full") || Index.Any(o => o != "local-index" && parsed.Has(o))))
             throw new CliFailure("ARGUMENT_INVALID", 2);
         if (parsed.Has("allow-mutations") && !parsed.Has("trusted")) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
         return parsed;

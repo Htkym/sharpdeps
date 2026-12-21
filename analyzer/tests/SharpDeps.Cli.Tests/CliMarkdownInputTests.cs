@@ -10,7 +10,6 @@ using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Analysis.Markdown;
 using SharpDeps.Cli;
 using SharpDeps.Index;
-using SharpDeps.Query;
 using Syntamark;
 using Xunit;
 
@@ -295,7 +294,7 @@ public sealed class CliMarkdownInputTests
         writer.Commit(IndexStage.Create(complete.Snapshot), deadline.Token, complete.VerifySelection);
         complete.AdoptCommittedState!();
         using var pinned = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid);
-        var original = JsonSerializer.Serialize(pinned.Snapshot(), QueryJson.Options);
+        var original = JsonSerializer.Serialize(pinned.Snapshot(), CliApplication.Json);
         File.WriteAllText(fixture.MarkdownPath, "IReadOnlyState<T>");
         var partial = await Build();
         Assert.Equal(1, partial.MarkdownPrepareCalls);
@@ -308,16 +307,14 @@ public sealed class CliMarkdownInputTests
         IndexSnapshotValidator.Validate(partial.Snapshot);
         writer.Commit(IndexStage.Create(partial.Snapshot), deadline.Token, partial.VerifySelection);
         partial.AdoptCommittedState!();
-        Assert.Equal(original, JsonSerializer.Serialize(pinned.Snapshot(), QueryJson.Options));
+        Assert.Equal(original, JsonSerializer.Serialize(pinned.Snapshot(), CliApplication.Json));
         using var current = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid);
         Assert.Equal(partial.Snapshot.Graph.Generation, current.Snapshot().Graph.Generation);
         Assert.Contains(current.Snapshot().Files, file => file.Kind == "markdown" && file.RelativePath == "README.md"
             && file.ContentHash == Assert.Single(partial.Snapshot.Documents).ContentHash);
-        var query = new QueryService(new PinnedQueryIndex(current));
-        Assert.False(query.Execute(new("complete", QueryKind.Status, RequireComplete: true)).Succeeded);
+        Assert.Equal(HarnessCoverage.Partial, current.ReadSummary().Coverage);
 
-        // Saved readers order search rows by node ID; compare the complete saved representation on both sides.
-        var committed = JsonSerializer.Serialize(current.Snapshot(), QueryJson.Options);
+        var committed = JsonSerializer.Serialize(current.Snapshot(), CliApplication.Json);
         var unchanged = await Build();
         Assert.Equal(0, unchanged.MarkdownPrepareCalls);
         Assert.Equal("noop", unchanged.SyncMode);
@@ -349,7 +346,7 @@ public sealed class CliMarkdownInputTests
             Assert.Equal(1, ownerBuild!.MarkdownPrepareCalls);
             Assert.Equal(0, ownerBuild.MarkdownPreparedCacheHits);
             using (var afterRejection = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid))
-                Assert.Equal(committed, JsonSerializer.Serialize(afterRejection.Snapshot(), QueryJson.Options));
+                Assert.Equal(committed, JsonSerializer.Serialize(afterRejection.Snapshot(), CliApplication.Json));
 
             File.WriteAllText(fixture.MarkdownPath, "IReadOnlyState<T>");
             rejectPublication = false;
@@ -364,7 +361,7 @@ public sealed class CliMarkdownInputTests
             Assert.Null((await owner.UpdateAsync(update, "reuse-new-prepared", deadline.Token)).ErrorCode);
             Assert.Equal(0, ownerBuild!.MarkdownPrepareCalls);
             Assert.Equal("noop", ownerBuild.SyncMode);
-            Assert.Equal(original, JsonSerializer.Serialize(pinned.Snapshot(), QueryJson.Options));
+            Assert.Equal(original, JsonSerializer.Serialize(pinned.Snapshot(), CliApplication.Json));
 
             var beforeCatalogEdit = ownerBuild.Snapshot;
             var mention = Assert.Single(beforeCatalogEdit.Graph.Nodes, node =>
@@ -394,13 +391,13 @@ public sealed class CliMarkdownInputTests
             await AssertColdEquivalent(beforeRename, ownerBuild.Snapshot);
         }
         using (var latest = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid))
-            committed = JsonSerializer.Serialize(latest.Snapshot(), QueryJson.Options);
+            committed = JsonSerializer.Serialize(latest.Snapshot(), CliApplication.Json);
         File.WriteAllBytes(fixture.MarkdownPath, [0xff]);
         await Assert.ThrowsAsync<CliIndexException>(() => CliIndexer.BuildForPublicationAsync(fixture.Options, partial.Snapshot, deadline.Token));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => CliIndexer.BuildForPublicationAsync(
             fixture.Options, partial.Snapshot, new CancellationToken(true)));
         using var retained = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid);
-        Assert.Equal(committed, JsonSerializer.Serialize(retained.Snapshot(), QueryJson.Options));
+        Assert.Equal(committed, JsonSerializer.Serialize(retained.Snapshot(), CliApplication.Json));
 
         async Task AssertColdEquivalent(IndexSnapshot previous, IndexSnapshot cached)
         {
@@ -464,11 +461,8 @@ public sealed class CliMarkdownInputTests
         using var current = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid);
         Assert.Equal(previous.Graph.SnapshotId, current.Snapshot().Graph.SnapshotId);
         Assert.Equal(previous.Graph.Generation, current.Snapshot().Graph.Generation);
-        Assert.Equal(JsonSerializer.Serialize(original, QueryJson.Options), JsonSerializer.Serialize(current.Snapshot(), QueryJson.Options));
-        var query = new QueryService(new PinnedQueryIndex(current));
-        var saved = query.Execute(new("complete", QueryKind.Status, RequireComplete: true));
-        Assert.True(saved.Succeeded);
-        Assert.Equal("unverified", saved.Envelope.Snapshot.Freshness);
+        Assert.Equal(JsonSerializer.Serialize(original, CliApplication.Json), JsonSerializer.Serialize(current.Snapshot(), CliApplication.Json));
+        Assert.Equal(HarnessCoverage.CompleteWithinScope, current.ReadSummary().Coverage);
     }
 
 #if SHARPDEPS_MARKDOWN_SESSIONS
@@ -488,7 +482,7 @@ public sealed class CliMarkdownInputTests
         var initial = await Build("full", full: true);
         Commit(initial);
         using var pinned = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid);
-        var pinnedJson = JsonSerializer.Serialize(pinned.Snapshot(), QueryJson.Options);
+        var pinnedJson = JsonSerializer.Serialize(pinned.Snapshot(), CliApplication.Json);
         var documentId = Assert.Single(initial.Snapshot.Documents).DocumentUuid;
         var sectionToken = Assert.Single(Assert.Single(initial.Snapshot.Documents).Sections).Token;
 
@@ -544,7 +538,7 @@ public sealed class CliMarkdownInputTests
         Assert.Equal(1, retained.MarkdownPreparedCacheHits);
         Commit(retained);
         await AssertColdEquivalent(undo.Snapshot, retained.Snapshot);
-        Assert.Equal(pinnedJson, JsonSerializer.Serialize(pinned.Snapshot(), QueryJson.Options));
+        Assert.Equal(pinnedJson, JsonSerializer.Serialize(pinned.Snapshot(), CliApplication.Json));
 
         File.WriteAllText(source, "public sealed class Renamed { }");
         using var restarted = new CoordinatorExecutor(writer);

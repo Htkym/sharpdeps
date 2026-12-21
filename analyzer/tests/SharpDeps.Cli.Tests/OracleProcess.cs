@@ -5,7 +5,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using SharpDeps.Index;
-using SharpDeps.Query;
 using Xunit.Runner.InProc.SystemConsole;
 
 internal sealed record OracleFileMutation(string RelativePath, string Text)
@@ -39,7 +38,7 @@ internal sealed record OracleRun(CliIndexOptions Options, IndexSnapshot? Previou
     }
 }
 internal sealed record OracleObservation(IndexSnapshot Snapshot, Dictionary<string, IndexSearchHit[]> Fts,
-    Dictionary<string, QueryEnvelope> Queries, int ProcessId);
+    Dictionary<string, string> Queries, int ProcessId);
 
 internal static class OracleProcess
 {
@@ -65,7 +64,7 @@ internal static class OracleProcess
                 Code = code,
                 ExceptionType = error.GetType().FullName,
                 error.Message
-            }, QueryJson.Options));
+            }, CliApplication.Json));
             throw;
         }
     }
@@ -275,7 +274,7 @@ internal static class OracleProcess
             return await SemanticEncodingCliTests.RunFixtureAsync(encodingRoot);
         if (args is not ["--full-oracle", var input, var output])
             return 2;
-        var run = JsonSerializer.Deserialize<OracleRun>(File.ReadAllText(input), QueryJson.Options)
+        var run = JsonSerializer.Deserialize<OracleRun>(File.ReadAllText(input), CliApplication.Json)
             ?? throw new InvalidDataException("Oracle request is missing.");
         RegisterExactOracleSdk(run);
         var sequence = 0;
@@ -305,28 +304,28 @@ internal static class OracleProcess
         }
         using (var writer = IndexWriter.Open(run.Options.Root, run.Options.IndexPath, run.Options.WorkspaceUuid, true))
             writer.Commit(IndexStage.Create(build.Snapshot), verifySelection: build.VerifySelection);
-        File.WriteAllText(output, JsonSerializer.Serialize(Observe(run.Options.IndexPath, run.Options.WorkspaceUuid, run.Terms), QueryJson.Options));
+        File.WriteAllText(output, JsonSerializer.Serialize(Observe(run.Options.IndexPath, run.Options.WorkspaceUuid, run.Terms), CliApplication.Json));
         return 0;
     }
 
     internal static OracleObservation Observe(string indexPath, Guid workspaceUuid, string[] terms)
     {
         using var reader = IndexReader.Open(indexPath, workspaceUuid);
-        var query = new QueryService(new PinnedQueryIndex(reader));
-        var budget = new QueryBudget(500, 1000, 4, 30000, 1_000_000, 4_000_000);
+        using var session = new IndexToolSession(indexPath);
         var fts = new Dictionary<string, IndexSearchHit[]>(StringComparer.Ordinal);
-        var queries = new Dictionary<string, QueryEnvelope>(StringComparer.Ordinal);
-        foreach (var term in terms)
-        {
-            fts.Add(term, reader.Search(term, 500).ToArray());
-            queries.Add("search:" + term, query.Execute(new("oracle", QueryKind.Search, Term: term,
-                PageSize: 500, Budget: budget)).Envelope);
-        }
-        foreach (var node in reader.Snapshot().Graph.Nodes.Where(n => n.Kind is
+        var queries = new Dictionary<string, string>(StringComparer.Ordinal);
+        var names = reader.Snapshot().Graph.Nodes.Where(n => n.Kind is
             SharpDeps.Analysis.Contracts.Harness.HarnessNodeKind.Type or
-            SharpDeps.Analysis.Contracts.Harness.HarnessNodeKind.Member))
-            queries.Add("symbol:" + node.Id, query.Execute(new("oracle", QueryKind.Symbol, NodeId: node.Id,
-                IncludeCandidates: true, PageSize: 500, Budget: budget)).Envelope);
+            SharpDeps.Analysis.Contracts.Harness.HarnessNodeKind.Member).Select(n => n.Name);
+        foreach (var term in terms) fts.Add(term, reader.Search(term, 500).ToArray());
+        foreach (var term in terms.Concat(names).Distinct(StringComparer.Ordinal))
+        {
+            var input = JsonSerializer.SerializeToElement(new { workspaceUuid, queries = new[] { term }, includeTests = true,
+                limit = 500, maxChars = 1_000_000 });
+            var reply = JsonElement.Parse(session.Query(Path.GetDirectoryName(indexPath)!, "locate", input, true));
+            if (reply.GetProperty("truncated").GetBoolean()) throw new InvalidDataException("Oracle locate output truncated.");
+            queries.Add(term, System.Text.RegularExpressions.Regex.Replace(reply.GetProperty("text").GetString()!, @"\[#\d+\]", "[#]"));
+        }
         return new(reader.Snapshot(), fts, queries, Environment.ProcessId);
     }
 
@@ -341,9 +340,9 @@ internal static class OracleProcess
         var arguments = new[] { typeof(OracleProcess).Assembly.Location, "--full-oracle", input, output };
         var packageRoot = Path.Combine(directory, "packages");
         isolation?.ValidateLaunch(isolation.DotnetHostPath, run.Options.Root, arguments, packageRoot, typeof(OracleProcess).Assembly.Location);
-        File.WriteAllText(input, JsonSerializer.Serialize(run, QueryJson.Options));
+        File.WriteAllText(input, JsonSerializer.Serialize(run, CliApplication.Json));
         await ExecuteAsync(run.Options.Root, arguments, token, packageRoot, isolation);
-        return JsonSerializer.Deserialize<OracleObservation>(File.ReadAllText(output), QueryJson.Options)
+        return JsonSerializer.Deserialize<OracleObservation>(File.ReadAllText(output), CliApplication.Json)
             ?? throw new InvalidDataException("Oracle result is missing.");
     }
 
@@ -400,7 +399,7 @@ internal static class OracleProcess
                     startTimeUtcTicks = process.StartTime.ToUniversalTime().Ticks,
                     executable = start.FileName,
                     arguments
-                }, QueryJson.Options));
+                }, CliApplication.Json));
             await process.WaitForExitAsync(token);
         }
         finally
@@ -498,7 +497,7 @@ internal static class OracleProcess
                     startTimeUtcTicks = process.StartTime.ToUniversalTime().Ticks,
                     executable = start.FileName,
                     arguments
-                }, QueryJson.Options));
+                }, CliApplication.Json));
             await process.WaitForExitAsync(token);
             terminal = true;
             await drain.WaitAsync(OutputDrainTimeout, token);

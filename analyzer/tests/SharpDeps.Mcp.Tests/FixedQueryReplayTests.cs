@@ -21,11 +21,11 @@ public sealed class FixedQueryReplayTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData("different", "SharpDeps.Query.dll")]
+    [InlineData("different", "SharpDeps.Index.dll")]
     [InlineData("missing-cli", "SharpDeps.Analysis.Markdown.dll")]
     [InlineData("missing-mcp", "SharpDeps.Analysis.Markdown.dll")]
     [InlineData("missing-both", "SharpDeps.Analysis.Core.dll")]
-    public async Task SharedEngineMismatchOrMissingDllRejectsBeforeStartingQueryHosts(string fault, string name)
+    public async Task SharedEngineMismatchOrMissingDllRejectsBeforeStartingHosts(string fault, string name)
     {
         using var fixture = new ReplayFixture();
         var input = Input(fixture, [Case("must-not-run","read",new {targets=new[]{"Run"}})]);
@@ -34,7 +34,7 @@ public sealed class FixedQueryReplayTests(ITestOutputHelper output)
         foreach (var payload in new[] { cliDirectory, mcpDirectory })
         {
             Directory.CreateDirectory(payload);
-            foreach (var file in new[] { "SharpDeps.Cli.dll", "SharpDeps.Index.dll", "SharpDeps.Query.dll",
+            foreach (var file in new[] { "SharpDeps.Cli.dll", "SharpDeps.Index.dll",
                 "SharpDeps.Analysis.Contracts.dll", "SharpDeps.Analysis.Core.dll", "SharpDeps.Analysis.Markdown.dll" })
                 File.WriteAllBytes(Path.Combine(payload, file), [1, 2, 3]);
         }

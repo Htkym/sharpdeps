@@ -6,14 +6,11 @@ using System.Text;
 using System.Text.Json;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Index;
-using SharpDeps.Query;
 using Xunit;
 
 [Collection("markdown-index")]
 public sealed class ExplorationPublicationTests(ITestOutputHelper output)
 {
-    private static readonly QueryBudget Budget = new(MaxMilliseconds: 10000, MaxChars: 100000, MaxBytes: 400000);
-
     [Theory]
     [InlineData("utf-8", false)]
     [InlineData("utf-8", true)]
@@ -38,14 +35,15 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), file.ContentHash);
         Assert.Equal(bytes.LongLength, file.ByteLength);
         Assert.Equal(text.Length + (bom ? 1 : 0), file.Utf16Length);
-        Assert.Equal(bytes, new QueryWorkspace(fixture.Root).Read(file));
+        Assert.Equal(bytes, File.ReadAllBytes(fixture.SourcePath));
         var count = Member(snapshot, "count");
         Assert.Contains(reader.Search("count"), hit => hit.NodeId == count);
         Assert.Equal(Fixture.OriginalField, Assert.Single(fixture.Read(reader, count)).Text);
-        var query = new QueryService(new PinnedQueryIndex(reader), new QueryWorkspace(fixture.Root), true);
-        var context = query.Execute(new("encoded", QueryKind.Context, NodeId: count, Budget: Budget)).Envelope;
-        Assert.DoesNotContain(context.Errors, error => error.Code == "INVALID_SOURCE_ENCODING");
-        Assert.Contains(context.Items, item => item.Snippet?.Text.Contains(Fixture.OriginalField, StringComparison.Ordinal) == true);
+        var body = IndexTools.Query(fixture.Root, fixture.Options.IndexPath, "read", JsonSerializer.SerializeToElement(new
+        {
+            workspaceUuid = fixture.Options.WorkspaceUuid, trusted = true, targets = new[] { "count" }
+        }));
+        Assert.Contains(Fixture.OriginalField, body);
     }
 
     [Theory]
@@ -201,9 +199,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         Assert.True(span.Start >= edge.Evidence.RawSpan.Value.End);
         Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(fixture.SourcePath))).ToLowerInvariant(),
             edge.Evidence.ContentHash);
-        var callers = new QueryService(new PinnedQueryIndex(reader)).Execute(new("callers", QueryKind.Callers,
-            NodeId: edge.SourceNodeId, Scope: new(VariantIds: [edge.VariantId!]), Budget: Budget));
-        Assert.DoesNotContain(callers.Envelope.Items, item => item.Edge?.Id == edge.Id);
+        Assert.DoesNotContain("attribute ", fixture.Calls("Read", "incoming"));
     }
 
     [Fact]
@@ -239,9 +235,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         var bytes = File.ReadAllBytes(Path.Combine(fixture.Root, source.RelativePath));
         Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), edge.Evidence!.ContentHash);
         Assert.Equal("items.Convert(\"saved\")", Fixture.Utf8.GetString(bytes).Substring(edge.Evidence.RawSpan!.Value.Start, edge.Evidence.RawSpan.Value.Length));
-        var callees = new QueryService(new PinnedQueryIndex(reader)).Execute(new("callees", QueryKind.Callees,
-            NodeId: edge.SourceNodeId, Scope: new(VariantIds: [edge.VariantId!]), Budget: Budget));
-        Assert.Contains(callees.Envelope.Items, item => item.Edge?.Id == edge.Id && item.Edge.ExtensionBinding == edge.ExtensionBinding);
+        Assert.Contains("Convert", fixture.Calls("Run", "outgoing"));
     }
 
     [Fact]
@@ -284,9 +278,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             var span = edge.Evidence.RawSpan!.Value;
             Assert.Equal(site, Fixture.Utf8.GetString(bytes).Substring(span.Start, span.Length));
             Assert.Equal(edge.VariantId, saved.Graph.SymbolOccurrences.Single(o => o.Id == edge.TargetOccurrenceId).VariantId);
-            var callers = new QueryService(new PinnedQueryIndex(reader)).Execute(new("callers", QueryKind.Callers,
-                NodeId: edge.TargetNodeId, Scope: new(VariantIds: [edge.VariantId!]), Budget: Budget));
-            Assert.DoesNotContain(callers.Envelope.Items, item => item.Edge?.Producer == "roslyn-di-registration");
+            Assert.DoesNotContain("registers_scoped ", fixture.Calls("Worker", "incoming"));
         }
 
     }
@@ -334,15 +326,9 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
                 Fixture.Utf8.GetString(bytes).Substring(span.Start, span.Length));
             Assert.Equal(HarnessNodeKind.Member, Assert.Single(saved.Graph.Nodes, node => node.Id == edge.TargetNodeId).Kind);
         }
-        var pinned = new PinnedQueryIndex(reader);
-        var query = new QueryService(pinned);
-        var scope = new QueryScope(VariantIds: [overridden.VariantId!]);
-        var context = query.Execute(new("declaration", QueryKind.Context, NodeId: overridden.SourceNodeId,
-            Scope: scope, EdgeKinds: ["overrides"], Budget: Budget));
-        Assert.Contains(context.Envelope.Items, item => item.Edge?.Id == overridden.Id);
-        var callers = query.Execute(new("callers", QueryKind.Callers, NodeId: overridden.TargetNodeId,
-            Scope: scope, Budget: Budget));
-        Assert.DoesNotContain(callers.Envelope.Items, item => item.Edge?.Kind is "overrides" or "implements");
+        var calls = fixture.Calls("Demo.Cell.Run", "incoming");
+        Assert.DoesNotContain("overrides ", calls);
+        Assert.DoesNotContain("implements ", calls);
 
         var output = new StringWriter();
         var exit = await CliApplication.RunAsync(["relations", "--root", fixture.Root, "--symbol", "Demo.Cell.Run",
@@ -392,7 +378,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         AssertRange(renamedPin, count, Fixture.EditedField, Fixture.RenamedPath);
         AssertRange(renamedPin, updated, Fixture.EditedEvent, Fixture.RenamedPath);
         Assert.DoesNotContain(renamedPin.Search(Fixture.SearchTerm), hit => hit.NodeId == count || hit.NodeId == updated);
-        Assert.Equal("SOURCE_CHANGED_SINCE_SNAPSHOT", Assert.Throws<QuerySourceException>(() => fixture.Read(editedPin, count)).Code);
+        Assert.Throws<FileNotFoundException>(() => fixture.Read(editedPin, count));
 
         File.Delete(Path.Combine(fixture.Root, Fixture.RenamedPath));
         var deleted = await Publish(renamed);
@@ -401,7 +387,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             && file.RelativePath is Fixture.OriginalPath or Fixture.RenamedPath);
         Assert.DoesNotContain(deletedPin.Snapshot().Graph.Nodes, node => node.Id == count || node.Id == updated);
         Assert.Empty(fixture.Read(deletedPin, count));
-        Assert.Equal("SOURCE_CHANGED_SINCE_SNAPSHOT", Assert.Throws<QuerySourceException>(() => fixture.Read(renamedPin, count)).Code);
+        Assert.Throws<FileNotFoundException>(() => fixture.Read(renamedPin, count));
         Assert.Equal(1, originalPin.Snapshot().Graph.Generation);
         Assert.Equal(2, editedPin.Snapshot().Graph.Generation);
         Assert.Equal(3, renamedPin.Snapshot().Graph.Generation);
@@ -461,6 +447,12 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
                 + field + "\r\n" + declaredEvent + "\r\npublic void Raise() => " + eventName + "?.Invoke();\r\n}\r\n", Utf8);
 
         public IndexReader Open() => IndexReader.Open(Options.IndexPath, Options.WorkspaceUuid);
+        public string Calls(string symbol, string direction)
+            => IndexTools.Query(Root, Options.IndexPath, "relations", JsonSerializer.SerializeToElement(new
+            {
+                workspaceUuid = Options.WorkspaceUuid, symbol, direction, edgeKinds = new[] { "calls" }
+            }));
+
         public (string Text, string Path)[] Read(IndexReader reader, string id)
         {
             var snapshot = reader.Snapshot();
@@ -468,7 +460,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
                 .SelectMany(o => o.Declarations ?? []).Select(location =>
                 {
                     var file = snapshot.Files.Single(f => f.SourceId == location.SourceId);
-                    var text = SharpDeps.Analysis.Core.Text.SourceTextEncoding.Decode(new QueryWorkspace(Root).Read(file));
+                    var text = SharpDeps.Analysis.Core.Text.SourceTextEncoding.Decode(File.ReadAllBytes(Path.Combine(Root, file.RelativePath)));
                     var span = location.RawSpan!.Value;
                     return (text.Substring(span.Start, span.Length), file.RelativePath);
                 }).ToArray();

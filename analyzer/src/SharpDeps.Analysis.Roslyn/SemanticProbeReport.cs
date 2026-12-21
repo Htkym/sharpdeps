@@ -1,8 +1,5 @@
 namespace SharpDeps.Analysis.Roslyn;
 
-/// <summary>
-/// Loader diagnostics and evaluated project variants used by the semantic report writer.
-/// </summary>
 public sealed record SemanticProbeReport(
     string SchemaVersion,
     string CreatedAt,

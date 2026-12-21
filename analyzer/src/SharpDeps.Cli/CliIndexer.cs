@@ -17,7 +17,6 @@ using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Analysis.Roslyn.Evidence;
 using SharpDeps.Analysis.Roslyn.Symbols;
 using SharpDeps.Index;
-using SharpDeps.Query;
 
 public sealed record CliIndexOptions(string Root, string Target, string IndexPath, Guid WorkspaceUuid,
     string Configuration = "Debug", string? Platform = null, IReadOnlyList<string>? ProjectPaths = null,
@@ -53,7 +52,6 @@ public sealed record CliIndexBuild(IndexSnapshot Snapshot, Action VerifySelectio
         else
             writer.ApplyDelta(new(Snapshot, ChangedPaths) { Previous = PreviousSnapshot }, token, Verify);
     }
-    internal Func<CancellationToken, QueryInputInventory>? VerifyQueryInputs { get; init; }
     internal Action? AdoptCommittedState { get; init; }
     internal Action? DiscardPreparedState { get; init; }
     internal IndexSnapshot? PreviousSnapshot { get; init; }
@@ -245,7 +243,7 @@ public static partial class CliIndexer
             var saved = previous!;
             foreach (var file in saved.Files.Where(f => !f.Deleted && !deltaPaths.Contains(f.RelativePath)))
             {
-                var path = QueryWorkspace.IsStored(file) ? file.RelativePath : Path.Combine(root, file.RelativePath);
+                var path = file.IsStored ? file.RelativePath : Path.Combine(root, file.RelativePath);
                 manifest.Add(file.RelativePath, new(path, file, "", false));
                 ReserveBytes(file.ByteLength);
             }
@@ -882,7 +880,7 @@ public static partial class CliIndexer
             if (loaded.Report.Diagnostics.Count != 0)
                 diagnostics["cli.loaderDiagnostics"] = loaded.Report.Diagnostics.Count;
             if (scoped)
-                diagnostics[QueryWorkspace.SelectedProjectsDiagnostic] = selectedPaths.Count;
+                diagnostics["cli.explicitlySelectedProjects"] = selectedPaths.Count;
             if (loaded.Report.Limitations.Count != 0)
                 diagnostics["cli.loaderLimitations"] = loaded.Report.Limitations.Count;
             var compilerErrors = variants.Sum(v => v.ErrorDiagnosticCount);
@@ -1090,7 +1088,7 @@ public static partial class CliIndexer
             CountPublication(snapshot, inputBytes, prepareCalls, preparedCacheHits);
             token.ThrowIfCancellationRequested();
             if (!markdownOnly)
-                foreach (var directory in snapshot.Files.Where(file => !QueryWorkspace.IsStored(file))
+                foreach (var directory in snapshot.Files.Where(file => !file.IsStored)
                     .Select(file => Path.GetDirectoryName(Path.Combine(root, file.RelativePath))!).Append(root).Distinct(PathComparer))
                     directories[directory] = IncrementalSyncPlanner.Timestamp(directory);
             return new(snapshot, () =>
@@ -1099,7 +1097,7 @@ public static partial class CliIndexer
                 foreach (var file in snapshot.Files)
                 {
                     publicationToken.ThrowIfCancellationRequested();
-                    if (QueryWorkspace.IsStored(file) || markdownOnly && !deltaPaths.Contains(file.RelativePath))
+                    if (file.IsStored || markdownOnly && !deltaPaths.Contains(file.RelativePath))
                         continue;
                     var info = CliPaths.Input(root, file.RelativePath, checkedDirectories);
                     if (!IncrementalSyncPlanner.HasSameStamp(file, info))

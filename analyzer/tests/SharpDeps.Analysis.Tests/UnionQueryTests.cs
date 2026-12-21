@@ -9,7 +9,7 @@ using SharpDeps.Analysis.Roslyn.Symbols;
 using SharpDeps.Index;
 using Xunit;
 
-namespace SharpDeps.Query.Tests;
+namespace SharpDeps.Analysis.Tests;
 
 public sealed class UnionQueryTests
 {

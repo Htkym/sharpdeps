@@ -1,4 +1,4 @@
-namespace SharpDeps.Query.Tests;
+namespace SharpDeps.Index.Tests;
 
 using System.Diagnostics;
 using System.Data;
@@ -7,7 +7,6 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
-using SharpDeps.Index;
 using Xunit;
 
 [Collection("SharpDeps lifecycle diagnostics")]

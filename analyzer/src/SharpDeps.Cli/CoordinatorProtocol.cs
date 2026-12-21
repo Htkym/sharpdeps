@@ -6,7 +6,6 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using SharpDeps.Query;
 
 // Dedicated local IPC. No stdio, shell command, source text, or cursor key crosses this boundary.
 internal sealed record CoordinatorOwner(int Protocol, Guid Instance, Guid WorkspaceUuid,
@@ -18,8 +17,6 @@ internal sealed record CoordinatorResult(string WorkspaceId, string SnapshotId, 
 internal sealed record CoordinatorReply(int Protocol, Guid Instance, string RequestId, long Revision,
     long DesiredRevision, string State, CoordinatorResult? Result, string? ErrorCode)
 {
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public QueryInputInventory? QueryInventory { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CliIndexDiagnostic? IndexDiagnostic { get; init; }
 }
