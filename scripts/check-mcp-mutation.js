@@ -6,6 +6,7 @@ const { once } = require('node:events');
 const { createInterface } = require('node:readline');
 const { setTimeout: delay } = require('node:timers/promises');
 const { withTool } = require('./check-release');
+const tools = ['locate', 'inspect', 'relations', 'read', 'check_docs', 'sync'];
 
 function children(pid) {
   const tasks = `/proc/${pid}/task`;
@@ -34,14 +35,25 @@ async function verifyIdleHost(executable, cwd) {
   const host = spawn(executable, ['mcp'], { cwd, timeout: 15000 });
   const closed = once(host, 'close', { signal: AbortSignal.timeout(15000) });
   try {
+    const response = once(createInterface({ input: host.stdout }), 'line', {
+      signal: AbortSignal.timeout(10000)
+    });
     host.stdin.write('{"jsonrpc":"2.0","method":"tools/list","id":1}\n');
-    await once(host.stdout, 'data', { signal: AbortSignal.timeout(10000) });
+    const [line] = await response;
+    const reply = JSON.parse(line);
+    assert.equal(reply.id, 1);
+    assert.deepEqual(
+      reply.result.tools.map((tool) => tool.name),
+      tools
+    );
+    if (process.platform !== 'linux') return;
     assert.deepEqual(children(host.pid), []);
     const bytes = await idleBytes(host.pid);
     assert.ok(bytes <= 40000000, `MCP idle RSS: ${bytes} bytes`);
+    return bytes;
   } finally {
     host.stdin.end();
-    await closed;
+    assert.equal((await closed)[0], 0);
   }
 }
 
@@ -66,6 +78,16 @@ async function verify(executable, scratch) {
     windowsHide: true,
     timeout: 60000
   });
+  function cli(...args) {
+    return JSON.parse(
+      execFileSync(executable, [...args, '--json', '--root', root], {
+        cwd: root,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 30000
+      })
+    );
+  }
   const start = performance.now();
   const child = spawn(executable, ['mcp', '--trusted', '--allow-mutations'], {
     cwd: root,
@@ -117,7 +139,7 @@ async function verify(executable, scratch) {
     const toolsListMs = performance.now() - start;
     assert.deepEqual(
       listing.tools.map((t) => t.name),
-      ['locate', 'inspect', 'relations', 'read', 'check_docs', 'sync']
+      tools
     );
     const schemaBytes =
       Buffer.byteLength(JSON.stringify(listing)) + Buffer.byteLength(initialized.instructions);
@@ -128,6 +150,12 @@ async function verify(executable, scratch) {
       await request('tools/call', { name: 'locate', arguments: { queries: ['Service'] } })
     );
     assert.match(baseline, /Service\.cs:1/);
+    const indexed = cli('sync', '--check');
+    assert.equal(indexed.freshness, 'fresh');
+    const fromMcp = cli('locate', 'Service');
+    assert.equal(fromMcp.epoch, indexed.epoch);
+    assert.equal(fromMcp.text, baseline);
+    assert.equal(fromMcp.results[0].path, 'Service.cs');
     fs.writeFileSync(
       path.join(root, 'Service.cs'),
       'public class Service { public int Value => 2; }\n'
@@ -185,14 +213,43 @@ async function verify(executable, scratch) {
       assert.ok(performance.now() < deadline, 'MCP did not index the saved file');
       await delay(50);
     }
-    let idleRss;
+    fs.writeFileSync(
+      path.join(root, 'Installed.cs'),
+      'public class Installed { public int Lookup() => new Service().Value; }\n'
+    );
+    const updated = cli('sync', '--trusted', '--quiet');
+    assert.equal(updated.workspaceId, indexed.workspaceId);
+    assert.ok(updated.epoch > indexed.epoch);
+    const checks = [
+      ['locate', ['Installed'], { queries: ['Installed'] }, /Installed\.cs:1/],
+      ['inspect', ['Installed'], { queries: ['Installed'] }, /Lookup/],
+      [
+        'relations',
+        ['Installed.Lookup', '--edge-kind', 'member_access'],
+        { symbol: 'Installed.Lookup', edgeKinds: ['member_access'] },
+        /member_access Service\.Value/
+      ],
+      ['read', ['Service'], { targets: ['Service'] }, /=> 2/]
+    ];
+    for (const [name, query, args, pattern] of checks) {
+      const result = cli(name, ...query, '--trusted');
+      assert.equal(result.epoch, updated.epoch);
+      assert.equal(result.truncated, false);
+      assert.match(result.text, pattern);
+      const payload = text(await request('tools/call', { name, arguments: args }));
+      assert.equal(payload, result.text, 'Installed CLI and MCP differ for ' + name);
+    }
+    const checked = cli('sync', '--check');
+    assert.equal(checked.freshness, 'fresh');
+    assert.equal(checked.snapshotId, updated.snapshotId);
+    let loadedRss;
     if (process.platform === 'linux') {
       const _meta = {
         'io.modelcontextprotocol/protocolVersion': '2026-07-28',
         'io.modelcontextprotocol/clientCapabilities': {}
       };
       await request('tools/list', { _meta });
-      idleRss = await idleBytes(child.pid);
+      loadedRss = await idleBytes(child.pid);
       const missing = send('tools/list', {});
       assert.equal((await receive(-32602)).id, missing);
       const resumed = await request('tools/call', {
@@ -201,8 +258,8 @@ async function verify(executable, scratch) {
         arguments: { targets: ['Service'] }
       });
       assert.match(text(resumed), /=> 2/);
-      await verifyIdleHost(executable, root);
     }
+    const freshIdleRss = await verifyIdleHost(executable, root);
     return {
       initializeMs,
       toolsListMs,
@@ -210,7 +267,13 @@ async function verify(executable, scratch) {
       cold,
       syncResult,
       concurrentReads: 20,
-      idleRss
+      crossRead: {
+        fromMcpEpoch: indexed.epoch,
+        fromCliEpoch: updated.epoch,
+        tools: checks.map(([name]) => name)
+      },
+      freshIdleRss,
+      loadedRss
     };
   } finally {
     child.stdin.end();
