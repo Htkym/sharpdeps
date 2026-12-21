@@ -132,26 +132,16 @@ public static partial class CliIndexer
                 if (partition == null || partition.References is not { Added.Length: 0, Removed.Length: 0 }) return null;
             }
             if (RetainedPackages(previous, edits) is not { } packages) return null;
-            var diagnostics = previous.Graph.Diagnostics!.Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
-                && d.Code != "cli.semanticGraphReused").ToList();
-            var variantId = projectVariants.Single(p => p.Key == key);
-            var identity = HarnessIdentity.VariantId(options.WorkspaceUuid,variantId.ProjectId,variantId.TargetFramework,
-                variantId.Configuration,variantId.Platform);
-            diagnostics.Add(new("cli.semanticVariantsLoaded",1));
-            diagnostics.Add(new("cli.semanticWorkspaceReused",1));
-            diagnostics.Add(new("cli.projectCollectorsExtracted",1));
-            var count = previous.Graph.Variants.Count - 1;
-            if (count > 0) diagnostics.Add(new("cli.projectCollectorsReused",count));
-            foreach (var v in previous.Graph.Variants)
-                diagnostics.Add(new((v.Id == identity ? "cli.projectExtracted." : "cli.projectReused.") + v.Id,1));
+            var identity = projectVariants.Single(p => p.Key == key).Id(options.WorkspaceUuid);
+            if (!previous.Graph.Variants.Any(v => v.Id == identity)) return null;
             var snapshot = RebindContent(previous,files,hashes,Guid.NewGuid().ToString("N"),
-                checked(previous.Graph.Generation + 1),diagnostics,partition,layout) with
+                checked(previous.Graph.Generation + 1),[identity],partition,layout) with
             {
                 Projects = [owner with { BuildCache = bytes }],
                 EditProofs = edits with { Files = edits.Files.Where(p => p.Key != updated.SourceId).ToDictionary() }
             };
             if (partition != null) PhaseMetrics.Count("graph.files-replaced",1);
-            PhaseMetrics.Count("projects.reused",count);
+            PhaseMetrics.Count("projects.reused",previous.Graph.Variants.Count - 1);
             PhaseMetrics.Count("projects.extracted",1);
             retained = true;
             var adopted = false;
@@ -172,7 +162,7 @@ public static partial class CliIndexer
         finally { if (!retained) session.Clear(); }
     }
 
-    private static IndexSnapshot? TryRefreshContent(IndexSnapshot previous, Dictionary<string,InputText> manifest,
+    private static IndexSnapshot? TryRefreshContent(Guid workspace, IndexSnapshot previous, Dictionary<string,InputText> manifest,
         IReadOnlyList<IndexProject> projects, IReadOnlyDictionary<string,long> external,
         string[] changed, List<CliProjectReuse.Cached> builds, Dictionary<string,CliProjectReuse.Cached> cached,
         IReadOnlySet<string> reused, string snapshotId, long generation, List<HarnessProjectVariant> variants,
@@ -223,25 +213,16 @@ public static partial class CliIndexer
             PhaseMetrics.Count("graph.files-replaced", 1);
         }
 
-        var graph = previous.Graph;
-        var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
-            && d.Code != "cli.semanticGraphReused").ToList();
-        var extracted = builds.Count - reused.Count;
-        diagnostics.Add(new("cli.semanticVariantsLoaded", extracted));
-        diagnostics.Add(new("cli.semanticWorkspaceReused", 1));
-        diagnostics.Add(new("cli.projectCollectorsExtracted", extracted));
-        if (reused.Count > 0) diagnostics.Add(new("cli.projectCollectorsReused", reused.Count));
-        foreach (var build in builds)
+        if (variants.Count != builds.Count || variants.Count != previous.Graph.Variants.Count) return null;
+        var remaining = previous.Graph.Variants.Select(v => v.Id).ToHashSet();
+        var extracted = new HashSet<string>();
+        foreach (var project in variants)
         {
-            var variant = build.Recipe.Variant;
-            var code = reused.Contains(variant.VariantKey) ? "cli.projectReused." : "cli.projectExtracted.";
-            var owner = manifest.Values.Single(m => m.File.Kind == "project" && PathComparer.Equals(m.AbsolutePath, variant.ProjectPath));
-            var selection = graph.Variants.Where(v => v.ProjectId == owner.File.SourceId &&
-                v.TargetFramework == variant.TargetFramework && v.Configuration == variant.Configuration).ToArray();
-            if (selection.Length != 1) return null;
-            diagnostics.Add(new(code + selection[0].Id, 1));
+            var id = project.Id(workspace);
+            if (!remaining.Remove(id)) return null;
+            if (!reused.Contains(project.Key)) extracted.Add(id);
         }
-        return RebindContent(previous, files, hashes, snapshotId, generation, diagnostics, delta,
+        return RebindContent(previous, files, hashes, snapshotId, generation, extracted, delta,
             delta == null ? null : GraphProjection.LineStarts(manifest[changed[0]].Text)) with
         {
             Projects = projects, ExternalInputs = external, EditProofs = previous.EditProofs is { } proofs
@@ -250,10 +231,23 @@ public static partial class CliIndexer
     }
 
     private static IndexSnapshot RebindContent(IndexSnapshot previous, IndexFile[] files,
-        Dictionary<string,string> hashes, string snapshotId, long generation, List<HarnessGraphDiagnostic> diagnostics,
+        Dictionary<string,string> hashes, string snapshotId, long generation, HashSet<string>? extracted = null,
         SourcePartition? delta = null, int[]? lines = null)
     {
         var graph = previous.Graph;
+        var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
+            && d.Code != "cli.semanticGraphReused").ToList();
+        var reused = graph.Variants.Count - (extracted?.Count ?? 0);
+        if (extracted == null) diagnostics.Add(new("cli.semanticGraphReused", 1));
+        else
+        {
+            diagnostics.Add(new("cli.semanticVariantsLoaded", extracted.Count));
+            diagnostics.Add(new("cli.semanticWorkspaceReused", 1));
+            diagnostics.Add(new("cli.projectCollectorsExtracted", extracted.Count));
+        }
+        if (reused > 0) diagnostics.Add(new("cli.projectCollectorsReused", reused));
+        foreach (var v in graph.Variants)
+            diagnostics.Add(new((extracted?.Contains(v.Id) == true ? "cli.projectExtracted." : "cli.projectReused.") + v.Id, 1));
         HarnessLocation? Bind(HarnessLocation? location) =>
             location != null && hashes.TryGetValue(location.SourceId, out var hash)
                 ? location with { ContentHash = hash } : location;

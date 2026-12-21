@@ -10,7 +10,11 @@ using System.Text;
 /// <summary>Persisted project scope comes from the trusted owner; Key is the loader's variant key.</summary>
 public sealed record HarnessProjectVariant(string Key, string ProjectId, string Name,
     string TargetFramework, string Configuration, string? Platform = null,
-    string? RuntimeIdentifier = null, string? AnalysisFingerprint = null);
+    string? RuntimeIdentifier = null, string? AnalysisFingerprint = null)
+{
+    internal string Id(Guid workspaceUuid) => HarnessIdentity.VariantId(workspaceUuid, ProjectId, TargetFramework,
+        Configuration, Platform, RuntimeIdentifier);
+}
 
 /// <summary>Pure projection of the existing Roslyn collection; no file reads, UUID allocation or host activation.</summary>
 public static class HarnessGraphProjector
@@ -54,8 +58,7 @@ public static class HarnessGraphProjector
             cancellationToken.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(project.Key) || string.IsNullOrWhiteSpace(project.Name))
                 throw new ArgumentException("A loader key and project name are required.", nameof(projects));
-            var id = HarnessIdentity.VariantId(workspaceUuid, project.ProjectId, project.TargetFramework,
-                project.Configuration, project.Platform, project.RuntimeIdentifier);
+            var id = project.Id(workspaceUuid);
             if (variants.Values.Any(v => v.Id == id))
                 throw new ArgumentException("Different loader keys cannot represent the same variant.", nameof(projects));
             variants.Add(project.Key, new(id, project.ProjectId, project.TargetFramework, project.Configuration,

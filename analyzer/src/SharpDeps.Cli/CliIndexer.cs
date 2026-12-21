@@ -564,8 +564,7 @@ public static partial class CliIndexer
                 foreach (var variant in variants)
                 {
                     var project = projects.Single(p => p.Key == variant.VariantKey);
-                    var stableVariant = HarnessIdentity.VariantId(options.WorkspaceUuid, project.ProjectId,
-                        project.TargetFramework, project.Configuration, project.Platform, project.RuntimeIdentifier);
+                    var stableVariant = project.Id(options.WorkspaceUuid);
                     var key = variant.VariantKey;
                     var batch = new CliPackageSource.ProjectBatch(variant.ProjectPath, variant.TargetFramework!,
                         options.Configuration, options.Platform, cached.GetValueOrDefault(key)?.RestorePaths);
@@ -854,7 +853,7 @@ public static partial class CliIndexer
                     .Concat(packageInputs).Distinct(PathComparer).ToDictionary(p => p, IncrementalSyncPlanner.Timestamp, PathComparer);
                 if (canRefresh)
                 {
-                    contentUpdate = TryRefreshContent(previous!, manifest,
+                    contentUpdate = TryRefreshContent(options.WorkspaceUuid, previous!, manifest,
                         recipes, external, plan!.Changed, builds, cached, reused, snapshotId, generation, projects, symbols,
                         sourceOffsets, token);
                     if (contentUpdate != null)
@@ -881,8 +880,7 @@ public static partial class CliIndexer
                 diagnostics["cli.projectCollectorsReused"] = reused.Count + rebind.Count;
             foreach (var project in projects)
             {
-                var variant = HarnessIdentity.VariantId(options.WorkspaceUuid, project.ProjectId, project.TargetFramework,
-                    project.Configuration, project.Platform, project.RuntimeIdentifier);
+                var variant = project.Id(options.WorkspaceUuid);
                 diagnostics[(reused.Contains(project.Key) || rebind.Contains(project.Key) ? "cli.projectReused." : "cli.projectExtracted.") + variant] = 1;
             }
             if (loaded.Report.Diagnostics.Count != 0)

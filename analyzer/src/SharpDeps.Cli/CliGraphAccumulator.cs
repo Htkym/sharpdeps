@@ -2,30 +2,15 @@ namespace SharpDeps.Cli;
 
 using SharpDeps.Analysis.Contracts.Harness;
 
-internal sealed class CliGraphAccumulator
+internal sealed class CliGraphAccumulator(HarnessGraphEnvelope header)
 {
-    private readonly HarnessGraphEnvelope header;
-    private readonly Dictionary<string, HarnessNode> nodes;
-    private readonly Dictionary<string, HarnessVariant> variants;
-    private readonly Dictionary<string, HarnessSymbolOccurrence> occurrences;
-    private readonly Dictionary<string, HarnessEdge> edges;
-    private readonly List<HarnessLegacyReference> legacy;
-    private readonly HashSet<HarnessLegacyReference> legacySet;
-    private HarnessMarkdownIdentity? markdown;
-    private HarnessCoverage coverage;
-
-    public CliGraphAccumulator(HarnessGraphEnvelope graph)
-    {
-        header = graph;
-        nodes = graph.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        variants = graph.Variants.ToDictionary(v => v.Id, StringComparer.Ordinal);
-        occurrences = graph.SymbolOccurrences.ToDictionary(o => o.Id, StringComparer.Ordinal);
-        edges = graph.Edges.ToDictionary(e => e.Id, StringComparer.Ordinal);
-        legacy = graph.LegacyReferences.Distinct().ToList();
-        legacySet = legacy.ToHashSet();
-        markdown = graph.Markdown;
-        coverage = graph.Coverage;
-    }
+    private readonly Dictionary<string, HarnessNode> nodes = header.Nodes.ToDictionary(n => n.Id);
+    private readonly Dictionary<string, HarnessEdge> edges = header.Edges.ToDictionary(e => e.Id);
+    private readonly Dictionary<string, HarnessVariant> variants = header.Variants.ToDictionary(v => v.Id);
+    private readonly Dictionary<string, HarnessSymbolOccurrence> occurrences = header.SymbolOccurrences.ToDictionary(o => o.Id);
+    private readonly List<HarnessLegacyReference> legacy = [];
+    private HarnessMarkdownIdentity? markdown = header.Markdown;
+    private HarnessCoverage coverage = header.Coverage;
 
     public void Add(HarnessGraphEnvelope graph)
     {
@@ -38,13 +23,9 @@ internal sealed class CliGraphAccumulator
         AddById(variants, graph.Variants, v => v.Id);
         AddById(occurrences, graph.SymbolOccurrences, o => o.Id);
         AddById(edges, graph.Edges, e => e.Id);
-        foreach (var reference in graph.LegacyReferences)
-            if (legacySet.Add(reference))
-                legacy.Add(reference);
+        legacy.AddRange(graph.LegacyReferences);
         markdown ??= graph.Markdown;
-        coverage = coverage == HarnessCoverage.Failed || graph.Coverage == HarnessCoverage.Failed ? HarnessCoverage.Failed
-            : coverage == HarnessCoverage.Partial || graph.Coverage == HarnessCoverage.Partial ? HarnessCoverage.Partial
-            : HarnessCoverage.CompleteWithinScope;
+        if (graph.Coverage > coverage) coverage = graph.Coverage;
     }
 
     public HarnessGraphEnvelope Freeze() => header with
@@ -53,7 +34,8 @@ internal sealed class CliGraphAccumulator
         Variants = Array.AsReadOnly(variants.Values.OrderBy(v => v.Id, StringComparer.Ordinal).ToArray()),
         SymbolOccurrences = Array.AsReadOnly(occurrences.Values.OrderBy(o => o.Id, StringComparer.Ordinal).ToArray()),
         Edges = Array.AsReadOnly(edges.Values.OrderBy(e => e.Id, StringComparer.Ordinal).ToArray()),
-        LegacyReferences = Array.AsReadOnly(legacy.ToArray()),
+        LegacyReferences = legacy.Count == 0 ? header.LegacyReferences
+            : Array.AsReadOnly(header.LegacyReferences.Concat(legacy).Distinct().ToArray()),
         Markdown = markdown,
         Coverage = coverage
     };

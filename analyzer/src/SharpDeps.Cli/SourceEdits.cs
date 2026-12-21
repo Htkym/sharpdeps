@@ -6,7 +6,6 @@ using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Index;
@@ -190,13 +189,8 @@ public static partial class CliIndexer
         var edits = previous.EditProofs!;
         if (RetainedPackages(previous, edits) is not { } headers) return null;
         var graph = previous.Graph;
-        var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
-            && d.Code != "cli.semanticGraphReused").ToList();
-        diagnostics.Add(new("cli.semanticGraphReused", 1));
-        diagnostics.Add(new("cli.projectCollectorsReused", graph.Variants.Count));
-        foreach (var variant in graph.Variants) diagnostics.Add(new("cli.projectReused." + variant.Id, 1));
         var snapshot = RebindContent(previous, files, hashes, Guid.NewGuid().ToString("N"),
-            checked(graph.Generation + 1), diagnostics);
+            checked(graph.Generation + 1));
         PhaseMetrics.Count("projects.reused", graph.Variants.Count);
         return new(snapshot, () => VerifyRetained(options, plan, snapshot, headers, token))
         {
