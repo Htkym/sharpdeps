@@ -15,7 +15,7 @@ using static CliProjectReuse;
 
 internal static class ProjectCache
 {
-    private const byte CurrentVersion = 12;
+    private const byte CurrentVersion = 13;
 
     internal sealed record Header(ProjectBuildRecipe Recipe, byte[] ApiHash, GeneratedSourceDocumentInfo[] Generated,
         CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages,
@@ -41,9 +41,8 @@ internal static class ProjectCache
         var variant = recipe.Variant;
         w.Text(variant.ProjectName); w.Text(variant.ProjectPath); w.Text(variant.TargetFramework);
         w.Text(variant.Configuration); w.Text(variant.VariantKey); w.Text(variant.LoadState);
-        w.Write7BitEncodedInt(variant.DocumentCount); w.Items(variant.Documents, w.Text); w.Write(variant.DocumentsTruncated);
         w.Write7BitEncodedInt(variant.GeneratedDocumentCount); w.Text(variant.GeneratedDocumentError);
-        w.Write7BitEncodedInt(variant.MetadataReferenceCount); w.Write7BitEncodedInt(variant.AddedTransitiveReferences);
+        w.Write7BitEncodedInt(variant.AddedTransitiveReferences);
         w.Write(variant.CompilationObtained); w.Write7BitEncodedInt(variant.ErrorDiagnosticCount);
         w.Text(variant.FailureReason); w.Text(variant.Kind); w.Text(variant.FirstCompilerErrorCode);
         w.Text(recipe.AssemblyName); w.Text(recipe.Output); w.Write7BitEncodedInt((int)recipe.LanguageVersion);
@@ -113,7 +112,7 @@ internal static class ProjectCache
         string[] Strings() => r.RequiredItems(r.Required);
         ReferenceRecipe Reference() => new(r.Required(), Strings(), r.ReadBoolean());
         var variant = new ProjectVariantInfo(r.Required(), r.Required(), r.Text(), r.Required(), r.Required(), r.Required(),
-            Number(), Strings(), r.ReadBoolean(), Number(), r.Text(), Number(), Number(), r.ReadBoolean(), Number(),
+            Number(), r.Text(), Number(), r.ReadBoolean(), Number(),
             r.Text(), r.Required()) { FirstCompilerErrorCode = r.Text() };
         var recipe = new ProjectBuildRecipe(variant, r.Required(), r.Text(), (LanguageVersion)Number(),
             (DocumentationMode)Number(), Strings(), (OutputKind)Number(), (NullableContextOptions)Number(),

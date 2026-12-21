@@ -1,13 +1,12 @@
 namespace SharpDeps.Analysis.Roslyn;
 
 public sealed record SemanticProbeReport(
-    SemanticEnvironmentInfo Environment,
     SemanticProfileInfo Profile,
     IReadOnlyList<ProjectVariantInfo> Variants,
     IReadOnlyList<ReferenceEdgeInfo> References,
     IReadOnlyList<ProbeDiagnostic> Diagnostics,
     IReadOnlyList<ProbeLimitation> Limitations,
-    ProbeCoverage Coverage);
+    int UnresolvedReferences);
 
 /// <summary>
 /// The analysis profile the loader actually used. Changing any input produces a new
@@ -31,12 +30,8 @@ public sealed record ProjectVariantInfo(
     string Configuration,
     string VariantKey,
     string LoadState,
-    int DocumentCount,
-    IReadOnlyList<string> Documents,
-    bool DocumentsTruncated,
     int GeneratedDocumentCount,
     string? GeneratedDocumentError,
-    int MetadataReferenceCount,
     int AddedTransitiveReferences,
     bool CompilationObtained,
     int ErrorDiagnosticCount,
@@ -60,11 +55,3 @@ public sealed record ReferenceEdgeInfo(
 public sealed record ProbeDiagnostic(string Kind, string Message);
 
 public sealed record ProbeLimitation(string Code, string Message, int? Count);
-
-public sealed record ProbeCoverage(
-    int Discovered,
-    int Loaded,
-    int Analyzed,
-    int Failed,
-    int Skipped,
-    int Unresolved);

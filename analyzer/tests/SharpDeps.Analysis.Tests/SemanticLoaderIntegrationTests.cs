@@ -64,7 +64,7 @@ public sealed class SemanticLoaderIntegrationTests
         Assert.Equal("net10.0", infrastructureToDomain.TargetTargetFramework);
         Assert.Equal("exact", infrastructureToDomain.Resolution);
 
-        Assert.Equal(0, report.Coverage.Unresolved);
+        Assert.Equal(0, report.UnresolvedReferences);
     }
 
     [Fact]
@@ -102,34 +102,13 @@ public sealed class SemanticLoaderIntegrationTests
     [Fact]
     public async Task UsesTheEvaluatedCompileItems()
     {
-        var report = await LoadAsync("semantic-baseline/SemanticBaseline.sln");
-
-        var infrastructure = report.Variants.Single(variant => variant.ProjectName == "Infrastructure");
-        Assert.True(
-            infrastructure.DocumentCount > 0,
-            "The evaluated compile items must include at least one document.");
-        Assert.Contains(
-            infrastructure.Documents,
-            document => document.EndsWith("shared/Shared.cs", StringComparison.OrdinalIgnoreCase));
-        Assert.DoesNotContain(
-            infrastructure.Documents,
-            document => document.EndsWith("Removed.cs", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(
-            infrastructure.Documents,
-            document => document.EndsWith("OrderStore.cs", StringComparison.OrdinalIgnoreCase));
-    }
-
-    [Fact]
-    public async Task RecordsTheEnvironmentThatWasUsed()
-    {
-        var report = await LoadAsync("semantic-baseline/SemanticBaseline.sln");
-
-        Assert.False(string.IsNullOrWhiteSpace(report.Environment.SdkVersion));
-        Assert.False(string.IsNullOrWhiteSpace(report.Environment.MsBuildVersion));
-        Assert.False(string.IsNullOrWhiteSpace(report.Environment.RoslynVersion));
-        Assert.False(string.IsNullOrWhiteSpace(report.Environment.HostRuntimeVersion));
-        Assert.EndsWith("global.json", report.Environment.GlobalJsonPath ?? string.Empty, StringComparison.Ordinal);
-        Assert.Equal("10.0.404", report.Environment.GlobalJsonSdkVersion);
+        var load = await LoadResultAsync("semantic-baseline/SemanticBaseline.sln");
+        var infrastructure = load.Report.Variants.Single(variant => variant.ProjectName == "Infrastructure");
+        var paths = load.Compilations[infrastructure.VariantKey].SyntaxTrees
+            .Select(tree => tree.FilePath.Replace('\\', '/')).ToArray();
+        Assert.Contains(paths, path => path.EndsWith("shared/Shared.cs", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(paths, path => path.EndsWith("Removed.cs", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(paths, path => path.EndsWith("OrderStore.cs", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -182,7 +161,7 @@ public sealed class SemanticLoaderIntegrationTests
         // generator reference is analyzer-only (ReferenceOutputAssembly=false), so the
         // workspace exposes it as a project of the graph but not as a reference edge.
         Assert.Equal(3, slnx.References.Count);
-        Assert.Equal(0, slnx.Coverage.Unresolved);
+        Assert.Equal(0, slnx.UnresolvedReferences);
 
         var singleProject = await LoadAsync("semantic-baseline/src/Infrastructure/Infrastructure.csproj");
         Assert.Contains(singleProject.Variants, variant => variant.ProjectName == "Infrastructure");
@@ -199,7 +178,7 @@ public sealed class SemanticLoaderIntegrationTests
 
         Assert.All(report.Variants, variant => Assert.Equal(0, variant.ErrorDiagnosticCount));
         Assert.Empty(report.Diagnostics);
-        Assert.Equal(0, report.Coverage.Unresolved);
+        Assert.Equal(0, report.UnresolvedReferences);
 
         // The transitive-reference note is informational: it describes an adjustment
         // the loader made, not a failure of the target.
@@ -304,7 +283,6 @@ public sealed class SemanticLoaderIntegrationTests
         Assert.Equal(project, failed.ProjectPath);
         Assert.Equal(diagnostics[1].Message, failed.FailureReason);
         Assert.Equal("failed", failed.LoadState);
-        Assert.Equal(1, load.Report.Coverage.Failed);
         Assert.Empty(load.Compilations);
     }
 

@@ -54,9 +54,6 @@ public sealed record SemanticLoadResult(
 /// </remarks>
 public static class SemanticLoader
 {
-    /// <summary>Document paths are evidence, but a report must stay small.</summary>
-    internal const int MaxDocumentPaths = 100;
-
     /// <summary>
     /// Generated content is retained with the analysis result; one document above this
     /// stays in the report as a hash only, and the limitation says so.
@@ -171,11 +168,10 @@ public static class SemanticLoader
         {
             workspace?.Dispose();
             var report = new SemanticProbeReport(
-                SemanticEnvironment.Describe(Path.GetDirectoryName(targetPath) ?? targetPath),
                 new SemanticProfileInfo(options.Configuration, options.Platform, string.Empty, []),
                 [], [], diagnostics.Select(Describe).ToArray(),
                 [new ProbeLimitation("semantic.loadFailed", error.Message, null)],
-                new ProbeCoverage(0, 0, 0, 0, 0, 0));
+                0);
             return new(null, null, new(report,
                 new Dictionary<string, Compilation>(),
                 new Dictionary<string, IReadOnlyDictionary<string, string>>(), []));
@@ -255,7 +251,6 @@ public static class SemanticLoader
         SemanticLoadOptions options, IEnumerable<ProbeDiagnostic> loadDiagnostics,
         CancellationToken cancellationToken)
     {
-        var targetPath = Path.GetFullPath(options.TargetPath);
         var projects = solution.Projects.OrderBy(project => project.Name, StringComparer.Ordinal).ToArray();
         var identities = projects.ToDictionary(project => project.Id, project => ResolveVariant(project, options));
         string KeyOf(Project project) => identities[project.Id].Key;
@@ -335,17 +330,6 @@ public static class SemanticLoader
             }
 
             PhaseMetrics.Count("generated.documents", generatedCount);
-            var documentPaths = new List<string>();
-            foreach (var document in project.Documents.OrderBy(entry => entry.FilePath, StringComparer.Ordinal))
-            {
-                if (documentPaths.Count >= MaxDocumentPaths)
-                {
-                    break;
-                }
-
-                documentPaths.Add(ToProjectRelativePath(project, document.FilePath));
-            }
-
             var compilationObtained = errors.TryGetValue(variantKey, out var diagnosticsForProject);
             var errorDiagnostics = diagnosticsForProject?.Length ?? 0;
             string? firstCompilerErrorCode = diagnosticsForProject?.FirstOrDefault()?.Id;
@@ -360,12 +344,8 @@ public static class SemanticLoader
                     Configuration: options.Configuration,
                     VariantKey: variantKey,
                     LoadState: "loaded",
-                    DocumentCount: project.DocumentIds.Count,
-                    Documents: documentPaths,
-                    DocumentsTruncated: project.DocumentIds.Count > documentPaths.Count,
                     GeneratedDocumentCount: generatedCount,
                     GeneratedDocumentError: generatedError,
-                    MetadataReferenceCount: project.MetadataReferences.Count,
                     AddedTransitiveReferences: addedReferences.GetValueOrDefault(variantKey),
                     CompilationObtained: compilationObtained,
                     ErrorDiagnosticCount: errorDiagnostics,
@@ -452,12 +432,8 @@ public static class SemanticLoader
                     Configuration: options.Configuration,
                     VariantKey: ProjectVariantResolver.VariantKey(path, null, options.Configuration, options.Platform),
                     LoadState: "failed",
-                    DocumentCount: 0,
-                    Documents: [],
-                    DocumentsTruncated: false,
                     GeneratedDocumentCount: 0,
                     GeneratedDocumentError: null,
-                    MetadataReferenceCount: 0,
                     AddedTransitiveReferences: 0,
                     CompilationObtained: false,
                     ErrorDiagnosticCount: 0,
@@ -490,23 +466,13 @@ public static class SemanticLoader
                     diagnostics.Length));
         }
 
-        var loaded = variants.Count(variant => variant.LoadState == "loaded");
-        var failed = variants.Count(variant => variant.LoadState == "failed");
-
         var report = new SemanticProbeReport(
-            Environment: SemanticEnvironment.Describe(Path.GetDirectoryName(targetPath) ?? targetPath),
             Profile: BuildProfile(profile.ToArray(), options),
             Variants: variants,
             References: references,
             Diagnostics: diagnostics,
             Limitations: limitations,
-            Coverage: new ProbeCoverage(
-                Discovered: loaded + failed,
-                Loaded: loaded,
-                Analyzed: loaded,
-                Failed: failed,
-                Skipped: 0,
-                Unresolved: unresolvedReferences));
+            UnresolvedReferences: unresolvedReferences);
 
         using var referenceMetrics = PhaseMetrics.Measure("semantic.reference-map");
         var referenceMap = Symbols.SemanticReferenceMap.Build(solution, KeyOf);
@@ -859,23 +825,6 @@ public static class SemanticLoader
         var framework = TryGetTargetFramework(project);
         return (framework, ProjectVariantResolver.VariantKey(project.FilePath ?? project.Name, framework,
             options.Configuration, options.Platform));
-    }
-
-    private static string ToProjectRelativePath(Project project, string? documentPath)
-    {
-        if (string.IsNullOrEmpty(documentPath))
-        {
-            return string.Empty;
-        }
-
-        var projectDirectory = Path.GetDirectoryName(project.FilePath ?? string.Empty);
-        if (string.IsNullOrEmpty(projectDirectory))
-        {
-            return documentPath;
-        }
-
-        var relative = Path.GetRelativePath(projectDirectory, documentPath);
-        return relative.Replace('\\', '/');
     }
 
     /// <summary>

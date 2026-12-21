@@ -1119,7 +1119,9 @@ public sealed partial class CliTests
         Assert.Equal("compilation-errors", detail.GetProperty("reason").GetString());
         Assert.Equal("Services.csproj", detail.GetProperty("project").GetString());
         Assert.Equal("net11.0", detail.GetProperty("targetFramework").GetString());
-        Assert.False(string.IsNullOrEmpty(detail.GetProperty("sdkVersion").GetString()));
+        var sdkVersion = detail.GetProperty("sdkVersion").GetString();
+        Assert.False(string.IsNullOrEmpty(sdkVersion));
+        Assert.Equal(SharpDeps.Analysis.Roslyn.SemanticEnvironment.RegisteredSdkVersion, sdkVersion);
         Assert.Equal("CS1029", detail.GetProperty("representativeDiagnostic").GetString());
         Assert.DoesNotContain("PRIVATE_DIAGNOSTIC_TEXT", failed.Json);
         Assert.DoesNotContain(Path.GetFileName(root), failed.Json);
@@ -1231,7 +1233,7 @@ public sealed partial class CliTests
     internal static void PinRegisteredSdk(string root)
     {
         Assert.True(SharpDeps.Analysis.Roslyn.SemanticEnvironment.TryRegister(AppContext.BaseDirectory, out var reason), reason);
-        var sdk = SharpDeps.Analysis.Roslyn.SemanticEnvironment.Describe(root).SdkVersion;
+        var sdk = SharpDeps.Analysis.Roslyn.SemanticEnvironment.RegisteredSdkVersion;
         Assert.NotNull(sdk);
         File.WriteAllText(Path.Combine(root, "global.json"), JsonSerializer.Serialize(new
         { sdk = new { version = sdk, rollForward = "disable" } }));

@@ -93,13 +93,11 @@ internal sealed partial class ProjectBuildRecipeCache
 
         var framework = SemanticLoader.TargetFrameworkFromPath(command.Target) ?? throw new InvalidDataException();
         var key = ProjectVariantResolver.VariantKey(command.Project, framework, options.Configuration, options.Platform);
-        var documents = sources.Order(StringComparer.Ordinal).Take(SemanticLoader.MaxDocumentPaths)
-            .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/')).ToArray();
         var limitations = new List<ProbeLimitation>();
         var kind = SemanticLoader.ReadProjectKind(command.Project, command.Name, compile.OutputKind, limitations);
         if (limitations.Count != 0) throw new InvalidDataException();
         var variant = new ProjectVariantInfo(command.Name, command.Project, framework, options.Configuration, key, "loaded",
-            sources.Length, documents, sources.Length > documents.Length, 0, null, references.Length, 0, true, 0, null, kind);
+            0, null, 0, true, 0, null, kind);
         var recipe = new ProjectBuildRecipe(variant, assembly, command.Target, parse.SpecifiedLanguageVersion,
             parse.DocumentationMode, parse.PreprocessorSymbolNames.ToArray(), compile.OutputKind,
             compile.NullableContextOptions, compile.AllowUnsafe, compile.CheckOverflow, compile.OptimizationLevel,

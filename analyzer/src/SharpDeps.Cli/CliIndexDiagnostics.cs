@@ -39,7 +39,7 @@ internal static class CliIndexDiagnostics
                 variant is { ErrorDiagnosticCount: > 0 } ? "compilation-errors" :
                 loadFailure is not null ? "project-load-failed" :
                 variant is { CompilationObtained: false } ? "compilation-unavailable" : "variant-unavailable",
-            SdkVersion: Identifier(report.Environment.SdkVersion), Project: Identifier(project),
+            SdkVersion: Identifier(SemanticEnvironment.RegisteredSdkVersion), Project: Identifier(project),
             TargetFramework: Identifier(variant?.TargetFramework ?? requestedFramework),
             RepresentativeDiagnostic: diagnostic, RemainingDiagnostics: Math.Max(0, count - (diagnostic is null ? 0 : 1))));
     }

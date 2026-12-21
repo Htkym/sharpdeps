@@ -466,7 +466,7 @@ public static partial class CliIndexer
                 || !loaded.Compilations.ContainsKey(v.VariantKey) && !reused.Contains(v.VariantKey) || string.IsNullOrWhiteSpace(v.TargetFramework)
                 || selectedPaths.Count > 0 && v.ErrorDiagnosticCount > 0);
             if (failed is not null || loaded.Report.Limitations.Any(l => l.Code == "semantic.loadFailed")
-                || selectedPaths.Count > 0 && (loaded.Report.Coverage.Unresolved > 0
+                || selectedPaths.Count > 0 && (loaded.Report.UnresolvedReferences > 0
                     || loaded.Report.Diagnostics.Any(d => d.Kind == "Failure")))
                 throw CliIndexDiagnostics.Semantic("CLI_SEMANTIC_LOAD_INCOMPLETE", loaded.Report, failed);
             var missing = selectedPaths.FirstOrDefault(path => !selectedVariants.Any(v => PathComparer.Equals(path, Path.GetFullPath(v.ProjectPath))));

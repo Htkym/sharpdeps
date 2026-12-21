@@ -101,7 +101,7 @@ internal static class OracleProcess
         {
             if (!SharpDeps.Analysis.Roslyn.SemanticEnvironment.TryRegister(run.Options.Root, out var reason))
                 throw new InvalidDataException("oracle-sdk-registration-failed: " + reason);
-            var actual = SharpDeps.Analysis.Roslyn.SemanticEnvironment.Describe(run.Options.Root).MsBuildPath;
+            var actual = SharpDeps.Analysis.Roslyn.SemanticEnvironment.RegisteredSdkPath;
             if (actual is null || !CliPaths.SamePath(actual, expected))
                 throw new InvalidDataException("oracle-sdk-selection-mismatch: actual=" + (actual ?? "<null>") + "; expected=" + expected);
         }
