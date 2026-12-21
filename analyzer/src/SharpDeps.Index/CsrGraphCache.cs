@@ -78,11 +78,6 @@ internal sealed class CsrGraphCache
         }
         var countChanges = 0;
         foreach (var e in ReadEdges("""
-            SELECT src_sid,dst_sid,kind_id,hit_count,certainty FROM edges WHERE kind_id IN (16,17)
-            UNION ALL
-            SELECT src_sid,dst_sid,kind_id,hit_count,certainty FROM symbols d CROSS JOIN edges e
-                WHERE d.kind IN (10,11) AND e.src_sid=d.sid AND kind_id=20
-            UNION ALL
             SELECT src_sid,dst_sid,kind_id,hit_count,certainty FROM csr_overrides ORDER BY 1,2,3
             """))
         {

@@ -90,26 +90,34 @@ internal static class IndexDatabase
         Execute(c, null, "PRAGMA wal_checkpoint(FULL);");
     }
 
-    internal static Dictionary<string,int> SymbolIds(SqliteConnection connection, SqliteTransaction transaction,
-        out Dictionary<string,int> documents)
+    internal static Dictionary<string,int> SymbolIds(SqliteConnection connection, SqliteTransaction transaction)
+        => Ids(connection, transaction, """
+            SELECT ':' || path, file_id FROM all_files UNION ALL SELECT node_id,sid FROM exact_catalog
+            """);
+
+    internal static Dictionary<string,int> SourceIds(SqliteConnection connection, SqliteTransaction transaction,
+        SourcePartition delta)
     {
-        var ids = MarkdownBindings.Unpack((byte[])Scalar(connection, transaction,
-            "SELECT value FROM meta WHERE key='symbol_ids'")!);
-        documents = DocumentIds(connection, transaction);
-        foreach (var (key, id) in documents) ids.Add(key, id);
-        return ids;
+        var keys = delta.Rewritten.Concat(delta.Edges.Where(e => delta.Rewritten.Contains(e.SourceNodeId))
+            .Select(e => e.TargetNodeId)).Concat(delta.Declarations.Select(d => d.LogicalSymbolId)).ToHashSet();
+        return Ids(connection, transaction,
+            "SELECT node_id,sid FROM exact_catalog WHERE node_id IN (SELECT value FROM json_each($keys))", keys);
     }
 
     internal static Dictionary<string,int> DocumentIds(SqliteConnection connection, SqliteTransaction transaction,
         IReadOnlySet<string>? paths = null)
-    {
-        using var command = Command(connection, transaction, """
+        => Ids(connection, transaction, """
             SELECT ':' || path, file_id FROM files WHERE kind=3
             UNION ALL
-            SELECT c.document_key, c.sid FROM exact_catalog c JOIN symbols s USING(sid)
-            WHERE c.document_key IS NOT NULL
-            """ + (paths == null ? "" : " AND s.file_id IN (SELECT file_id FROM files WHERE path IN (SELECT value FROM json_each($paths)))"));
-        if (paths != null) command.Parameters.AddWithValue("$paths", JsonSerializer.Serialize(paths));
+            SELECT c.node_id, c.sid FROM files f JOIN symbols s USING(file_id) JOIN exact_catalog c USING(sid)
+            WHERE f.kind=3
+            """ + (paths == null ? "" : " AND f.path IN (SELECT value FROM json_each($keys))"), paths);
+
+    private static Dictionary<string,int> Ids(SqliteConnection connection, SqliteTransaction transaction,
+        string sql, IReadOnlySet<string>? keys = null)
+    {
+        using var command = Command(connection, transaction, sql);
+        if (keys != null) command.Parameters.AddWithValue("$keys", JsonSerializer.Serialize(keys));
         using var rows = command.ExecuteReader();
         var ids = new Dictionary<string,int>();
         while (rows.Read()) ids.Add(rows.GetString(0), rows.GetInt32(1));
@@ -206,7 +214,6 @@ internal static class IndexDatabase
             outline_blob BLOB
         );
         CREATE INDEX idx_symbols_file ON symbols(file_id);
-        CREATE INDEX idx_symbols_documents ON symbols(sid) WHERE kind IN (10,11);
         CREATE TABLE symbol_partials (
             sid        INTEGER NOT NULL,
             file_id    INTEGER NOT NULL,
@@ -226,7 +233,6 @@ internal static class IndexDatabase
             certainty    INTEGER NOT NULL DEFAULT 1,
             PRIMARY KEY (src_sid, dst_sid, kind_id)
         ) WITHOUT ROWID;
-        CREATE INDEX idx_document_edges ON edges(src_sid,dst_sid,kind_id) WHERE kind_id IN (16,17);
         CREATE INDEX idx_edges_file ON edges(site_file_id);
         CREATE TABLE source_partitions (
             file_id INTEGER PRIMARY KEY,
@@ -259,11 +265,10 @@ internal static class IndexDatabase
             sid          INTEGER PRIMARY KEY,
             name         TEXT NOT NULL,
             full_name    TEXT,
-            document_key TEXT
+            node_id      TEXT NOT NULL UNIQUE
         );
         CREATE INDEX idx_exact_name ON exact_catalog(name);
         CREATE INDEX idx_exact_full ON exact_catalog(full_name);
-        CREATE INDEX idx_exact_documents ON exact_catalog(sid) WHERE document_key IS NOT NULL;
         CREATE VIRTUAL TABLE search_fts USING fts5(
             sid UNINDEXED,
             file_id UNINDEXED,

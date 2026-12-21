@@ -239,7 +239,7 @@ public sealed partial class IndexWriter : IDisposable
                             original = priorPartition.PreviousEdges;
                         }
                         if (delta.Rewritten.Count > 0 || delta.MovedLines)
-                            GraphProjection.WriteSource(delta,IndexDatabase.SymbolIds(connection,transaction,out _),path,
+                            GraphProjection.WriteSource(delta,IndexDatabase.SourceIds(connection,transaction,delta),file,
                                 sourceLines[delta.SourceId],Execute,cancellationToken);
                         Execute("INSERT OR REPLACE INTO source_partitions VALUES($file,$data)",
                             ("$file",file), ("$data",(delta with { PreviousEdges = original }).Encode()));
@@ -262,12 +262,11 @@ public sealed partial class IndexWriter : IDisposable
                 void ProjectGraph()
                 {
                     var loaded = markdownOnly ? previous!.MarkdownIds : null;
-                    var priorDocuments = loaded?.Documents;
-                    var previousIds = changed is null ? snapshot.Overlay?.Ids : loaded?.All ?? IndexDatabase.SymbolIds(connection, transaction, out priorDocuments);
-                    if (loaded != null)
-                        priorDocuments = priorDocuments!.Where(p => !p.Key.StartsWith(':') || changed!.Contains(p.Key[1..])).ToDictionary();
+                    var previousIds = changed is null ? snapshot.Overlay?.Ids : loaded?.All ?? IndexDatabase.SymbolIds(connection, transaction);
+                    var priorDocuments = loaded?.Documents.Where(p => !p.Key.StartsWith(':') || changed!.Contains(p.Key[1..])).ToDictionary()
+                        ?? (markdownOnly ? IndexDatabase.DocumentIds(connection, transaction) : null);
                     GraphProjection.Write(snapshot, lookups, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
-                        previous?.Projects, markdownOnly ? priorDocuments : null,
+                        previous?.Projects, priorDocuments,
                         loaded == null ? 0 : Convert.ToInt32(Scalar("SELECT coalesce(max(sid),0) FROM symbols")),
                         sql => IndexDatabase.Command(connection, transaction, sql));
 

@@ -809,7 +809,7 @@ public sealed partial class IncrementalSyncTests
         }.ToString());
         db.Open();
         using var command = db.CreateCommand();
-        command.CommandText = "DELETE FROM exact_catalog WHERE sid=(SELECT sid FROM exact_catalog WHERE document_key IS NOT NULL LIMIT 1)";
+        command.CommandText = "DELETE FROM exact_catalog WHERE sid=(SELECT sid FROM symbols WHERE kind=10 LIMIT 1)";
         Assert.Equal(1, command.ExecuteNonQuery());
         var error = Assert.Throws<IndexStoreException>(() => IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token));
         Assert.Equal("INDEX_INVALID_SNAPSHOT", error.Code);

@@ -182,16 +182,16 @@ public sealed partial class IndexReader : IDisposable
         var query = SearchTokenizer.Match(term);
         if (query.Length == 0) return [];
         using var progress = new ReadCancellation(connection,token);
-        var ids = IndexDatabase.SymbolIds(connection,transaction,out _).ToDictionary(k => k.Value, k => k.Key);
         var results = new List<IndexSearchHit>();
         using var command = Command("""
-            SELECT rowid,bm25(search_fts,0,0,0,10,1) FROM search_fts WHERE search_fts MATCH $query
-            ORDER BY 2,rowid LIMIT $limit
+            SELECT c.node_id,bm25(search_fts,0,0,0,10,1) FROM search_fts
+            JOIN exact_catalog c ON c.sid=search_fts.rowid WHERE search_fts MATCH $query
+            ORDER BY 2,search_fts.rowid LIMIT $limit
             """, ("$query",query), ("$limit",limit));
         try
         {
             using var rows = command.ExecuteReader();
-            while (ReadRow(rows,token)) results.Add(new(ids[rows.GetInt32(0)],rows.GetDouble(1),"fts5-unicode61"));
+            while (ReadRow(rows,token)) results.Add(new(rows.GetString(0),rows.GetDouble(1),"fts5-unicode61"));
             return results;
         }
         catch (SqliteException e) when (token.IsCancellationRequested && e.SqliteErrorCode == SQLitePCL.raw.SQLITE_INTERRUPT)

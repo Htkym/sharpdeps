@@ -678,7 +678,7 @@ public sealed class IndexStoreTests
         string Read() => session.Query(fixture.Root,"relations",query, token: token);
         byte[] Packed() => (byte[])IndexDatabase.Scalar(db,null,"SELECT value FROM meta WHERE key='csr_rows'")!;
         var original = Packed();
-        Assert.Equal(1,BitConverter.ToInt32(original));
+        Assert.Equal(IndexDatabase.Scalar(db,null,"SELECT count(*) FROM edges"),(long)BitConverter.ToInt32(original));
         Assert.Contains("mentions_symbol?", Read());
         IndexDatabase.Execute(db,null,"UPDATE edges SET hit_count=9001,first_line=7 WHERE kind_id=4; DELETE FROM edges WHERE kind_id=17");
         var updated = Read();

@@ -8,7 +8,7 @@ public sealed partial class IndexReader
 {
     internal bool HasOverlay { get; private set; }
     internal WorktreeDelta Delta(string[] masked)
-        => new((string)Meta("snapshot_id"), IndexDatabase.SymbolIds(connection,transaction,out _), masked);
+        => new((string)Meta("snapshot_id"), IndexDatabase.SymbolIds(connection,transaction), masked);
 
     private int Count(string key, string table) => HasOverlay
         ? Convert.ToInt32(IndexDatabase.Scalar(connection, transaction, "SELECT count(*) FROM " + table))
@@ -92,18 +92,16 @@ public sealed partial class IndexReader
             CREATE TEMP VIEW csr_overrides AS
                 SELECT * FROM main.csr_overrides WHERE (src_sid,dst_sid,kind_id) NOT IN
                     (SELECT src_sid,dst_sid,kind_id FROM hidden_edges UNION ALL SELECT src_sid,dst_sid,kind_id FROM delta.edges)
-                UNION ALL SELECT src_sid,dst_sid,kind_id,0,certainty FROM hidden_edges WHERE kind_id NOT IN (16,17)
-                    AND (kind_id<>20 OR src_sid NOT IN (SELECT sid FROM main.symbols WHERE kind IN (10,11)))
-                    AND (src_sid,dst_sid,kind_id) NOT IN (SELECT src_sid,dst_sid,kind_id FROM delta.edges)
-                UNION ALL SELECT src_sid,dst_sid,kind_id,hit_count,certainty FROM delta.edges WHERE kind_id NOT IN (16,17)
-                    AND (kind_id<>20 OR src_sid NOT IN (SELECT sid FROM delta.symbols WHERE kind IN (10,11)));
+                UNION ALL SELECT src_sid,dst_sid,kind_id,0,certainty FROM hidden_edges
+                    WHERE (src_sid,dst_sid,kind_id) NOT IN (SELECT src_sid,dst_sid,kind_id FROM delta.edges)
+                UNION ALL SELECT src_sid,dst_sid,kind_id,hit_count,certainty FROM delta.edges;
             CREATE TEMP VIEW doc_links AS SELECT doc_file_id,line,raw_target,link_kind,resolved_file_id,resolved_sid,
                 CASE WHEN resolved_sid IN (SELECT sid FROM masked_symbols) THEN 3
                     WHEN resolved_file_id IN (SELECT file_id FROM delta.tombstones) AND resolved_file_id NOT IN (SELECT file_id FROM delta.files)
                     THEN 2 ELSE status END AS status FROM main.doc_links WHERE doc_file_id NOT IN (SELECT file_id FROM delta.tombstones)
                 UNION ALL SELECT * FROM delta.doc_links;
             CREATE TEMP VIEW generated_bodies AS SELECT * FROM main.generated_bodies UNION ALL SELECT * FROM delta.generated_bodies;
-            CREATE TEMP VIEW meta AS SELECT * FROM main.meta WHERE key NOT IN ('snapshot_id','state_epoch','csr_children','csr_tests','public_types')
+            CREATE TEMP VIEW meta AS SELECT * FROM main.meta WHERE key NOT IN ('snapshot_id','state_epoch','csr_tests','public_types')
                 UNION ALL SELECT * FROM delta.meta WHERE key IN ('snapshot_id','state_epoch')
                 UNION ALL SELECT 'public_types', json_group_array(value) FROM (
                     SELECT value FROM json_each((SELECT value FROM main.meta WHERE key='public_types'))

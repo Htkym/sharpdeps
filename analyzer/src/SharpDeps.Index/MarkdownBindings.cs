@@ -2,78 +2,11 @@ namespace SharpDeps.Index;
 
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
-using System.Buffers.Binary;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 internal static class MarkdownBindings
 {
-    private const int Stride = 36;
-    private const int Magic = 0x31444953;
-    private static readonly UTF8Encoding Encoding = new(false, true);
-
-    private static bool IsSymbol(string key) => key.Length == 69 && key.StartsWith("hsym_", StringComparison.Ordinal)
-        && !key.AsSpan(5).ContainsAnyExcept("0123456789abcdef");
-
-    internal static byte[] Pack(Dictionary<string, int> ids, out Dictionary<int,int> ordinals)
-    {
-        using var output = new MemoryStream();
-        using var writer = new BinaryWriter(output, Encoding, true);
-        var other = ids.Where(p => !IsSymbol(p.Key)).ToDictionary();
-        var paths = IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(other), quality: 4);
-        writer.Write(Magic);
-        writer.Write(paths.Length);
-        writer.Write(paths);
-        ordinals = new(ids.Count - other.Count);
-        foreach (var (key,id) in ids)
-        {
-            if (!IsSymbol(key)) continue;
-            ordinals.Add(id, ordinals.Count + 1);
-            writer.Write(id);
-            writer.Write(Convert.FromHexString(key.AsSpan(5)));
-        }
-        return output.ToArray();
-    }
-
-    internal static Dictionary<string,int> Unpack(byte[] bytes)
-    {
-        if (!bytes.AsSpan().StartsWith("SID1"u8))
-            return JsonSerializer.Deserialize<Dictionary<string,int>>(IndexDatabase.Expand(bytes))!;
-        using var reader = new BinaryReader(new MemoryStream(bytes), Encoding);
-        var ids = Paths(reader);
-        while (reader.BaseStream.Position < reader.BaseStream.Length)
-        {
-            var (key,id) = Entry(reader);
-            ids.Add(key,id);
-        }
-        return ids;
-    }
-
-    private static Dictionary<string,int> Paths(BinaryReader reader)
-        => JsonSerializer.Deserialize<Dictionary<string,int>>(IndexDatabase.Expand(reader.ReadBytes(PathLength(reader))))!;
-
-    private static int PathLength(BinaryReader reader)
-        => PathLength(reader.ReadInt32(), reader.ReadInt32(), reader.BaseStream.Length);
-
-    private static int PathLength(int magic, int length, long size)
-    {
-        var remaining = size - 8 - length;
-        if (magic != Magic || length <= 0 || remaining < 0 || remaining % Stride != 0)
-            throw new InvalidDataException();
-        return length;
-    }
-
-    private static (string Key, int Id) Entry(BinaryReader reader)
-    {
-        Span<byte> row = stackalloc byte[Stride];
-        reader.BaseStream.ReadExactly(row);
-        return Entry(row);
-    }
-
-    private static (string Key, int Id) Entry(ReadOnlySpan<byte> row)
-        => ("hsym_" + Convert.ToHexStringLower(row[4..]), BinaryPrimitives.ReadInt32LittleEndian(row));
-
     private sealed record Binding(IndexReuseSymbol Symbol, HarnessNodeKind Kind, int Sid);
     private sealed record Catalog(string Workspace, byte[] Revision, Dictionary<string,int> Paths, ILookup<string, Binding> Names);
     private static volatile Catalog? recent;
@@ -97,7 +30,7 @@ internal static class MarkdownBindings
     private static byte[] Digest(byte[] ids, byte[] data) => [.. SHA256.HashData(ids), .. SHA256.HashData(data)];
 
     internal static void Write(IndexSnapshot snapshot, Dictionary<string,int> ids,
-        Dictionary<string,HarnessNode> nodes, Dictionary<int,int> ordinals, byte[] packed,
+        Dictionary<string,HarnessNode> nodes,
         GraphProjection.Insert insert, CancellationToken token)
     {
         var documents = snapshot.Files.Where(f => f.Kind == "markdown").Select(f => f.SourceId).ToHashSet();
@@ -110,12 +43,14 @@ internal static class MarkdownBindings
         {
             token.ThrowIfCancellationRequested();
             var symbol = binding.Symbol;
-            writer.Write7BitEncodedInt(binding.Sid == 0 ? 0 : ordinals[binding.Sid]);
-            if (binding.Sid == 0) writer.Text(symbol.NodeId);
+            writer.Text(symbol.NodeId);
+            writer.Write7BitEncodedInt(binding.Sid);
             writer.Write7BitEncodedInt((int)binding.Kind);
             writer.Text(symbol.FullName); writer.Text(symbol.ShortName); writer.Text(symbol.DocumentationId);
             writer.Text(symbol.Project); writer.Text(symbol.Namespace); writer.Text(symbol.VariantId); writer.Text(symbol.SourceId);
         });
+        var paths = ids.Where(p => !p.Key.StartsWith("hsym_", StringComparison.Ordinal)).ToDictionary();
+        var packed = IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(paths), quality: 4);
         var data = IndexDatabase.CompressCache(stream.GetBuffer().AsSpan(0, (int)stream.Length));
         var revision = Guid.NewGuid().ToByteArray();
         const string keys = "('symbol_ids','markdown_bindings','markdown_hash')";
@@ -126,10 +61,10 @@ internal static class MarkdownBindings
                 BEGIN UPDATE meta SET value=randomblob(16) WHERE key='markdown_revision'; END;
                 """);
         insert("""
-            INSERT OR REPLACE INTO meta VALUES('markdown_bindings',$data),('markdown_hash',$hash),
+            INSERT OR REPLACE INTO meta VALUES('symbol_ids',$paths),('markdown_bindings',$data),('markdown_hash',$hash),
                 ('markdown_group_count',$count),('markdown_revision',$revision)
-            """, ("$data", data), ("$hash", Digest(packed, data)), ("$count", count), ("$revision", revision));
-        Remember(snapshot.Graph.WorkspaceId, revision, ids.Where(p => !IsSymbol(p.Key)).ToDictionary(), bindings);
+            """, ("$paths", packed), ("$data", data), ("$hash", Digest(packed, data)), ("$count", count), ("$revision", revision));
+        Remember(snapshot.Graph.WorkspaceId, revision, paths, bindings);
     }
 
     private static Catalog Read(Func<string,object> meta, CancellationToken token)
@@ -140,16 +75,13 @@ internal static class MarkdownBindings
         var packed = (byte[])meta("symbol_ids");
         var data = (byte[])meta("markdown_bindings");
         if (!Digest(packed, data).AsSpan().SequenceEqual((byte[])meta("markdown_hash"))) throw new InvalidDataException();
-        using var table = new BinaryReader(new MemoryStream(packed), Encoding);
-        var paths = Paths(table);
-        var start = (int)table.BaseStream.Position;
+        var paths = JsonSerializer.Deserialize<Dictionary<string,int>>(IndexDatabase.Expand(packed))!;
         using var reader = new SnapshotDecoder(new MemoryStream(IndexDatabase.Expand(data)), token);
         var workspace = reader.Required();
         var bindings = reader.RequiredItems(() =>
         {
-            var ordinal = reader.Read7BitEncodedInt();
-            var (key, sid) = ordinal == 0 ? (reader.Required(), 0) :
-                Entry(packed.AsSpan(checked(start + (ordinal - 1) * Stride), Stride));
+            var key = reader.Required();
+            var sid = reader.Read7BitEncodedInt();
             var kind = (HarnessNodeKind)reader.Read7BitEncodedInt();
             return new Binding(new(key, reader.Required(), reader.Required(), reader.Text(),
                 reader.Text(), reader.Text(), reader.Text(), reader.Text()), kind, sid);

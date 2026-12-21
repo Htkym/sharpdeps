@@ -249,9 +249,9 @@ internal static class GraphProjection
                     ("$generated",Role(primary) == 4), ("$outline",outline));
                 var key = name.ToLowerInvariant();
                 var qualified = fullName.ToLowerInvariant();
-                insert("INSERT INTO exact_catalog VALUES($sid,$name,$full,$doc)",
+                insert("INSERT INTO exact_catalog VALUES($sid,$name,$full,$node)",
                     ("$sid",sid), ("$name",key), ("$full",key == qualified ? null : qualified),
-                    ("$doc",documentIds.Contains(node.Id) ? node.Id : null));
+                    ("$node",node.Id));
                 foreach (var pos in locations.Skip(1))
                     insert("INSERT INTO symbol_partials VALUES($sid,$file,$role,$start,$end)",
                         ("$sid",sid), ("$file",fileIds[pos.Source]), ("$role",Role(pos)), ("$start",pos.First), ("$end",pos.Last));
@@ -305,11 +305,9 @@ internal static class GraphProjection
             if (!markdownOnly)
             {
                 var codeIds = ids.Where(pair => !documentIds.Contains(pair.Key)).ToDictionary();
-                var packed = MarkdownBindings.Pack(codeIds, out var ordinals);
-                insert("INSERT OR REPLACE INTO meta VALUES('symbol_ids',$ids)", ("$ids", packed));
                 insert("DELETE FROM meta WHERE key IN ('markdown_bindings','markdown_hash') OR key GLOB 'markdown_group_*'");
                 if (snapshot.OptionsHash != null)
-                    MarkdownBindings.Write(snapshot, codeIds, nodes, ordinals, packed, insert, token);
+                    MarkdownBindings.Write(snapshot, codeIds, nodes, insert, token);
                 insert("INSERT OR REPLACE INTO meta VALUES('code_terms_recoverable',$recoverable)", ("$recoverable",recoverable ? 1 : 0));
                 insert("DELETE FROM generated_bodies WHERE content_hash NOT IN (SELECT sha256 FROM stored_files)");
                 insert("INSERT OR REPLACE INTO meta VALUES('public_types',$public)", ("$public",JsonSerializer.Serialize(publicTypes)));
@@ -431,9 +429,7 @@ internal static class GraphProjection
             using var adjacency = PhaseMetrics.Measure("projection.adjacency");
             static string Track(string row,string hits) => $"""
                 INSERT OR REPLACE INTO csr_overrides
-                SELECT {row}.src_sid,{row}.dst_sid,{row}.kind_id,{hits},{row}.certainty
-                WHERE {row}.kind_id NOT IN (16,17) AND ({row}.kind_id<>20 OR
-                    NOT EXISTS(SELECT 1 FROM symbols WHERE sid={row}.src_sid AND kind IN (10,11)));
+                VALUES ({row}.src_sid,{row}.dst_sid,{row}.kind_id,{hits},{row}.certainty);
                 """;
             var added = Track("NEW","NEW.hit_count");
             var deleted = Track("OLD","0");
@@ -451,10 +447,8 @@ internal static class GraphProjection
                 CREATE TRIGGER IF NOT EXISTS csr_tests_delete AFTER DELETE ON symbols WHEN OLD.is_test=1
                     BEGIN DELETE FROM meta WHERE key='csr_tests'; END;
                 """);
-            var documents = symbolRows.Where(row => row.Kind is 10 or 11).Select(row => ids[row.Node.Id]).ToHashSet();
-            var code = ordered.Where(pair => pair.Key.Kind is not (16 or 17) && (pair.Key.Kind != 20 || !documents.Contains(pair.Key.Source)))
-                .Select(pair => new CsrGraphCache.Edge(pair.Key.Source,pair.Key.Target,pair.Key.Kind,pair.Value.Hits,pair.Value.Certainty));
-            var packed = CsrGraphCache.PackOrdered(code.Count(),code);
+            var packed = CsrGraphCache.PackOrdered(ordered.Length, ordered.Select(pair =>
+                new CsrGraphCache.Edge(pair.Key.Source,pair.Key.Target,pair.Key.Kind,pair.Value.Hits,pair.Value.Certainty)));
             var tests = new System.Collections.BitArray(Math.Min(next, CsrGraphCache.MaximumSid) + 1);
             using (var command = query("SELECT sid FROM symbols WHERE is_test=1"))
             using (var rows = command.ExecuteReader())
@@ -542,10 +536,9 @@ internal static class GraphProjection
             ? (site,line,prior.Hits+1,certainty) : (prior.File,prior.Line,prior.Hits+1,prior.Certainty);
     }
 
-    internal static void WriteSource(SourcePartition partition, Dictionary<string,int> ids, string path, int[] lines,
+    internal static void WriteSource(SourcePartition partition, Dictionary<string,int> ids, int file, int[] lines,
         Insert execute, CancellationToken token)
     {
-        var file = ids[":" + path];
         var edges = new Dictionary<(int Source, int Target, int Kind), (int File, int Line, int Hits, int Certainty)>();
         foreach (var edge in partition.Edges)
             if (partition.Rewritten.Contains(edge.SourceNodeId) && edge.Evidence?.RawSpan is { } span && ids.TryGetValue(edge.SourceNodeId, out var from)
@@ -565,6 +558,7 @@ internal static class GraphProjection
             execute("UPDATE edges SET first_line=$line WHERE kind_id=20 AND site_file_id=$file AND dst_sid=$sid",
                 ("$line",first), ("$file",file), ("$sid",sid));
         }
+        var bySource = edges.ToLookup(p => p.Key.Source);
         foreach (var id in partition.Rewritten)
         {
             if (!ids.TryGetValue(id, out var sid)) continue;
@@ -572,10 +566,9 @@ internal static class GraphProjection
             Degree(-1);
             execute("DELETE FROM edges WHERE src_sid=$src AND site_file_id=$file AND kind_id NOT IN (16,17,20)",
                 ("$src",sid), ("$file",file));
-            foreach (var ((from,to,kind),row) in edges)
-                if (from == sid)
-                    execute("INSERT INTO edges VALUES($src,$dst,$kind,$site,$line,$hits,$certainty)",
-                        ("$src",from), ("$dst",to), ("$kind",kind), ("$site",file), ("$line",row.Line), ("$hits",row.Hits), ("$certainty",row.Certainty));
+            foreach (var ((from,to,kind),row) in bySource[sid])
+                execute("INSERT INTO edges VALUES($src,$dst,$kind,$site,$line,$hits,$certainty)",
+                    ("$src",from), ("$dst",to), ("$kind",kind), ("$site",file), ("$line",row.Line), ("$hits",row.Hits), ("$certainty",row.Certainty));
             Degree(1);
 
             void Degree(int change) => execute("""

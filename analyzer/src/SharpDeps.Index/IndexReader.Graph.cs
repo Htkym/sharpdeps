@@ -35,7 +35,6 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         internal CsrGraphCache? Graph;
         internal CsrGraphCache? PreviousGraph;
         internal FreshnessChecker? Freshness;
-        internal Dictionary<int,(int Kind, string Value)>? ImpactTargets;
         internal (string Path, SourceFile? File) LastEdit;
     }
 
@@ -287,37 +286,30 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
 
     private string Impact(long epoch, string mode)
     {
-        if (cache.ImpactTargets == null)
-        {
-            var targets = new Dictionary<int,(int, string)>();
-            using var command = reader.Command("""
-                SELECT sid,s.kind,CASE WHEN s.kind IN (10,11) THEN f.path ELSE full_name END
-                FROM symbols s JOIN all_files f USING(file_id) WHERE s.kind IN (10,11,12,14)
-                """);
-            using var rows = command.ExecuteReader();
-            while (rows.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                var value = rows.GetString(2);
-                var kind = rows.GetInt32(1);
-                if (kind == 14 && value.LastIndexOf('.') is > 0 and var end) value = value[..end];
-                targets.Add(rows.GetInt32(0), (kind,value));
-            }
-            cache.ImpactTargets = targets;
-        }
+        var reached = JsonSerializer.Serialize(Graph.Impact(Seeds(), token));
+        using var targets = reader.Command("""
+            SELECT s.kind,CASE WHEN s.kind IN (10,11) THEN (SELECT path FROM files WHERE file_id=s.file_id)
+                ELSE s.full_name END
+            FROM json_each($ids) i CROSS JOIN symbols s ON s.sid=i.value
+            WHERE s.kind IN (10,11,12,14) ORDER BY i.key
+            """, ("$ids",reached));
+        using var matches = targets.ExecuteReader();
         List<string> affectedTests = [], affectedEndpoints = [], affectedDocs = [];
         var truncated = false;
         var limit = Number("limit",int.MaxValue);
         var remaining = limit == int.MaxValue ? 1900 : int.MaxValue;
-        foreach (var id in Graph.Impact(Seeds(), token))
+        while (matches.Read())
         {
-            if (!cache.ImpactTargets.TryGetValue(id,out var target)) continue;
-            var list = target.Kind switch { 14 => affectedTests, 12 => affectedEndpoints, _ => affectedDocs };
-            if (list.Contains(target.Value)) continue;
-            var bytes = JsonEncodedText.Encode(target.Value).EncodedUtf8Bytes.Length + 3;
+            token.ThrowIfCancellationRequested();
+            var kind = matches.GetInt32(0);
+            var value = matches.GetString(1);
+            if (kind == 14 && value.LastIndexOf('.') is > 0 and var end) value = value[..end];
+            var list = kind switch { 14 => affectedTests, 12 => affectedEndpoints, _ => affectedDocs };
+            if (list.Contains(value)) continue;
+            var bytes = JsonEncodedText.Encode(value).EncodedUtf8Bytes.Length + 3;
             if (bytes > remaining || list.Count == limit) { truncated = true; continue; }
             remaining -= bytes;
-            list.Add(target.Value);
+            list.Add(value);
         }
         return JsonSerializer.Serialize(new { epoch,mode,affectedTests,affectedEndpoints,affectedDocs,truncated });
 
