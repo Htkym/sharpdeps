@@ -41,7 +41,8 @@ public sealed class DeclarationDependencyCollector
     private readonly Dictionary<string, List<HarnessDeclarationOwner>> _harnessOwners = new(StringComparer.Ordinal);
     private readonly HashSet<string> _ordinaryMethodIds;
     private readonly Dictionary<string, HarnessHttpGetDeclaration> _httpGetDeclarations = new(StringComparer.Ordinal);
-    private bool _includeHarness;
+    private readonly List<CollectedEvidence> _results = [];
+    private List<CollectedEvidence>? _memberFacts;
     private int _httpGetTemplateChars;
     private CancellationToken _metadataCancellationToken;
 
@@ -96,54 +97,58 @@ public sealed class DeclarationDependencyCollector
         bool includeHarness,
         CancellationToken cancellationToken)
     {
-        var results = new List<CollectedEvidence>();
-        var memberFacts = includeHarness ? new List<CollectedEvidence>() : null;
+        Begin(includeHarness, cancellationToken);
+        foreach (var input in inputs)
+        foreach (var tree in includeHarness ? input.EvidenceTrees(_documents) : input.Compilation.SyntaxTrees)
+            CollectTree(input, tree);
+        return Finish();
+    }
+
+    internal void CollectTree(SymbolIndexInput input, SyntaxTree tree)
+    {
+        _metadataCancellationToken.ThrowIfCancellationRequested();
+        var model = input.Compilation.GetSemanticModel(tree);
+        StartTree(input, tree);
+        foreach (var node in tree.GetRoot(_metadataCancellationToken).DescendantNodes()) Visit(model, input, node);
+    }
+
+    internal void Begin(bool includeHarness, CancellationToken token)
+    {
+        _results.Clear();
+        _memberFacts = includeHarness ? [] : null;
         _relations.Clear();
         _harnessSeen.Clear();
         _harnessOwners.Clear();
         _httpGetDeclarations.Clear();
         _httpGetTemplateChars = 0;
-        _includeHarness = includeHarness;
-        _metadataCancellationToken = cancellationToken;
+        _metadataCancellationToken = token;
+    }
 
-        foreach (var input in inputs)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
+    internal void StartTree(SymbolIndexInput input, SyntaxTree tree)
+        => _tree.Begin(tree, _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true);
 
-            foreach (var tree in includeHarness ? input.EvidenceTrees(_documents) : input.Compilation.SyntaxTrees)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var model = input.Compilation.GetSemanticModel(tree);
-                _tree.Begin(tree, _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true);
-                foreach (var node in tree.GetRoot().DescendantNodes())
-                {
-                    if (memberFacts is not null && node is MemberDeclarationSyntax or VariableDeclaratorSyntax or GenericNameSyntax)
-                        CollectMemberFacts(model, input, node, memberFacts);
-                    switch (node)
-                    {
-                        case BaseTypeDeclarationSyntax typeDeclaration:
-                            CollectTypeDeclaration(model, input, typeDeclaration, results);
-                            break;
-                        case DelegateDeclarationSyntax delegateDeclaration:
-                            CollectDelegate(model, input, delegateDeclaration, results);
-                            break;
-                    }
-                }
-            }
-        }
+    internal void Visit(SemanticModel model, SymbolIndexInput input, SyntaxNode node)
+    {
+        if (_memberFacts is not null && node is MemberDeclarationSyntax or VariableDeclaratorSyntax or GenericNameSyntax)
+            CollectMemberFacts(model, input, node, _memberFacts);
+        if (node is BaseTypeDeclarationSyntax type) CollectTypeDeclaration(model, input, type, _results);
+        if (node is DelegateDeclarationSyntax declaration) CollectDelegate(model, input, declaration, _results);
+    }
 
+    internal DeclarationCollectionResult Finish()
+    {
         // Legacy evidence/counts keep the first owner; Harness retains every owner
         // sharing a declaration type/attribute token (e.g. D a, b).
-        var evidence = results.Select(entry => entry with
+        var evidence = _results.Select(entry => entry with
         {
             HarnessDeclarationOwners = _harnessOwners[entry.Evidence.Id] is { Count: 1 } single
                 ? single.AsReadOnly()
                 : Array.AsReadOnly(_harnessOwners[entry.Evidence.Id].Distinct()
                     .OrderBy(owner => owner.SourceMemberId, StringComparer.Ordinal).ToArray())
         }).ToArray();
-        return new(evidence, memberFacts is { Count: > 0 } || _httpGetDeclarations.Count > 0
+        return new(evidence, _memberFacts is { Count: > 0 } || _httpGetDeclarations.Count > 0
             ? Array.AsReadOnly(evidence.Select(entry => _httpGetDeclarations.TryGetValue(entry.Evidence.Id, out var declaration)
-                ? entry with { HttpGetDeclaration = declaration } : entry).Concat(memberFacts ?? []).ToArray()) : null);
+                ? entry with { HttpGetDeclaration = declaration } : entry).Concat(_memberFacts ?? []).ToArray()) : null);
     }
 
     private void CollectMemberFacts(SemanticModel model, SymbolIndexInput input, SyntaxNode declaration,
@@ -625,7 +630,7 @@ public sealed class DeclarationDependencyCollector
                 publicSurface,
                 "attribute",
                 results);
-            if (_includeHarness && ordinaryMethod && sourceMemberId is not null && _ordinaryMethodIds.Contains(sourceMemberId)
+            if (_memberFacts is not null && ordinaryMethod && sourceMemberId is not null && _ordinaryMethodIds.Contains(sourceMemberId)
                 && results.Count > previousCount && HttpGetDeclaration(model, attribute, constructor, info) is { } declaration)
                 _httpGetDeclarations.Add(results[^1].Evidence.Id, declaration);
         }

@@ -121,6 +121,10 @@ public sealed class OperationDependencyCollectorTests : IDisposable
             Assert.Equal(result.Stats, parallel.Stats);
             Assert.Equal(result.Evidence, parallel.Evidence);
             Assert.Equal(result.HarnessEvidence, parallel.HarnessEvidence);
+            var expected = new DeclarationDependencyCollector(resolver, documents, index, ProfileHash)
+                .CollectWithHarness([input], TestContext.Current.CancellationToken);
+            Assert.Equal((expected.HarnessEvidence ?? expected.Evidence).Select(e => e.Evidence.Id).Order(),
+                parallel.Declarations.Select(e => e.Evidence.Id).Order());
         }
         return new Collected(index, result.Evidence, result.Stats, result.HarnessEvidence, external?.Entries);
     }
@@ -144,12 +148,13 @@ public sealed class OperationDependencyCollectorTests : IDisposable
         OperationDependencyCollector Collector() => new(resolver, registry, symbols, ProfileHash);
 
         var original = Collector().CollectProject(input, token);
-        var saved = (original.HarnessEvidence ?? original.Evidence).ToArray();
+        var saved = original.Declarations.Concat(original.HarnessEvidence ?? original.Evidence).ToArray();
         Assert.Contains(saved, item => item.Evidence.Kind == "calls");
         var other = input with { Compilation = compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(first, second) };
         var hashes = symbols.Documents.ToDictionary(doc => doc.Id, doc => doc.ContentHash);
         var replay = Collector().CollectProject(other, token, original.Partition, saved, hashes);
         Assert.Equal(2, replay.ReusedTrees);
+        Assert.Equal(original.Declarations, replay.Declarations);
         Assert.Equal(Collector().CollectProject(other, token).Evidence, replay.Evidence);
 
         registry = new SourceDocumentRegistry(Identity.WorkspaceRootId(root), root);

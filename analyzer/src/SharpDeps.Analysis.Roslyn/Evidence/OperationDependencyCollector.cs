@@ -18,6 +18,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Contracts.Harness;
+using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Roslyn.Symbols;
 
@@ -37,7 +38,7 @@ public sealed record OperationCollectionResult(
     internal CallSite[]? Calls { get; init; }
     internal OperationPartition? Partition { get; init; }
     internal int ReusedTrees { get; init; }
-    internal CollectedEvidence[]? ReusedDeclarations { get; init; }
+    internal CollectedEvidence[] Declarations { get; init; } = [];
 }
 
 internal enum CallSiteKind : byte { Existing, Argument, Return, ReturnWithComparison }
@@ -58,6 +59,7 @@ public sealed class OperationDependencyCollector
     private readonly EndpointFacts _endpoints;
     private readonly EvidenceTree _tree = new();
     private readonly SymbolResolver _resolver;
+    private readonly SymbolIndex _index;
     private readonly SourceDocumentRegistry _documents;
     private readonly Dictionary<string, IndexedType> _typesById;
     private readonly string _profileHash;
@@ -76,6 +78,7 @@ public sealed class OperationDependencyCollector
         _externalTypes = externalTypes;
         _endpoints = new(resolver, documents, profileHash);
         _resolver = resolver;
+        _index = index;
         _documents = documents;
         _typesById = resolver.Lookup(index).Types;
         _profileHash = profileHash;
@@ -84,6 +87,7 @@ public sealed class OperationDependencyCollector
     private OperationDependencyCollector(OperationDependencyCollector source)
     {
         _resolver = source._resolver;
+        _index = source._index;
         _documents = source._documents;
         _typesById = source._typesById;
         _profileHash = source._profileHash;
@@ -96,7 +100,7 @@ public sealed class OperationDependencyCollector
     {
         var trees = input.EvidenceTrees(_documents);
         if (_externalTypes is not null || trees.Length < 2)
-            return Collect([input], token);
+            return CollectCore([input], trees, token, collectDeclarations: true);
 
         var documents = new SourceDocument[trees.Length];
         var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -105,7 +109,7 @@ public sealed class OperationDependencyCollector
         {
             token.ThrowIfCancellationRequested();
             if (_documents.ResolveTreeDocument(input.VariantId, trees[i]) is not { } document || !ids.Add(document.Id))
-                return Collect([input], token);
+                return CollectCore([input], trees, token, collectDeclarations: true);
             documents[i] = document;
             if (document.Origin != "userSource" && hashes?.GetValueOrDefault(document.Id) != document.ContentHash)
                 retainedSourcesMatch = false;
@@ -126,6 +130,7 @@ public sealed class OperationDependencyCollector
             if (first < 0) throw new InvalidDataException();
             if (layout != null && layout == prior.Layout)
             {
+                PhaseMetrics.Count("declarations.projects-reused", 1);
                 declarations = saved[..first];
                 var current = documents.ToDictionary(d => d.Id, d => d.ContentHash);
                 for (var i = 0; i < declarations.Length; i++)
@@ -153,15 +158,25 @@ public sealed class OperationDependencyCollector
         }
 
         void CollectTree(int i)
-            => parts[i] ??= new OperationDependencyCollector(this).CollectCore([input], [trees[i]], token,
-                trackCalls: documents[i].Origin == "userSource");
+        {
+            if (parts[i] is null)
+                parts[i] = new OperationDependencyCollector(this).CollectCore([input], [trees[i]], token,
+                    trackCalls: documents[i].Origin == "userSource", collectDeclarations: declarations is null);
+            else if (declarations is null)
+            {
+                var collector = new DeclarationDependencyCollector(_resolver, _documents, _index, _profileHash);
+                collector.Begin(true, token);
+                collector.CollectTree(input, trees[i]);
+                parts[i] = parts[i] with { Declarations = Finish(collector) };
+            }
+        }
         if (trees.Length - retained < 32 || Environment.ProcessorCount == 1)
         {
             for (var i = 0; i < trees.Length; i++) CollectTree(i);
         }
         else
         {
-            var pending = Enumerable.Range(0, trees.Length).Where(i => parts[i] == null)
+            var pending = Enumerable.Range(0, trees.Length).Where(i => parts[i] == null || declarations is null)
                 .OrderByDescending(i => trees[i].Length);
             var parallel = new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount, CancellationToken = token };
             Parallel.ForEach(Partitioner.Create(pending, EnumerablePartitionerOptions.NoBuffering), parallel, CollectTree);
@@ -173,7 +188,10 @@ public sealed class OperationDependencyCollector
             parts.Sum(p => p.Stats.DynamicReferences), parts.Sum(p => p.Stats.CandidateOnlySymbols));
         var legacy = parts.SelectMany(p => p.Evidence).ToArray();
         var result = new OperationCollectionResult(legacy, stats)
-            { Partition = partition, ReusedTrees = retained, ReusedDeclarations = declarations };
+        {
+            Partition = partition, ReusedTrees = retained,
+            Declarations = declarations ?? parts.SelectMany(p => p.Declarations).ToArray()
+        };
         if (parts.All(p => p.HarnessEvidence is null)) return result;
 
         var output = new List<CollectedEvidence>(legacy.Length);
@@ -188,7 +206,7 @@ public sealed class OperationDependencyCollector
                 {
                     displayChars += (binding.ReceiverTypeDisplay?.Length ?? 0) + (binding.ConstructedMethodDisplay?.Length ?? 0);
                     if (displayChars > HarnessExtensionBinding.MaximumSnapshotDisplayUtf16 || binding.OmissionReason == "metadata-budget")
-                        return Collect([input], token);
+                        return CollectCore([input], trees, token, collectDeclarations: true);
                 }
                 output.Add(rows[i]);
             }
@@ -271,8 +289,11 @@ public sealed class OperationDependencyCollector
         => CollectCore(inputs, null, cancellationToken);
 
     private OperationCollectionResult CollectCore(IReadOnlyList<SymbolIndexInput> inputs,
-        SyntaxTree[]? selectedTrees, CancellationToken cancellationToken, bool trackCalls = false)
+        SyntaxTree[]? selectedTrees, CancellationToken cancellationToken, bool trackCalls = false, bool collectDeclarations = false)
     {
+        var declarations = collectDeclarations
+            ? new DeclarationDependencyCollector(_resolver, _documents, _index, _profileHash, _externalTypes) : null;
+        declarations?.Begin(true, cancellationToken);
         var results = new List<CollectedEvidence>();
         var harnessOnlyEvidence = new List<CollectedEvidence>();
         var extensionBindings = new List<(int Index, HarnessExtensionBinding Binding)>();
@@ -294,7 +315,8 @@ public sealed class OperationDependencyCollector
                 var errorFree = _resolver.ErrorFreeVariants?.Contains(input.VariantId) == true;
                 _tree.Begin(tree, errorFree);
 
-                foreach (var root in BodyRoots(tree))
+                declarations?.StartTree(input, tree);
+                foreach (var root in BodyRoots(model, input, declarations, cancellationToken))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (model.GetOperation(root) is not { } operation)
@@ -361,13 +383,20 @@ public sealed class OperationDependencyCollector
         var sites = calls?.Where((s, i) => !s.IsReturn ||
             i + 1 == calls.Count || calls[i + 1].Start >= s.Start + s.ReceiverLength).ToArray();
         if (harnessOnlyEvidence.Count == 0 && extensionBindings.Count == 0)
-            return new(results, stats) { Calls = sites };
+            return new(results, stats) { Calls = sites, Declarations = Finish(declarations) };
         var harness = new CollectedEvidence[results.Count + harnessOnlyEvidence.Count];
         results.CopyTo(harness);
         foreach (var (index, binding) in extensionBindings)
             harness[index] = harness[index] with { ExtensionBinding = binding };
         harnessOnlyEvidence.CopyTo(harness, results.Count);
-        return new(results, stats, Array.AsReadOnly(harness)) { Calls = sites };
+        return new(results, stats, Array.AsReadOnly(harness)) { Calls = sites, Declarations = Finish(declarations) };
+    }
+
+    private static CollectedEvidence[] Finish(DeclarationDependencyCollector? declarations)
+    {
+        if (declarations is null) return [];
+        var collected = declarations.Finish();
+        return (collected.HarnessEvidence ?? collected.Evidence).ToArray();
     }
 
     private HarnessTargetSymbol[]? StringMethods(SymbolIndexInput input)
@@ -434,10 +463,12 @@ public sealed class OperationDependencyCollector
     /// Syntax nodes whose operation tree covers a body exactly once. Lambdas and local
     /// functions are not roots: they are reached from the body that contains them.
     /// </summary>
-    private static IEnumerable<SyntaxNode> BodyRoots(SyntaxTree tree)
+    private static IEnumerable<SyntaxNode> BodyRoots(SemanticModel model, SymbolIndexInput input,
+        DeclarationDependencyCollector? declarations, CancellationToken token)
     {
-        foreach (var node in tree.GetRoot().DescendantNodes(descendIntoChildren: _ => true))
+        foreach (var node in model.SyntaxTree.GetRoot(token).DescendantNodes())
         {
+            declarations?.Visit(model, input, node);
             switch (node)
             {
                 case BaseMethodDeclarationSyntax method:

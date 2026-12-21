@@ -750,26 +750,11 @@ public static partial class CliIndexer
             await Parallel.ForEachAsync(work, token, (input, cancellation) =>
             {
                 using var collectorMetrics = PhaseMetrics.Measure("collector.declaration-operation");
-                var operation = new OperationDependencyCollector(resolver, documents, symbols, loaded.Report.Profile.ProfileHash);
-                OperationCollectionResult collected;
-                using (PhaseMetrics.Measure("collector.operation"))
-                    collected = operation.CollectProject(input, token, savedOperations?.Operations,
-                        savedOperations?.Evidence, priorHashes);
+                var collector = new OperationDependencyCollector(resolver, documents, symbols, loaded.Report.Profile.ProfileHash);
+                var collected = collector.CollectProject(input, cancellation, savedOperations?.Operations,
+                    savedOperations?.Evidence, priorHashes);
                 PhaseMetrics.Count("operations.trees-reused", collected.ReusedTrees);
-                IReadOnlyList<CollectedEvidence> declarations;
-                if (collected.ReusedDeclarations is { } saved)
-                {
-                    PhaseMetrics.Count("declarations.projects-reused", 1);
-                    declarations = saved;
-                }
-                else
-                {
-                    using var timing = PhaseMetrics.Measure("collector.declaration");
-                    var collector = new DeclarationDependencyCollector(resolver, documents, symbols, loaded.Report.Profile.ProfileHash);
-                    var declared = collector.CollectWithHarness([input], token);
-                    declarations = declared.HarnessEvidence ?? declared.Evidence;
-                }
-                var ownEvidence = declarations.Concat(collected.HarnessEvidence ?? collected.Evidence).ToArray();
+                var ownEvidence = collected.Declarations.Concat(collected.HarnessEvidence ?? collected.Evidence).ToArray();
                 extractions[input.VariantId] = new(symbolParts[input.VariantId], ownEvidence, collected.Stats, collected.Partition);
                 return ValueTask.CompletedTask;
             });
