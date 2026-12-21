@@ -25,8 +25,9 @@ public sealed class IndexStage
     internal IndexSnapshot Materialize() => JsonSerializer.Deserialize<IndexSnapshot>(serialized, Json)!;
     internal static string ComputeManifestHash(IReadOnlyList<IndexFile> files)
     {
-        var buffer = new System.Buffers.ArrayBufferWriter<byte>(Math.Clamp(files.Count, 1, 8192) * 320);
-        using (var json = new Utf8JsonWriter(buffer))
+        using var hash = SHA256.Create();
+        using var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
+        using (var json = new Utf8JsonWriter(stream))
         {
             json.WriteStartArray();
             var ordered = files.ToArray();
@@ -44,9 +45,11 @@ public sealed class IndexStage
                 json.WriteBoolean("deleted"u8, file.Deleted);
                 json.WriteNumber("mtimeNs"u8, 0);
                 json.WriteEndObject();
+                if (json.BytesPending >= 32768) json.Flush();
             }
             json.WriteEndArray();
         }
-        return Convert.ToHexStringLower(SHA256.HashData(buffer.WrittenSpan));
+        stream.FlushFinalBlock();
+        return Convert.ToHexStringLower(hash.Hash!);
     }
 }

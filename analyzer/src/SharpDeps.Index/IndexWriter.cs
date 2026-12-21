@@ -165,8 +165,11 @@ public sealed partial class IndexWriter : IDisposable
                 snapshot.Files.Except(verified).ToArray(), cancellationToken, storedBodies), cancellationToken)
                 : Task.CompletedTask;
             var encoding = Task.Run(() => EvidenceParts.Encode(snapshot, sourceLines, existing, cancellationToken, unicodeLines), cancellationToken);
+            var sameInputs = markdownOnly && previous!.Files.Count == snapshot.Files.Count &&
+                previous.Files.Zip(snapshot.Files).All(p => p.First.Kind == "markdown"
+                    ? p.Second.Kind == "markdown" : p.First == p.Second);
             var manifest = Task.Run(() => (Hash: IndexStage.ComputeManifestHash(snapshot.Files),
-                Files: IndexDatabase.CompressCache(SyncInputs.EncodeManifest(snapshot.Files), quality: 4),
+                Files: sameInputs ? null : IndexDatabase.CompressCache(SyncInputs.EncodeManifest(snapshot.Files), quality: 4),
                 Documents: SyncInputs.DocumentManifest(snapshot.Files)), cancellationToken);
             var statements = new Dictionary<string, sqlite3_stmt>(StringComparer.Ordinal);
             try
@@ -295,8 +298,9 @@ public sealed partial class IndexWriter : IDisposable
                 Meta("options_hash", snapshot.OptionsHash ?? "");
                 if (snapshot.TrackedKey is { } inputKey) Meta("tracked_inputs", inputKey);
                 else if (changed == null) Execute("DELETE FROM meta WHERE key='tracked_inputs'");
-                Meta("inputs", SyncInputs.EncodeExternal(snapshot.ExternalInputs));
-                Meta("manifest_files", manifest.GetAwaiter().GetResult().Files);
+                if (!markdownOnly || !ReferenceEquals(snapshot.ExternalInputs, previous!.ExternalInputs))
+                    Meta("inputs", SyncInputs.EncodeExternal(snapshot.ExternalInputs));
+                if (manifest.GetAwaiter().GetResult().Files is { } files) Meta("manifest_files", files);
                 Meta("manifest_documents", manifest.GetAwaiter().GetResult().Documents);
                 EvidenceParts parts;
                 using (PhaseMetrics.Measure("writer.await-encoding"))

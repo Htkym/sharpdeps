@@ -1,7 +1,6 @@
 namespace SharpDeps.Index;
 
 using System.Globalization;
-using System.Text.Json;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 using SQLitePCL;
@@ -107,38 +106,50 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         return output.ToArray();
     }
 
-    internal static IReadOnlyList<IndexFile> Manifest(byte[] bytes, Func<byte[]>? documents = null)
+    private sealed record ManifestCache(byte[] Data, IndexFile?[] Entries);
+    private static volatile ManifestCache? recent;
+
+    internal static IReadOnlyList<IndexFile> Manifest(byte[] bytes, Func<byte[]> documents)
     {
-        var data = IndexDatabase.Expand(bytes);
-        if (data.Length == 0 || data[0] is not (1 or 2 or 3 or 4)) return LegacyManifest(data);
+        var stored = recent;
+        if (stored == null || !stored.Data.AsSpan().SequenceEqual(bytes))
+            recent = stored = new(bytes, DecodeManifest(bytes, true));
+        var docs = DecodeManifest(documents(), false);
+        var files = new IndexFile[stored.Entries.Length];
+        var index = 0;
+        for (var i = 0; i < files.Length; ++i)
+        {
+            if (stored.Entries[i] is { } file) files[i] = file;
+            else if (index < docs.Length && docs[index++] is { Kind: "markdown" } doc) files[i] = doc;
+            else throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing document.");
+        }
+        if (index != docs.Length) throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Unexpected document.");
+        return files;
+    }
+
+    private static IndexFile?[] DecodeManifest(byte[] bytes, bool split)
+    {
         try
         {
-            using var stream = new MemoryStream(data);
+            using var stream = new MemoryStream(IndexDatabase.Expand(bytes));
             using var reader = new SnapshotDecoder(stream, CancellationToken.None);
-            var version = reader.ReadByte();
-            var docs = version >= 3 ? Manifest(documents?.Invoke() ?? throw new InvalidDataException()) : [];
-            var doc = 0;
-            var files = reader.RequiredItems(() =>
+            if (reader.ReadByte() != (split ? 4 : 2)) throw new InvalidDataException();
+            var files = reader.RequiredItems<IndexFile?>(() =>
             {
-                var key = version >= 3 ? reader.ReadByte() : 0;
-                if (key > 2 || key == 2 && version < 4) throw new InvalidDataException();
-                if (key == 1)
-                {
-                    if (doc >= docs.Count || docs[doc].Kind != "markdown") throw new InvalidDataException();
-                    return docs[doc++];
-                }
+                var key = split ? reader.ReadByte() : 0;
+                if (key > 2) throw new InvalidDataException();
+                if (key == 1) return null;
                 var sourceId = key == 2 ? null : reader.ReadString();
                 var path = reader.ReadString();
-                sourceId ??= SourcePrefix + path;
                 var kind = reader.Required();
-                var hash = version == 1 ? reader.ReadString() : ReadHash();
+                var hash = ReadHash();
                 var length = reader.ReadInt64();
                 var utf16 = reader.ReadInt32();
-                if (utf16 < -1) throw new InvalidDataException();
-                return new IndexFile(sourceId, path, kind, hash, length, utf16 == -1 ? null : utf16, reader.ReadBoolean())
-                    { MtimeNs = reader.ReadInt64() };
+                if (utf16 < -1 || split == (kind == "markdown")) throw new InvalidDataException();
+                return new IndexFile(sourceId ?? SourcePrefix + path, path, kind, hash, length,
+                    utf16 == -1 ? null : utf16, reader.ReadBoolean()) { MtimeNs = reader.ReadInt64() };
             });
-            if (stream.Position != stream.Length || doc != docs.Count) throw new InvalidDataException();
+            if (stream.Position != stream.Length) throw new InvalidDataException();
             return files;
 
             string ReadHash()
@@ -152,21 +163,6 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         {
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid input manifest.", error);
         }
-    }
-
-    private static IReadOnlyList<IndexFile> LegacyManifest(byte[] data)
-    {
-        using var doc = JsonDocument.Parse(data);
-        var files = new List<IndexFile>(doc.RootElement.GetArrayLength());
-        foreach (var file in doc.RootElement.EnumerateArray())
-        {
-            var length = file.GetProperty("Utf16Length");
-            files.Add(new(file.GetProperty("SourceId").GetString()!, file.GetProperty("RelativePath").GetString()!,
-                file.GetProperty("Kind").GetString()!,file.GetProperty("ContentHash").GetString()!,
-                file.GetProperty("ByteLength").GetInt64(),length.ValueKind == JsonValueKind.Null ? null : length.GetInt32(),
-                file.GetProperty("Deleted").GetBoolean()) { MtimeNs = file.GetProperty("MtimeNs").GetInt64() });
-        }
-        return files;
     }
 
     internal static byte[] EncodeExternal(IReadOnlyDictionary<string,long> paths)
@@ -187,27 +183,18 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
     {
         try
         {
-            var data = IndexDatabase.Expand(bytes);
+            using var stream = new MemoryStream(IndexDatabase.Expand(bytes));
+            using var reader = new SnapshotDecoder(stream, CancellationToken.None);
+            if (reader.ReadByte() != 1) throw new InvalidDataException();
+            var count = reader.Read7BitEncodedInt();
+            if (count is < 0 or > IndexSnapshotValidator.MaximumCollectionItems) throw new InvalidDataException();
             var paths = new Dictionary<string,long>();
-            if (data.Length > 0 && data[0] == 1)
-            {
-                using var stream = new MemoryStream(data);
-                using var reader = new SnapshotDecoder(stream, CancellationToken.None);
-                reader.ReadByte();
-                var count = reader.Read7BitEncodedInt();
-                if (count is < 0 or > IndexSnapshotValidator.MaximumCollectionItems) throw new InvalidDataException();
-                for (var i = 0; i < count; i++) paths.Add(reader.ReadString(), reader.ReadInt64());
-                if (stream.Position != stream.Length) throw new InvalidDataException();
-            }
-            else
-            {
-                using var doc = JsonDocument.Parse(data);
-                foreach (var pair in doc.RootElement.EnumerateObject()) paths.Add(pair.Name,pair.Value.GetInt64());
-            }
+            for (var i = 0; i < count; i++) paths.Add(reader.ReadString(), reader.ReadInt64());
+            if (stream.Position != stream.Length) throw new InvalidDataException();
             return paths;
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or FormatException
-            or JsonException or InvalidOperationException or OverflowException)
+            or InvalidOperationException or OverflowException)
         {
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid external inputs.", error);
         }
