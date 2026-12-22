@@ -439,6 +439,7 @@ internal static class GraphProjection
                 """;
             insert($"""
                 CREATE INDEX IF NOT EXISTS idx_symbols_test ON symbols(sid) WHERE is_test=1;
+                CREATE INDEX IF NOT EXISTS idx_impact ON symbols(sid) WHERE kind IN (10,11,12,14);
                 CREATE TRIGGER csr_insert AFTER INSERT ON edges BEGIN {added} END;
                 CREATE TRIGGER csr_update AFTER UPDATE OF src_sid,dst_sid,kind_id,hit_count,certainty ON edges
                     BEGIN {deleted} {added} END;

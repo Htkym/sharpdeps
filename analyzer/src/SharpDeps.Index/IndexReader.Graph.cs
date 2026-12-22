@@ -31,11 +31,35 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
     internal sealed class Cache
     {
         internal readonly Dictionary<int,Symbol> Symbols = [];
+        internal Dictionary<int,(int Kind,string Label)>? ImpactTargets;
+        internal int ShortestTarget = int.MaxValue;
         internal readonly Dictionary<Edge,(string Path, int Line)> Sites = [];
         internal CsrGraphCache? Graph;
         internal CsrGraphCache? PreviousGraph;
         internal CsrGraphCache Adjacency(IndexReader reader, CancellationToken token)
             => Graph ??= CsrGraphCache.Load(reader, token, PreviousGraph);
+
+        internal Dictionary<int,(int Kind,string Label)> Targets(IndexReader reader, CancellationToken token)
+        {
+            if (ImpactTargets != null) return ImpactTargets;
+            using var command = reader.Command("""
+                SELECT sid,kind,CASE WHEN kind IN (10,11) THEN (SELECT path FROM files WHERE file_id=s.file_id)
+                    ELSE full_name END FROM symbols s WHERE kind IN (10,11,12,14)
+                """);
+            using var rows = command.ExecuteReader();
+            var result = new Dictionary<int,(int,string)>();
+            while (rows.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var kind = rows.GetInt32(1);
+                var label = rows.GetString(2);
+                if (kind == 14 && label.LastIndexOf('.') is > 0 and var end) label = label[..end];
+                ShortestTarget = Math.Min(ShortestTarget,label.Length + 3);
+                result.Add(rows.GetInt32(0),(kind == 11 ? 10 : kind,label));
+            }
+            return ImpactTargets = result;
+        }
+
         internal FreshnessChecker? Freshness;
         internal (string Path, SourceFile? File) LastEdit;
     }
@@ -296,30 +320,25 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
 
     private string Impact(long epoch, string mode)
     {
-        var reached = JsonSerializer.Serialize(Graph.Impact(Seeds(), token));
-        using var targets = reader.Command("""
-            SELECT s.kind,CASE WHEN s.kind IN (10,11) THEN (SELECT path FROM files WHERE file_id=s.file_id)
-                ELSE s.full_name END
-            FROM json_each($ids) i CROSS JOIN symbols s ON s.sid=i.value
-            WHERE s.kind IN (10,11,12,14) ORDER BY i.key
-            """, ("$ids",reached));
-        using var matches = targets.ExecuteReader();
+        var targets = cache.Targets(reader,token);
         List<string> affectedTests = [], affectedEndpoints = [], affectedDocs = [];
         var truncated = false;
         var limit = Number("limit",int.MaxValue);
         var remaining = limit == int.MaxValue ? 1900 : int.MaxValue;
-        while (matches.Read())
+        var distinct = new HashSet<(int,string)>();
+        foreach (var sid in Graph.Impact(Seeds(), token))
         {
-            token.ThrowIfCancellationRequested();
-            var kind = matches.GetInt32(0);
-            var value = matches.GetString(1);
-            if (kind == 14 && value.LastIndexOf('.') is > 0 and var end) value = value[..end];
+            if (!targets.TryGetValue(sid, out var target) || !distinct.Add(target)) continue;
+            var (kind, value) = target;
             var list = kind switch { 14 => affectedTests, 12 => affectedEndpoints, _ => affectedDocs };
-            if (list.Contains(value)) continue;
-            var bytes = JsonEncodedText.Encode(value).EncodedUtf8Bytes.Length + 3;
-            if (bytes > remaining || list.Count == limit) { truncated = true; continue; }
-            remaining -= bytes;
-            list.Add(value);
+            var bytes = limit == int.MaxValue ? JsonEncodedText.Encode(value).EncodedUtf8Bytes.Length + 3 : 0;
+            if (bytes > remaining || list.Count == limit) truncated = true;
+            else
+            {
+                remaining -= bytes;
+                list.Add(value);
+            }
+            if (truncated && remaining < cache.ShortestTarget) break;
         }
         return JsonSerializer.Serialize(new { epoch,mode,affectedTests,affectedEndpoints,affectedDocs,truncated });
 

@@ -227,32 +227,52 @@ internal sealed class CsrGraphCache
             hits == 0 ? largeCounts![index] : hits, 1 + ((int)(edge >> CertaintyShift) & 1));
     }
 
+    private struct Cursor
+    {
+        private readonly CsrGraphCache graph;
+        private readonly bool inbound;
+        private readonly int end;
+        private readonly List<Edge>? delta;
+        private int i, j;
+
+        internal Cursor(CsrGraphCache graph, int sid, bool inbound)
+        {
+            this.graph = graph;
+            this.inbound = inbound;
+            var offsets = inbound ? graph.reverse : graph.forward;
+            if (sid < offsets.Length - 1) (i,end) = (offsets[sid],offsets[sid+1]);
+            graph.changes.TryGetValue((sid,inbound),out delta);
+        }
+
+        internal bool Next(out Edge edge)
+        {
+            while (true)
+            {
+                edge = i < end ? graph.Get(inbound ? graph.incoming[i] : i) : default;
+                if (delta == null || j == delta.Count) return i++ < end;
+                var order = i == end ? -1 : delta[j].Key.CompareTo(edge.Key);
+                if (order <= 0) edge = delta[j++];
+                if (order >= 0) i++;
+                if (edge.Hits != 0) return true;
+            }
+        }
+    }
+
     internal IEnumerable<Edge> Adjacent(int sid, string direction = "both")
     {
         if (sid is < 1 or > MaximumSid) yield break;
         for (var side = direction == "incoming" ? 1 : 0; side <= (direction == "outgoing" ? 0 : 1); side++)
         {
-            var inbound = side == 1;
-            var offsets = inbound ? reverse : forward;
-            var i = sid < offsets.Length - 1 ? offsets[sid] : 0;
-            var end = sid < offsets.Length - 1 ? offsets[sid+1] : 0;
-            changes.TryGetValue((sid,inbound),out var delta);
-            var j = 0;
-            var count = delta?.Count ?? 0;
-            while (i < end || j < count)
-            {
-                var edge = i < end ? Get(inbound ? incoming[i] : i) : default;
-                var order = j == count ? 1 : i == end ? -1 : delta![j].Key.CompareTo(edge.Key);
-                if (order <= 0) edge = delta![j++];
-                if (order >= 0) i++;
-                if (edge.Hits != 0 && (!inbound || edge.Source != sid || direction == "incoming")) yield return edge;
-            }
+            var cursor = new Cursor(this,sid,side == 1);
+            while (cursor.Next(out var edge))
+                if (side == 0 || edge.Source != sid || direction == "incoming") yield return edge;
         }
     }
 
     internal IEnumerable<int> Impact(IEnumerable<int> roots, CancellationToken token)
     {
-        var seen = new Dictionary<int,(bool Direct, bool Members)>();
+        const byte via = 1, direct = 2, members = 4;
+        var seen = new byte[forward.Length];
         var queue = new List<(int Sid, bool ViaImplementation, bool First)>();
         foreach (var root in roots) Visit(root, true);
         var start = 0;
@@ -265,28 +285,36 @@ internal sealed class CsrGraphCache
                 var (id, viaImplementation, first) = queue[start];
                 if (first) yield return id;
                 if (depth == 8) continue;
-                foreach (var edge in Adjacent(id))
+                for (var side = 0; side <= 1; side++)
                 {
-                    if (edge.Target != id)
+                    var cursor = new Cursor(this,id,side == 1);
+                    while (cursor.Next(out var edge))
                     {
-                        if (edge.Kind is 1 or 3 or 11) Visit(edge.Target, false, edge.Kind != 11);
-                        continue;
+                        if (edge.Target != id)
+                        {
+                            if (edge.Kind is 1 or 3 or 11) Visit(edge.Target, false, edge.Kind != 11);
+                            continue;
+                        }
+                        if (side == 1 && edge.Source == id || edge.Kind is 18 or 21 or 22 ||
+                            viaImplementation && edge.Kind is 1 or 3) continue;
+                        Visit(edge.Source, edge.Kind is 1 or 2 or 14 or 15 or >= 23,
+                            edge.Kind is >= 6 and <= 10 || viaImplementation && edge.Kind == 20);
                     }
-                    if (edge.Kind is 18 or 21 or 22 || viaImplementation && edge.Kind is 1 or 3) continue;
-                    Visit(edge.Source, edge.Kind is 1 or 2 or 14 or 15 or >= 23,
-                        edge.Kind is >= 6 and <= 10 || viaImplementation && edge.Kind == 20);
                 }
             }
         }
 
         void Visit(int id, bool includeMembers, bool viaImplementation = false)
         {
-            ref var state = ref CollectionsMarshal.GetValueRefOrAddDefault(seen,id,out var visited);
-            if (!visited || !viaImplementation && !state.Direct) queue.Add((id,viaImplementation,!visited));
-            state.Direct |= !viaImplementation;
-            if (!includeMembers || state.Members) return;
-            state.Members = true;
-            foreach (var e in Adjacent(id,"outgoing"))
+            if (id is < 1 or > MaximumSid) throw Invalid();
+            if (id >= seen.Length) Array.Resize(ref seen, Math.Max(id + 1, seen.Length * 2));
+            var state = seen[id];
+            if (state == 0 || !viaImplementation && (state & direct) == 0) queue.Add((id,viaImplementation,state == 0));
+            seen[id] |= viaImplementation ? via : direct;
+            if (!includeMembers || (state & members) != 0) return;
+            seen[id] |= members;
+            var cursor = new Cursor(this,id,false);
+            while (cursor.Next(out var e))
                 if (e.Kind == 20) Visit(e.Target,false);
         }
     }

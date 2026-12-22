@@ -264,6 +264,13 @@ public sealed partial class IncrementalSyncTests
         Assert.Contains("Sales.Different", Tests("Sales.IRoot"));
         Assert.Contains("Sales.Different", Tests("Sales.Handler", "Sales.IRoot"));
 
+        File.Move(Path.Combine(fixture.Root, "Guide.md"), Path.Combine(fixture.Root, "Renamed.md"));
+        using var executor = new CoordinatorExecutor(writer);
+        var update = IncrementalSyncPlanner.Plan(new(options, false), token);
+        (await executor.BuildAsync(update, token)).Publish(writer, token);
+        var latest = JsonElement.Parse(session.Query(fixture.Root, "relations", batch, token: token));
+        Assert.Equal(["Renamed.md"], latest.GetProperty("affectedDocs").Deserialize<string[]>()!);
+
         string[] Tests(params string[] symbols)
         {
             var query = JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, mode = "impact", symbols });

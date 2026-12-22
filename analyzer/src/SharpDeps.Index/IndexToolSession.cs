@@ -49,7 +49,7 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
             {
                 IndexDatabase.CheckIdentity(slot.Connection, transaction, HarnessIdentity.WorkspaceId(workspace));
                 var reader = new IndexReader(slot.Connection, transaction, path);
-                result = action(reader, slot.GetCache(reader, transaction));
+                result = action(reader, slot.GetCache(reader, transaction, token));
             }
             lock (gate)
             {
@@ -80,14 +80,16 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
         private (long Version, long Epoch) version;
         private GraphQuery.Cache? cache;
 
-        internal GraphQuery.Cache GetCache(IndexReader reader, SqliteTransaction transaction)
+        internal GraphQuery.Cache GetCache(IndexReader reader, SqliteTransaction transaction, CancellationToken token)
         {
             using var command = reader.Command("PRAGMA data_version");
             var current = ((long)command.ExecuteScalar()!, reader.Generation);
             if (cache == null || current != version)
             {
                 IndexDatabase.CheckCatalog(Connection, transaction);
-                cache = new() { PreviousGraph = reader.Generation > version.Epoch ? cache?.Graph ?? cache?.PreviousGraph : null };
+                var next = new GraphQuery.Cache { PreviousGraph = reader.Generation > version.Epoch ? cache?.Graph ?? cache?.PreviousGraph : null };
+                if (cache?.ImpactTargets != null) next.Targets(reader, token);
+                cache = next;
                 version = current;
             }
             return cache;
