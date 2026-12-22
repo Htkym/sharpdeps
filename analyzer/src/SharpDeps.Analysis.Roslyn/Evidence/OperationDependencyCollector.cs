@@ -451,243 +451,104 @@ public sealed class OperationDependencyCollector
         ref int candidateOnly,
         CancellationToken cancellationToken)
     {
-        switch (operation)
+        var syntax = operation.Syntax;
+        if (operation is IInvocationOperation or IMemberReferenceOperation)
         {
-            case IObjectCreationOperation creation:
-                if (creation.Type is null || creation.Type.TypeKind is TypeKind.Error or TypeKind.Dynamic)
-                {
-                    unresolved++;
-                    return;
-                }
-
-                AddEvidence(input, owner, creation.Type, creation.Syntax, "constructs", results, creation.Constructor);
-                return;
-
-            case IInvocationOperation invocation:
+            var call = operation as IInvocationOperation;
+            ISymbol member = call?.TargetMethod ?? ((IMemberReferenceOperation)operation).Member;
+            if (member is IMethodSymbol { ReducedFrom: { } reduced }) member = reduced;
+            if (member.ContainingType is not { } type || member is IMethodSymbol && type.TypeKind is TypeKind.Error or TypeKind.Dynamic)
             {
-                var target = invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod;
-                if (target.ContainingType is null
-                    || target.ContainingType.TypeKind is TypeKind.Error or TypeKind.Dynamic)
-                {
-                    unresolved++;
-                    return;
-                }
-
-                // Virtual and interface calls are recorded against the declaration that
-                // the compiler bound to; the runtime implementation is not guessed.
-                var info = !errorFree || target.IsExtensionMethod || Registrations.ContainsKey(target.Name)
-                    ? model.GetSymbolInfo(invocation.Syntax, cancellationToken) : default;
-                if (info.Symbol is null && info.CandidateSymbols.Length > 0)
-                {
-                    candidateOnly++;
-                    return;
-                }
-
-                var previousCount = results.Count;
-                AddEvidence(
-                    input,
-                    owner,
-                    target.ContainingType,
-                    invocation.Syntax,
-                    "calls",
-                    results,
-                    member: target);
-                if (results.Count > previousCount
-                    && ExtensionBinding(model, invocation, info, cancellationToken) is { } binding)
-                {
-                    if (binding.State == HarnessExtensionBindingState.Saved)
-                    {
-                        var chars = binding.ReceiverTypeDisplay!.Length + binding.ConstructedMethodDisplay!.Length;
-                        if (chars > HarnessExtensionBinding.MaximumSnapshotDisplayUtf16 - extensionDisplayChars)
-                            binding = OmittedBinding("metadata-budget");
-                        else extensionDisplayChars += chars;
-                    }
-                    results[previousCount] = results[previousCount] with { ExtensionBinding = binding };
-                }
-                _tree.Endpoints.CollectInvocation(model, invocation, input, owner, results, cancellationToken);
-                CollectRegistration(model, invocation, info, input, owner, results, cancellationToken);
+                unresolved++;
                 return;
             }
 
-            case IMethodReferenceOperation methodReference:
+            var indexer = member is IPropertySymbol { IsIndexer: true, ContainingType.IsExtension: true };
+            var bind = indexer || !errorFree && member is not IEventSymbol
+                || call != null && (member is IMethodSymbol { IsExtensionMethod: true } || Registrations.ContainsKey(member.Name));
+            var info = bind ? model.GetSymbolInfo(syntax, cancellationToken) : default;
+            if (info.Symbol is null && !info.CandidateSymbols.IsEmpty)
             {
-                var target = methodReference.Method.ReducedFrom ?? methodReference.Method;
-                if (target.ContainingType is null
-                    || target.ContainingType.TypeKind is TypeKind.Error or TypeKind.Dynamic)
-                {
-                    unresolved++;
-                    return;
-                }
-                if (!errorFree && HasCandidatesOnly(model, methodReference.Syntax))
-                {
-                    candidateOnly++;
-                    return;
-                }
-
-                // Taking a delegate/event handler is a reference, not a call to its runtime target.
-                AddEvidence(input, owner, target.ContainingType, methodReference.Syntax,
-                    "memberAccess", results, member: target);
+                candidateOnly++;
                 return;
             }
 
-            case IPropertyReferenceOperation property:
+            if (call == null)
             {
-                var target = property.Property;
-                if (target.ContainingType is null)
+                if (indexer)
                 {
-                    unresolved++;
-                    return;
-                }
-
-                var info = !errorFree || target is { IsIndexer: true, ContainingType.IsExtension: true }
-                    ? model.GetSymbolInfo(property.Syntax, cancellationToken) : default;
-                if (info.Symbol is null && info.CandidateSymbols.Length > 0)
-                {
-                    candidateOnly++;
-                    return;
-                }
-
-                if (target is { IsIndexer: true, ContainingType.IsExtension: true })
-                {
-                    if (!SymbolEqualityComparer.Default.Equals(info.Symbol, target))
+                    if (!SymbolEqualityComparer.Default.Equals(info.Symbol, member))
                     {
                         unresolved++;
                         return;
                     }
-                    target = target.OriginalDefinition;
+                    member = member.OriginalDefinition;
                 }
-
-                AddEvidence(
-                    input,
-                    owner,
-                    target.ContainingType,
-                    property.Syntax,
-                    "memberAccess",
-                    results,
-                    member: target,
-                    access: AccessOf(property));
+                AddEvidence(input, owner, member.ContainingType, syntax, "memberAccess", results, member,
+                    member is IMethodSymbol ? null : AccessOf(operation));
                 return;
             }
 
-            case IFieldReferenceOperation field:
-                if (field.Field.ContainingType is null)
-                {
-                    unresolved++;
-                    return;
-                }
-
-                if (!errorFree && HasCandidatesOnly(model, field.Syntax))
-                {
-                    candidateOnly++;
-                    return;
-                }
-
-                AddEvidence(
-                    input,
-                    owner,
-                    field.Field.ContainingType,
-                    field.Syntax,
-                    "memberAccess",
-                    results,
-                    member: field.Field,
-                    access: AccessOf(field));
-                return;
-
-            case IEventReferenceOperation eventReference:
-                if (eventReference.Event.ContainingType is null)
-                {
-                    unresolved++;
-                    return;
-                }
-
-                AddEvidence(
-                    input,
-                    owner,
-                    eventReference.Event.ContainingType,
-                    eventReference.Syntax,
-                    "memberAccess",
-                    results,
-                    member: eventReference.Event,
-                    access: AccessOf(eventReference));
-                return;
-
-            case ITypeOfOperation typeOf:
-                if (typeOf.TypeOperand is null)
-                {
-                    unresolved++;
-                    return;
-                }
-
-                AddEvidence(input, owner, typeOf.TypeOperand, typeOf.Syntax, "typeUse", results);
-                return;
-
-            case IDefaultValueOperation defaultValue:
-                if (defaultValue.Type is null)
-                {
-                    unresolved++;
-                    return;
-                }
-
-                AddEvidence(input, owner, defaultValue.Type, defaultValue.Syntax, "typeUse", results);
-                return;
-
-            case IArrayCreationOperation array when array.Type is IArrayTypeSymbol arrayType:
-                AddEvidence(input, owner, arrayType.ElementType, array.Syntax, "typeUse", results);
-                return;
-
-            case IIsTypeOperation isType when isType.TypeOperand is not null:
-                AddEvidence(input, owner, isType.TypeOperand, isType.Syntax, "typeUse", results);
-                return;
-
-            case IConversionOperation conversion when IsWrittenConversion(conversion):
-                if (conversion.Type is null)
-                {
-                    unresolved++;
-                    return;
-                }
-
-                AddEvidence(input, owner, conversion.Type, conversion.Syntax, "typeUse", results);
-                return;
-
-            case INameOfOperation nameOf:
+            var previousCount = results.Count;
+            AddEvidence(input, owner, type, syntax, "calls", results, member);
+            if (results.Count > previousCount && ExtensionBinding(model, call, info, cancellationToken) is { } binding)
             {
-                // The child identifies the member or type whose name is used; a local or
-                // parameter name has no type dependency.
-                var referenced = ReferencedTypeOf(nameOf.ChildOperations.FirstOrDefault());
-                if (referenced is null)
+                if (binding.State == HarnessExtensionBindingState.Saved)
                 {
-                    return;
+                    var chars = binding.ReceiverTypeDisplay!.Length + binding.ConstructedMethodDisplay!.Length;
+                    if (chars > HarnessExtensionBinding.MaximumSnapshotDisplayUtf16 - extensionDisplayChars)
+                        binding = OmittedBinding("metadata-budget");
+                    else extensionDisplayChars += chars;
                 }
-
-                AddEvidence(input, owner, referenced, nameOf.Syntax, "compileTimeName", results);
-                return;
+                results[previousCount] = results[previousCount] with { ExtensionBinding = binding };
             }
+            _tree.Endpoints.CollectInvocation(model, call, input, owner, results, cancellationToken);
+            CollectRegistration(model, call, info, input, owner, results, cancellationToken);
+            return;
+        }
 
+        ITypeSymbol? target;
+        switch (operation)
+        {
+            case IObjectCreationOperation creation:
+                if (creation.Type is null or { TypeKind: TypeKind.Error or TypeKind.Dynamic })
+                    unresolved++;
+                else AddEvidence(input, owner, creation.Type, syntax, "constructs", results, creation.Constructor);
+                return;
+            case ITypeOfOperation typeOf:
+                target = typeOf.TypeOperand;
+                break;
+            case IDefaultValueOperation:
+            case IConversionOperation conversion when IsWrittenConversion(conversion):
+                target = operation.Type;
+                break;
+            case IArrayCreationOperation { Type: IArrayTypeSymbol array }:
+                target = array.ElementType;
+                break;
+            case IIsTypeOperation { TypeOperand: { } operand }:
+                target = operand;
+                break;
+            case INameOfOperation:
+                if (ReferencedTypeOf(operation.ChildOperations.FirstOrDefault()) is { } referenced)
+                    AddEvidence(input, owner, referenced, syntax, "compileTimeName", results);
+                return;
             case IInvalidOperation:
                 unresolved++;
                 return;
-
-            case ILiteralOperation literal when literal.Type?.TypeKind == TypeKind.Dynamic:
-                dynamic++;
-                return;
-
+            case ILiteralOperation { Type.TypeKind: TypeKind.Dynamic }:
             case IDynamicInvocationOperation or IDynamicMemberReferenceOperation or IDynamicIndexerAccessOperation:
                 dynamic++;
                 return;
-
             default:
-                // An incompatible method group can have no typed operation but still carry candidate symbols.
-                if (operation.Kind == OperationKind.None && HasCandidatesOnly(model, operation.Syntax))
-                {
+                if (operation.Kind == OperationKind.None &&
+                    model.GetSymbolInfo(syntax, cancellationToken) is { Symbol: null, CandidateSymbols.Length: > 0 })
                     candidateOnly++;
-                }
-                else if (operation.Type?.TypeKind == TypeKind.Error)
-                {
-                    unresolved++;
-                }
-
+                else if (operation.Type?.TypeKind == TypeKind.Error) unresolved++;
                 return;
         }
+
+        if (target is null) unresolved++;
+        else AddEvidence(input, owner, target, syntax, "typeUse", results);
     }
 
     private static readonly SymbolDisplayFormat ReceiverFormat = SymbolIndexBuilder.DisplayFormat.WithMiscellaneousOptions(
@@ -935,33 +796,14 @@ public sealed class OperationDependencyCollector
            && conversion.Syntax is CastExpressionSyntax or BinaryExpressionSyntax or ForEachStatementSyntax or
                VariableDeclarationSyntax;
 
-    /// <summary>The type a referenced symbol belongs to, for compile-time names.</summary>
     private static ITypeSymbol? ReferencedTypeOf(IOperation? operation) => operation switch
     {
-        null => null,
-        IPropertyReferenceOperation property => property.Property.ContainingType,
-        IFieldReferenceOperation field => field.Field.ContainingType,
-        IEventReferenceOperation eventReference => eventReference.Event.ContainingType,
-        IMethodReferenceOperation method => method.Method.ContainingType,
+        IMemberReferenceOperation reference => reference.Member.ContainingType,
         IInvocationOperation invocation => invocation.TargetMethod.ContainingType,
         IObjectCreationOperation creation => creation.Type,
         ITypeOfOperation typeOf => typeOf.TypeOperand,
-        // Locals and parameters are names, not type dependencies.
-        ILocalReferenceOperation or IParameterReferenceOperation => null,
         _ => null
     };
-
-    /// <summary>True when the syntax bound to candidates only (no confirmed symbol).</summary>
-    private static bool HasCandidatesOnly(SemanticModel model, SyntaxNode? syntax)
-    {
-        if (syntax is null)
-        {
-            return false;
-        }
-
-        var info = model.GetSymbolInfo(syntax);
-        return info.Symbol is null && info.CandidateSymbols.Length > 0;
-    }
 
     private void AddEvidence(
         SymbolIndexInput input,

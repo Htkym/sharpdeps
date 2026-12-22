@@ -1012,6 +1012,8 @@ public sealed class OperationDependencyCollectorTests : IDisposable
             .Select(variant => new SymbolIndexInput(variant.VariantKey, variant.ProjectName, load.Compilations[variant.VariantKey]))
             .ToArray();
 
+        Assert.True(inputs.Length != 0, string.Join(Environment.NewLine,
+            load.Report.Diagnostics.Select(d => d.Message).Concat(load.Report.Limitations.Select(d => d.Message))));
         var index = SymbolIndexBuilder.Build(documents, inputs);
         var resolver = new SymbolResolver(load.DefiningVariantByAssembly);
         var collector = new OperationDependencyCollector(resolver, documents, index, "golden0000000000");
