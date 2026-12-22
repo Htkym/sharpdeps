@@ -45,17 +45,12 @@ public static class PublicSurface
 
 internal static class EvidenceMetadata
 {
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-
     internal static string? TemplateIssue(string template, int literalLength, int used = 0)
     {
         if (literalLength > HarnessHttpGetDeclaration.MaximumLiteralSpanUtf16
             || template.Length > HarnessHttpGetDeclaration.MaximumTemplateUtf16
             || template.Length > HarnessHttpGetDeclaration.MaximumSnapshotTemplateUtf16 - used) return "metadata-budget";
-        if (template.Any(char.IsControl)) return "semantic-unavailable";
-        try { _ = StrictUtf8.GetByteCount(template); }
-        catch (EncoderFallbackException) { return "semantic-unavailable"; }
-        return null;
+        return template.Any(char.IsControl) || !System.Text.Unicode.Utf16.IsValid(template) ? "semantic-unavailable" : null;
     }
 
     internal static bool TryCount(HarnessExtensionBinding binding, ref int used)
@@ -119,6 +114,10 @@ internal sealed partial class EvidenceTree(SymbolResolver resolver, SourceDocume
         Identity.EvidenceId(relation, kind, document, endpoint ? $"{span.Start}:{span.Length}"
             : $"{span.StartLine}:{span.StartCharacter}:{span.Length}");
 
+    internal string Relation(string source, string target) =>
+        _relations.TryGetValue((source, target), out var id) ? id
+            : _relations[(source, target)] = Identity.RelationId("symbolResolved", source, target, profileHash);
+
     internal readonly record struct Owner(string TypeId, string? MemberId, string? CanonicalId, bool PublicSurface);
 
     internal CollectedEvidence? TypeReference(Owner source, ITypeSymbol target, SyntaxNode syntax, string kind,
@@ -136,8 +135,7 @@ internal sealed partial class EvidenceTree(SymbolResolver resolver, SourceDocume
             (document, span) = razor;
             mapped = null;
         }
-        if (!_relations.TryGetValue((source.TypeId, targetId), out var relation))
-            _relations[(source.TypeId, targetId)] = relation = Identity.RelationId("symbolResolved", source.TypeId, targetId, profileHash);
+        var relation = Relation(source.TypeId, targetId);
         var id = EvidenceId(relation, kind, document.Id, span);
         var external = !index.Types.TryGetValue(targetId, out var targetType);
         var hash = declaration ? index.Hashes.GetValueOrDefault(document.Id, document.ContentHash) : document.ContentHash;

@@ -7,8 +7,7 @@ public sealed class DeclarationDependencyCollector
 {
     private readonly EvidenceTree _tree;
     private readonly HashSet<string> _harnessSeen = new();
-    private readonly Dictionary<string, List<HarnessDeclarationOwner>> _harnessOwners = new();
-    private readonly List<CollectedEvidence> _results = [];
+    private readonly OrderedDictionary<string, (CollectedEvidence Row, List<HarnessDeclarationOwner> Owners)> _results = [];
     private readonly List<CollectedEvidence> _memberFacts = [];
     private int _httpGetTemplateChars;
 
@@ -29,7 +28,6 @@ public sealed class DeclarationDependencyCollector
         _results.Clear();
         _memberFacts.Clear();
         _harnessSeen.Clear();
-        _harnessOwners.Clear();
         _httpGetTemplateChars = 0;
         foreach (var input in inputs)
         foreach (var tree in input.EvidenceTrees(_tree.Documents))
@@ -80,11 +78,11 @@ public sealed class DeclarationDependencyCollector
     }
 
     internal CollectedEvidence[] Finish()
-        => _results.Select(entry => entry with
+        => _results.Values.Select(entry => entry.Row with
         {
-            HarnessDeclarationOwners = _harnessOwners[entry.Evidence.Id] is { Count: 1 } single
-                ? single.AsReadOnly()
-                : Array.AsReadOnly(_harnessOwners[entry.Evidence.Id].Distinct()
+            HarnessDeclarationOwners = entry.Owners.Count == 1
+                ? entry.Owners.AsReadOnly()
+                : Array.AsReadOnly(entry.Owners.Distinct()
                     .OrderBy(owner => owner.SourceMemberId, StringComparer.Ordinal).ToArray())
         }).Concat(_memberFacts).ToArray();
 
@@ -148,7 +146,7 @@ public sealed class DeclarationDependencyCollector
         if (string.IsNullOrEmpty(tree.FilePath) || writtenSpan.IsEmpty) return;
         var document = _tree.Document(ownerVariant, tree);
         var physicalSpan = EvidenceTree.Position(writtenSpan, tree.GetLineSpan(writtenSpan, _tree.Token));
-        var relationId = Identity.RelationId("symbolResolved", sourceMemberId, targetMemberId, _tree.ProfileHash);
+        var relationId = _tree.Relation(sourceMemberId, targetMemberId);
         var evidenceId = EvidenceTree.EvidenceId(relationId, kind, document.Id, physicalSpan);
         if (!_harnessSeen.Add(evidenceId)) return;
         var external = _tree.Resolver.IsExternal(targetType, _tree.Variant);
@@ -235,11 +233,10 @@ public sealed class DeclarationDependencyCollector
         {
             var info = _tree.Model.GetSymbolInfo(attribute, _tree.Token);
             if (info.Symbol is not IMethodSymbol constructor) continue;
-            var count = _results.Count;
-            AddEvidence(owner, constructor.ContainingType, attribute.Name, "attribute");
-            if (ordinaryMethod && owner.MemberId != null && _tree.Index.Methods.Contains(owner.MemberId)
-                && _results.Count > count && HttpGetDeclaration(attribute, constructor, info) is { } declaration)
-                _results[^1] = _results[^1] with { HttpGetDeclaration = declaration };
+            if (AddEvidence(owner, constructor.ContainingType, attribute.Name, "attribute") is { } row
+                && ordinaryMethod && owner.MemberId != null && _tree.Index.Methods.Contains(owner.MemberId)
+                && HttpGetDeclaration(attribute, constructor, info) is { } declaration)
+                _results[row.Evidence.Id] = (row with { HttpGetDeclaration = declaration }, _results[row.Evidence.Id].Owners);
         }
     }
 
@@ -305,14 +302,16 @@ public sealed class DeclarationDependencyCollector
             kind is "inherits" or "implements" ? "signature" : kind);
     }
 
-    private void AddEvidence(EvidenceTree.Owner owner, ITypeSymbol target, SyntaxNode syntax, string kind)
+    private CollectedEvidence? AddEvidence(EvidenceTree.Owner owner, ITypeSymbol target, SyntaxNode syntax, string kind)
     {
-        if (_tree.TypeReference(owner, target, syntax, kind, declaration: true) is not { } row) return;
-        if (!_harnessOwners.TryGetValue(row.Evidence.Id, out var owners))
+        if (_tree.TypeReference(owner, target, syntax, kind, declaration: true) is not { } row) return null;
+        var declaration = new HarnessDeclarationOwner(owner.MemberId, owner.PublicSurface);
+        if (_results.TryGetValue(row.Evidence.Id, out var prior))
         {
-            _harnessOwners.Add(row.Evidence.Id, owners = []);
-            _results.Add(row);
+            prior.Owners.Add(declaration);
+            return null;
         }
-        owners.Add(new(owner.MemberId, owner.PublicSurface));
+        _results.Add(row.Evidence.Id, (row, [declaration]));
+        return row;
     }
 }

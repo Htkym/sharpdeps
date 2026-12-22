@@ -54,8 +54,7 @@ public sealed class OperationDependencyCollector
         IReadOnlyDictionary<string, string>? hashes = null, bool rebindOperations = false)
     {
         var trees = input.EvidenceTrees(_tree.Documents);
-        if (trees.Length < 2)
-            return CollectCore([input], trees, token, collectDeclarations: true);
+        if (trees.Length < 2) return CollectTrees(input, trees, token);
 
         var documents = new SourceDocument[trees.Length];
         var ids = new HashSet<string>();
@@ -64,7 +63,7 @@ public sealed class OperationDependencyCollector
         {
             token.ThrowIfCancellationRequested();
             if (_tree.Documents.ResolveTreeDocument(input.VariantId, trees[i]) is not { } document || !ids.Add(document.Id))
-                return CollectCore([input], trees, token, collectDeclarations: true);
+                return CollectTrees(input, trees, token);
             documents[i] = document;
             if (document.Origin != "userSource" && hashes?.GetValueOrDefault(document.Id) != document.ContentHash)
                 retainedSourcesMatch = false;
@@ -150,7 +149,7 @@ public sealed class OperationDependencyCollector
             token.ThrowIfCancellationRequested();
             if (row.ExtensionBinding is not { } binding) continue;
             if (!TryCount(binding, ref displayChars) || binding.OmissionReason == "metadata-budget")
-                return CollectCore([input], trees, token, collectDeclarations: true);
+                return CollectTrees(input, trees, token);
         }
         return new(rows, stats)
         {
@@ -162,7 +161,8 @@ public sealed class OperationDependencyCollector
     private OperationCollectionResult? RefreshMethod(SymbolIndexInput input, SourceDocument source, ProjectBuildRecipeCache.BodyEdit edit,
         ArraySegment<CollectedEvidence> saved, OperationSlice slice, CancellationToken token)
     {
-        if (source.Origin != "userSource" || slice.Stats.BodiesScanned <= 1) return null;
+        var previous = slice.Stats;
+        if (source.Origin != "userSource" || previous.BodiesScanned <= 1) return null;
         var tree = edit.Body.SyntaxTree;
         var delta = edit.Body.Span.Length - edit.Before.Length;
         var rebase = delta != 0 || tree.GetLineSpan(edit.Body.Span, token).EndLinePosition !=
@@ -171,19 +171,21 @@ public sealed class OperationDependencyCollector
         var changed = new OperationDependencyCollector(this).CollectCore([input], [tree], token, body: edit.Body);
         if (changed.Stats.BodiesScanned != 1 || Merge() is not { } updated) return null;
 
-        var stats = changed.Stats with { BodiesScanned = slice.Stats.BodiesScanned };
-        if (slice.Stats is not { UnresolvedOperations: 0, DynamicReferences: 0, CandidateOnlySymbols: 0 })
+        var stats = changed.Stats;
+        if (previous is { UnresolvedOperations: 0, DynamicReferences: 0, CandidateOnlySymbols: 0 })
+            stats = stats with { BodiesScanned = previous.BodiesScanned };
+        else
         {
             var priorTree = edit.Previous.SyntaxTree;
             var prior = input with { Compilation = input.Compilation.ReplaceSyntaxTree(tree, priorTree) };
             var old = new OperationDependencyCollector(this).CollectCore([prior], [priorTree], token, body: edit.Previous).Stats;
-            if (old.BodiesScanned != 1 || old.UnresolvedOperations > slice.Stats.UnresolvedOperations
-                || old.DynamicReferences > slice.Stats.DynamicReferences || old.CandidateOnlySymbols > slice.Stats.CandidateOnlySymbols) return null;
-            stats = new(stats.BodiesScanned, slice.Stats.UnresolvedOperations - old.UnresolvedOperations + stats.UnresolvedOperations,
-                slice.Stats.DynamicReferences - old.DynamicReferences + stats.DynamicReferences,
-                slice.Stats.CandidateOnlySymbols - old.CandidateOnlySymbols + stats.CandidateOnlySymbols);
+            if (old.BodiesScanned != 1 || old.UnresolvedOperations > previous.UnresolvedOperations
+                || old.DynamicReferences > previous.DynamicReferences || old.CandidateOnlySymbols > previous.CandidateOnlySymbols) return null;
+            stats = new(previous.BodiesScanned, previous.UnresolvedOperations - old.UnresolvedOperations + stats.UnresolvedOperations,
+                previous.DynamicReferences - old.DynamicReferences + stats.DynamicReferences,
+                previous.CandidateOnlySymbols - old.CandidateOnlySymbols + stats.CandidateOnlySymbols);
         }
-        PhaseMetrics.Count("operations.bodies-reused", slice.Stats.BodiesScanned - 1);
+        PhaseMetrics.Count("operations.bodies-reused", previous.BodiesScanned - 1);
         return new(updated, stats);
 
         List<CollectedEvidence>? Merge()
@@ -248,7 +250,7 @@ public sealed class OperationDependencyCollector
     {
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Append(digest, tree.FilePath);
-        Span<int> location = stackalloc int[3];
+        Span<int> location = stackalloc int[4];
         var root = tree.GetRoot(token);
         var text = tree.GetText(token).ToString();
         if (root.ContainsDiagnostics)
@@ -273,8 +275,8 @@ public sealed class OperationDependencyCollector
                 location[1] = end.Line;
                 location[2] = end.Character;
             }
+            if (generic) location[3] = content.Length;
             positions.AppendData(MemoryMarshal.AsBytes(location));
-            positions.AppendData(BitConverter.GetBytes(generic ? content.Length : 0));
             if (generic) positions.AppendData(MemoryMarshal.AsBytes(content));
         }
         Append(digest, text.AsSpan(start));
@@ -710,9 +712,8 @@ public sealed class OperationDependencyCollector
             storage = storage.Parent;
         return storage.Parent switch
         {
-            ICompoundAssignmentOperation compound when compound.Target == storage => "readWrite",
-            ICoalesceAssignmentOperation coalesce when coalesce.Target == storage => "readWrite",
-            IAssignmentOperation assignment when assignment.Target == storage => "write",
+            IAssignmentOperation assignment when assignment.Target == storage =>
+                assignment is ICompoundAssignmentOperation or ICoalesceAssignmentOperation ? "readWrite" : "write",
             IIncrementOrDecrementOperation increment when increment.Target == storage => "readWrite",
             IArgumentOperation argument when argument.Value == storage => argument.Parameter?.RefKind switch
             {

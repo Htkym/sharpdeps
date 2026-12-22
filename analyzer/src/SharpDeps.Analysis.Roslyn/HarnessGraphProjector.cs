@@ -127,13 +127,12 @@ public static class HarnessGraphProjector
                 Count("roslyn.incompleteDiRegistration", 1);
                 continue;
             }
-            var source = symbols.GetValueOrDefault(service.Evidence.TargetEntityId) ?? External(projection, service.TargetSymbol!, service.SourceVariantId);
+            var source = RegistrationTarget(service);
             var kind = service.Evidence.Kind[..^8];
             var registrationCallers = callers.Contains(group.Key.Owner) ? RegistrationCallers(group.Key.Owner).ToArray() : [];
             foreach (var implementation in pair.Where(e => e != service))
             {
-                var target = symbols.GetValueOrDefault(implementation.Evidence.TargetEntityId)
-                    ?? External(projection, implementation.TargetSymbol!, implementation.SourceVariantId);
+                var target = RegistrationTarget(implementation);
                 Register(service, service.Producer!);
                 foreach (var caller in registrationCallers) Register(caller, "roslyn-di-summary");
 
@@ -478,6 +477,9 @@ public static class HarnessGraphProjector
             => symbols.ContainsKey(entry.Evidence.TargetEntityId)
                 || entry.TargetIsExternal && entry.TargetSymbol is { Kind: "type", LegacyMemberId: null } target
                     && target.LegacyTypeId == entry.Evidence.TargetEntityId;
+        HarnessSymbolOccurrence RegistrationTarget(CollectedEvidence entry)
+            => symbols.GetValueOrDefault(entry.Evidence.TargetEntityId)
+                ?? External(projection, entry.TargetSymbol!, entry.SourceVariantId);
         void Count(string code, int count)
         {
             if (count <= 0) return;

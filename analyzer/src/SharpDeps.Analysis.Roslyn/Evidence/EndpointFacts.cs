@@ -131,7 +131,7 @@ internal sealed partial class EvidenceTree
                 when method.ContainingNamespace.ToDisplayString() == "Microsoft.Extensions.DependencyInjection"
                     && method.TypeArguments is [var options]:
                 var section = method.Name == "BindConfiguration"
-                    ? call.Arguments.FirstOrDefault(a => a.Parameter?.Name == "configSectionPath")?.Value
+                    ? Argument(call, "configSectionPath")
                     : call.Arguments.Select(a => Unwrap(a.Value)).OfType<IInvocationOperation>()
                         .FirstOrDefault(a => a.TargetMethod.Name == "GetSection"
                             && a.TargetMethod.ContainingNamespace.ToDisplayString() == "Microsoft.Extensions.Configuration")
@@ -145,7 +145,7 @@ internal sealed partial class EvidenceTree
                 break;
             case "InvokeAsync" or "On" when method.ContainingType.Name is "HubConnection" or "HubConnectionExtensions"
                 && method.ContainingNamespace.ToDisplayString() == SignalR + ".Client":
-                if (call.Arguments.FirstOrDefault(a => a.Parameter?.Name == "methodName")?.Value.ConstantValue.Value is string name)
+                if (Argument(call, "methodName")?.ConstantValue.Value is string name)
                     AddEndpoint(owner, call.Syntax, results, "calls_endpoint", route: (method.Name == "On" ? "on:" : "invoke:") + name);
                 break;
             case "NavigateTo" when method.ContainingType.ToDisplayString() == Components + ".NavigationManager":
@@ -192,7 +192,7 @@ internal sealed partial class EvidenceTree
             case "GetAsync" or "PostAsync" or "PutAsync" or "DeleteAsync" or "PatchAsync" or "GetFromJsonAsync"
                 or "PostAsJsonAsync" or "PutAsJsonAsync" or "PatchAsJsonAsync"
                 when method.ContainingType.ToDisplayString() is "System.Net.Http.HttpClient" or "System.Net.Http.Json.HttpClientJsonExtensions":
-                if (PathOf(call.Arguments.FirstOrDefault(a => a.Parameter?.Name == "requestUri")?.Value) is not { } path) return;
+                if (PathOf(Argument(call, "requestUri")) is not { } path) return;
                 var http = method.Name switch
                 {
                     "DeleteAsync" => "DELETE",
@@ -228,12 +228,11 @@ internal sealed partial class EvidenceTree
         return name.StartsWith("window.", StringComparison.Ordinal) ? name[7..] :
             name.StartsWith("globalThis.", StringComparison.Ordinal) ? name[11..] : name;
 
-        static string? Identifier(IInvocationOperation invocation) =>
-            invocation.Arguments.FirstOrDefault(a => a.Parameter?.Name == "identifier")?.Value.ConstantValue.Value as string;
+        static string? Identifier(IInvocationOperation invocation) => Argument(invocation, "identifier")?.ConstantValue.Value as string;
 
         static string? Import(IInvocationOperation invocation)
         {
-            var args = invocation.Arguments.FirstOrDefault(a => a.Parameter?.Name == "args")?.Value;
+            var args = Argument(invocation, "args");
             if (args is not IArrayCreationOperation { Initializer.ElementValues: [var first, ..] }
                 || Unwrap(first).ConstantValue.Value is not string uri) return null;
             var path = uri.Split('?', '#')[0];
@@ -289,7 +288,7 @@ internal sealed partial class EvidenceTree
         var mapped = Documents.RazorLocation(site.SyntaxTree, site.Span, hint ?? owner?.Name);
         if (mapped is { } razor) document = razor.Document;
         var span = mapped?.Location.ToPhysicalSpan() ?? Position(site.Span, site.SyntaxTree.GetLineSpan(site.Span, Token));
-        var relation = Identity.RelationId("symbolResolved", member ?? sourceId, targetId, ProfileHash);
+        var relation = Relation(member ?? sourceId, targetId);
         var id = EvidenceId(relation, kind, document.Id, span, endpoint: true);
         results.Add(new(new(id, relation, sourceId, targetId, member, null, kind, document.Origin, document.Id,
             span, null, document.ContentHash, "resolved", false), key, null, false, member, Producer: "roslyn-endpoint", Route: route));
@@ -305,8 +304,15 @@ internal sealed partial class EvidenceTree
 
     private static string Normalize(string verb, string path) => $"{verb} /{path.Trim('/')}";
 
-    private static string? Pattern(IInvocationOperation call)
-        => call.Arguments.FirstOrDefault(a => a.Parameter?.Name is "pattern" or "prefix")?.Value.ConstantValue.Value as string;
+    private static IOperation? Argument(IInvocationOperation call, string name, string? alternate = null)
+    {
+        foreach (var arg in call.Arguments)
+            if (arg.Parameter is { } parameter && (parameter.Name == name || parameter.Name == alternate))
+                return arg.Value;
+        return null;
+    }
+
+    private static string? Pattern(IInvocationOperation call) => Argument(call, "pattern", "prefix")?.ConstantValue.Value as string;
 
     private string? Group(IInvocationOperation call, int depth)
     {
