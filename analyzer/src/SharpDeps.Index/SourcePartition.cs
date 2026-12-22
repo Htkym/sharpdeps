@@ -1,6 +1,6 @@
 namespace SharpDeps.Index;
 
-internal sealed record ExternalReference(HarnessNode Node, HarnessSymbolOccurrence Occurrence, HarnessLegacyReference Legacy,
+internal sealed record ExternalReference(HarnessNode Node, HarnessSymbolOccurrence Occurrence,
     IndexReuseSymbol Binding, bool Unique)
 {
     internal IndexSearchText Search => new(Node.Id, Node.Name, Node.Signature ?? "", "", "", "");
@@ -139,9 +139,6 @@ internal sealed record SourcePartition(string SourceId, int Length, int Previous
                     ? n with { Location = Bind(site) with { RawSpan = new(0,file.Length) } } : n)
                     .Concat(added.Select(a => a.Node)).ToArray(),
                 SymbolOccurrences = occurrences,
-                LegacyReferences = deferred ? [] : graph.LegacyReferences.Where(l => !removed.Contains(l.OccurrenceId!))
-                    .Concat(references.Added.Select(a => a.Legacy)).OrderBy(l => l.LegacyId, StringComparer.Ordinal)
-                    .ThenBy(l => l.OccurrenceId, StringComparer.Ordinal).ToArray(),
                 Edges = relations ?? []
             },
             Catalog = IndexReuseSymbol.Ordered(saved.Catalog.Except(references.Removed.Select(a => a.Binding)).Concat(references.Added.Select(a => a.Binding))),

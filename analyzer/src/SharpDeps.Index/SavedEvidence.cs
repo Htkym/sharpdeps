@@ -2,7 +2,7 @@ namespace SharpDeps.Index;
 
 internal static class SavedEvidence
 {
-    private const int EmptyAliasList = 1;
+    private const int EmptyList = 1;
 
     internal static byte[] Encode(IndexSnapshot snapshot, CancellationToken token,
         IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, IReadOnlyList<HarnessNode>? lookupNodes = null)
@@ -56,7 +56,7 @@ internal static class SavedEvidence
             w.Text(o.LogicalSymbolId); w.Text(o.VariantId); Location(o.Location); w.Items(o.Declarations, Location);
         });
         var occurrences = new Dictionary<string, int>(StringComparer.Ordinal);
-        if (g.Edges.Count != 0 || g.LegacyReferences.Count != 0)
+        if (g.Edges.Count != 0)
         {
             var table = referenceTable ?? g.SymbolOccurrences;
             occurrences.EnsureCapacity(table.Count);
@@ -78,10 +78,7 @@ internal static class SavedEvidence
             if (e.Evidence != null) customEvidence?.Add(e.Evidence.SourceId);
             w.Write(e.Id);
         });
-        w.Items(g.LegacyReferences, l =>
-        {
-            w.Text(l.LegacyId); Endpoint(l.NodeId, l.OccurrenceId);
-        });
+        w.Write7BitEncodedInt(EmptyList);
         if (w.Present(g.Markdown) && g.Markdown is { } m)
         {
             w.Text(m.ParserVersion);
@@ -100,7 +97,7 @@ internal static class SavedEvidence
             w.Items(d.BindingNames, w.Text);
             w.Text(d.BindingHash);
         });
-        w.Write7BitEncodedInt(EmptyAliasList);
+        w.Write7BitEncodedInt(EmptyList);
         var ordinals = lookupNodes?.Select((node, index) => (node.Id, index)).ToDictionary(pair => pair.Id, pair => pair.index);
         w.Items(snapshot.SearchText, t =>
         {
@@ -224,12 +221,19 @@ internal static class SavedEvidence
                     (HarnessCertainty)r.Read7BitEncodedInt(), r.Required(), Location(), r.Text(), r.Binding(), r.Http());
                 return edge with { Id = r.ReadBoolean() ? r.ReadString() : EdgeId(workspace, edge) ?? throw new InvalidDataException() };
             });
-            var legacy = r.RequiredItems(() =>
+            var references = r.Read7BitEncodedInt() - 1;
+            if ((uint)references > MaximumCollectionItems) throw new InvalidDataException();
+            if (references > 0)
             {
-                var key = r.Required();
-                var occurrence = Endpoint(out var node);
-                return new HarnessLegacyReference(2, key, node, occurrence?.Id);
-            });
+                var seen = new HashSet<(string, string)>();
+                for (var i = 0; i < references; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var key = r.Required();
+                    Identifier(key, "Legacy ID");
+                    if (Endpoint(out _) is not { } site || !seen.Add((key, site.Id))) throw new InvalidDataException();
+                }
+            }
             HarnessMarkdownIdentity? markdown = null;
             if (r.ReadBoolean())
             {
@@ -243,7 +247,7 @@ internal static class SavedEvidence
             var diagnostics = r.Items(() => new HarnessGraphDiagnostic(r.Required(), r.Read7BitEncodedInt()));
             var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
                 HarnessGraphContract.IdentityVersion, id, snapshot, generation, coverage, variants, nodes, occurrences,
-                edges, legacy, markdown, diagnostics);
+                edges, markdown, diagnostics);
             var documents = r.RequiredItems(() => new IndexDocumentIdentity(new Guid(r.ReadBytes(16)), r.Required(),
                 r.Text(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(),
                 r.RequiredItems(() => new IndexSectionIdentity(r.Required(), r.Required(), r.Text(), r.Text())))
@@ -252,7 +256,9 @@ internal static class SavedEvidence
                     BindingNames = r.Items(r.Required),
                     BindingHash = r.Text()
                 });
-            if (r.Read7BitEncodedInt() != EmptyAliasList)
+            var aliases = r.Read7BitEncodedInt();
+            if (aliases < EmptyList || aliases > MaximumCollectionItems + 1) throw new InvalidDataException();
+            if (aliases != EmptyList)
                 throw new IndexStoreException("INDEX_SCHEMA_UPGRADE_REQUIRED", "Retain the previous alias index and rebuild using --index <new-path>.");
             var search = r.RequiredItems(() =>
             {

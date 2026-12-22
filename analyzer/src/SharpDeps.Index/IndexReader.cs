@@ -132,7 +132,7 @@ public sealed partial class IndexReader : IDisposable
             Graph = graph with
             {
                 Nodes = Freeze(graph.Nodes), Edges = Freeze(graph.Edges),
-                Variants = Freeze(graph.Variants), LegacyReferences = Freeze(graph.LegacyReferences),
+                Variants = Freeze(graph.Variants),
                 SymbolOccurrences = Freeze(graph.SymbolOccurrences.Select(o => o with { Declarations = o.Declarations?.ToList().AsReadOnly() })),
                 Diagnostics = graph.Diagnostics?.ToList().AsReadOnly()
             },

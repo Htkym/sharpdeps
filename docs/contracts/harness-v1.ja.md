@@ -1,10 +1,10 @@
-# SharpDeps harness契約 v1
+# SharpDeps の識別子 v1 とグラフ JSON v2
 
 現行のHarness graphは旧report v2から独立したidentity、graph envelope、read/write trustを使います。CLIの索引作成、保存QueryとMCPへ接続済みです。現在の入口は[CLI契約](cli-skill-v1.ja.md)、保存形式と再索引条件は[索引保存契約](index-storage-v2.ja.md)を参照します。
 
 ## 新旧の境界
 
-既存Identity、TypeScript identity、AnalysisSnapshot、CodeMapJsonContext、report-v2.schema.json、legacyAdapterと旧providerは変更しません。旧wrk/prj/var/ty/mb/docなどの16桁hashは現在の意味を保ちます。新graphのformatはsharpdeps-harness-graph、schemaVersionは1、identityVersionはsharpdeps-harness/1です。旧reportのschemaVersion 2や旧CodeMapReportと同じserializerへ混ぜません。
+グラフの `format` は `sharpdeps-harness-graph`、`schemaVersion` は `2` です。識別子の形式は `sharpdeps-harness/1` のままです。従来の `wrk`、`prj`、`var`、`ty`、`mb`、`doc` などの16桁のハッシュも従来どおり扱います。グラフと旧レポートの JSON は別々に読み書きします。
 
 データ型は `Contracts/Harness`、識別子を組み立てる関数は `Core/Identity/HarnessIdentity` にあります。Contracts と Core に Markdown、MSBuild、SQLite、VS Code、Node.js の依存関係を追加しません。表示側は[保存済み索引の読み取り](saved-query-provider-v1.ja.md)に従います。
 
@@ -33,11 +33,11 @@ document UUIDとsection tokenの割当・保存・move照合は[Markdown identit
 
 ## graph envelopeと位置
 
-HarnessGraphEnvelopeはlogical node、symbol occurrence、variant、edge、旧ID対応とcoverageを分けます。edgeはlogical端点とnullable occurrence/variantを持ち、Candidate/UnresolvedをResolvedへ昇格させません。具体的なmember edgeの抽出と所有・read/write provenanceは[member graph](member-graph-v1.ja.md)、Markdownのnode/位置投影は[Markdown graph](markdown-graph-v1.ja.md)に従います。
+HarnessGraphEnvelopeはlogical node、symbol occurrence、variant、edgeとcoverageを分けます。edgeはlogical端点とnullable occurrence/variantを持ち、Candidate/UnresolvedをResolvedへ昇格させません。具体的なmember edgeの抽出と所有・read/write provenanceは[member graph](member-graph-v1.ja.md)、Markdownのnode/位置投影は[Markdown graph](markdown-graph-v1.ja.md)に従います。
 
 位置は元入力UTF-16、zero-based半開区間です。unknownはnull、既知の空範囲はlength 0です。source identity/version/content hashを位置と一緒に持ちます。shared Markdownのraw segmentsやUnknownを位置が確定した証拠へ変換しません。Markdown metadataはnullableで、未接続を空の完全解析とは扱いません。
 
-JSON property名はcamelCase、enum値はC# enum名の文字列です。新HarnessGraphJsonContextを使います。旧snapshotは既存CodeMapJsonContext/legacyAdapterで読み、必要な旧ID→新node/occurrence対応をLegacyReferencesへ記録します。旧root IDから新UUIDへの暗黙変換や破壊的上書きをしません。
+グラフ JSON は `HarnessGraphJsonContext` で読み書きします。プロパティ名は camelCase、列挙値は C# の列挙名です。第2版では `legacyReferences` を廃止しました。解析時にシンボルのキーと出現箇所を対応付け、Markdown の参照解決と検索結果の分類に使います。利用側は論理シンボルの ID と出現箇所の ID を使ってください。第1版のグラフ JSON は読み込めないため、元の入力から生成し直してください。旧ルートの ID を UUID に自動変換したり、旧データを上書きしたりする処理はありません。
 
 ## read/write trust
 

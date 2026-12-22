@@ -115,7 +115,7 @@ internal sealed class ReplayFixture : IDisposable
         }
         var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
             HarnessGraphContract.IdentityVersion, workspace, "fixed-query-fixture-1", 1, HarnessCoverage.Partial,
-            variants, nodes, occurrences, edges, [], markdownIdentity);
+            variants, nodes, occurrences, edges, markdownIdentity);
         Snapshot = new(graph, sources.Values.Select(value => value.File).ToArray(), documentIdentities,
             nodes.Where(node => node.Kind is HarnessNodeKind.Type or HarnessNodeKind.Member)
                 .Select(node => new IndexSearchText(node.Id, node.Name, node.Signature ?? "", "", "", "")).ToArray(),

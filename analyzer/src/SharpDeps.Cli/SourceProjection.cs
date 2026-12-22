@@ -64,8 +64,10 @@ public static partial class CliIndexer
         };
         var graph = previous.Graph;
         var workspace = Guid.ParseExact(graph.WorkspaceId[3..], "N");
-        var first = Project(before);
-        var last = Project(after);
+        var beforeSites = new SymbolSites();
+        var afterSites = new SymbolSites();
+        var first = Project(before, beforeSites);
+        var last = Project(after, afterSites);
         if (!(first.Diagnostics ?? []).SequenceEqual(last.Diagnostics ?? []) ||
             (first.Diagnostics ?? []).Any(d => d.Code is "roslyn.missingOwner" or "roslyn.missingTarget")) return null;
         var prior = first.Edges.Where(FromFile).ToArray();
@@ -79,8 +81,8 @@ public static partial class CliIndexer
             + (edge.ExtensionBinding?.ConstructedMethodDisplay?.Length ?? 0);
         var declarations = last.SymbolOccurrences.Where(o => o.Declarations?.Any(d => d.SourceId == source) == true).ToArray();
         var paths = previous.Files.Where(f => f.Kind == "project").ToDictionary(f => f.SourceId, f => f.RelativePath);
-        var added = Changes(last, first, after);
-        var removed = Changes(first, last, before);
+        var added = Changes(last, first, after, afterSites);
+        var removed = Changes(first, last, before, beforeSites);
         if (added == null || removed == null) return null;
         var oldEdges = Indexed(first, prior, before).ToLookup(e => e.Item1);
         var newEdges = Indexed(last, edges, after).ToLookup(e => e.Item1);
@@ -100,9 +102,9 @@ public static partial class CliIndexer
         bool Here(CollectedEvidence e) => e.Evidence.DocumentId == source;
         bool FromFile(HarnessEdge e) => e.Evidence?.SourceId == source;
 
-        HarnessGraphEnvelope Project(CollectedEvidence[] rows) =>
+        HarnessGraphEnvelope Project(CollectedEvidence[] rows, SymbolSites sites) =>
             HarnessGraphProjector.Project(workspace, graph.SnapshotId, graph.Generation, graph.Coverage,
-                projects, selection, [..rows, ..context], next.Stats, token, offset == 0 ? null : new HashSet<string> { source });
+                projects, selection, [..rows, ..context], next.Stats, token, offset == 0 ? null : new HashSet<string> { source }, symbolSites: sites);
 
         IEnumerable<(string, string, string, HarnessCertainty, int)> Indexed(HarnessGraphEnvelope view,
             HarnessEdge[] relations, CollectedEvidence[] rows)
@@ -113,21 +115,21 @@ public static partial class CliIndexer
                 e.Kind, e.Certainty, lines[e.Evidence!.RawSpan!.Value.Start - offset])).Order();
         }
 
-        ExternalReference[]? Changes(HarnessGraphEnvelope view, HarnessGraphEnvelope other, CollectedEvidence[] rows)
+        ExternalReference[]? Changes(HarnessGraphEnvelope view, HarnessGraphEnvelope other, CollectedEvidence[] rows, SymbolSites sites)
         {
             var changes = view.SymbolOccurrences.ExceptBy(other.SymbolOccurrences.Select(o => o.Id), o => o.Id).ToArray();
             var unique = view.Nodes.ExceptBy(other.Nodes.Select(n => n.Id), n => n.Id).Select(n => n.Id).ToHashSet();
             var result = new List<ExternalReference>();
-            var catalog = MakeCatalog(view, selection with { Types = [], Members = [] }, rows, paths);
+            var catalog = MakeCatalog(view, sites, selection with { Types = [], Members = [] }, rows, paths);
             foreach (var occurrence in changes)
             {
                 var id = occurrence.LogicalSymbolId;
                 var node = view.Nodes.Single(n => n.Id == id);
                 if (node.Kind != HarnessNodeKind.ExternalSymbol || node.ParentId == graph.WorkspaceId ||
-                    view.LegacyReferences.Where(l => l.OccurrenceId == occurrence.Id).ToArray() is not [var legacy] ||
+                    sites.Count(s => s.Site.Id == occurrence.Id) != 1 ||
                     catalog.Where(c => c.NodeId == id && c.VariantId == occurrence.VariantId).ToArray() is not [var item]) return null;
                 var only = unique.Remove(id);
-                result.Add(new(node, occurrence, legacy, new(id, item.FullName, item.ShortName, item.DocumentationId,
+                result.Add(new(node, occurrence, new(id, item.FullName, item.ShortName, item.DocumentationId,
                     item.Project, item.Namespace, item.VariantId, item.SourceId), only));
             }
             return unique.Count == 0 ? result.ToArray() : null;

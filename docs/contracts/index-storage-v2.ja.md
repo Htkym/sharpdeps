@@ -2,6 +2,12 @@
 
 SharpDeps 2.0 の既定の索引は `.sharpdeps/index.sqlite` です。CLI、MCP、VS Code は同じ Schema 6 の索引を読みます。旧版ではテーブルの構成が異なるため、`PRAGMA user_version` の書き換えでは移行できません。[旧版からの移行](../mcp.ja.md#旧版からの移行)を参照してください。
 
+## 開発版の Schema 6 からの移行
+
+旧シンボルの対応表を含む索引も読み取れます。対応表の重複や出現箇所の不整合はエラーになります。独自の書き込み処理で `IndexAlias` を保存していた場合は、元の索引を残し、`sharpdeps sync --trusted --index <new-path>` で別の場所に索引を作成してください。
+
+保存 API を直接使う場合は、`IndexStage.Create` と `IndexWriter.Commit` の代わりに全件を `IndexWriter.WriteFull` に渡します。差分の保存には `IndexWriter.ApplyDelta` を使います。`IndexSnapshot` のコンストラクターから別名の引数を削除しました。
+
 ## 保存する入力
 
 | 格納先 | 用途 |

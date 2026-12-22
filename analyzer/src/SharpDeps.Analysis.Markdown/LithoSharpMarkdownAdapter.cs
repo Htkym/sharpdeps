@@ -183,7 +183,7 @@ public sealed class LithoSharpMarkdownAdapter
         var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
             HarnessGraphContract.IdentityVersion, workspaceId, request.SnapshotId, request.Generation, coverage,
             Array.Empty<HarnessVariant>(), Freeze(nodes), Array.Empty<HarnessSymbolOccurrence>(), Freeze(edges),
-            Array.Empty<HarnessLegacyReference>(), new(facts.ParserVersion, facts.ContractVersion, facts.ProfileId, facts.OptionsHash));
+            new(facts.ParserVersion, facts.ContractVersion, facts.ProfileId, facts.OptionsHash));
         HarnessGraphContract.ValidateHeader(graph);
         cancellationToken.ThrowIfCancellationRequested();
         return new(graph, facts, Freeze(sections), Freeze(links), Freeze(fences), attributes, ignored,

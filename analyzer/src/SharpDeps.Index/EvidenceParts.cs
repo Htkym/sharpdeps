@@ -19,7 +19,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
         var header = graph with
         {
             Nodes = graph.Nodes.Where(n => n.Kind is HarnessNodeKind.Workspace or HarnessNodeKind.Project).ToArray(),
-            SymbolOccurrences = [], LegacyReferences = [], Edges = [], Markdown = null
+            SymbolOccurrences = [], Edges = [], Markdown = null
         };
         return SavedEvidence.Encode(new IndexSnapshot(header, [], [], []) { OptionsHash = snapshot.OptionsHash }, token);
     }
@@ -37,7 +37,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
         var scopedDocuments = graph.SymbolOccurrences.Any(o => docs.Contains(o.LogicalSymbolId));
         bool DocumentEdge(HarnessEdge e) => (scopedDocuments || e.SourceOccurrenceId == null || e.TargetOccurrenceId == null)
             && (docs.Contains(e.SourceNodeId) || docs.Contains(e.TargetNodeId));
-        var empty = graph with { Variants = [], SymbolOccurrences = [], LegacyReferences = [] };
+        var empty = graph with { Variants = [], SymbolOccurrences = [] };
         var documents = new IndexSnapshot(empty with
         {
             Nodes = graph.Nodes.Where(n => docs.Contains(n.Id)).ToArray(),
@@ -70,7 +70,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
         }, [], [], []);
         var derived = snapshot.ProjectedRelations != null &&
             relations.Graph.Edges.SequenceEqual(snapshot.ProjectedRelations, ReferenceEqualityComparer.Instance);
-        var lookup = semantic with { Graph = semantic.Graph with { LegacyReferences = [] }, SearchText = [] };
+        var lookup = semantic with { SearchText = [] };
         var details = semantic with
         {
             Graph = semantic.Graph with { Nodes = [], SymbolOccurrences = [], Variants = [] }, Catalog = []
@@ -81,7 +81,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
         try
         {
             Parallel.Invoke(new ParallelOptions { CancellationToken = token },
-                () => detailBytes = SavedEvidence.Encode(details, token, graph.SymbolOccurrences, lookupNodes: lookup.Graph.Nodes),
+                () => detailBytes = SavedEvidence.Encode(details, token, lookupNodes: lookup.Graph.Nodes),
                 () => lookupBytes = SavedEvidence.Encode(lookup, token),
                 () => (edges, chunks) = RelationChunk.Encode(relations, graph.SymbolOccurrences, custom, existing, derived, token));
         }
@@ -110,11 +110,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
         if (details.Graph.WorkspaceId != graph.WorkspaceId || details.Graph.Generation != graph.Generation
             || details.Graph.SnapshotId != graph.SnapshotId)
             throw InvalidSnapshot("Code search data belongs to another snapshot.");
-        return lookup with
-        {
-            Graph = graph with { LegacyReferences = details.Graph.LegacyReferences },
-            SearchText = details.SearchText
-        };
+        return lookup with { SearchText = details.SearchText };
     }
 }
 

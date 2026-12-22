@@ -555,6 +555,7 @@ public static partial class CliIndexer
             var projectMap = coldLoad?.Solution?.Projects.Where(p => p.Language == LanguageNames.CSharp).ToDictionary(p => SemanticLoader.VariantKeyFor(p, loadOptions));
             var canRefresh = localSourceEdit && previous?.SourceLayouts != null;
             CollectedEvidence[] evidence = [];
+            var sites = new SymbolSites();
             if (coldLoad is not null && !canRefresh)
             {
                 var projection = Task.Run(ProjectGraph, token);
@@ -585,7 +586,7 @@ public static partial class CliIndexer
                         HarnessCoverage.Partial, projects, symbols, evidence, stats, token,
                         sourceOffsets.Where(p => p.Value == 1).Select(p => p.Key).ToHashSet(StringComparer.Ordinal),
                         manifest.Values.Where(i => i.File.Kind == "javascript")
-                            .Select(i => new JavaScriptSource(i.File.SourceId, i.File.RelativePath, i.File.ContentHash, i.Text)));
+                            .Select(i => new JavaScriptSource(i.File.SourceId, i.File.RelativePath, i.File.ContentHash, i.Text)), sites);
             }
 
             async Task SaveRecipes()
@@ -672,9 +673,9 @@ public static partial class CliIndexer
             PhaseMetrics.Count("projects.reused", reused.Count + rebind.Count);
             PhaseMetrics.Count("projects.operations-rebound", rebind.Count);
             using (PhaseMetrics.Measure("catalog.build"))
-                catalogSymbols = MakeCatalog(graph, symbols, evidence, manifest.Values.Where(i => i.File.Kind == "project")
+                catalogSymbols = MakeCatalog(graph, sites, symbols, evidence, manifest.Values.Where(i => i.File.Kind == "project")
                     .ToDictionary(i => i.File.SourceId, i => i.File.RelativePath, StringComparer.Ordinal));
-            classification = Classify(graph, symbols, variants);
+            classification = Classify(sites, symbols, variants);
             if (warmed is not null)
             {
                 deltaPaths.UnionWith(previous!.Files.Where(f => f.Kind == IndexFileKinds.GeneratedSource).Select(f => f.RelativePath));
@@ -722,11 +723,10 @@ public static partial class CliIndexer
         }
     }
 
-    private static IReadOnlyList<MarkdownSymbolCandidate> MakeCatalog(HarnessGraphEnvelope graph, SymbolIndex index,
+    private static IReadOnlyList<MarkdownSymbolCandidate> MakeCatalog(HarnessGraphEnvelope graph, SymbolSites sites, SymbolIndex index,
         IReadOnlyList<CollectedEvidence> evidence, IReadOnlyDictionary<string, string> projectPaths)
     {
-        var legacy = graph.LegacyReferences.ToLookup(l => l.LegacyId, StringComparer.Ordinal);
-        var occurrences = graph.SymbolOccurrences.ToDictionary(o => o.Id, StringComparer.Ordinal);
+        var bySymbol = sites.ToLookup(s => s.Key, s => s.Site, StringComparer.Ordinal);
         var projects = graph.Variants.ToDictionary(v => v.Id, v => projectPaths[v.ProjectId], StringComparer.Ordinal);
         var types = index.Types.ToDictionary(t => t.Id, StringComparer.Ordinal);
         var namespaces = index.Namespaces.ToDictionary(n => n.Id, n => n.Name, StringComparer.Ordinal);
@@ -758,7 +758,7 @@ public static partial class CliIndexer
                 var shortName = typeName.Split('.').Last().Split('<')[0];
                 var docId = symbol.TypeCanonicalSignature.StartsWith("doc:", StringComparison.Ordinal)
                     ? symbol.TypeCanonicalSignature[4..] : null;
-                if (legacy.Contains(symbol.LegacyTypeId))
+                if (bySymbol.Contains(symbol.LegacyTypeId))
                     Add(symbol.LegacyTypeId, typeName, shortName, docId, null);
                 else
                 {
@@ -777,26 +777,23 @@ public static partial class CliIndexer
         }
         return Array.AsReadOnly(result.Distinct().ToArray());
 
-        void Add(string oldId, string fullName, string shortName, string? documentationId, string? ns)
+        void Add(string key, string fullName, string shortName, string? documentationId, string? ns)
         {
-            foreach (var reference in legacy[oldId])
+            foreach (var occurrence in bySymbol[key])
             {
-                if (reference.OccurrenceId is null)
-                    continue;
-                var occurrence = occurrences[reference.OccurrenceId];
                 var locations = occurrence.Declarations ?? (occurrence.Location is { } primary ? [primary] : []);
                 if (locations.Count == 0)
-                    result.Add(new(reference.NodeId, fullName, shortName, documentationId,
+                    result.Add(new(occurrence.LogicalSymbolId, fullName, shortName, documentationId,
                     projects[occurrence.VariantId], ns, occurrence.VariantId));
                 else
                     foreach (var location in locations)
-                        result.Add(new(reference.NodeId, fullName, shortName, documentationId,
+                        result.Add(new(occurrence.LogicalSymbolId, fullName, shortName, documentationId,
                             projects[occurrence.VariantId], ns, occurrence.VariantId, location.SourceId));
             }
         }
     }
 
-    private static Dictionary<string, SearchSymbol> Classify(HarnessGraphEnvelope graph, SymbolIndex symbols,
+    private static Dictionary<string, SearchSymbol> Classify(SymbolSites sites, SymbolIndex symbols,
         IEnumerable<ProjectVariantInfo> variants)
     {
         var testVariants = variants.Where(v => v.Kind == "test").Select(v => v.VariantKey).ToHashSet();
@@ -806,11 +803,11 @@ public static partial class CliIndexer
         foreach (var member in symbols.Members)
             attributes[member.Id] = new(testVariants.Contains(member.ProjectVariantId),
                 typeById.TryGetValue(member.TypeId, out var parent) && parent.Kind == "interface", false, member.Signature);
-        return graph.LegacyReferences.Where(r => attributes.ContainsKey(r.LegacyId)).GroupBy(r => r.NodeId)
+        return sites.Where(s => attributes.ContainsKey(s.Key)).GroupBy(s => s.Site.LogicalSymbolId)
             .ToDictionary(g => g.Key, g =>
             {
-                if (g.Count() == 1) return attributes[g.First().LegacyId];
-                var group = g.Select(r => attributes[r.LegacyId]).ToArray();
+                if (g.Count() == 1) return attributes[g.First().Key];
+                var group = g.Select(r => attributes[r.Key]).ToArray();
                 return new SearchSymbol(group.All(s => s.Test), group.All(s => s.Contract), group.Any(s => s.Public),
                     string.Join(" ", group.Select(s => s.Signature).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)));
             });

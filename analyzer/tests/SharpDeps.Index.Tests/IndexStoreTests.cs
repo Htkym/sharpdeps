@@ -64,7 +64,7 @@ public sealed class IndexStoreTests
         }
         nodes.Add(new(parent, HarnessNodeKind.Type, "App.Service", variant.ProjectId, null, "App.Service", "class"));
         Declare(parent);
-        graph = graph with { Nodes = nodes, SymbolOccurrences = declarations, Edges = [], LegacyReferences = [], Markdown = null };
+        graph = graph with { Nodes = nodes, SymbolOccurrences = declarations, Edges = [], Markdown = null };
         var saved = new IndexSnapshot(graph, [], [], []);
         var actual = SavedEvidence.Decode(SavedEvidence.Encode(saved, token), token).Graph;
         Assert.Equal(graph.Nodes, actual.Nodes);
@@ -95,6 +95,21 @@ public sealed class IndexStoreTests
         }, iter: 12, threads: 1);
         ordered[1] = ordered[0];
         AssertCode("INDEX_INVALID_SNAPSHOT", () => Validate(ordered));
+    }
+
+    [Fact]
+    public void SchemaSixReadsPreviousSymbolKeysAndRejectsDuplicateMappingsAndUnsupportedAliases()
+    {
+        const string previous = "H+sAAMB3Gr/kD7LrMDosTfLaNOx/mY+m7XGDB+IHxa6FIKCEUwDCd/68/g7ZVVVhZh1AJfz2Gvf312YyzUTE/ODn9fq/D1E9w9pcdsZuNVrJsaqpy7k8reTyAEznKWJq0FijuGv6GNFn8PP6HT9H7SnIKV761izY6iiJnEjYsHSPtZHu4qN5K9jhWZdL60gJI+IHf9x5lCKiagbU2po7EzEzEw==";
+        const string duplicate = "H+0AAGCn/T5RkF2H0WHJr03D7jIfTdvjBg/kCe/xuhaCgBJOAQjv+Dz+Nt5FRExVm5kVgrdvPz/vhWAbAQDxgq/j+39uLLKH1jF1j1VLVMo+i4rzPj2VcnqYqYydWUVNYnZyl/Teo43A1/Hbf7bSki0HO7UlSbbEjdJyWJp2TfeYy9KdvVevZCs8y3SuzZJDAfCKjzM3ImYRVbNSanXHGwIgIgI=";
+        const string aliases = "HwgBAGCnolZoR+/tOHc8liRbNn+fO0i2QwoJCwnrWNdCEFDKKQDhJ3yvfzPuRETCzEVEEoGPy/ZjGxAcgRACwATP9frfZyRaKufWeakjp5qjW09MiktX5+hdqwhTWxCZWKh2i6rkalZLq/Bc33bOqTiKN9RYBnmUQSrRxZu4sLGr1j7EVVEta44yqnrqirmIY+UQYIKv3ecYEYmYRVLKWRVCgAnutr3sgsdxjvfr5/e6weMcx2Zt9AAQAA==";
+        IndexSnapshot Read(string fixture) => SavedEvidence.Decode(Convert.FromBase64String(fixture), TestContext.Current.CancellationToken);
+
+        var graph = Read(previous).Graph;
+        Assert.Equal("sample", graph.SnapshotId);
+        Assert.Single(graph.SymbolOccurrences);
+        AssertCode("INDEX_INVALID_SNAPSHOT", () => Read(duplicate));
+        AssertCode("INDEX_SCHEMA_UPGRADE_REQUIRED", () => Read(aliases));
     }
 
     [Fact]
@@ -300,7 +315,7 @@ public sealed class IndexStoreTests
         var workspace = HarnessIdentity.WorkspaceId(fixture.Workspace);
         var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
             HarnessGraphContract.IdentityVersion, workspace, "root-workspace", 1, HarnessCoverage.Partial,
-            [], [new(workspace, HarnessNodeKind.Workspace, "Workspace", null, null)], [], [], [], null);
+            [], [new(workspace, HarnessNodeKind.Workspace, "Workspace", null, null)], [], [], null);
         var snapshot = new IndexSnapshot(graph, [new("owned-input", relative, "code",
             Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), bytes.Length, StoreFixture.Code.Length)], [], []);
         using (var writer = IndexWriter.Open(root, fixture.IndexPath, fixture.Workspace, isTrusted: true))
@@ -348,7 +363,7 @@ public sealed class IndexStoreTests
         var saved = reader.Snapshot();
         ReadOnly(saved.Graph.Variants); ReadOnly(saved.Graph.Nodes); ReadOnly(saved.Graph.SymbolOccurrences);
         ReadOnly(saved.Graph.SymbolOccurrences[0].Declarations!); ReadOnly(saved.Graph.Edges);
-        ReadOnly(saved.Graph.LegacyReferences); ReadOnly(saved.Graph.Diagnostics!);
+        ReadOnly(saved.Graph.Diagnostics!);
         ReadOnly(saved.Files); ReadOnly(saved.Documents); ReadOnly(saved.Documents[0].Sections);
         ReadOnly(saved.SearchText); ReadOnly(saved.StoredGeneratedBodies); ReadOnly(saved.StoredPackageBodies);
         Assert.Equal(HarnessIdentity.WorkspaceId(fixture.Workspace), saved.Graph.WorkspaceId);
@@ -1219,7 +1234,6 @@ public sealed class IndexStoreTests
                 [new(occurrence, MemberId, variant, CodeLocation, [CodeLocation])],
                 [new("hmdf_" + Hash("edge"), mentionId, MemberId, null, occurrence, variant,
                     "mentions_symbol", HarnessCertainty.Candidate, "sharpdeps-markdown/1", evidence, "explicit-metadata")],
-                [new(2, "legacy-member", MemberId, occurrence)],
                 new("2.0.0-preview.3", "1.0.0", "lithosharp-markdown/1", Hash("options")),
                 [new("fixture-candidate", 1)]);
             return new(graph,

@@ -6,7 +6,7 @@ using System.Text.Json;
 public static class HarnessGraphContract
 {
     public const string Format = "sharpdeps-harness-graph";
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
     public const string IdentityVersion = "sharpdeps-harness/1";
 
     public static HarnessGraphEnvelope Read(string json)
@@ -32,7 +32,7 @@ public static class HarnessGraphContract
             || !Guid.TryParseExact(graph.WorkspaceId[3..], "N", out var workspace) || workspace == Guid.Empty
             || graph.WorkspaceId != "hw_" + workspace.ToString("N") || !Enum.IsDefined(graph.Coverage)
             || graph.Variants is null || graph.Nodes is null || graph.SymbolOccurrences is null
-            || graph.Edges is null || graph.LegacyReferences is null)
+            || graph.Edges is null)
             throw new JsonException("Unsupported or incomplete harness graph header.");
     }
 }
@@ -101,7 +101,6 @@ public sealed record HarnessEdge(string Id, string SourceNodeId, string TargetNo
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Origin = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HarnessExtensionBinding? ExtensionBinding = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HarnessHttpGetDeclaration? HttpGetDeclaration = null);
-public sealed record HarnessLegacyReference(int SchemaVersion, string LegacyId, string NodeId, string? OccurrenceId);
 public sealed record HarnessMarkdownIdentity(string ParserVersion, string ContractVersion, string ProfileId, string OptionsHash);
 
 // Producers retain separate occurrences/variant edges. Candidate evidence is never promoted to Resolved.
@@ -112,7 +111,7 @@ public sealed record HarnessGraphEnvelope(
     long Generation, HarnessCoverage Coverage,
     IReadOnlyList<HarnessVariant> Variants, IReadOnlyList<HarnessNode> Nodes,
     IReadOnlyList<HarnessSymbolOccurrence> SymbolOccurrences, IReadOnlyList<HarnessEdge> Edges,
-    IReadOnlyList<HarnessLegacyReference> LegacyReferences, HarnessMarkdownIdentity? Markdown,
+    HarnessMarkdownIdentity? Markdown,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<HarnessGraphDiagnostic>? Diagnostics = null);
 
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,

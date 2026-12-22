@@ -36,7 +36,6 @@ internal static class FullBuildOracle
                     SymbolOccurrences = graph.SymbolOccurrences.OrderBy(o => o.Id, StringComparer.Ordinal)
                         .Select(o => o with { Declarations = o.Declarations?.OrderBy(Json, StringComparer.Ordinal).ToArray() }).ToArray(),
                     Edges = graph.Edges.OrderBy(e => e.Id, StringComparer.Ordinal).ToArray(),
-                    LegacyReferences = graph.LegacyReferences.OrderBy(Json, StringComparer.Ordinal).ToArray(),
                     Diagnostics = (graph.Diagnostics ?? []).Where(d => !IsExecutionDiagnostic(d.Code))
                         .OrderBy(d => d.Code, StringComparer.Ordinal).ToArray()
                 },

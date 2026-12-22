@@ -122,7 +122,7 @@ public sealed class IndexReadCancellationTests
             var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
                 HarnessGraphContract.IdentityVersion, workspaceId, "cancel-fixture", 1, HarnessCoverage.CompleteWithinScope,
                 [], [new(workspaceId, HarnessNodeKind.Workspace, "Fixture", null, null),
-                    new("file-App", HarnessNodeKind.SourceFile, "Before", workspaceId, location)], [], [], [], null);
+                    new("file-App", HarnessNodeKind.SourceFile, "Before", workspaceId, location)], [], [], null);
             return new(graph, [new("App.cs", "App.cs", "source", hash, Utf8.GetByteCount(Source), Source.Length)],
                 [], [new("file-App", "Before", "", "", "", "App.cs")]);
         }

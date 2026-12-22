@@ -19,7 +19,8 @@ public static class HarnessGraphProjector
         HarnessCoverage coverage, IReadOnlyList<HarnessProjectVariant> projects,
         SymbolIndex index, IReadOnlyList<CollectedEvidence> evidence, OperationCollectionStats stats,
         CancellationToken cancellationToken = default, IReadOnlySet<string>? utf8BomSources = null,
-        IEnumerable<JavaScriptSource>? javaScript = null)
+        IEnumerable<JavaScriptSource>? javaScript = null,
+        ISet<(string Key, HarnessSymbolOccurrence Site)>? symbolSites = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (generation < 0 || string.IsNullOrWhiteSpace(snapshotId) || !Enum.IsDefined(coverage))
@@ -38,7 +39,6 @@ public static class HarnessGraphProjector
         var documents = index.Documents.ToDictionary(d => d.Id);
         var typesById = index.Types.ToDictionary(t => t.Id);
         var symbols = new Dictionary<string, HarnessSymbolOccurrence>();
-        var legacy = new HashSet<HarnessLegacyReference>();
         var projection = new Projection(evidence.Count);
         var edges = projection.Edges;
         var diagnostics = new Dictionary<string, int>();
@@ -243,7 +243,7 @@ public static class HarnessGraphProjector
             if (symbol.LegacyMemberId is not null)
                 nodes.TryAdd(id, new(id, HarnessNodeKind.ExternalSymbol, symbol.Name, typeId, null, symbol.CanonicalSignature));
             occurrences.TryAdd(site.Id, site);
-            legacy.Add(new(2, symbol.LegacyMemberId ?? symbol.LegacyTypeId, id, site.Id));
+            symbolSites?.Add((symbol.LegacyMemberId ?? symbol.LegacyTypeId, site));
         }
 
         void ProjectRange(int start, int end, Projection part)
@@ -367,13 +367,11 @@ public static class HarnessGraphProjector
         IReadOnlyList<HarnessEdge>? orderedEdges = null;
         IReadOnlyList<HarnessNode> orderedNodes = [];
         IReadOnlyList<HarnessSymbolOccurrence> orderedOccurrences = [];
-        IReadOnlyList<HarnessLegacyReference> orderedLegacy = [];
 
         void SortSymbols()
         {
             orderedNodes = Freeze(nodes.Values.OrderBy(n => n.Id, StringComparer.Ordinal));
             orderedOccurrences = Freeze(occurrences.Values.OrderBy(o => o.Id, StringComparer.Ordinal));
-            orderedLegacy = Freeze(legacy.OrderBy(l => l.LegacyId, StringComparer.Ordinal).ThenBy(l => l.OccurrenceId, StringComparer.Ordinal));
         }
         if (parallel)
             Parallel.Invoke(new ParallelOptions { CancellationToken = cancellationToken }, () => orderedEdges = OrderedEdges(), SortSymbols);
@@ -383,7 +381,7 @@ public static class HarnessGraphProjector
         var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
             HarnessGraphContract.IdentityVersion, workspaceId, snapshotId, generation, coverage,
             Freeze(variants.Values.OrderBy(v => v.Id, StringComparer.Ordinal)),
-            orderedNodes, orderedOccurrences, orderedEdges ?? OrderedEdges(), orderedLegacy, null,
+            orderedNodes, orderedOccurrences, orderedEdges ?? OrderedEdges(), null,
             Freeze(diagnostics.OrderBy(d => d.Key, StringComparer.Ordinal).Select(d => new HarnessGraphDiagnostic(d.Key, d.Value))));
         HarnessGraphContract.ValidateHeader(graph);
         cancellationToken.ThrowIfCancellationRequested();
@@ -512,7 +510,7 @@ public static class HarnessGraphProjector
             var occurrence = new HarnessSymbolOccurrence(id, logicalId, project.Id, location, locations);
             occurrences.Add(id, occurrence);
             symbols.Add(legacyId, occurrence);
-            legacy.Add(new(2, legacyId, logicalId, id));
+            symbolSites?.Add((legacyId, occurrence));
         }
         HarnessLocation Location(SymbolDeclarationLocation declaration)
         {

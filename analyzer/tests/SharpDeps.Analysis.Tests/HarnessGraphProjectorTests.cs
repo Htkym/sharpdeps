@@ -21,7 +21,8 @@ public sealed class HarnessGraphProjectorTests : IDisposable
                 public int Run() { Value = 1; Value += 2; return Value; }
             }
             """, twoVariants: true);
-        var graph = Project(sample);
+        var sites = new HashSet<(string Key, HarnessSymbolOccurrence Site)>();
+        var graph = Project(sample, symbolSites: sites);
         var value = Assert.Single(graph.Nodes, n => n.Kind == HarnessNodeKind.Member && n.Name == "Value");
         var run = Assert.Single(graph.Nodes, n => n.Kind == HarnessNodeKind.Member && n.Name == "Run");
         Assert.NotEmpty(value.Signature!);
@@ -43,7 +44,7 @@ public sealed class HarnessGraphProjectorTests : IDisposable
             Assert.Equal(e.VariantId, target.VariantId);
         });
         Assert.All(graph.SymbolOccurrences.Where(o => o.LogicalSymbolId == run.Id), o => Assert.NotEmpty(o.Declarations!));
-        Assert.Contains(graph.LegacyReferences, r => r.NodeId == value.Id && r.LegacyId.StartsWith("mb_", StringComparison.Ordinal));
+        Assert.Contains(sites, r => r.Site.LogicalSymbolId == value.Id && r.Key.StartsWith("mb_", StringComparison.Ordinal));
         var json = JsonSerializer.Serialize(graph, HarnessGraphJsonContext.Default.HarnessGraphEnvelope);
         var restored = HarnessGraphContract.Read(json);
         Assert.Equal(graph.Edges.Count, restored.Edges.Count);
@@ -63,14 +64,15 @@ public sealed class HarnessGraphProjectorTests : IDisposable
             Evidence = call.Evidence with { PhysicalSpan = call.Evidence.PhysicalSpan! with { Start = i } }
         }).ToArray();
         var conflict = sites[0] with { Evidence = sites[0].Evidence with { Confidence = "candidate" } };
-        var graph = Project(sample with { Evidence = [.. sites, conflict] });
+        var projected = new HashSet<(string Key, HarnessSymbolOccurrence Site)>();
+        var graph = Project(sample with { Evidence = [.. sites, conflict] }, symbolSites: projected);
         Assert.Equal(sites.Length, graph.Edges.Count);
         Assert.Equal(Enumerable.Range(0, sites.Length), graph.Edges.Select(edge => edge.Evidence!.RawSpan!.Value.Start).Order());
         Assert.Equal(graph.Edges.Select(e => e.Id).Order(StringComparer.Ordinal), graph.Edges.Select(e => e.Id));
         var occurrenceId = Assert.Single(graph.Edges.Select(e => e.TargetOccurrenceId).Distinct());
         var target = Assert.Single(graph.SymbolOccurrences, o => o.Id == occurrenceId);
         Assert.Contains(graph.Nodes, n => n.Id == target.LogicalSymbolId && n.Name == "WriteLine");
-        Assert.Equal(call.TargetSymbol!.LegacyMemberId, Assert.Single(graph.LegacyReferences, r => r.OccurrenceId == occurrenceId).LegacyId);
+        Assert.Equal(call.TargetSymbol!.LegacyMemberId, Assert.Single(projected, r => r.Site.Id == occurrenceId).Key);
         Assert.Equal(0, Assert.Single(graph.Edges, e => e.Certainty == HarnessCertainty.Candidate).Evidence!.RawSpan!.Value.Start);
         Assert.Contains(graph.Diagnostics!, d => d.Code == "roslyn.nonResolvedEvidence" && d.Count == 1);
     }
@@ -1010,9 +1012,10 @@ public sealed class HarnessGraphProjectorTests : IDisposable
     private sealed record Sample(SymbolIndex Index, IReadOnlyList<CollectedEvidence> Evidence,
         OperationCollectionStats Stats, IReadOnlyList<HarnessProjectVariant> Projects);
 
-    private HarnessGraphEnvelope Project(Sample sample, long generation = 1)
+    private HarnessGraphEnvelope Project(Sample sample, long generation = 1,
+        ISet<(string Key, HarnessSymbolOccurrence Site)>? symbolSites = null)
         => HarnessGraphProjector.Project(Workspace, "snapshot", generation, HarnessCoverage.CompleteWithinScope,
-            sample.Projects, sample.Index, sample.Evidence, sample.Stats);
+            sample.Projects, sample.Index, sample.Evidence, sample.Stats, symbolSites: symbolSites);
 
     private Sample Collect(string text, bool twoVariants = false, bool includeDeclarations = false,
         string? referencedSource = null, bool includeDi = false, string? razor = null)

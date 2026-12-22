@@ -11,7 +11,6 @@ public sealed class CliGraphAccumulatorTests
         accumulator.Add(graph with
         {
             Nodes = [new("a", HarnessNodeKind.Document, "Guide", null, null)],
-            LegacyReferences = [new(1, "old-a", "a", null)],
             Coverage = HarnessCoverage.Failed
         });
         var frozen = accumulator.Freeze();
@@ -19,7 +18,6 @@ public sealed class CliGraphAccumulatorTests
         Assert.Equal(graph.Variants, frozen.Variants);
         Assert.Equal(graph.SymbolOccurrences, frozen.SymbolOccurrences);
         Assert.Equal(graph.Edges, frozen.Edges);
-        Assert.Equal(new[] { "old-z", "old-a" }, frozen.LegacyReferences.Select(l => l.LegacyId));
         Assert.Equal(HarnessCoverage.Failed, frozen.Coverage);
         Assert.Same(graph.Diagnostics, frozen.Diagnostics);
         Assert.Equal(graph.Markdown, frozen.Markdown);
@@ -64,6 +62,6 @@ public sealed class CliGraphAccumulatorTests
         [new("z", HarnessNodeKind.Type, "Service", null, null)],
         [new("occurrence", "z", "variant", null)],
         [new("edge", "z", "z", "occurrence", "occurrence", "variant", "calls", HarnessCertainty.Candidate, "roslyn", null)],
-        [new(1, "old-z", "z", "occurrence")], new("parser", "contract", "profile", "options"),
+        new("parser", "contract", "profile", "options"),
         [new("semantic-diagnostic", 1)]);
 }

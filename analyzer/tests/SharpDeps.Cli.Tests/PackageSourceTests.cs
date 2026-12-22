@@ -197,7 +197,7 @@ public sealed class PackageSourceTests
         var id = HarnessIdentity.WorkspaceId(workspace);
         var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
             HarnessGraphContract.IdentityVersion, id, "package-positive", 1, HarnessCoverage.Partial,
-            [], [new(id, HarnessNodeKind.Workspace, "Workspace", null, null)], [], [], [], null);
+            [], [new(id, HarnessNodeKind.Workspace, "Workspace", null, null)], [], [], null);
         var input = new IndexFile(first.Id, first.RelativePath, IndexFileKinds.PackageSource,
             info.ContentHash, info.ByteLength, info.Text.Length);
         var snapshot = new IndexSnapshot(graph, [input], [], [], PackageBodies: [new(first.Id, info.Text)]);

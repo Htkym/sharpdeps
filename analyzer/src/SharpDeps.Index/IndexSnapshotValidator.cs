@@ -271,17 +271,6 @@ public static class IndexSnapshotValidator
                 ValidateHttpGet(declaration, source, evidence, files[evidence.SourceId], ref httpGetTemplateLength, token);
             }
         }
-        Count(graph.LegacyReferences, "Legacy references");
-        var legacy = new HashSet<HarnessLegacyReference>(graph.LegacyReferences.Count);
-        foreach (var reference in Checked(graph.LegacyReferences,token))
-        {
-            Require(reference is not null, "Legacy reference cannot be null.");
-            Identifier(reference.LegacyId, "Legacy ID");
-            Require(reference.SchemaVersion == 2 && nodes.ContainsKey(reference.NodeId), "Unsupported or dangling legacy reference.");
-            Require(legacy.Add(reference), "Legacy references must be unique per occurrence.");
-            if (reference.OccurrenceId != null)
-                Endpoint(reference.NodeId, reference.OccurrenceId, "Legacy occurrence does not match its logical node.");
-        }
         if (graph.Markdown is { } markdown)
         {
             Identifier(markdown.ParserVersion, "Markdown parser version", 256);
@@ -520,7 +509,7 @@ public static class IndexSnapshotValidator
         if (value is not null) Identifier(value, label, limit);
     }
 
-    private static void Identifier(string value, string label, int limit = 2048)
+    internal static void Identifier(string value, string label, int limit = 2048)
     {
         if (value is { Length: > 0 } && value.Length <= limit && value[0] != ' ' && value[^1] != ' ' &&
             PrintableAscii(value)) return;

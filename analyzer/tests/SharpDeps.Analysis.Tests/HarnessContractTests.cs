@@ -46,8 +46,7 @@ public sealed class HarnessContractTests
             HarnessCoverage.Partial,
             [new(variant, project, "net10.0", "Debug", null, null, null)],
             [new(symbol, HarnessNodeKind.Type, "Service", null, null)],
-            [new(occurrence, symbol, variant, null)], [],
-            [new(2, "ty_0123456789abcdef", symbol, occurrence)], null);
+            [new(occurrence, symbol, variant, null)], [], null);
         var json = JsonSerializer.Serialize(graph, HarnessGraphJsonContext.Default.HarnessGraphEnvelope);
         // SD2-02's optional provenance fields do not change existing contract JSON.
         Assert.DoesNotContain("\"signature\"", json);
@@ -56,11 +55,12 @@ public sealed class HarnessContractTests
         Assert.DoesNotContain("\"origin\"", json);
         var restored = HarnessGraphContract.Read(json);
         HarnessGraphContract.ValidateHeader(restored);
-        Assert.Throws<JsonException>(() => HarnessGraphContract.ValidateHeader(restored with { SchemaVersion = 2 }));
+        Assert.Throws<JsonException>(() => HarnessGraphContract.ValidateHeader(restored with { SchemaVersion = 1 }));
         Assert.Equal(HarnessGraphContract.Format, restored.Format);
         Assert.Equal(symbol, Assert.Single(restored.Nodes).Id);
         Assert.Equal(variant, Assert.Single(restored.SymbolOccurrences).VariantId);
-        Assert.Equal(2, Assert.Single(restored.LegacyReferences).SchemaVersion);
+        Assert.Equal(2, restored.SchemaVersion);
+        Assert.DoesNotContain("\"legacyReferences\"", json);
         Assert.Null(Assert.Single(restored.Nodes).Location);
         var missingCoverage = JsonSerializer.Serialize(graph with { Coverage = HarnessCoverage.Partial }, HarnessGraphJsonContext.Default.HarnessGraphEnvelope)
             .Replace("\"coverage\": \"Partial\",", "", StringComparison.Ordinal);

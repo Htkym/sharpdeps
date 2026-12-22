@@ -221,12 +221,13 @@ public static partial class CliIndexer
                 changed[relative] = new(file,saved[relative],source.Text,source.HasBom,source.EncodingName);
             }
         }
+        var sites = new SymbolSites();
         var graph = HarnessGraphProjector.Project(options.WorkspaceUuid,Guid.NewGuid().ToString("N"),generation,
             HarnessCoverage.Partial,projects,symbols,evidence,new(0,0,0,0),token,
-            changed.Values.Where(i => i.HasBom).Select(i => i.File.SourceId).ToHashSet());
+            changed.Values.Where(i => i.HasBom).Select(i => i.File.SourceId).ToHashSet(), symbolSites: sites);
         var files = changed.Values.Select(i => i.File).ToArray();
         var snapshot = Slice(new(graph,files,[],[]),files);
-        return snapshot with { SearchText = MakeSearch(snapshot.Graph,files,[],Classify(graph,symbols,variants),
+        return snapshot with { SearchText = MakeSearch(snapshot.Graph,files,[],Classify(sites,symbols,variants),
             new Dictionary<string,IndexSearchText>(),null) };
     }
 
@@ -249,7 +250,7 @@ public static partial class CliIndexer
             var parts = o.Declarations?.Where(Local).ToArray();
             return o with { Declarations = parts, Location = Local(o.Location) ? o.Location : parts?.FirstOrDefault() };
         }).ToArray();
-        var selected = graph with { Nodes = nodes, SymbolOccurrences = occurrences, Edges = edges, LegacyReferences = [],
+        var selected = graph with { Nodes = nodes, SymbolOccurrences = occurrences, Edges = edges,
             Variants = graph.Variants.Where(v => keep.Contains(v.ProjectId)).ToArray() };
         return new(selected,files,snapshot.Documents.Where(d => files.Any(f => f.RelativePath == d.RelativePath)).ToArray(),
             snapshot.SearchText.Where(r => keep.Contains(r.NodeId)).ToArray(),
