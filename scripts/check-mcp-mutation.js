@@ -32,7 +32,7 @@ async function idleBytes(pid) {
 }
 
 async function verifyIdleHost(executable, cwd) {
-  const host = spawn(executable, ['mcp'], { cwd, timeout: 15000 });
+  const host = spawn(executable, ['mcp', '--root', cwd], { cwd, timeout: 15000 });
   const closed = once(host, 'close', { signal: AbortSignal.timeout(15000) });
   try {
     const response = once(createInterface({ input: host.stdout }), 'line', {
@@ -89,7 +89,7 @@ async function verify(executable, scratch) {
     );
   }
   const start = performance.now();
-  const child = spawn(executable, ['mcp', '--trusted', '--allow-mutations'], {
+  const child = spawn(executable, ['mcp', '--root', root, '--trusted', '--allow-mutations'], {
     cwd: root,
     shell: false,
     windowsHide: true,

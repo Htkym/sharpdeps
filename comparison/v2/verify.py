@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path
 import json
 import shutil
@@ -87,7 +88,13 @@ def inputs(root):
         assert db.execute("SELECT count(*) FROM projects").fetchone() == (26,)
         paths = {row[0] for row in db.execute("SELECT path FROM files")}
         assert len(paths) == 2029 and not any(path.endswith(".dll") for path in paths)
-        assert db.execute("SELECT length(pe_references) FROM projects WHERE name='Area1'").fetchone()[0] > 0
+        blob = db.execute("SELECT pe_references FROM projects WHERE name='Area1'").fetchone()[0]
+        decode = "process.stdout.write(require('node:zlib').brotliDecompressSync(require('node:fs').readFileSync(0)))"
+        references = json.loads(subprocess.check_output(["node", "-e", decode], input=blob))
+        path = "Area1/SharpDeps.Analysis.Contracts.dll"
+        entry, = (row for row in references if row["Path"] == path)
+        content = (root / path).read_bytes()
+        assert entry["ByteLength"] == len(content) and entry["ContentHash"] == sha256(content).hexdigest()
         return paths
 
 

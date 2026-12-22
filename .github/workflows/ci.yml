@@ -162,6 +162,7 @@ jobs:
           dotnet tool install SharpDeps --tool-path "$RUNNER_TEMP/v2-tool" --source "$PWD/artifacts/cli" --version "$version" --no-cache
           python3 comparison/v2/verify.py "$RUNNER_TEMP/v2-standalone" "$cli" | tee artifacts/cli/sync.jsonl
           python3 comparison/v2/edits.py "$RUNNER_TEMP/v2-mcp" "$cli" | tee artifacts/cli/edits.jsonl
+          python3 comparison/v2/watch.py "$RUNNER_TEMP/v2-watch" "$cli" | tee artifacts/cli/watch.jsonl
           python3 comparison/v2/queries.py "$RUNNER_TEMP/v2-queries" "$cli" | tee artifacts/cli/queries.jsonl
           python3 comparison/v2/worktree.py "$RUNNER_TEMP/v2-standalone" "$RUNNER_TEMP/v2-tree" "$cli" | tee artifacts/cli/worktree.jsonl
           python3 comparison/v2/fullstack.py "$RUNNER_TEMP/v2-fullstack" "$cli" | tee artifacts/cli/fullstack.log
