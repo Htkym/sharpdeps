@@ -186,13 +186,23 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
 
     private void AppendDocumentTargets(int sid)
     {
-        using var command = reader.Command("""
+        foreach (var target in Sids("""
             SELECT e.dst_sid FROM edges e LEFT JOIN symbols s ON e.dst_sid=s.sid
             WHERE e.src_sid=$sid AND e.kind_id IN (16,17) AND ($tests OR s.is_test=0 OR s.sid IS NULL)
             ORDER BY e.dst_sid,e.kind_id LIMIT 5
-            """, ("$sid",sid), ("$tests", Flag("includeTests")));
+            """, ("$sid",sid), ("$tests", Flag("includeTests"))))
+            output.AppendLine($"  -> {Summary(Get(target))}");
+    }
+
+    private IEnumerable<int> Sids(string sql, params (string,object?)[] args)
+    {
+        using var command = reader.Command(sql,args);
         using var rows = command.ExecuteReader();
-        while (rows.Read()) output.AppendLine($"  -> {Summary(Get(rows.GetInt32(0)))}");
+        while (rows.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            yield return rows.GetInt32(0);
+        }
     }
 
     private Symbol Get(int sid)
@@ -235,9 +245,8 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             """;
         var sql = reader.HasOverlay ? search + " AND s.sid NOT IN (SELECT sid FROM delta.symbols) UNION ALL "
             + search.Replace("FROM search_fts", "FROM delta.search_fts", StringComparison.Ordinal) : search;
-        using var command = reader.Command(sql + " ORDER BY 2,1 LIMIT $limit", ("$q",pattern), ("$scope",scope), ("$tests",Flag("includeTests")), ("$limit",limit));
-        using var rows = command.ExecuteReader();
-        while (rows.Read()) matches.Add(Get(rows.GetInt32(0)));
+        foreach (var sid in Sids(sql + " ORDER BY 2,1 LIMIT $limit", ("$q",pattern), ("$scope",scope),
+            ("$tests",Flag("includeTests")), ("$limit",limit))) matches.Add(Get(sid));
         return matches;
 
         void Add(Symbol symbol)
@@ -248,12 +257,10 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
 
         void Catalog(string filter, params (string, object?)[] parameters)
         {
-            using var lookup = reader.Command($"""
+            foreach (var sid in Sids($"""
                 SELECT e.sid FROM exact_catalog e LEFT JOIN symbols s ON s.sid=e.sid
                 WHERE {filter} ORDER BY s.is_test,s.in_degree DESC,e.sid
-                """,parameters);
-            using var candidates = lookup.ExecuteReader();
-            while (candidates.Read()) Add(Get(candidates.GetInt32(0)));
+                """,parameters)) Add(Get(sid));
         }
     }
 
@@ -297,11 +304,13 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
     private IEnumerable<int> Members(int sid) => Graph.Adjacent(sid,"outgoing")
         .Where(e => e.Kind == 20 && Visible(e)).Select(e => e.Target).Prepend(sid);
 
+    private IEnumerable<Edge> Outgoing(int sid) => Members(sid).SelectMany(id => Graph.Adjacent(id,"outgoing"));
+
     private void Facets(int sid)
     {
         var counts = Members(sid).SelectMany(id => Graph.Adjacent(id).Where(Visible)
-            .Select(e => e.Name + (e.Source == id ? "_out" : "_in"))).GroupBy(k => k).OrderBy(g => g.Key,StringComparer.Ordinal);
-        output.AppendLine("facets: " + string.Join(", ",counts.Select(g => $"{g.Key}={g.Count()}")));
+            .Select(e => e.Name + (e.Source == id ? "_out" : "_in"))).CountBy(k => k).OrderBy(g => g.Key,StringComparer.Ordinal);
+        output.AppendLine("facets: " + string.Join(", ",counts.Select(g => $"{g.Key}={g.Value}")));
     }
 
     private void Inspect(Symbol symbol)
@@ -325,14 +334,14 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                 if (implementations.Length > 4)
                     output.AppendLine($"... +{implementations.Length - 4} more implementations (query relations with edgeKinds:[\"implements\"])");
                 foreach (var impl in impls)
-                    foreach (var e in Members(impl.Source).SelectMany(id => Graph.Adjacent(id,"outgoing"))
+                    foreach (var e in Outgoing(impl.Source)
                         .Where(e => e.Kind is >= 4 and <= 15 or >= 23 && Visible(e)).OrderByDescending(e => e.Hits).Take(5))
                         Show(e,e.Source);
             }
         }
         else
         {
-            var calls = Members(sid).SelectMany(id => Graph.Adjacent(id,"outgoing")).Where(e => e.Kind == 1)
+            var calls = Outgoing(sid).Where(e => e.Kind == 1)
                 .SelectMany(e => Graph.Adjacent(e.Target,"incoming")).Where(e => e.Kind == 4 && Visible(e)).Distinct().ToArray();
             if (calls.Length > 0)
             {
@@ -409,11 +418,9 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                     using var file = reader.Command("SELECT file_id FROM all_files WHERE path=$path", ("$path",path));
                     if (file.ExecuteScalar() is not long fileId)
                         throw new IndexStoreException("SYMBOL_NOT_FOUND", $"No indexed file at {path}.");
-                    using var query = reader.Command("""
+                    foreach (var sid in Sids("""
                         SELECT sid FROM symbols WHERE file_id=$file UNION SELECT sid FROM symbol_partials WHERE file_id=$file
-                        """, ("$file",fileId));
-                    using var rows = query.ExecuteReader();
-                    while (rows.Read()) yield return rows.GetInt32(0);
+                        """, ("$file",fileId))) yield return sid;
                 }
                 else yield return Resolve(term).Sid;
             }
@@ -464,27 +471,21 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
 
     private Symbol Summary(Symbol symbol) => Stale(symbol.Path) ? symbol with { StaleLines = true } : symbol;
 
-    private bool Stale(string path)
+    private bool Stale(string path) => stale.TryGetValue(path, out var cached) ? cached : stale[path] = Changed(path);
+
+    private bool Changed(string path)
     {
-        if (!stale.TryGetValue(path, out var changed))
-        {
-            using var command = reader.Command("SELECT size,mtime_ns,sha256 FROM files WHERE path=$path AND kind<>4", ("$path",path));
-            using var rows = command.ExecuteReader();
-            if (rows.Read())
-            {
-                IndexSnapshotValidator.ValidateRelativePath(path);
-                var file = new FileInfo(IndexPaths.Absolute(Path.Combine(root,path)));
-                changed = !file.Exists || file.Length != rows.GetInt64(0) || file.Length > IndexSnapshotValidator.MaximumInputFileBytes;
-                if (!changed && request.Trusted)
-                {
-                    using var stream = WorkspaceFile.OpenRead(file.FullName);
-                    changed = !SHA256.HashData(stream).AsSpan().SequenceEqual((byte[])rows[2]);
-                }
-                else if (!changed) changed = (file.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100 != rows.GetInt64(1);
-            }
-            stale.Add(path,changed);
-        }
-        return changed;
+        using var command = reader.Command("SELECT size,mtime_ns,sha256 FROM files WHERE path=$path AND kind<>4", ("$path",path));
+        using var rows = command.ExecuteReader();
+        if (!rows.Read()) return false;
+        IndexSnapshotValidator.ValidateRelativePath(path);
+        var file = new FileInfo(IndexPaths.Absolute(Path.Combine(root,path)));
+        if (!file.Exists || file.Length != rows.GetInt64(0) || file.Length > IndexSnapshotValidator.MaximumInputFileBytes)
+            return true;
+        if (!request.Trusted)
+            return (file.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100 != rows.GetInt64(1);
+        using var stream = WorkspaceFile.OpenRead(file.FullName);
+        return !SHA256.HashData(stream).AsSpan().SequenceEqual((byte[])rows[2]);
     }
 
     private Symbol Source(Symbol symbol, bool read, StringBuilder bodies, int max)

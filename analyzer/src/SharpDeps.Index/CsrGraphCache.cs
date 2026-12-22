@@ -67,9 +67,7 @@ internal sealed class CsrGraphCache
                 using var count = reader.Command("SELECT count(*) FROM edges");
                 var length = (long)count.ExecuteScalar()!;
                 if (length > MaximumEdges) throw Invalid();
-                return new(PackOrdered((int)length, ReadEdges("""
-                    SELECT src_sid,dst_sid,kind_id,hit_count,certainty FROM edges ORDER BY src_sid,dst_sid,kind_id
-                    """)), token, flags: flags);
+                return new(PackOrdered((int)length, ReadEdges("edges")), token, flags);
             }
             var epoch = row.GetInt64(0);
             if (epoch < 1 || epoch > reader.Generation) throw Invalid();
@@ -78,12 +76,10 @@ internal sealed class CsrGraphCache
                 graph = new(previous,flags);
                 PhaseMetrics.Count("query.csr-reused",1);
             }
-            else graph = new((byte[])row[1],token,flags:flags) { BaseEpoch = epoch };
+            else graph = new((byte[])row[1],token,flags) { BaseEpoch = epoch };
         }
         var countChanges = 0;
-        foreach (var e in ReadEdges("""
-            SELECT src_sid,dst_sid,kind_id,hit_count,certainty FROM csr_overrides ORDER BY 1,2,3
-            """))
+        foreach (var e in ReadEdges("csr_overrides"))
         {
             if (++countChanges > MaximumEdges || !Valid(e) || e.Hits < 0) throw Invalid();
             Add((e.Source,false),e);
@@ -97,9 +93,9 @@ internal sealed class CsrGraphCache
             list.Add(edge);
         }
 
-        IEnumerable<Edge> ReadEdges(string sql)
+        IEnumerable<Edge> ReadEdges(string table)
         {
-            using var command = reader.Command(sql);
+            using var command = reader.Command($"SELECT src_sid,dst_sid,kind_id,hit_count,certainty FROM {table} ORDER BY 1,2,3");
             using var rows = command.ExecuteReader();
             while (rows.Read())
             {
@@ -142,10 +138,7 @@ internal sealed class CsrGraphCache
         var edges = MemoryMarshal.Cast<byte,ulong>(data.AsSpan(sizeof(int)));
         List<int>? large = null;
         var index = 0;
-        foreach (var edge in input)
-        {
-            edges[index++] = Encode(edge, ref large);
-        }
+        foreach (var edge in input) edges[index++] = Encode(edge, ref large);
         if (large != null)
         {
             var offset = data.Length;
