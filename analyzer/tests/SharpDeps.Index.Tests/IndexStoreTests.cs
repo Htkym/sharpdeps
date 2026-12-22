@@ -460,6 +460,32 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void WrongWorkspaceWriterCannotCheckpointAnInterruptedOwnersWal()
+    {
+        using var fixture = new StoreFixture();
+        using (var writer = fixture.Writer())
+            writer.WriteFull(fixture.Snapshot(1, "Before"), TestContext.Current.CancellationToken);
+        var path = fixture.BackupPath;
+        using (var db = IndexDatabase.Open(fixture.IndexPath, SqliteOpenMode.ReadWrite))
+        {
+            IndexDatabase.Execute(db, null, "PRAGMA wal_autocheckpoint=0; INSERT INTO meta VALUES('marker', 'uncheckpointed');");
+            File.Copy(fixture.IndexPath, path);
+            File.Copy(fixture.IndexPath + "-wal", path + "-wal");
+        }
+        var original = File.ReadAllBytes(path);
+        var wal = File.ReadAllBytes(path + "-wal");
+        Assert.NotEmpty(wal);
+        AssertCode("INDEX_WORKSPACE_MISMATCH", () =>
+        {
+            using var unexpected = IndexWriter.Open(fixture.Root, path, Guid.NewGuid(), true);
+        });
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Equal(wal, File.ReadAllBytes(path + "-wal"));
+        using var recovered = IndexDatabase.Open(path, SqliteOpenMode.ReadOnly);
+        Assert.Equal("uncheckpointed", IndexDatabase.Scalar(recovered, null, "SELECT value FROM meta WHERE key='marker'"));
+    }
+
+    [Fact]
     public void PublisherTruncatesUnusedWalAndPreservesPinnedReaders()
     {
         var token = TestContext.Current.CancellationToken;
