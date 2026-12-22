@@ -453,7 +453,13 @@ public sealed class IndexStoreTests
         Assert.True(!File.Exists(wal) || new FileInfo(wal).Length == 0);
         using (var pinned = IndexReader.Open(fixture.IndexPath, fixture.Workspace, token))
         {
-            using (var second = fixture.Writer()) second.Commit(IndexStage.Create(fixture.Snapshot(2, "After")), token);
+            using (var second = fixture.Writer())
+            {
+                using (var mode = pinned.Command("PRAGMA auto_vacuum"))
+                    Assert.Equal(2L, mode.ExecuteScalar());
+                Assert.True(!File.Exists(wal) || new FileInfo(wal).Length == 0);
+                second.Commit(IndexStage.Create(fixture.Snapshot(2, "After")), token);
+            }
             Assert.True(new FileInfo(wal).Length > 0);
             Assert.Equal(1, pinned.ReadSummary().Generation);
             using var current = IndexReader.Open(fixture.IndexPath, fixture.Workspace, token);
