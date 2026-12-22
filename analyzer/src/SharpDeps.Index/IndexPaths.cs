@@ -1,6 +1,7 @@
 namespace SharpDeps.Index;
 
 using System.Buffers;
+using Microsoft.Win32.SafeHandles;
 
 internal static class IndexPaths
 {
@@ -26,13 +27,38 @@ internal static class IndexPaths
         try
         {
             var attributes = File.GetAttributes(path);
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IndexStoreException("INDEX_INVALID_PATH", "Symbolic links and reparse points are not accepted by this storage owner.");
+            CheckAttributes(attributes);
             return attributes;
         }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
     }
+
+    private static void CheckAttributes(FileAttributes attributes)
+    {
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IndexStoreException("INDEX_INVALID_PATH", "Symbolic links and reparse points are not accepted by this storage owner.");
+    }
+
+    [DllImport("kernel32", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string name, uint access, FileShare sharing, nint security,
+        FileMode mode, uint flags, nint template);
+
+    private static SafeFileHandle OpenFile(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+            return File.OpenHandle(path, FileMode.Open, FileAccess.Read, WorkspaceFile.Sharing);
+        const uint read = 0x80000000, openReparsePoint = 0x00200000;
+        if (path.Length >= 260)
+            path = path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
+        var handle = CreateFileW(path, read, WorkspaceFile.Sharing, 0, FileMode.Open, openReparsePoint, 0);
+        if (!handle.IsInvalid) return handle;
+        var error = Marshal.GetLastPInvokeError();
+        handle.Dispose();
+        ExistingAttributes(path);
+        throw new IOException("Cannot open source input.", new System.ComponentModel.Win32Exception(error));
+    }
+
     public static void VerifyInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
         IReadOnlyDictionary<string, string>? storedBodies = null, Action<string,string>? recordText = null)
     {
@@ -84,7 +110,7 @@ internal static class IndexPaths
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!path.StartsWith(rootPrefix, comparison))
                 throw new IndexStoreException("INDEX_INVALID_PATH", "Input is outside the declared workspace.");
-            ExistingAttributes(path);
+            if (!OperatingSystem.IsWindows() || input.Deleted) ExistingAttributes(path);
             for (var dir = Path.GetDirectoryName(path); !string.IsNullOrEmpty(dir) && directories?.Add(dir) != false; dir = Path.GetDirectoryName(dir))
                 ExistingAttributes(dir);
             if (input.Deleted)
@@ -96,7 +122,8 @@ internal static class IndexPaths
             {
                 if (input.ByteLength is < 0 or > MaximumInputFileBytes) Changed();
                 var size = checked((int)input.ByteLength);
-                using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, WorkspaceFile.Sharing);
+                using var handle = OpenFile(path);
+                if (OperatingSystem.IsWindows()) CheckAttributes(File.GetAttributes(handle));
                 var buffer = ArrayPool<byte>.Shared.Rent(size + 1);
                 try
                 {

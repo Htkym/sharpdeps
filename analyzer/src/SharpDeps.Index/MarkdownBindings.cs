@@ -51,7 +51,10 @@ internal static class MarkdownBindings
         using var stream = new MemoryStream();
         using var writer = new SnapshotEncoder(stream);
         writer.Text(snapshot.Graph.WorkspaceId);
-        writer.Items(snapshot.Catalog.Chunk(GroupSize).ToArray(), group =>
+        var grouped = snapshot.Catalog.GroupBy(s => nodes[s.NodeId].Kind == HarnessNodeKind.Type)
+            .SelectMany(group => group.Key ? group.OrderBy(s => s.ShortName.Length).ThenBy(s => s.ShortName, StringComparer.Ordinal)
+                : group.AsEnumerable());
+        writer.Items(grouped.Chunk(GroupSize).ToArray(), group =>
         {
             var filter = new byte[FilterSize];
             using var block = new MemoryStream();

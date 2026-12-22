@@ -466,6 +466,27 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void PublicationAllowsOpenEditorsButRejectsAnIdenticalLinkedReplacement()
+    {
+        using var fixture = new StoreFixture();
+        using var writer = fixture.Writer();
+        var token = TestContext.Current.CancellationToken;
+        using var editor = File.OpenHandle(fixture.CodePath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+        writer.WriteFull(fixture.Snapshot(1, "Before"), token);
+        var pending = IndexStage.Create(fixture.Snapshot(2, "After"));
+        writer.BeforePublish = () =>
+        {
+            var moved = fixture.CodePath + ".saved";
+            File.Move(fixture.CodePath, moved);
+            File.CreateSymbolicLink(fixture.CodePath, moved);
+        };
+        AssertCode("INDEX_INVALID_PATH", () => writer.Commit(pending, token));
+        using var reader = fixture.Reader();
+        Assert.Equal(1, reader.Generation);
+        Assert.Empty(reader.Search("After", token: token));
+    }
+
+    [Fact]
     public void CancellationAndChangedSourceAtThePublishBoundaryRollbackRowsFtsAndGeneration()
     {
         using var fixture = new StoreFixture();

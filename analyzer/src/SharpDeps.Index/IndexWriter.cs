@@ -134,8 +134,9 @@ public sealed partial class IndexWriter : IDisposable
             if (snapshot.DeferredNodeCount.HasValue && (!snapshot.ContentOnly ||
                 previous!.DeferredNodeCount + addedNodes != snapshot.DeferredNodeCount || snapshot.TotalNodes < graph.Nodes.Count))
                 throw InvalidSnapshot("A source edit must retain the existing graph.");
-            var verified = snapshot.ContentOnly || snapshot.Partition != null ? snapshot.Files.Where(f => changed!.Contains(f.RelativePath)).ToArray()
-                : markdownOnly ? snapshot.Files.Where(f => f.Kind == "markdown").ToArray() : snapshot.Files;
+            bool Selected(IndexFile file) => snapshot.ContentOnly || snapshot.Partition != null
+                ? changed!.Contains(file.RelativePath) : file.Kind == "markdown";
+            var verified = markdownOnly || snapshot.ContentOnly || snapshot.Partition != null ? snapshot.Files.Where(Selected).ToArray() : snapshot.Files;
             var sourceLines = new System.Collections.Concurrent.ConcurrentDictionary<string, int[]>(StringComparer.Ordinal);
             var unicodeLines = new System.Collections.Concurrent.ConcurrentBag<string>();
             using (PhaseMetrics.Measure("writer.verify-before-transaction"))
@@ -160,7 +161,7 @@ public sealed partial class IndexWriter : IDisposable
                     IndexDatabase.VerifiedBody(connection, transaction, Convert.FromHexString(file.ContentHash), file.ByteLength);
             }
             var verifyCode = markdownOnly && snapshot.WatchGuard == null ? Task.Run(() => IndexPaths.VerifyInputs(CanonicalRoot,
-                snapshot.Files.Except(verified).ToArray(), cancellationToken, storedBodies), cancellationToken)
+                snapshot.Files.Where(file => !Selected(file)).ToArray(), cancellationToken, storedBodies), cancellationToken)
                 : Task.CompletedTask;
             var encoding = Task.Run(() => EvidenceParts.Encode(snapshot, sourceLines, existing, cancellationToken, unicodeLines), cancellationToken);
             var sameInputs = markdownOnly && previous!.Files.Count == snapshot.Files.Count &&
