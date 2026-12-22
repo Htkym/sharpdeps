@@ -57,6 +57,13 @@ internal static class IndexDatabase
     { using var command=Command(connection,transaction,sql,values);return command.ExecuteScalar(); }
     public static int CheckMetadata(SqliteConnection connection, SqliteTransaction? transaction, string? workspace)
     {
+        var version = CheckIdentity(connection, transaction, workspace);
+        CheckCatalog(connection, transaction);
+        return version;
+    }
+
+    internal static int CheckIdentity(SqliteConnection connection, SqliteTransaction? transaction, string? workspace)
+    {
         var version = Convert.ToInt32(Scalar(connection,transaction,"PRAGMA user_version;"));
         if (version is >= 1 and < CurrentSchemaVersion && Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) == ApplicationId)
             throw UpgradeRequired(version);
@@ -67,9 +74,13 @@ internal static class IndexDatabase
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The schema version does not match the index header.");
         if (workspace != null && (string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='workspace_id'") != workspace)
             throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "The persisted workspace UUID differs.");
+        return version;
+    }
+
+    internal static void CheckCatalog(SqliteConnection connection, SqliteTransaction? transaction)
+    {
         if (Scalar(connection, transaction, DocumentCatalogValid) is not 1L)
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Document lookup data is incomplete.");
-        return version;
     }
 
     internal const string DocumentCatalogValid = """

@@ -693,6 +693,8 @@ public sealed class IndexStoreTests
         IndexDatabase.Execute(db,null,"DELETE FROM edges WHERE kind_id=5");
         Assert.DoesNotContain("instantiates",Read());
         Assert.Equal(original,Packed());
+        IndexDatabase.Execute(db,null,"DELETE FROM exact_catalog");
+        Assert.Equal("INDEX_INVALID_SNAPSHOT", Assert.Throws<IndexStoreException>(() => Read()).Code);
         writer.WriteFull(fixture.Snapshot(2,"After"),token);
         Assert.Equal(0L,IndexDatabase.Scalar(db,null,"SELECT count(*) FROM csr_overrides"));
     }
