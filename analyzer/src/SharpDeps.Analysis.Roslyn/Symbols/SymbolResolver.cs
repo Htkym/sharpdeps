@@ -87,18 +87,11 @@ public sealed class SymbolResolver
             return null;
         }
 
-        var documentationId = member.GetDocumentationCommentId();
-        var fallback = string.IsNullOrWhiteSpace(documentationId);
-        var key = Core.Identity.Identity.MemberKey(documentationId,
-            fallback ? SymbolIndexBuilder.TypeKeyOf(containingType) : string.Empty, member.Name,
-            fallback && member is IMethodSymbol method ? SymbolIndexBuilder.ParameterTypeKeys(method) : null);
-
-        return ids.GetOrAdd(member, DeclaringVariantOf(containingType, ownerVariantKey) is { } variantKey
-            ? Core.Identity.Identity.MemberId(variantKey, key)
-            : Core.Identity.Identity.MemberId(AssemblyIdentityOf(containingType), key));
+        var key = SymbolIndexBuilder.MemberKey(member, containingType, out _);
+        var owner = DeclaringVariantOf(containingType, ownerVariantKey) ?? AssemblyIdentityOf(containingType);
+        return ids.GetOrAdd(member, Core.Identity.Identity.MemberId(owner, key));
     }
 
-    /// <summary>Harness declaration owners; report-v2 ResolveMemberId remains unchanged.</summary>
     public static ISymbol? NormalizeHarnessMember(ISymbol? member)
     {
         while (member is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction })
@@ -143,15 +136,7 @@ public sealed class SymbolResolver
         if (targets.TryGetValue(key, out var prior) && prior.LegacyTypeId == typeId) return prior;
         var typeSignature = SymbolIndexBuilder.TypeKeyOf(type);
         var typeName = type.ToDisplayString(SymbolIndexBuilder.DisplayFormat);
-        var kind = normalized switch
-        {
-            IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor } => "constructor",
-            IMethodSymbol => "method",
-            IPropertySymbol => "property",
-            IFieldSymbol => "field",
-            IEventSymbol => "event",
-            _ => "type"
-        };
+        var kind = normalized is null ? "type" : SymbolIndexBuilder.MemberKindOf(normalized);
         var description = new HarnessTargetSymbol(typeId, ResolveMemberId(normalized, ownerVariantKey), kind, normalized?.Name ?? typeName,
             normalized is null ? typeSignature : HarnessSignatureOf(normalized), AssemblyIdentityOf(type), typeSignature, typeName);
         targets.TryAdd(key, description);

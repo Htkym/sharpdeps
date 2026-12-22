@@ -493,15 +493,7 @@ public static class SemanticLoader
                 $"The content of the generated document '{hintName}' in '{projectName}' could not be read: "
                 + error.Message,
                 1));
-            return new GeneratedSourceDocumentInfo(
-                variantKey,
-                projectName,
-                hintName,
-                document.FilePath,
-                "unavailable",
-                0,
-                null,
-                false,
+            return new(variantKey, projectName, hintName, document.FilePath, "unavailable", 0, null, false,
                 GeneratorIdentityOf(document.FilePath, hintName));
         }
     }
@@ -509,10 +501,8 @@ public static class SemanticLoader
     internal static GeneratedSourceDocumentInfo DescribeGeneratedDocument(string content, string hintName,
         string? path, string variantKey, string projectName, List<ProbeLimitation> limitations)
     {
-        var byteLength = System.Text.Encoding.UTF8.GetByteCount(content);
-        var hash = Convert.ToHexString(
-            System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes(content))).ToLowerInvariant();
+        var bytes = System.Text.Encoding.UTF8.GetBytes(content);
+        var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
         var truncated = content.Length > MaxGeneratedDocumentChars;
         if (truncated)
         {
@@ -523,16 +513,8 @@ public static class SemanticLoader
                 1));
         }
 
-        return new GeneratedSourceDocumentInfo(
-            variantKey,
-            projectName,
-            hintName,
-            path,
-            hash,
-            byteLength,
-            truncated ? null : content,
-            truncated,
-            GeneratorIdentityOf(path, hintName));
+        return new(variantKey, projectName, hintName, path, hash, bytes.Length, truncated ? null : content,
+            truncated, GeneratorIdentityOf(path, hintName));
     }
 
     /// <summary>
@@ -549,21 +531,10 @@ public static class SemanticLoader
         if (path is null) return string.Empty;
         var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         var hintSegments = hintName.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (hintSegments.Length == 0 || segments.Length < hintSegments.Length + 2)
-        {
-            return string.Empty;
-        }
-
         var offset = segments.Length - hintSegments.Length;
-        for (var index = 0; index < hintSegments.Length; index++)
-        {
-            if (!string.Equals(segments[offset + index], hintSegments[index], StringComparison.OrdinalIgnoreCase))
-            {
-                return string.Empty;
-            }
-        }
-
-        return segments[offset - 2] + "/" + segments[offset - 1];
+        return hintSegments.Length > 0 && offset >= 2 &&
+            segments.AsSpan(offset).SequenceEqual(hintSegments, StringComparer.OrdinalIgnoreCase)
+                ? segments[offset - 2] + "/" + segments[offset - 1] : string.Empty;
     }
 
     internal static string ReadProjectKind(string? path, string name, OutputKind? output, List<ProbeLimitation> limitations)

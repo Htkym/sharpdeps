@@ -183,19 +183,9 @@ public static class SymbolIndexBuilder
                         ? CollectDeclarations(member, documents, input.VariantId, cancellationToken, includeFieldDeclaration: true)
                         : memberDeclarations;
 
-                    var documentationId = member.GetDocumentationCommentId();
-                    var parameterTypes = string.IsNullOrWhiteSpace(documentationId) && member is IMethodSymbol method
-                        ? ParameterTypeKeys(method)
-                        : [];
-
+                    var key = MemberKey(member, typeSymbol, out var documentationId);
                     members.Add(new IndexedMember(
-                        Id: Identity.MemberId(
-                            input.VariantId,
-                            Identity.MemberKey(
-                                documentationId,
-                                typeKey,
-                                member.Name,
-                                parameterTypes)),
+                        Id: Identity.MemberId(input.VariantId, key),
                         ProjectVariantId: input.VariantId,
                         TypeId: type.Id,
                         Kind: MemberKindOf(member),
@@ -373,29 +363,25 @@ public static class SymbolIndexBuilder
         _ => "unknown"
     };
 
-    private static string AccessibilityOf(ISymbol symbol)
-    {
-        // File-local types report internal accessibility but are visible only in their
-        // own file, so they are reported separately.
-        if (symbol is INamedTypeSymbol { IsFileLocal: true })
+    private static string AccessibilityOf(ISymbol symbol) => symbol is INamedTypeSymbol { IsFileLocal: true }
+        ? "file" : symbol.DeclaredAccessibility switch
         {
-            return "file";
-        }
-
-        return symbol.DeclaredAccessibility switch
-    {
-            Microsoft.CodeAnalysis.Accessibility.Public => "public",
-            Microsoft.CodeAnalysis.Accessibility.Internal => "internal",
-            Microsoft.CodeAnalysis.Accessibility.Protected => "protected",
-            Microsoft.CodeAnalysis.Accessibility.ProtectedAndInternal => "private",
-            Microsoft.CodeAnalysis.Accessibility.ProtectedOrInternal => "protected",
-            Microsoft.CodeAnalysis.Accessibility.Private => "private",
-            Microsoft.CodeAnalysis.Accessibility.NotApplicable => "unknown",
+            Accessibility.Public => "public",
+            Accessibility.Internal => "internal",
+            Accessibility.Protected or Accessibility.ProtectedOrInternal => "protected",
+            Accessibility.Private or Accessibility.ProtectedAndInternal => "private",
             _ => "unknown"
         };
+
+    internal static string MemberKey(ISymbol member, INamedTypeSymbol type, out string? documentationId)
+    {
+        documentationId = member.GetDocumentationCommentId();
+        var fallback = string.IsNullOrWhiteSpace(documentationId);
+        return Identity.MemberKey(documentationId, fallback ? TypeKeyOf(type) : string.Empty, member.Name,
+            fallback && member is IMethodSymbol method ? ParameterTypeKeys(method) : null);
     }
 
-    private static string MemberKindOf(ISymbol member) => member switch
+    internal static string MemberKindOf(ISymbol member) => member switch
     {
         IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor } => "constructor",
         IMethodSymbol => "method",
