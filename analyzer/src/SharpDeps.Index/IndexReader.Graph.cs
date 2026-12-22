@@ -170,17 +170,14 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             if (Match(symbol)) yield return symbol;
             yield break;
         }
-        using (var exactQuery = reader.Command("SELECT sid FROM exact_catalog WHERE name=$q OR full_name=$q",
-            ("$q", query.ToLowerInvariant())))
-        {
-            var candidates = new List<int>();
-            using (var matches = exactQuery.ExecuteReader())
-                while (matches.Read()) candidates.Add(matches.GetInt32(0));
-            var exact = candidates.Select(Get).Where(Match).OrderBy(x => x.IsTest)
-                .ThenByDescending(x => x.Degree).ThenBy(x => x.Sid).Take(limit).ToArray();
-            foreach (var item in exact) yield return item;
-            if (exact.Length > 0) yield break;
-        }
+        var key = query.ToLowerInvariant();
+        var exact = Catalog("SELECT sid FROM exact_catalog WHERE name=$q OR full_name=$q", ("$q",key));
+        var separator = key.LastIndexOf('.');
+        if (exact.Length == 0 && separator > 0 && separator < key.Length - 1)
+            exact = Catalog("SELECT sid FROM exact_catalog WHERE name=$name AND substr(full_name,-length($suffix))=$suffix",
+                ("$name",key[(separator+1)..]), ("$suffix","." + key));
+        foreach (var item in exact) yield return item;
+        if (exact.Length > 0) yield break;
         var pattern = SearchTokenizer.Match(query);
         if (pattern.Length == 0) yield break;
         const string search = """
@@ -194,6 +191,16 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         using var command = reader.Command(sql + " ORDER BY 2,1 LIMIT $limit", ("$q",pattern), ("$scope",scope), ("$tests",Flag("includeTests")), ("$limit",limit));
         using var rows = command.ExecuteReader();
         while (rows.Read()) yield return Get(rows.GetInt32(0));
+
+        Symbol[] Catalog(string sql, params (string, object?)[] parameters)
+        {
+            using var lookup = reader.Command(sql, parameters);
+            var candidates = new List<int>();
+            using (var matches = lookup.ExecuteReader())
+                while (matches.Read()) candidates.Add(matches.GetInt32(0));
+            return candidates.Select(Get).Where(Match).OrderBy(x => x.IsTest)
+                .ThenByDescending(x => x.Degree).ThenBy(x => x.Sid).Take(limit).ToArray();
+        }
     }
 
     private Symbol Resolve(string query)

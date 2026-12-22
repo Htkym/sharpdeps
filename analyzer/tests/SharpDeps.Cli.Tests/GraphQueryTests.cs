@@ -30,13 +30,17 @@ public sealed partial class IncrementalSyncTests
                 public string Read(ref string x) => x;
                 public int Read<T>(int x) => x;
             }
-            public partial class Page { public string Label() => "one"; }
+            public partial class Page { public string Label() => "one"; public string LabelDetails() => "two"; }
+            public class OtherPage { public string Label() => "other"; }
             """);
         File.WriteAllText(markup, "@page \"/prices\"\n<p>@Label()</p>\n@code { public int Count() => 1; }\n");
         await fixture.Restore(token);
         using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
         (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
         using var session = new IndexToolSession(options.IndexPath);
+        Assert.Contains("App.Page.Label", Query("inspect", "Page.Label").GetProperty("text").GetString());
+        var ambiguous = Assert.Throws<IndexStoreException>(() => Query("inspect", "Service.Read"));
+        Assert.Equal("SYMBOL_AMBIGUOUS", ambiguous.Code);
         var matches = Query("locate", "App.Service.Read");
         var id = "#" + matches.GetProperty("results").EnumerateArray().Single(s => s.GetProperty("startLine").GetInt32() == 6)
             .GetProperty("sid").GetInt32();
