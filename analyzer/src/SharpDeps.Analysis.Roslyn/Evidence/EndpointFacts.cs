@@ -4,33 +4,32 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn.Symbols;
 
-internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegistry documents, string profile)
+internal sealed partial class EvidenceTree
 {
     private const string Builder = "Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder";
     private const string Components = "Microsoft.AspNetCore.Components";
     private const string SignalR = "Microsoft.AspNetCore.SignalR";
     private const string Ef = "Microsoft.EntityFrameworkCore";
 
-    internal void CollectDeclaration(SymbolIndexInput input, ISymbol symbol, SyntaxNode syntax, List<CollectedEvidence> results)
+    internal void CollectDeclaration(ISymbol symbol, SyntaxNode syntax, List<CollectedEvidence> results)
     {
         if (symbol is INamedTypeSymbol type && syntax is TypeDeclarationSyntax { ParameterList: { } parameters })
             foreach (var parameter in type.InstanceConstructors.SelectMany(c => c.Parameters))
                 if (parameter.DeclaringSyntaxReferences.FirstOrDefault() is { } reference
                     && reference.SyntaxTree == syntax.SyntaxTree && parameters.Span.Contains(reference.Span))
-                    Options(input, type, reference.GetSyntax(), parameter.Type, results);
+                    Options(type, reference.GetSyntax(Token), parameter.Type, results);
         if (symbol is IMethodSymbol { MethodKind: MethodKind.Constructor } constructor)
             foreach (var parameter in constructor.Parameters)
                 if (parameter.DeclaringSyntaxReferences.FirstOrDefault() is { } reference)
-                    Options(input, symbol.ContainingType, reference.GetSyntax(), parameter.Type, results);
+                    Options(symbol.ContainingType, reference.GetSyntax(Token), parameter.Type, results);
 
         if (symbol is INamedTypeSymbol declared)
         {
             foreach (var contract in declared.Interfaces)
                 if (contract is { Name: "IEntityTypeConfiguration", TypeArguments: [var entity] }
                     && contract.ContainingNamespace.ToDisplayString() == Ef)
-                    Add(input, symbol, syntax, results, "persists_entity", entity);
+                    AddEndpoint(symbol, syntax, results, "persists_entity", entity);
             if (Base(declared, "Hub", SignalR) is { } hub)
             {
                 Methods(declared, "invoke:");
@@ -43,7 +42,7 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
         }
         if (symbol is IPropertySymbol { Type: INamedTypeSymbol { Name: "DbSet", TypeArguments: [var row] } set }
             && set.ContainingNamespace.ToDisplayString() == Ef && Base(symbol.ContainingType, "DbContext", Ef) is not null)
-            Add(input, symbol.ContainingType, syntax, results, "persists_entity", row);
+            AddEndpoint(symbol.ContainingType, syntax, results, "persists_entity", row);
 
         void Methods(INamedTypeSymbol owner, string direction)
         {
@@ -51,7 +50,7 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
             {
                 if (method.MethodKind != MethodKind.Ordinary || method.IsStatic || method.DeclaredAccessibility != Accessibility.Public) continue;
                 var alias = method.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == SignalR + ".HubMethodNameAttribute");
-                Add(input, method, syntax, results, "hub_method", route: direction + (alias is null ? method.Name : Template(alias) ?? method.Name));
+                AddEndpoint(method, syntax, results, "hub_method", route: direction + (alias is null ? method.Name : Template(alias) ?? method.Name));
             }
         }
 
@@ -62,22 +61,22 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
             var name = attribute.AttributeClass?.ToDisplayString();
             if (name == "System.Text.Json.Serialization.JsonDerivedTypeAttribute"
                 && attribute.ConstructorArguments is [{ Value: INamedTypeSymbol derived }, ..])
-                Add(input, symbol, reference.GetSyntax(), results, "serializes_polymorphic", derived);
+                AddEndpoint(symbol, reference.GetSyntax(Token), results, "serializes_polymorphic", derived);
             if (name == "Microsoft.AspNetCore.Components.InjectAttribute" && symbol is IPropertySymbol property)
             {
-                Options(input, symbol.ContainingType, syntax, property.Type, results);
-                Add(input, symbol.ContainingType, syntax, results, "injects_service", property.Type, hint: property.Name);
+                Options(symbol.ContainingType, syntax, property.Type, results);
+                AddEndpoint(symbol.ContainingType, syntax, results, "injects_service", property.Type, hint: property.Name);
                 continue;
             }
             if (name == "Microsoft.Extensions.Options.OptionsValidatorAttribute" && symbol is INamedTypeSymbol validator)
                 foreach (var contract in validator.AllInterfaces)
                     if (contract is { Name: "IValidateOptions", TypeArguments: [var options] }
                         && contract.ContainingNamespace.ToDisplayString() == "Microsoft.Extensions.Options")
-                        Add(input, symbol, reference.GetSyntax(), results, "binds_options", options);
+                        AddEndpoint(symbol, reference.GetSyntax(Token), results, "binds_options", options);
             var template = Template(attribute);
             if (name == "Microsoft.AspNetCore.Components.RouteAttribute" && template is not null)
             {
-                Add(input, symbol, reference.GetSyntax(), results, "maps_route", route: Normalize("GET", template), hint: "@page");
+                AddEndpoint(symbol, reference.GetSyntax(Token), results, "maps_route", route: Normalize("GET", template), hint: "@page");
                 continue;
             }
             if (symbol is not IMethodSymbol || name is not ("Microsoft.AspNetCore.Mvc.HttpGetAttribute"
@@ -95,7 +94,7 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
                     ? suffix.TrimStart('~') : prefix.TrimEnd('/') + "/" + suffix;
                 route = route.Replace("[controller]", controller, StringComparison.OrdinalIgnoreCase)
                     .Replace("[action]", symbol.Name, StringComparison.OrdinalIgnoreCase);
-                Add(input, symbol, reference.GetSyntax(), results, "maps_route", route: Normalize(verb, route));
+                AddEndpoint(symbol, reference.GetSyntax(Token), results, "maps_route", route: Normalize(verb, route));
             }
         }
 
@@ -114,22 +113,21 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
         return null;
     }
 
-    private void Options(SymbolIndexInput input, INamedTypeSymbol owner, SyntaxNode syntax, ITypeSymbol type,
+    private void Options(INamedTypeSymbol owner, SyntaxNode syntax, ITypeSymbol type,
         List<CollectedEvidence> results)
     {
         if (type is INamedTypeSymbol { Name: "IOptions" or "IOptionsMonitor" or "IOptionsSnapshot", TypeArguments: [var options] }
             && type.ContainingNamespace.ToDisplayString() == "Microsoft.Extensions.Options")
-            Add(input, owner, syntax, results, "binds_options", options);
+            AddEndpoint(owner, syntax, results, "binds_options", options);
     }
 
-    internal void CollectInvocation(SemanticModel model, IInvocationOperation call, SymbolIndexInput input, ISymbol? owner,
-        List<CollectedEvidence> results, CancellationToken token)
+    internal void CollectInvocation(IInvocationOperation call, ISymbol? owner, List<CollectedEvidence> results)
     {
         var method = call.TargetMethod;
         if (method.IsGenericMethod && (method.Name != "OpenComponent" || method.ContainingType.ToDisplayString() != Builder))
             for (var i = 0; i < method.Arity; i++)
                 if (method.TypeParameters[i].ConstraintTypes.Any(IsComponent))
-                    Add(input, owner, call.Syntax, results, "renders_component", method.TypeArguments[i]);
+                    AddEndpoint(owner, call.Syntax, results, "renders_component", method.TypeArguments[i]);
         switch (method.Name)
         {
             case "Configure" or "BindConfiguration"
@@ -141,17 +139,17 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
                         .FirstOrDefault(a => a.TargetMethod.Name == "GetSection"
                             && a.TargetMethod.ContainingNamespace.ToDisplayString() == "Microsoft.Extensions.Configuration")
                         ?.Arguments.FirstOrDefault()?.Value;
-                if (section?.ConstantValue.Value is string) Add(input, owner, section.Syntax, results, "binds_options", options);
+                if (section?.ConstantValue.Value is string) AddEndpoint(owner, section.Syntax, results, "binds_options", options);
                 break;
             case "InvokeAsync" or "InvokeVoidAsync" when method.ContainingNamespace.ToDisplayString() == "Microsoft.JSInterop"
                 && method.ContainingType.Name is "IJSRuntime" or "JSRuntimeExtensions" or "IJSObjectReference" or "JSObjectReferenceExtensions":
-                if (JavaScript(call, model, token) is { } script)
-                    Add(input, owner, call.Syntax, results, "calls_js", route: script);
+                if (JavaScript(call) is { } script)
+                    AddEndpoint(owner, call.Syntax, results, "calls_js", route: script);
                 break;
             case "InvokeAsync" or "On" when method.ContainingType.Name is "HubConnection" or "HubConnectionExtensions"
                 && method.ContainingNamespace.ToDisplayString() == SignalR + ".Client":
                 if (call.Arguments.FirstOrDefault(a => a.Parameter?.Name == "methodName")?.Value.ConstantValue.Value is string name)
-                    Add(input, owner, call.Syntax, results, "calls_endpoint", route: (method.Name == "On" ? "on:" : "invoke:") + name);
+                    AddEndpoint(owner, call.Syntax, results, "calls_endpoint", route: (method.Name == "On" ? "on:" : "invoke:") + name);
                 break;
             case "NavigateTo" when method.ContainingType.ToDisplayString() == Components + ".NavigationManager":
                 Navigate(owner, call.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 0)?.Value, null);
@@ -159,7 +157,7 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
             case "AddAttribute" or "AddComponentParameter" when method.ContainingType.ToDisplayString() == Builder
                 && call.Arguments is [_, { Value.ConstantValue.Value: string attribute }, { Value: var value }]:
                 if (attribute == "Type" && Unwrap(value) is ITypeOfOperation component && Opened(call) == "DynamicComponent")
-                    Add(input, owner?.ContainingType, call.Syntax, results, "renders_component", component.TypeOperand, hint: "<DynamicComponent");
+                    AddEndpoint(owner?.ContainingType, call.Syntax, results, "renders_component", component.TypeOperand, hint: "<DynamicComponent");
                 if (attribute.Equals("href", StringComparison.OrdinalIgnoreCase) && Opened(call) is ("NavLink" or "MudNavLink") and var link)
                     Navigate(owner?.ContainingType, value, "<" + link);
                 break;
@@ -167,16 +165,16 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
                 var child = method.TypeArguments.FirstOrDefault()
                     ?? call.Arguments.Select(a => a.Value).OfType<ITypeOfOperation>().FirstOrDefault()?.TypeOperand;
                 if (child is not null)
-                    Add(input, owner?.ContainingType, call.Syntax, results, "renders_component", child, hint: "<" + child.Name);
+                    AddEndpoint(owner?.ContainingType, call.Syntax, results, "renders_component", child, hint: "<" + child.Name);
                 break;
             case "MapGet" or "MapPost" or "MapPut" or "MapDelete" or "MapPatch" or "MapHub"
                 when method.ContainingNamespace.ToDisplayString() == "Microsoft.AspNetCore.Builder":
-                if (Pattern(call) is not { } pattern || Group(model, call, token, 0) is not { } prefix) return;
+                if (Pattern(call) is not { } pattern || Group(call, 0) is not { } prefix) return;
                 ISymbol? target = method.Name == "MapHub" ? method.TypeArguments.FirstOrDefault()
                     : call.Arguments.Select(a => a.Value).OfType<IDelegateCreationOperation>()
                         .Select(d => d.Target).OfType<IMethodReferenceOperation>().FirstOrDefault()?.Method;
                 var verb = method.Name[3..].ToUpperInvariant();
-                Add(input, target ?? owner, call.Syntax, results, "maps_route", route: Normalize(verb, prefix + "/" + pattern.Trim('/')));
+                AddEndpoint(target ?? owner, call.Syntax, results, "maps_route", route: Normalize(verb, prefix + "/" + pattern.Trim('/')));
                 break;
             case "AddHttpClient" or "ConfigureHttpClient" when method.ContainingNamespace.ToDisplayString() == "Microsoft.Extensions.DependencyInjection":
                 if ((method.Name == "AddHttpClient" ? method : (call.Arguments.FirstOrDefault()?.Value as IInvocationOperation)?.TargetMethod)
@@ -191,35 +189,43 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
                             && property.Property.ContainingType.ToDisplayString() == "System.Net.Http.HttpClient"
                             && assignment.Value is IObjectCreationOperation { Arguments: [{ Value.ConstantValue.Value: string address }, ..] }
                             && Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
-                            Add(input, client, assignment.Syntax, results, "http_base", route: uri.AbsolutePath[..(uri.AbsolutePath.LastIndexOf('/') + 1)]);
+                            AddEndpoint(client, assignment.Syntax, results, "http_base", route: uri.AbsolutePath[..(uri.AbsolutePath.LastIndexOf('/') + 1)]);
                 }
                 break;
             case "GetAsync" or "PostAsync" or "PutAsync" or "DeleteAsync" or "PatchAsync" or "GetFromJsonAsync"
                 or "PostAsJsonAsync" or "PutAsJsonAsync" or "PatchAsJsonAsync"
                 when method.ContainingType.ToDisplayString() is "System.Net.Http.HttpClient" or "System.Net.Http.Json.HttpClientJsonExtensions":
                 if (PathOf(call.Arguments.FirstOrDefault(a => a.Parameter?.Name == "requestUri")?.Value) is not { } path) return;
-                var http = method.Name.StartsWith("Delete", StringComparison.Ordinal) ? "DELETE"
-                    : method.Name.StartsWith("Patch", StringComparison.Ordinal) ? "PATCH"
-                    : method.Name.StartsWith("Post", StringComparison.Ordinal) ? "POST" : method.Name[..3].ToUpperInvariant();
-                Add(input, owner, call.Syntax, results, path.StartsWith('/') ? "calls_endpoint" : "calls_relative", route: Normalize(http, path));
+                var http = method.Name switch
+                {
+                    "DeleteAsync" => "DELETE",
+                    "PatchAsync" or "PatchAsJsonAsync" => "PATCH",
+                    "PostAsync" or "PostAsJsonAsync" => "POST",
+                    _ => method.Name[..3].ToUpperInvariant()
+                };
+                AddEndpoint(owner, call.Syntax, results, path.StartsWith('/') ? "calls_endpoint" : "calls_relative", route: Normalize(http, path));
                 break;
         }
 
         void Navigate(ISymbol? source, IOperation? uri, string? hint)
         {
             if (PathOf(uri) is { } target)
-                Add(input, source, call.Syntax, results, "calls_endpoint", route: Normalize("GET", target), hint: hint);
+                AddEndpoint(source, call.Syntax, results, "calls_endpoint", route: Normalize("GET", target), hint: hint);
         }
     }
 
-    private static string? JavaScript(IInvocationOperation call, SemanticModel model, CancellationToken token)
+    private SyntaxNode? LocalInitializer(ILocalReferenceOperation local) =>
+        local.Local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(Token) is VariableDeclaratorSyntax
+            { Initializer.Value: { } expression } && expression.SyntaxTree == Model.SyntaxTree ? expression : null;
+
+    private string? JavaScript(IInvocationOperation call)
     {
         if (Identifier(call) is not { Length: > 0 } name) return null;
         if (name == "import") return Import(call);
         var receiver = call.Instance ?? call.Arguments.FirstOrDefault()?.Value;
         if (receiver is not null && Unwrap(receiver) is ILocalReferenceOperation local
-            && local.Local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(token) is VariableDeclaratorSyntax { Initializer.Value: { } expression }
-            && model.GetOperation(expression, token) is IAwaitOperation { Operation: IInvocationOperation import }
+            && LocalInitializer(local) is { } expression
+            && Model.GetOperation(expression, Token) is IAwaitOperation { Operation: IInvocationOperation import }
             && Identifier(import) == "import")
             return Import(import) is { } path ? path + "#" + name : null;
         return name.StartsWith("window.", StringComparison.Ordinal) ? name[7..] :
@@ -273,20 +279,20 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
         };
     }
 
-    internal void Add(SymbolIndexInput input, ISymbol? owner, SyntaxNode site, List<CollectedEvidence> results,
+    internal void AddEndpoint(ISymbol? owner, SyntaxNode site, List<CollectedEvidence> results,
         string kind, ITypeSymbol? target = null, string? route = null, string? hint = null)
     {
-        var key = input.VariantId;
-        if (resolver.ResolveTypeId(owner as INamedTypeSymbol ?? owner?.ContainingType, key) is not { } sourceId
-            || (route ?? resolver.ResolveTypeId(target, key)) is not { } targetId
-            || target is not null && resolver.IsExternal(target, key)
-            || documents.ResolveTreeDocument(key, site.SyntaxTree) is not { } document) return;
+        var key = Variant;
+        if (Resolver.ResolveTypeId(owner as INamedTypeSymbol ?? owner?.ContainingType, key) is not { } sourceId
+            || (route ?? Resolver.ResolveTypeId(target, key)) is not { } targetId
+            || target is not null && Resolver.IsExternal(target, key)
+            || Documents.ResolveTreeDocument(key, site.SyntaxTree) is not { } document) return;
         var member = owner is IMethodSymbol { IsImplicitlyDeclared: true, Name: "<Main>$" } ? null
-            : resolver.ResolveCanonicalMemberId(owner, key);
-        var mapped = documents.RazorLocation(site.SyntaxTree, site.Span, hint ?? owner?.Name);
-        if (mapped is not null) document = documents.RazorDocument(mapped);
-        var span = mapped?.ToPhysicalSpan() ?? EvidenceTree.Position(site.Span, site.GetLocation().GetLineSpan());
-        var relation = Identity.RelationId("symbolResolved", member ?? sourceId, targetId, profile);
+            : Resolver.ResolveCanonicalMemberId(owner, key);
+        var mapped = Documents.RazorLocation(site.SyntaxTree, site.Span, hint ?? owner?.Name);
+        if (mapped is not null) document = Documents.RazorDocument(mapped);
+        var span = mapped?.ToPhysicalSpan() ?? Position(site.Span, site.SyntaxTree.GetLineSpan(site.Span, Token));
+        var relation = Identity.RelationId("symbolResolved", member ?? sourceId, targetId, ProfileHash);
         var id = Identity.EvidenceId(relation, kind, document.Id, $"{span.Start}:{span.Length}");
         results.Add(new(new(id, relation, sourceId, targetId, member, null, kind, document.Origin, document.Id,
             span, null, document.ContentHash, "resolved", false), key, null, false, member, Producer: "roslyn-endpoint", Route: route));
@@ -305,18 +311,16 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
     private static string? Pattern(IInvocationOperation call)
         => call.Arguments.FirstOrDefault(a => a.Parameter?.Name is "pattern" or "prefix")?.Value.ConstantValue.Value as string;
 
-    private static string? Group(SemanticModel model, IInvocationOperation call, CancellationToken token, int depth)
+    private string? Group(IInvocationOperation call, int depth)
     {
         if (depth > 16) return null;
         var receiver = call.Instance ?? call.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 0)?.Value;
         if (receiver is not null) receiver = Unwrap(receiver);
-        if (receiver is ILocalReferenceOperation local
-            && local.Local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(token) is VariableDeclaratorSyntax
-                { Initializer.Value: { } expression } && expression.SyntaxTree == model.SyntaxTree)
-            receiver = model.GetOperation(expression, token);
+        if (receiver is ILocalReferenceOperation local && LocalInitializer(local) is { } expression)
+            receiver = Model.GetOperation(expression, Token);
         if (receiver is not IInvocationOperation { TargetMethod.Name: "MapGroup" } group)
             return receiver?.Type?.Name == "RouteGroupBuilder" ? null : "";
-        return Pattern(group) is { } segment && Group(model, group, token, depth + 1) is { } parent
+        return Pattern(group) is { } segment && Group(group, depth + 1) is { } parent
             ? parent + "/" + segment.Trim('/') : null;
     }
 }

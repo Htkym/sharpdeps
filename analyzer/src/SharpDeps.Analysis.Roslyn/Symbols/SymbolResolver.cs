@@ -57,11 +57,7 @@ public sealed class SymbolResolver
     /// </summary>
     public string? ResolveTypeId(ITypeSymbol? type, string ownerVariantKey)
     {
-        var target = Normalize(type);
-        if (target is null)
-        {
-            return null;
-        }
+        if (Normalize(type) is not { } target) return null;
 
         var ids = Cache(ownerVariantKey).Ids;
         if (ids.TryGetValue(target, out var id)) return id;
@@ -74,18 +70,11 @@ public sealed class SymbolResolver
     /// <summary>Resolves the id of a member, or null when it cannot be determined.</summary>
     public string? ResolveMemberId(ISymbol? member, string ownerVariantKey)
     {
-        if (member is null || member is INamedTypeSymbol || member is ITypeSymbol)
-        {
-            return null;
-        }
+        if (member is null or ITypeSymbol) return null;
 
         var ids = Cache(ownerVariantKey).Ids;
         if (ids.TryGetValue(member, out var id)) return id;
-        var containingType = Normalize(member.ContainingType);
-        if (containingType is null)
-        {
-            return null;
-        }
+        if (Normalize(member.ContainingType) is not { } containingType) return null;
 
         var key = SymbolIndexBuilder.MemberKey(member, containingType, out _);
         var owner = DeclaringVariantOf(containingType, ownerVariantKey) ?? AssemblyIdentityOf(containingType);
@@ -148,35 +137,16 @@ public sealed class SymbolResolver
         => Normalize(type) is { } target && DeclaringVariantOf(target, ownerVariantKey) is null;
 
     private string? DeclaringVariantOf(INamedTypeSymbol type, string ownerVariantKey)
-    {
-        var assemblyName = type.ContainingAssembly?.Name;
-        if (string.IsNullOrEmpty(assemblyName))
-        {
-            return null;
-        }
+        => type.ContainingAssembly?.Name is { Length: > 0 } assembly
+            && _definingVariantByAssembly.TryGetValue(ownerVariantKey, out var map)
+            && map.TryGetValue(assembly, out var key)
+            && (IndexedVariants == null || IndexedVariants.Contains(key)) ? key : null;
 
-        return _definingVariantByAssembly.TryGetValue(ownerVariantKey, out var map)
-            && map.TryGetValue(assemblyName, out var variantKey)
-            && (IndexedVariants is null || IndexedVariants.Contains(variantKey))
-                ? variantKey
-                : null;
-    }
-
-    /// <summary>
-    /// Reduces a type to a definition symbol: constructed generics resolve to their
-    /// definition (type arguments are collected separately), and arrays/pointers
-    /// resolve to their element type.
-    /// </summary>
     private static INamedTypeSymbol? Normalize(ITypeSymbol? type) => type switch
     {
-        null => null,
         IArrayTypeSymbol array => Normalize(array.ElementType),
         IPointerTypeSymbol pointer => Normalize(pointer.PointedAtType),
-        ITypeParameterSymbol => null,
-        IDynamicTypeSymbol => null,
-        IErrorTypeSymbol => null,
-        INamedTypeSymbol { IsAnonymousType: true } => null,
-        INamedTypeSymbol named => OwningReportType(named).OriginalDefinition,
+        INamedTypeSymbol { IsAnonymousType: false } named and not IErrorTypeSymbol => OwningReportType(named).OriginalDefinition,
         _ => null
     };
 

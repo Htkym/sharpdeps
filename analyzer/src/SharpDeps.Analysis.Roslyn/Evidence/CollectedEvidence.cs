@@ -1,5 +1,6 @@
 namespace SharpDeps.Analysis.Roslyn.Evidence;
 
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using SharpDeps.Analysis.Core.Identity;
@@ -50,38 +51,69 @@ public static class PublicSurface
     }
 }
 
-internal sealed class EvidenceTree(SymbolResolver resolver, SourceDocumentRegistry documents,
+internal static class EvidenceMetadata
+{
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    internal static string? TemplateIssue(string template, int literalLength, int used = 0)
+    {
+        if (literalLength > HarnessHttpGetDeclaration.MaximumLiteralSpanUtf16
+            || template.Length > HarnessHttpGetDeclaration.MaximumTemplateUtf16
+            || template.Length > HarnessHttpGetDeclaration.MaximumSnapshotTemplateUtf16 - used) return "metadata-budget";
+        if (template.Any(char.IsControl)) return "semantic-unavailable";
+        try { _ = StrictUtf8.GetByteCount(template); }
+        catch (EncoderFallbackException) { return "semantic-unavailable"; }
+        return null;
+    }
+
+    internal static bool TryCount(HarnessExtensionBinding binding, ref int used)
+    {
+        var length = (long)(binding.ReceiverTypeDisplay?.Length ?? 0) + (binding.ConstructedMethodDisplay?.Length ?? 0);
+        if (length > HarnessExtensionBinding.MaximumSnapshotDisplayUtf16 - used) return false;
+        used += (int)length;
+        return true;
+    }
+
+    internal static HarnessHttpGetDeclaration OmittedHttpGet(string reason)
+        => new(HarnessHttpGetDeclarationState.Omitted, OmissionReason: reason);
+
+    internal static HarnessExtensionBinding OmittedBinding(string reason)
+        => new(HarnessExtensionBindingState.Omitted, OmissionReason: reason);
+}
+
+internal sealed partial class EvidenceTree(SymbolResolver resolver, SourceDocumentRegistry documents,
     SymbolResolver.EvidenceIndex index, string profileHash)
 {
+    internal static ReadOnlySpan<byte> AspNetKeyToken => [0xad, 0xb9, 0x79, 0x38, 0x29, 0xdd, 0xae, 0x60];
     internal SymbolResolver Resolver => resolver;
     internal SourceDocumentRegistry Documents => documents;
     internal SymbolResolver.EvidenceIndex Index => index;
     internal string ProfileHash => profileHash;
-    internal EndpointFacts Endpoints { get; } = new(resolver, documents, profileHash);
     internal EvidenceTree Fork() => new(resolver, documents, index, profileHash);
 
     private readonly Dictionary<(string Source, string Target), string> _relations = [];
-    private SyntaxTree? _tree;
-    private string? _variant;
     private SourceDocument? _document;
-    private CancellationToken _token;
     private bool? _hasErrors;
+    internal SemanticModel Model { get; private set; } = null!;
+    internal string Variant { get; private set; } = null!;
+    internal CancellationToken Token { get; private set; }
+    internal bool ErrorFree { get; private set; }
 
-    internal bool Begin(SymbolIndexInput input, SyntaxTree tree, CancellationToken token)
+    internal void Begin(SymbolIndexInput input, SyntaxTree tree, CancellationToken token)
     {
-        var errorFree = resolver.ErrorFreeVariants?.Contains(input.VariantId) == true;
-        _tree = tree;
-        _variant = input.VariantId;
+        token.ThrowIfCancellationRequested();
+        Model = input.Compilation.GetSemanticModel(tree);
+        Variant = input.VariantId;
+        Token = token;
+        ErrorFree = resolver.ErrorFreeVariants?.Contains(Variant) == true;
+        _hasErrors = ErrorFree ? false : null;
         _document = null;
-        _token = token;
-        _hasErrors = errorFree ? false : null;
         _relations.Clear();
-        return errorFree;
     }
 
     internal SourceDocument Document(string variant, SyntaxTree tree)
     {
-        var document = tree == _tree && variant == _variant
+        var document = tree == Model.SyntaxTree && variant == Variant
             ? _document ??= documents.ResolveTreeDocument(variant, tree)
             : documents.ResolveTreeDocument(variant, tree);
         return document ?? throw new InvalidOperationException("An evidence tree with a file path must resolve to a document.");
@@ -93,13 +125,14 @@ internal sealed class EvidenceTree(SymbolResolver resolver, SourceDocumentRegist
 
     internal readonly record struct Owner(string TypeId, string? MemberId, string? CanonicalId, bool PublicSurface);
 
-    internal CollectedEvidence? TypeReference(string variant, Owner source, ITypeSymbol target, SyntaxNode syntax, string kind,
+    internal CollectedEvidence? TypeReference(Owner source, ITypeSymbol target, SyntaxNode syntax, string kind,
         bool declaration, ISymbol? member = null, string? access = null)
     {
+        var variant = Variant;
         var tree = syntax.SyntaxTree;
         if (string.IsNullOrEmpty(tree.FilePath) || resolver.ResolveTypeId(target, variant) is not { } targetId) return null;
         var document = Document(variant, tree);
-        var lines = tree.GetLineSpan(syntax.Span, _token);
+        var lines = tree.GetLineSpan(syntax.Span, Token);
         var span = Position(syntax.Span, lines);
         var mapped = documents.MappedLocationFor(syntax, lines);
         if (document.Origin == "generatedSource" && mapped != null && documents.RazorExpression(mapped, syntax) is { } razor)
@@ -125,9 +158,9 @@ internal sealed class EvidenceTree(SymbolResolver resolver, SourceDocumentRegist
             Producer: declaration ? "roslyn-declaration" : "roslyn-operation");
     }
 
-    internal bool HasErrors(SemanticModel model, SyntaxNode node, CancellationToken token)
+    internal bool HasErrors(SyntaxNode node)
     {
-        _hasErrors ??= model.GetDiagnostics(cancellationToken: token).Any(d => d.Severity == DiagnosticSeverity.Error);
-        return _hasErrors.Value && model.GetDiagnostics(node.Span, token).Any(d => d.Severity == DiagnosticSeverity.Error);
+        _hasErrors ??= Model.GetDiagnostics(cancellationToken: Token).Any(d => d.Severity == DiagnosticSeverity.Error);
+        return _hasErrors.Value && Model.GetDiagnostics(node.Span, Token).Any(d => d.Severity == DiagnosticSeverity.Error);
     }
 }

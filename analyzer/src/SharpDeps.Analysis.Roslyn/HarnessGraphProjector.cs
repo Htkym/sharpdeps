@@ -5,7 +5,7 @@ using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Roslyn.Evidence;
 using SharpDeps.Analysis.Roslyn.Symbols;
-using System.Text;
+using static SharpDeps.Analysis.Roslyn.Evidence.EvidenceMetadata;
 
 /// <summary>Persisted project scope comes from the trusted owner; Key is the loader's variant key.</summary>
 public sealed record HarnessProjectVariant(string Key, string ProjectId, string Name,
@@ -19,8 +19,6 @@ public sealed record HarnessProjectVariant(string Key, string ProjectId, string 
 /// <summary>Pure projection of the existing Roslyn collection; no file reads, UUID allocation or host activation.</summary>
 public static class HarnessGraphProjector
 {
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-
     public static HarnessGraphEnvelope Project(Guid workspaceUuid, string snapshotId, long generation,
         HarnessCoverage coverage, IReadOnlyList<HarnessProjectVariant> projects,
         SymbolIndex index, IReadOnlyList<CollectedEvidence> evidence, OperationCollectionStats stats,
@@ -40,6 +38,7 @@ public static class HarnessGraphProjector
         };
         var occurrences = new Dictionary<string, HarnessSymbolOccurrence>(StringComparer.Ordinal);
         var variants = new Dictionary<string, HarnessVariant>(StringComparer.Ordinal);
+        var variantIds = new HashSet<string>(StringComparer.Ordinal);
         var projectByKey = projects.ToDictionary(p => p.Key, StringComparer.Ordinal);
         var documents = index.Documents.ToDictionary(d => d.Id, StringComparer.Ordinal);
         var typesById = index.Types.ToDictionary(t => t.Id, StringComparer.Ordinal);
@@ -59,7 +58,7 @@ public static class HarnessGraphProjector
             if (string.IsNullOrWhiteSpace(project.Key) || string.IsNullOrWhiteSpace(project.Name))
                 throw new ArgumentException("A loader key and project name are required.", nameof(projects));
             var id = project.Id(workspaceUuid);
-            if (variants.Values.Any(v => v.Id == id))
+            if (!variantIds.Add(id))
                 throw new ArgumentException("Different loader keys cannot represent the same variant.", nameof(projects));
             variants.Add(project.Key, new(id, project.ProjectId, project.TargetFramework, project.Configuration,
                 project.Platform, project.RuntimeIdentifier, project.AnalysisFingerprint));
@@ -156,38 +155,39 @@ public static class HarnessGraphProjector
             }
             var source = symbols.GetValueOrDefault(service.Evidence.TargetEntityId) ?? External(projection, service.TargetSymbol!, service.SourceVariantId);
             var kind = service.Evidence.Kind[..^8];
+            var registrationCallers = callers.Contains(group.Key.Owner) ? RegistrationCallers(group.Key.Owner).ToArray() : [];
             foreach (var implementation in pair.Where(e => e != service))
             {
                 var target = symbols.GetValueOrDefault(implementation.Evidence.TargetEntityId)
                     ?? External(projection, implementation.TargetSymbol!, implementation.SourceVariantId);
                 Register(service, service.Producer!);
-                if (callers.Contains(group.Key.Owner))
-                {
-                    var visited = new HashSet<string>(StringComparer.Ordinal);
-                    var pending = new Queue<string>();
-                    pending.Enqueue(group.Key.Owner);
-                    while (pending.TryDequeue(out var owner))
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        if (!visited.Add(owner)) continue;
-                        foreach (var caller in callers[owner])
-                        {
-                            Register(caller, "roslyn-di-summary");
-                            if (caller.CanonicalSourceMemberId is { } next) pending.Enqueue(next);
-                        }
-                    }
-                }
+                foreach (var caller in registrationCallers) Register(caller, "roslyn-di-summary");
 
                 void Register(CollectedEvidence entry, string producer)
                 {
                     var site = entry.Evidence;
-                    var span = site.PhysicalSpan!;
-                    var location = new HarnessLocation(site.DocumentId, null, site.SourceContentHash,
-                        Raw(site.DocumentId, span.Start, span.Length));
+                    var location = EvidenceLocation(site);
                     var id = HarnessIdentity.EdgeId(workspaceId, source.Id, target.Id, kind, location.SourceId,
                         location.ContentHash!, location.RawSpan, producer + registrationVariant.Id);
                     edges.Add(new(id, source.LogicalSymbolId, target.LogicalSymbolId, source.Id, target.Id,
                         source.VariantId, kind, HarnessCertainty.Resolved, producer, location, site.Origin));
+                }
+            }
+        }
+
+        IEnumerable<CollectedEvidence> RegistrationCallers(string method)
+        {
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Queue<string>();
+            pending.Enqueue(method);
+            while (pending.TryDequeue(out var owner))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!visited.Add(owner)) continue;
+                foreach (var caller in callers[owner])
+                {
+                    yield return caller;
+                    if (caller.CanonicalSourceMemberId is { } next) pending.Enqueue(next);
                 }
             }
         }
@@ -200,9 +200,7 @@ public static class HarnessGraphProjector
             if (routes.ContainsKey(name)) continue;
             var project = ProjectFor(mapping.SourceVariantId);
             var id = HarnessIdentity.LogicalSymbolId(workspaceUuid, project.ProjectId, "route", name);
-            var site = mapping.Evidence;
-            var location = new HarnessLocation(site.DocumentId, null, site.SourceContentHash,
-                site.PhysicalSpan is { } span ? Raw(site.DocumentId, span.Start, span.Length) : null);
+            var location = EvidenceLocation(mapping.Evidence);
             nodes.Add(id, new(id, HarnessNodeKind.Route, name, project.ProjectId, location, name, "route"));
             var variant = variants[mapping.SourceVariantId].Id;
             var occurrenceId = HarnessIdentity.SymbolOccurrenceId(workspaceUuid, id, variant);
@@ -331,8 +329,7 @@ public static class HarnessGraphProjector
             if (certainty != HarnessCertainty.Resolved) Count("roslyn.nonResolvedEvidence", 1);
             if (string.IsNullOrEmpty(record.SourceContentHash) || record.PhysicalSpan is null)
                 Count("roslyn.sourceEvidenceUnavailable", 1);
-            var location = new HarnessLocation(record.DocumentId, null, record.SourceContentHash,
-                record.PhysicalSpan is { } span ? Raw(record.DocumentId, span.Start, span.Length) : null);
+            var location = EvidenceLocation(record);
             var first = entry.Access switch
             {
                 "read" or "readWrite" => "reads", "write" => "writes",
@@ -372,9 +369,9 @@ public static class HarnessGraphProjector
             else
             {
                 if (conflictingBinding) edge = edge with
-                { ExtensionBinding = new(HarnessExtensionBindingState.Omitted, OmissionReason: "semantic-unavailable") };
+                { ExtensionBinding = OmittedBinding("semantic-unavailable") };
                 if (conflictingHttpGet) edge = edge with
-                { HttpGetDeclaration = new(HarnessHttpGetDeclarationState.Omitted, OmissionReason: "semantic-unavailable") };
+                { HttpGetDeclaration = OmittedHttpGet("semantic-unavailable") };
             }
             return edge;
         }
@@ -443,6 +440,9 @@ public static class HarnessGraphProjector
             HarnessEdge EdgeAt(ulong key) => edges[unchecked((int)key)];
         }
 
+        HarnessLocation EvidenceLocation(EvidenceRecord site) => new(site.DocumentId, null, site.SourceContentHash,
+            site.PhysicalSpan is { } span ? Raw(site.DocumentId, span.Start, span.Length) : null);
+
         HarnessRawSpan Raw(string sourceId, int start, int length)
             => new(checked(start + (utf8BomSources?.Contains(sourceId) == true ? 1 : 0)), length);
 
@@ -451,17 +451,12 @@ public static class HarnessGraphProjector
         HarnessEdge BoundOptionalMetadata(HarnessEdge edge)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (edge.ExtensionBinding is { State: HarnessExtensionBindingState.Saved } binding)
-            {
-                var length = (long)(binding.ReceiverTypeDisplay?.Length ?? 0) + (binding.ConstructedMethodDisplay?.Length ?? 0);
-                if (length > HarnessExtensionBinding.MaximumSnapshotDisplayUtf16 - bindingDisplayChars)
-                    edge = edge with { ExtensionBinding = new(HarnessExtensionBindingState.Omitted, OmissionReason: "metadata-budget") };
-                else bindingDisplayChars += (int)length;
-            }
+            if (edge.ExtensionBinding is { State: HarnessExtensionBindingState.Saved } binding && !TryCount(binding, ref bindingDisplayChars))
+                edge = edge with { ExtensionBinding = OmittedBinding("metadata-budget") };
             if (edge.HttpGetDeclaration is { State: HarnessHttpGetDeclarationState.Saved, Template: { } template })
             {
                 if (template.Length > HarnessHttpGetDeclaration.MaximumSnapshotTemplateUtf16 - httpGetTemplateChars)
-                    edge = edge with { HttpGetDeclaration = new(HarnessHttpGetDeclarationState.Omitted, OmissionReason: "metadata-budget") };
+                    edge = edge with { HttpGetDeclaration = OmittedHttpGet("metadata-budget") };
                 else httpGetTemplateChars += template.Length;
             }
             return edge;
@@ -487,13 +482,8 @@ public static class HarnessGraphProjector
                 && declaration.OmissionReason is "no-template" or "nonliteral-template" or "metadata-budget" or "semantic-unavailable") return declaration;
             if (declaration.State != HarnessHttpGetDeclarationState.Saved || declaration.Template is not { } template
                 || declaration.TemplateSpan is not { } span || declaration.OmissionReason is not null)
-                return new(HarnessHttpGetDeclarationState.Omitted, OmissionReason: "semantic-unavailable");
-            if (template.Length > HarnessHttpGetDeclaration.MaximumTemplateUtf16 || span.Length > HarnessHttpGetDeclaration.MaximumLiteralSpanUtf16)
-                return new(HarnessHttpGetDeclarationState.Omitted, OmissionReason: "metadata-budget");
-            if (template.Any(char.IsControl)) return new(HarnessHttpGetDeclarationState.Omitted, OmissionReason: "semantic-unavailable");
-            try { _ = StrictUtf8.GetByteCount(template); }
-            catch (EncoderFallbackException) { return new(HarnessHttpGetDeclarationState.Omitted, OmissionReason: "semantic-unavailable"); }
-            return declaration;
+                return OmittedHttpGet("semantic-unavailable");
+            return TemplateIssue(template, span.Length) is { } issue ? OmittedHttpGet(issue) : declaration;
         }
         bool RegistrationTargetAvailable(CollectedEvidence entry)
             => symbols.ContainsKey(entry.Evidence.TargetEntityId)
