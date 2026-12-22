@@ -76,7 +76,7 @@ public static class SemanticLoader
         {
             var filter = SolutionFilterTarget.Read(targetPath);
             targetPath = filter.ParentPath;
-            var selected = filter.Projects.Where(ProjectPaths.LooksLikeProjectPath).ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            var selected = filter.Projects.Where(ProjectPaths.LooksLikeProjectPath).ToHashSet(DesignTimeSolution.PathComparer);
             if (selected.Count == 0)
                 throw new InvalidDataException("The .slnf filter must select at least one supported project.");
             options = options with { TargetPath = targetPath, SelectedProjectPaths = selected };

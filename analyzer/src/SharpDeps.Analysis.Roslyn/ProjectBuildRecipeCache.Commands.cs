@@ -70,20 +70,14 @@ internal sealed partial class ProjectBuildRecipeCache
         var sources = args.SourceFiles.Select(f => Resolve(f.Path)).ToArray();
         var additional = args.AdditionalFiles.Select(f => Resolve(f.Path)).ToArray();
         var configs = args.AnalyzerConfigPaths.Select(Resolve).ToArray();
-        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        var seen = new HashSet<string>(comparer);
-        if (sources.Concat(additional).Concat(configs).Any(path => !seen.Add(path)))
-            throw new InvalidDataException();
-        var analyzers = args.AnalyzerReferences.Select(a => Resolve(a.FilePath)).Distinct(comparer).ToArray();
+        DesignTimeSolution.Command.CheckInputs(sources.Concat(additional).Concat(configs));
+        var analyzers = args.AnalyzerReferences.Select(a => Resolve(a.FilePath)).Distinct(DesignTimeSolution.PathComparer).ToArray();
         var references = args.MetadataReferences.Select(r => new ReferenceRecipe(Resolve(r.Reference),
             r.Properties.Aliases.ToArray(), r.Properties.EmbedInteropTypes)).ToArray();
-        if (references.Select(r => r.Path).Distinct(comparer).Count() != references.Length)
-            throw new InvalidDataException();
-        var parse = args.ParseOptions.DocumentationMode == DocumentationMode.None
-            ? args.ParseOptions.WithDocumentationMode(DocumentationMode.Parse) : args.ParseOptions;
-        var compile = args.CompilationOptions.WithSourceReferenceResolver(new SourceFileResolver([], root))
+        DesignTimeSolution.Command.CheckInputs(references.Select(r => r.Path));
+        var parse = DesignTimeSolution.Command.Parsing(args.ParseOptions);
+        var compile = command.Compilation(args.CompilationOptions)
             .WithXmlReferenceResolver(new XmlFileResolver(root))
-            .WithAssemblyIdentityComparer(DesktopAssemblyIdentityComparer.Default)
             .WithStrongNameProvider(new DesktopStrongNameProvider(args.KeyFileSearchPaths, Path.GetTempPath()));
 
         var framework = SemanticLoader.TargetFrameworkFromPath(command.Target) ?? throw new InvalidDataException();
