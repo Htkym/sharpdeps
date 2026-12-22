@@ -233,38 +233,49 @@ async function checkVsix(file, definition = checkDefinitions()) {
   };
 }
 
+const runtimes = ['win-x64', 'linux-x64', 'any'];
+
+function toolsInFeed(file, version, definition) {
+  return [
+    file,
+    ...runtimes.map((rid) =>
+      path.join(path.dirname(file), `${definition.cliPackageId}.${rid}.${version}.nupkg`)
+    )
+  ];
+}
+
 async function checkCli(file, version, definition = checkDefinitions()) {
   version = assertToolVersion(version, definition);
-  const framework = analyzerTargetFramework();
-  const prefix = `tools/${framework}/any/`;
-  const required = [
-    'DotnetToolSettings.xml',
-    'SharpDeps.Cli.dll',
-    'SharpDeps.Cli.runtimeconfig.json',
-    'SharpDeps.Cli.deps.json',
-    'SharpDeps.Mcp.dll',
-    'SharpDeps.Analysis.Markdown.dll',
-    'SharpDeps.Index.dll',
-    'Syntamark.dll',
-    ...['x64', 'arm64'].flatMap((arch) => [
-      `runtimes/win-${arch}/native/e_sqlite3.dll`,
-      `runtimes/linux-${arch}/native/libe_sqlite3.so`,
-      `runtimes/linux-musl-${arch}/native/libe_sqlite3.so`,
-      `runtimes/osx-${arch}/native/libe_sqlite3.dylib`
-    ])
-  ];
+  const paths = toolsInFeed(file, version, definition);
+  const artifacts = paths.map(artifactIdentity);
+  const bytes = artifacts.reduce((total, item) => total + item.bytes, 0);
+  assert.ok(bytes <= 30_000_000, `Tool distribution exceeds 30 MB: ${bytes}`);
+  const metadata = (name) =>
+    ['icon.png', 'README.md', 'THIRD-PARTY-NOTICES.md', '.mcp/server.json'].includes(name) ||
+    /^[^/]+\.nuspec$/.test(name);
+  const settings = 'tools/any/any/DotnetToolSettings.xml';
   const entries = await readArchive(
     file,
-    (name) =>
-      ['icon.png', 'README.md', 'THIRD-PARTY-NOTICES.md', '.mcp/server.json'].includes(name) ||
-      /^[^/]+\.nuspec$/.test(name) ||
-      isSyntamarkPayload(name) ||
-      required.some((item) => name === prefix + item)
+    (name) => metadata(name) || name === settings || isSyntamarkPayload(name)
   );
   const spec = checkCommonToolMetadata(entries, file, definition.cliPackageId, version, definition);
   assert.match(spec, /<packageType\s+name="DotnetTool"/);
   assert.match(spec, /<packageType\s+name="McpServer"/);
   assert.ok(entries['.mcp/server.json'], 'Missing NuGet MCP server manifest');
+  checkNotices(entries);
+  assert.deepEqual(Object.keys(entries).filter(isSyntamarkPayload), []);
+  const routing = entries[settings].toString('utf8');
+  assert.match(routing, /<Command Name="sharpdeps"\s*\/>/);
+  assert.deepEqual(
+    [
+      ...routing.matchAll(
+        /<RuntimeIdentifierPackage RuntimeIdentifier="([^"]+)" Id="([^"]+)"\s*\/>/g
+      )
+    ]
+      .map(([, rid, id]) => [rid, id])
+      .sort(),
+    runtimes.map((rid) => [rid, `${definition.cliPackageId}.${rid}`]).sort()
+  );
   const server = JSON.parse(entries['.mcp/server.json'].toString('utf8'));
   assert.equal(server.version, version);
   const pkg = server.packages.find((item) => item.registryType === 'nuget');
@@ -277,13 +288,81 @@ async function checkCli(file, version, definition = checkDefinitions()) {
     ['mcp', '--root', '{workspace_root}'].map((value) => ['positional', value])
   );
   assert.equal(pkg.packageArguments[2].variables.workspace_root.isRequired, true);
-  for (const name of required) assert.ok(entries[prefix + name], name);
-  assert.match(
-    entries[prefix + 'DotnetToolSettings.xml'].toString('utf8'),
-    /<Command Name="sharpdeps" EntryPoint="SharpDeps\.Cli\.dll" Runner="dotnet"\s*\/>/
-  );
-  checkNotices(entries);
-  return { ...artifactIdentity(file), version, syntamark: checkSyntamarkPayload(entries, prefix) };
+  const packages = [];
+  for (const [i, rid] of runtimes.entries()) {
+    const prefix = `tools/${analyzerTargetFramework()}/${rid}/`;
+    const win = rid === 'win-x64';
+    const shim = `shims/${rid}/sharpdeps${win ? '.exe' : ''}`;
+    const host = win ? 'nethost.dll' : 'libnethost.so';
+    const sqlite =
+      rid === 'any'
+        ? ['x64', 'arm64'].flatMap((arch) => [
+            `runtimes/win-${arch}/native/e_sqlite3.dll`,
+            `runtimes/linux-${arch}/native/libe_sqlite3.so`,
+            `runtimes/linux-musl-${arch}/native/libe_sqlite3.so`,
+            `runtimes/osx-${arch}/native/libe_sqlite3.dylib`
+          ])
+        : [win ? 'e_sqlite3.dll' : 'libe_sqlite3.so'];
+    const required = [
+      'DotnetToolSettings.xml',
+      'SharpDeps.Cli.dll',
+      'SharpDeps.Cli.runtimeconfig.json',
+      'SharpDeps.Cli.deps.json',
+      'SharpDeps.Mcp.dll',
+      'SharpDeps.Index.dll',
+      'SharpDeps.Analysis.Markdown.dll',
+      'Syntamark.dll',
+      ...sqlite
+    ];
+    const runtime = paths[i + 1];
+    const files = await readArchive(
+      runtime,
+      (name) =>
+        metadata(name) ||
+        isSyntamarkPayload(name) ||
+        name.includes('/shims/') ||
+        name.startsWith('licenses/dotnet/') ||
+        name === prefix + host ||
+        required.some((item) => name === prefix + item)
+    );
+    const id = `${definition.cliPackageId}.${rid}`;
+    assert.match(
+      checkCommonToolMetadata(files, runtime, id, version, definition),
+      /<packageType\s+name="DotnetToolRidPackage"/
+    );
+    assert.deepEqual(files['.mcp/server.json'], entries['.mcp/server.json']);
+    checkNotices(files);
+    for (const name of required) assert.ok(files[prefix + name]?.length, prefix + name);
+    assert.match(
+      files[prefix + 'DotnetToolSettings.xml'].toString('utf8'),
+      /<Command Name="sharpdeps" EntryPoint="SharpDeps\.Cli\.dll" Runner="dotnet"\s*\/>/
+    );
+    const native = files[prefix + shim];
+    assert.deepEqual(
+      Object.keys(files).filter((name) => name.includes('/shims/')),
+      native ? [prefix + shim] : []
+    );
+    assert.equal(Boolean(files[prefix + host]), Boolean(native), `${rid} host library`);
+    if (native) {
+      assert.notEqual(rid, 'any');
+      assert.ok(files['licenses/dotnet/LICENSE.TXT']?.length);
+      assert.ok(files['licenses/dotnet/THIRD-PARTY-NOTICES.TXT']?.length);
+      assert.equal(native.readUInt16LE(), win ? 0x5a4d : 0x457f);
+    }
+    packages.push({
+      rid,
+      ...artifacts[i + 1],
+      syntamark: checkSyntamarkPayload(files, prefix),
+      launcher: native && hash(native)
+    });
+  }
+  return {
+    ...artifacts[0],
+    version,
+    distributionBytes: bytes,
+    packages,
+    syntamark: packages[0].syntamark
+  };
 }
 
 async function withTool(file, version, verify) {
@@ -293,8 +372,12 @@ async function withTool(file, version, verify) {
   try {
     const feed = path.join(scratch, 'feed');
     fs.mkdirSync(feed);
-    if (file) fs.copyFileSync(file, path.join(feed, path.basename(file)));
-    else
+    const definition = checkDefinitions();
+    version = assertToolVersion(version, definition);
+    if (file) {
+      for (const part of toolsInFeed(file, version, definition))
+        fs.copyFileSync(part, path.join(feed, path.basename(part)));
+    } else
       run([
         'pack',
         'analyzer/src/SharpDeps.Cli',
@@ -305,8 +388,12 @@ async function withTool(file, version, verify) {
         feed
       ]);
     const packages = fs.readdirSync(feed).filter((name) => name.endsWith('.nupkg'));
-    assert.equal(packages.length, 1);
-    const identity = await checkCli(path.join(feed, packages[0]), version);
+    assert.equal(packages.length, runtimes.length + 1);
+    const identity = await checkCli(
+      path.join(feed, `${definition.cliPackageId}.${version}.nupkg`),
+      version,
+      definition
+    );
     const tool = path.join(scratch, 'tool');
     run([
       'tool',
@@ -340,6 +427,17 @@ async function withTool(file, version, verify) {
       ),
       'Wrong package installed'
     );
+    const platform = process.platform === 'win32' ? 'win' : process.platform;
+    const runtime =
+      identity.packages.find((pack) => pack.rid === `${platform}-${process.arch}`) ??
+      identity.packages.find((pack) => pack.rid === 'any');
+    assert.ok(
+      files.some(
+        (name) => name.endsWith('.nupkg') && hash(fs.readFileSync(name)) === runtime.sha256
+      ),
+      'Wrong runtime package installed'
+    );
+    if (runtime.launcher) assert.equal(hash(fs.readFileSync(executable)), runtime.launcher);
     const installedBytes = files.reduce((total, name) => total + fs.statSync(name).size, 0);
     assert.ok(installedBytes <= 40_000_000, `SharpDeps installed payload: ${installedBytes} bytes`);
     return { ...identity, installedBytes, ...(await verify(executable, scratch)) };

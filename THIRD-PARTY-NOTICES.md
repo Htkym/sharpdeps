@@ -15,10 +15,11 @@ layout engine is specific to the VSIX.
 
 ## Roslyn and .NET libraries
 
-The tool includes Roslyn compiler and workspace libraries, the Roslyn MSBuild
-build host, MSBuildLocator, Microsoft.Extensions, System.Composition,
-Microsoft.VisualStudio.SolutionPersistence and Humanizer. These components use
-the MIT licence. SharpDeps uses the locally installed .NET runtime and SDK.
+SharpDeps uses the local .NET SDK for Roslyn, MSBuild and their workspace
+dependencies. The tool includes MSBuildLocator and selected .NET libraries.
+The x64 packages can also include a .NET Native AOT launcher and the .NET
+hosting library. Their MIT licence and third-party notices are included
+in `licenses/dotnet/` in those packages.
 
 ## SQLite
 

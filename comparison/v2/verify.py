@@ -16,7 +16,7 @@ def launch(cli):
 def reference(cli):
     if cli.suffix == ".dll":
         return cli.with_name("SharpDeps.Analysis.Contracts.dll")
-    assemblies = list(cli.parent.glob(".store/sharpdeps/*/sharpdeps/*/tools/*/any/SharpDeps.Analysis.Contracts.dll"))
+    assemblies = list(cli.parent.glob(".store/sharpdeps/*/sharpdeps*/*/tools/*/*/SharpDeps.Analysis.Contracts.dll"))
     assert len(assemblies) == 1, "Use an isolated --tool-path install"
     return assemblies[0]
 

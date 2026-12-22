@@ -82,7 +82,7 @@ jobs:
           INCLUDE_VSIX: ${{ steps.targets.outputs.include_vsix }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true -p:Version="$version" --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/release-tools
+          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true -p:BuildNativeLauncher=true -p:SharpDepsStartupDir="$RUNNER_TEMP/sharpdeps-startup" -p:Version="$version" --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/release-tools
           vsix_args=()
           if [ "$INCLUDE_VSIX" = true ]; then vsix_args=(--vsix "$VSIX_PATH"); fi
           node scripts/check-release.js \
@@ -91,7 +91,7 @@ jobs:
             --cli-package "artifacts/release-tools/SharpDeps.$version.nupkg" \
             > artifacts/release-tools/release-identity.json
           node scripts/check-mcp-mutation.js "artifacts/release-tools/SharpDeps.$version.nupkg" "$version" > artifacts/release-tools/mutation-helper.json
-          test "$(ls -1 artifacts/release-tools/*.nupkg | wc -l)" -eq 1
+          test "$(ls -1 artifacts/release-tools/*.nupkg | wc -l)" -eq 4
           skill_zip="artifacts/release-tools/sharpdeps-query-$version.zip"
           git archive --worktree-attributes --mtime="$(git show -s --format=%cI HEAD)" --format=zip --output="$skill_zip" HEAD:skills sharpdeps-query
           unzip -q "$skill_zip" -d "$RUNNER_TEMP/skill-check"
@@ -187,7 +187,7 @@ jobs:
           console.log(base.endsWith('/') ? base : base + '/');
           JS
           )
-          for id in SharpDeps; do
+          for id in SharpDeps.any SharpDeps.linux-x64 SharpDeps.win-x64 SharpDeps; do
             lower="${id,,}"
             local="artifacts/release-tools/$id.$version.nupkg"
             published="$RUNNER_TEMP/$id.published.nupkg"

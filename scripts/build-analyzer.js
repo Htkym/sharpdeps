@@ -25,7 +25,8 @@ async function main() {
   );
   const file = path.join(bin, 'SharpDeps.' + definition.version + '.nupkg');
   await checkCli(file, definition.version, definition);
-  const entries = await readArchive(file, (name) => name.startsWith(prefix) && !name.endsWith('/'));
+  const any = path.join(bin, 'SharpDeps.any.' + definition.version + '.nupkg');
+  const entries = await readArchive(any, (name) => name.startsWith(prefix) && !name.endsWith('/'));
   fs.rmSync(output, { recursive: true, force: true });
   for (const [name, bytes] of Object.entries(entries)) {
     const destination = path.resolve(output, name.slice(prefix.length));

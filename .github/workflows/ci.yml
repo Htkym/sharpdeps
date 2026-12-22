@@ -151,7 +151,7 @@ jobs:
       - name: Pack and check CLI candidate
         run: |
           version="$(node -p "require('./package.json').version")"
-          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/cli
+          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true -p:BuildNativeLauncher=true -p:SharpDepsStartupDir="$RUNNER_TEMP/sharpdeps-startup" --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/cli
           pwsh -NoProfile -File eng/verification/matrix/checkers/Check-Syntamark.ps1 -Vsix sharpdeps-check.vsix -CliPackage "artifacts/cli/SharpDeps.$version.nupkg" > artifacts/cli/candidate-identity.json
           node scripts/check-mcp-mutation.js "artifacts/cli/SharpDeps.$version.nupkg" "$version" > artifacts/cli/mutation-helper.json
 

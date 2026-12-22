@@ -9,6 +9,8 @@ public static partial class CliApplication
     internal static async Task<int> TryStandaloneAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken token)
     {
         CliArguments? options = null;
+        Task<CliIndexer.Inventory>? discovery = null;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
             options = CliArguments.Parse(args);
@@ -19,12 +21,10 @@ public static partial class CliApplication
             var path = workspace.IndexPath;
             if (workspace.WorktreeReadonly || !File.Exists(path)) return ManagedCommand;
             var selection = CoordinatorUpdate.Parse(options, root, path, Guid.Empty);
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(selection.Options.TimeoutSeconds));
             var uuid = CliWorkspaceState.Open(root, false).WorkspaceUuid;
             var update = WithWorkspace(selection, uuid);
             _ = CoordinatorProtocol.Discover(root, path, uuid);
-            Task<CliIndexer.Inventory>? discovery = null;
             IndexWriter lease;
             try
             {
@@ -75,6 +75,14 @@ public static partial class CliApplication
         {
             return await ReportErrorAsync(ex is OperationCanceledException && !token.IsCancellationRequested
                 ? new CliFailure("TIMEOUT", 4) : ex, stdout, args, options);
+        }
+        finally
+        {
+            if (discovery is { IsCompletedSuccessfully: false })
+            {
+                await deadline.CancelAsync();
+                await ((Task)discovery).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
         }
     }
 }
