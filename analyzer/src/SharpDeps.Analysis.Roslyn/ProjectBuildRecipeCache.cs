@@ -22,7 +22,8 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
     string[] Analyzers, ReferenceRecipe[] References, ReferenceRecipe[] ProjectReferences)
 {
     internal const string RegexIdentity = "System.Text.RegularExpressions.Generator/System.Text.RegularExpressions.Generator.RegexGenerator";
-    internal const string RazorIdentity = "Microsoft.CodeAnalysis.Razor.Compiler/Microsoft.NET.Sdk.Razor.SourceGenerators.RazorSourceGenerator";
+    internal const string RazorGenerator = "Microsoft.NET.Sdk.Razor.SourceGenerators.RazorSourceGenerator";
+    internal const string RazorIdentity = "Microsoft.CodeAnalysis.Razor.Compiler/" + RazorGenerator;
     internal string Key => Variant.VariantKey;
     public SourceHashAlgorithm ChecksumAlgorithm { get; init; } = SourceHashAlgorithm.Sha256;
     public bool SupportsLiteralReuse { get; init; }
@@ -30,6 +31,8 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
     public string? GeneratorDeclarations { get; init; }
     public byte[]? BindingFilter { get; init; }
     public CompilerSettings? Settings { get; init; }
+
+    internal CSharpParseOptions ParseOptions() => new(LanguageVersion, DocumentationMode, preprocessorSymbols: Defines);
 
     internal ProjectBuildRecipe(ProjectVariantInfo variant, string assembly, string? output,
         CSharpParseOptions parse, CSharpCompilationOptions compile, string[] sources, string[] additional,
@@ -495,7 +498,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             !names.Members.Any(n => SymbolNameFilter.Check(bits, n)) &&
             !names.BaseTypes.Any(n => SymbolNameFilter.Check(bits, ":" + n))) return ApiImpact.None;
         var generate = !recipe.SupportsLiteralReuse;
-        var parse = new CSharpParseOptions(recipe.LanguageVersion, recipe.DocumentationMode, preprocessorSymbols: recipe.Defines);
+        var parse = recipe.ParseOptions();
         foreach (var source in generated)
         {
             if (source.GeneratorIdentity != ProjectBuildRecipe.RegexIdentity) generate = true;
@@ -524,12 +527,14 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         }
     }
 
+    private PortableExecutableReference Reference(string path) =>
+        metadata.GetOrAdd(path, static p => MetadataReference.CreateFromFile(p));
+
     private CSharpCompilation CreateCompilation(ProjectBuildRecipe recipe, CancellationToken token, out CSharpParseOptions parseOptions)
     {
         var invocation = invocations?[recipe.Key];
         var settings = recipe.Settings;
-        var parse = parseOptions = invocation?.Parse ?? new CSharpParseOptions(
-            recipe.LanguageVersion, recipe.DocumentationMode, preprocessorSymbols: recipe.Defines).WithFeatures(settings?.Features);
+        var parse = parseOptions = invocation?.Parse ?? recipe.ParseOptions().WithFeatures(settings?.Features);
         var options = invocation?.Options ?? new CSharpCompilationOptions(recipe.OutputKind, mainTypeName: recipe.Main, usings: recipe.Usings,
             optimizationLevel: recipe.Optimization, checkOverflow: recipe.Checked, allowUnsafe: recipe.Unsafe,
             platform: recipe.Platform, nullableContextOptions: recipe.Nullable,
@@ -548,8 +553,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             }
             i -= trees.Length;
             var r = recipe.References[i];
-            references[i] = metadata.GetOrAdd(r.Path, static path => MetadataReference.CreateFromFile(path))
-                .WithAliases(r.Aliases).WithEmbedInteropTypes(r.EmbedInteropTypes);
+            references[i] = Reference(r.Path).WithAliases(r.Aliases).WithEmbedInteropTypes(r.EmbedInteropTypes);
         }
         var count = trees.Length + references.Length;
         if (trees.Length < 32)
@@ -605,20 +609,10 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         }
         foreach (var path in analyzersToRun)
             LoaderFor(path).AddDependencyLocation(path);
-        var analyzers = analyzersToRun.Select(path => new AnalyzerFileReference(path, LoaderFor(path)));
         var generators = new List<ISourceGenerator>();
         var supportsLiteralReuse = invocations is not null;
-        foreach (var analyzer in analyzers)
-        {
-            analyzer.AnalyzerLoadFailed += (_, failure) =>
-            {
-                if (failure.ErrorCode != AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers)
-                    throw new InvalidDataException("Unable to load a cached generator.", failure.Exception);
-            };
-            var loaded = analyzer.GetGenerators(LanguageNames.CSharp);
-            supportsLiteralReuse = supportsLiteralReuse && loaded.All(g => KnownGenerator(g, analyzer.FullPath));
-            generators.AddRange(loaded);
-        }
+        foreach (var path in analyzersToRun)
+            supportsLiteralReuse = LoadGenerators(new(path, LoaderFor(path)), supportsLiteralReuse, generators);
         var additional = recipe.Additional.Select(path => (AdditionalText)new Input(path, Read(path, recipe.ChecksumAlgorithm, token))).ToArray();
         var driver = CSharpGeneratorDriver.Create(generators, additional, parse, new Configs(configs),
             new GeneratorDriverOptions(IncrementalGeneratorOutputKind.None, false, recipe.GeneratorBaseDirectory));
@@ -644,32 +638,34 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         recipe.SupportsLiteralReuse && generated.Length == recipe.Variant.GeneratedDocumentCount
         && generated.All(d => d.GeneratorIdentity is ProjectBuildRecipe.RegexIdentity or ProjectBuildRecipe.RazorIdentity);
 
-    internal static bool SupportsLiteralReuse(Project project)
-    {
-        foreach (var reference in project.AnalyzerReferences)
-        {
-            if (reference is not AnalyzerFileReference file || !File.Exists(file.FullPath)) return false;
-            var failed = false;
-            void Check(object? sender, AnalyzerLoadFailureEventArgs error)
-            {
-                if (error.ErrorCode != AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers)
-                    failed = true;
-            }
+    internal static bool SupportsLiteralReuse(Project project) =>
+        project.AnalyzerReferences.All(r => r is AnalyzerFileReference file && File.Exists(file.FullPath)
+            && LoadGenerators(file, checkReuse: true));
 
-            file.AnalyzerLoadFailed += Check;
-            try
-            {
-                if (!file.GetGenerators(LanguageNames.CSharp).All(g => KnownGenerator(g, file.FullPath)) || failed)
-                    return false;
-            }
-            finally { file.AnalyzerLoadFailed -= Check; }
+    private static bool LoadGenerators(AnalyzerFileReference file, bool checkReuse, List<ISourceGenerator>? destination = null)
+    {
+        var failed = false;
+        file.AnalyzerLoadFailed += OnFailure;
+        try
+        {
+            var loaded = file.GetGenerators(LanguageNames.CSharp);
+            var reusable = checkReuse && loaded.All(g => KnownGenerator(g, file.FullPath));
+            destination?.AddRange(loaded);
+            return reusable && !failed;
         }
-        return true;
+        finally { file.AnalyzerLoadFailed -= OnFailure; }
+
+        void OnFailure(object? sender, AnalyzerLoadFailureEventArgs error)
+        {
+            if (error.ErrorCode == AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers) return;
+            if (destination != null) throw new InvalidDataException("Unable to load a cached generator.", error.Exception);
+            failed = true;
+        }
     }
 
     private static bool KnownGenerator(ISourceGenerator generator, string path)
         => KnownSdkGenerator(generator) ||
-            generator.GetGeneratorType().FullName == "Microsoft.NET.Sdk.Razor.SourceGenerators.RazorSourceGenerator"
+            generator.GetGeneratorType().FullName == ProjectBuildRecipe.RazorGenerator
             && SdkRazorCompiler([path]) == path;
 
     private static bool KnownSdkGenerator(ISourceGenerator generator)
