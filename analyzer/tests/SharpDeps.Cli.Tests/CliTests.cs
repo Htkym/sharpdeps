@@ -664,6 +664,8 @@ public sealed partial class CliTests
             IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true)).Code);
         Assert.Throws<CliFailure>(() => CoordinatorProtocol.Decode<CoordinatorRequest>(
             Encoding.UTF8.GetBytes("{\"protocol\":1,\"protocol\":99}")));
+        Assert.Throws<CliFailure>(() => CoordinatorProtocol.Decode<CoordinatorReply>(
+            """{"result":{"files":2,"f\u0069les":1}}"""u8.ToArray()));
         Assert.Throws<CliFailure>(() => CoordinatorProtocol.Decode<CoordinatorRequest>([0xff, 0xfe]));
         using var tooLarge = new MemoryStream([0xff, 0xff, 0xff, 0x7f]);
         await Assert.ThrowsAsync<CliFailure>(() => CoordinatorProtocol.ReadAsync<CoordinatorRequest>(tooLarge, deadline.Token));
