@@ -39,8 +39,11 @@
     <ProjectReference Include="..\SharpDeps.Analysis.Markdown\SharpDeps.Analysis.Markdown.csproj" />
   </ItemGroup>
   <Target Name="PackMcpServerManifest">
-    <WriteLinesToFile File="$(IntermediateOutputPath)server.json"
-                      Lines="$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/.mcp/server.template.json').Replace('@PACKAGE_VERSION@', '$(PackageVersion)'))"
+    <PropertyGroup>
+      <_McpManifest>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/.mcp/server.template.json').Replace('@PACKAGE_VERSION@', '$(PackageVersion)').TrimEnd().ReplaceLineEndings('&#13;&#10;'))</_McpManifest>
+      <_McpFinalCR Condition="!$([MSBuild]::IsOSPlatform('Windows'))">%0D</_McpFinalCR>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)server.json" Lines="$(_McpManifest)$(_McpFinalCR)"
                       Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <TfmSpecificPackageFile Include="$(IntermediateOutputPath)server.json" PackagePath=".mcp/server.json" />
