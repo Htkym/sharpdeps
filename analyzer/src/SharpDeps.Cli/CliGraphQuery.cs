@@ -142,37 +142,32 @@ public static partial class CliApplication
                     return (output.ToString().Trim(), exit != 0);
                 }
             }
-            return (await QueryAsync(host, workspace, tool, input, token, session, pending), false);
+            var trusted = host.Has("trusted");
+            if (tool == "read" && !trusted) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
+            if (!File.Exists(workspace.IndexPath)) throw new CliFailure("INDEX_MISSING", 3);
+            if (trusted && !workspace.WorktreeReadonly && (tool == "check_docs"
+                || tool == "locate" && input.TryGetProperty("scope", out var scope) && scope.GetString() == "docs"))
+            {
+                if (pending?.IsValueCreated == true && await pending.Value is { } owner)
+                    await UpdateResidentAsync(owner, workspace, false, token);
+                else await IncrementalSyncPlanner.SyncMarkdownAsync(workspace.Root, workspace.IndexPath, token);
+            }
+            var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
+            if (host.Has("map"))
+            {
+                using var reader = IndexReader.Open(workspace.IndexPath, uuid, token);
+                return (Map(reader.MapSnapshot(workspace.OverlayPath, token)), false);
+            }
+            var request = new QueryRequest(uuid,input,trusted,workspace.WorktreeReadonly);
+            var text = session is null || workspace.WorktreeReadonly
+                ? IndexTools.Query(workspace.Root, workspace.IndexPath, tool, request, host.Has("json"), token, workspace.OverlayPath)
+                : session.Query(workspace.Root, tool, request, host.Has("json"), token);
+            return (text, false);
         }
-        catch (Exception error) when (error is not OutOfMemoryException and not OperationCanceledException)
+        catch (Exception error) when (host.Command == "mcp" && error is not OutOfMemoryException and not OperationCanceledException)
         {
             return (Message(GraphFailure(error).Code, error), true);
         }
-    }
-
-    private static async Task<string> QueryAsync(CliArguments options, CliWorkspace workspace, string tool,
-        JsonElement input, CancellationToken token, IndexToolSession? session = null, Lazy<Task<CliCoordinator?>>? pending = null)
-    {
-        var trusted = options.Has("trusted");
-        if (tool == "read" && !trusted) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
-        if (!File.Exists(workspace.IndexPath)) throw new CliFailure("INDEX_MISSING", 3);
-        if (trusted && !workspace.WorktreeReadonly && (tool == "check_docs"
-            || tool == "locate" && input.TryGetProperty("scope", out var scope) && scope.GetString() == "docs"))
-        {
-            if (pending?.IsValueCreated == true && await pending.Value is { } owner)
-                await UpdateResidentAsync(owner, workspace, false, token);
-            else await IncrementalSyncPlanner.SyncMarkdownAsync(workspace.Root, workspace.IndexPath, token);
-        }
-        var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
-        if (options.Has("map"))
-        {
-            using var reader = IndexReader.Open(workspace.IndexPath, uuid, token);
-            return Map(reader.MapSnapshot(workspace.OverlayPath, token));
-        }
-        var request = new QueryRequest(uuid,input,trusted,workspace.WorktreeReadonly);
-        return session is null || workspace.WorktreeReadonly
-            ? IndexTools.Query(workspace.Root, workspace.IndexPath, tool, request, options.Has("json"), token, workspace.OverlayPath)
-            : session.Query(workspace.Root, tool, request, options.Has("json"), token);
     }
 
     private static string Map(IndexSnapshot snapshot)

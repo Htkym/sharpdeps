@@ -42,10 +42,12 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         public override string ToString() => $"{Kind} {FullName} [#{Sid}] at {Path}:{StartLine}-{EndLine}" + (StaleLines ? " [stale-lines]" : "");
     }
 
+    internal sealed record ImpactTarget(int Group, string Label);
+
     internal sealed class Cache
     {
         internal readonly Dictionary<int,Symbol> Symbols = [];
-        private Dictionary<int,(int Group,string Label)>? impactTargets;
+        private Dictionary<int,ImpactTarget>? impactTargets;
         internal readonly Dictionary<Edge,(string Path, int Line)> Sites = [];
         internal CsrGraphCache? Graph;
         internal CsrGraphCache? PreviousGraph;
@@ -56,7 +58,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             return Graph;
         }
 
-        internal Dictionary<int,(int Group,string Label)> PrepareImpact(IndexReader reader, CancellationToken token)
+        internal Dictionary<int,ImpactTarget> PrepareImpact(IndexReader reader, CancellationToken token)
         {
             if (impactTargets != null) return impactTargets;
             Adjacency(reader,token);
@@ -65,14 +67,14 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                     ELSE full_name END FROM symbols s WHERE kind IN (10,11,12,14)
                 """);
             using var rows = command.ExecuteReader();
-            var result = new Dictionary<int,(int,string)>();
+            var result = new Dictionary<int,ImpactTarget>();
             while (rows.Read())
             {
                 token.ThrowIfCancellationRequested();
                 var kind = rows.GetInt32(1);
                 var label = rows.GetString(2);
                 if (kind == 14 && label.LastIndexOf('.') is > 0 and var end) label = label[..end];
-                result.Add(rows.GetInt32(0),(kind switch { 14 => 0, 12 => 1, _ => 2 },label));
+                result.Add(rows.GetInt32(0),new(kind switch { 14 => 0, 12 => 1, _ => 2 },label));
             }
             return impactTargets = result;
         }
@@ -215,7 +217,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         using var rows = cmd.ExecuteReader();
         if (!rows.Read()) throw new IndexStoreException("SYMBOL_NOT_FOUND","Unknown #sid. Use locate first.");
         return cache.Symbols[sid] = new(sid,rows.GetString(0),rows.GetString(1),Names[rows.GetInt32(2)],rows.GetString(3),
-            rows.GetInt32(4),rows.GetInt32(5),rows.GetBoolean(6),rows.GetInt32(7));
+            rows.GetInt32(4),rows.GetInt32(5),rows.GetInt64(6) != 0,rows.GetInt32(7));
     }
 
     private List<Symbol> Find(string query, int limit)

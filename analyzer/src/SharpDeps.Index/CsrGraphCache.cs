@@ -29,12 +29,13 @@ internal sealed class CsrGraphCache
     private const byte FollowOutgoing = 1, ContainsMembers = 2;
     private readonly byte[] impactDirections;
     private const int MaximumEdges = IndexSnapshotValidator.MaximumCollectionItems * 2;
-    private readonly Dictionary<(int Sid,bool Incoming),List<Edge>> changes = [];
-    private List<(int Sid, bool ViaImplementation, bool First)>? spareQueue;
+    private readonly Dictionary<int,List<Edge>> outgoingChanges = [], incomingChanges = [];
+    private readonly record struct ImpactStep(int Sid, bool ViaImplementation, bool First);
+    private ImpactStep[]? spareQueue;
     private long BaseEpoch { get; init; }
 
     internal bool IsTest(int sid) => sid >= 0 && sid < tests.Length && tests[sid];
-    internal int InDegree(int sid) => changes.ContainsKey((sid,true)) ? Adjacent(sid,"incoming").Count()
+    internal int InDegree(int sid) => incomingChanges.ContainsKey(sid) ? Adjacent(sid,"incoming").Count()
         : Offset(sid+1,true) - Offset(sid,true);
 
     private CsrGraphCache(CsrGraphCache previous, BitArray flags)
@@ -82,14 +83,14 @@ internal sealed class CsrGraphCache
         foreach (var e in ReadEdges("csr_overrides"))
         {
             if (++countChanges > MaximumEdges || !Valid(e) || e.Hits < 0) throw Invalid();
-            Add((e.Source,false),e);
-            Add((e.Target,true),e);
+            Add(graph.outgoingChanges,e.Source,e);
+            Add(graph.incomingChanges,e.Target,e);
         }
         return graph;
 
-        void Add((int,bool) key,Edge edge)
+        static void Add(Dictionary<int,List<Edge>> changes,int key,Edge edge)
         {
-            if (!graph.changes.TryGetValue(key,out var list)) graph.changes.Add(key,list = []);
+            if (!changes.TryGetValue(key,out var list)) changes.Add(key,list = []);
             list.Add(edge);
         }
 
@@ -231,7 +232,7 @@ internal sealed class CsrGraphCache
     {
         private int i = graph.Offset(sid,inbound), j;
         private readonly int end = graph.Offset(sid+1,inbound);
-        private readonly List<Edge>? delta = graph.changes.Count == 0 ? null : graph.changes.GetValueOrDefault((sid,inbound));
+        private readonly List<Edge>? delta = (inbound ? graph.incomingChanges : graph.outgoingChanges).GetValueOrDefault(sid);
 
         internal bool Next(out Edge edge)
         {
@@ -262,13 +263,13 @@ internal sealed class CsrGraphCache
     {
         const byte via = 1, direct = 2, members = 4;
         var seen = new byte[forward.Length];
-        var queue = Interlocked.Exchange(ref spareQueue, null) ?? [];
-        queue.Clear();
+        var queue = Interlocked.Exchange(ref spareQueue, null) ?? new ImpactStep[256];
+        var count = 0;
         foreach (var root in roots) Visit(root, true);
         var start = 0;
-        for (var depth = 0; depth <= 8 && start < queue.Count; depth++)
+        for (var depth = 0; depth <= 8 && start < count; depth++)
         {
-            var end = queue.Count;
+            var end = count;
             for (; start < end; start++)
             {
                 token.ThrowIfCancellationRequested();
@@ -300,14 +301,18 @@ internal sealed class CsrGraphCache
 
         bool HasOutgoing(int id, byte direction)
             => id < impactDirections.Length && (impactDirections[id] & direction) != 0 ||
-                changes.Count != 0 && changes.ContainsKey((id,false));
+                outgoingChanges.ContainsKey(id);
 
         void Visit(int id, bool includeMembers, bool viaImplementation = false)
         {
             if (id is < 1 or > MaximumSid) throw Invalid();
             if (id >= seen.Length) Array.Resize(ref seen, Math.Max(id + 1, seen.Length * 2));
             var state = seen[id];
-            if (state == 0 || !viaImplementation && (state & direct) == 0) queue.Add((id,viaImplementation,state == 0));
+            if (state == 0 || !viaImplementation && (state & direct) == 0)
+            {
+                if (count == queue.Length) Array.Resize(ref queue, count * 2);
+                queue[count++] = new(id,viaImplementation,state == 0);
+            }
             seen[id] |= viaImplementation ? via : direct;
             if (!includeMembers || (state & members) != 0) return;
             seen[id] |= members;

@@ -74,7 +74,7 @@ public static partial class CliApplication
                 sdkProbe = "not-run", toolTargetFramework = "net11.0", indexing = "trusted target SDK/MSBuild required" });
         var input = options.GraphRequest();
         var tool = options.Command == "sync" ? "status" : options.Command.Replace('-', '_');
-        var result = await QueryAsync(options, CliWorkspace.Resolve(options), tool, input, token);
+        var (result, _) = await CallAsync(options, CliWorkspace.Resolve(options), tool, input, token);
         await stdout.WriteLineAsync(result);
         return 0;
     }
