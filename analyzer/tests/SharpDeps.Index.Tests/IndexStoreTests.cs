@@ -848,6 +848,19 @@ public sealed class IndexStoreTests
     private static byte[] Pack(CsrGraphCache.Edge[] edges) => CsrGraphCache.PackOrdered(edges.Length,
         edges.OrderBy(e => e.Source).ThenBy(e => e.Target).ThenBy(e => e.Kind));
 
+    [Fact]
+    public void DirectPathAfterImplementationReachesMembersAndPropagatesToTheContainingTypeOnce()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var graph = new CsrGraphCache(Pack([
+            new(1,2,1), new(3,1,4), new(2,3,4), new(2,2,1), new(2,4,20),
+            new(5,2,1), new(6,2,3), new(7,2,20), new(8,7,1)
+        ]), token);
+        var reached = new List<int>();
+        graph.Impact([1], reached.Add, token);
+        Assert.Equal([1,2,3,7,4,5,6,8], reached);
+    }
+
     [Fact(DisplayName = "Shortest paths and reverse impact agree with directed breadth-first distances")]
     public void DirectedDistances()
     {

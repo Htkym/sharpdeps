@@ -24,8 +24,10 @@ internal sealed class CsrGraphCache
     private readonly Dictionary<int,int>? largeCounts;
     private readonly BitArray tests;
     private readonly int[] forward, reverse, incoming;
-    private const byte FollowOutgoing = 1, ContainsMembers = 2;
+    private const byte FollowOutgoing = 1, ContainsMembers = 2, SelfImplements = 4;
+    private const byte OutgoingChange = 8, IncomingChange = 16;
     private readonly byte[] impactDirections;
+    private byte[]? changes;
     private const int MaximumEdges = MaximumCollectionItems * 2;
     private readonly Dictionary<int,List<Edge>> outgoingChanges = [], incomingChanges = [];
     private readonly record struct ImpactStep(int Sid, bool ViaImplementation, bool First);
@@ -78,11 +80,19 @@ internal sealed class CsrGraphCache
             else graph = new((byte[])row[1],token,flags) { BaseEpoch = epoch };
         }
         var countChanges = 0;
+        var maximum = 0;
         foreach (var e in ReadEdges("csr_overrides"))
         {
             if (++countChanges > MaximumEdges || !Valid(e) || e.Hits < 0) throw Invalid();
+            maximum = Math.Max(maximum,Math.Max(e.Source,e.Target));
             Add(graph.outgoingChanges,e.Source,e);
             Add(graph.incomingChanges,e.Target,e);
+        }
+        if (maximum != 0)
+        {
+            graph.changes = new byte[maximum + 1];
+            foreach (var id in graph.outgoingChanges.Keys) graph.changes[id] |= OutgoingChange;
+            foreach (var id in graph.incomingChanges.Keys) graph.changes[id] |= IncomingChange;
         }
         return graph;
 
@@ -199,6 +209,7 @@ internal sealed class CsrGraphCache
             }
             if (kind is 1 or 3 or 11 || source == target) impactDirections[source] |= FollowOutgoing;
             if (kind == 20) impactDirections[source] |= ContainsMembers;
+            if (source == target && kind == 1) impactDirections[source] |= SelfImplements;
             previous = source;
             forward[source + 1]++;
             reverse[target]++;
@@ -227,11 +238,14 @@ internal sealed class CsrGraphCache
     private int Offset(int sid, bool inbound)
         => sid < forward.Length ? (inbound ? reverse : forward)[sid] : incoming.Length;
 
+    private bool Changed(int id, byte side) => changes != null && id < changes.Length && (changes[id] & side) != 0;
+
     private struct Cursor(CsrGraphCache graph, int sid, bool inbound)
     {
         private int i = graph.Offset(sid,inbound), j;
         private readonly int end = graph.Offset(sid+1,inbound);
-        private readonly List<Edge>? delta = (inbound ? graph.incomingChanges : graph.outgoingChanges).GetValueOrDefault(sid);
+        private readonly List<Edge>? delta = graph.Changed(sid, inbound ? IncomingChange : OutgoingChange)
+            ? (inbound ? graph.incomingChanges : graph.outgoingChanges)[sid] : null;
 
         internal bool Next(out int other, out int kind)
         {
@@ -296,11 +310,12 @@ internal sealed class CsrGraphCache
                 var (id, viaImplementation, first) = queue[start];
                 if (first) reached(id);
                 if (depth == 8) continue;
-                for (var side = HasOutgoing(id, FollowOutgoing) ? 0 : 1; side <= 1; side++)
+                for (var side = HasOutgoing(id, first ? FollowOutgoing : SelfImplements) ? 0 : 1; side <= 1; side++)
                 {
                     var cursor = new Cursor(this,id,side == 1);
                     while (cursor.Next(out var other, out var kind))
                     {
+                        if (!first && kind is not (1 or 3 or 20)) continue;
                         if (side == 0 && other != id)
                         {
                             if (kind is 1 or 3 or 11) Visit(other, false, kind != 11);
@@ -319,7 +334,7 @@ internal sealed class CsrGraphCache
 
         bool HasOutgoing(int id, byte direction)
             => id < impactDirections.Length && (impactDirections[id] & direction) != 0 ||
-                outgoingChanges.ContainsKey(id);
+                Changed(id,OutgoingChange);
 
         void Visit(int id, bool includeMembers, bool viaImplementation = false)
         {

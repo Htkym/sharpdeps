@@ -1,6 +1,7 @@
 namespace SharpDeps.Index;
 
 using System.Buffers;
+using System.Collections;
 using System.Text.Json.Serialization;
 using Edge = SharpDeps.Index.CsrGraphCache.Edge;
 
@@ -38,12 +39,12 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         public override string ToString() => $"{Kind} {FullName} [#{Sid}] at {Path}:{StartLine}-{EndLine}" + (StaleLines ? " [stale-lines]" : "");
     }
 
-    internal sealed record ImpactTarget(int Group, string Label);
+    internal sealed record ImpactTargets(int[] BySid, List<(int Group, string Label)> Labels);
 
     internal sealed class Cache
     {
         internal readonly Dictionary<int,Symbol> Symbols = [];
-        private Dictionary<int,ImpactTarget>? impactTargets;
+        private ImpactTargets? impactTargets;
         internal readonly Dictionary<Edge,(string Path, int Line)> Sites = [];
         internal CsrGraphCache? Graph;
         internal CsrGraphCache? PreviousGraph;
@@ -54,25 +55,39 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             return Graph;
         }
 
-        internal Dictionary<int,ImpactTarget> PrepareImpact(IndexReader reader, CancellationToken token)
+        internal ImpactTargets PrepareImpact(IndexReader reader, CancellationToken token)
         {
             if (impactTargets != null) return impactTargets;
             Adjacency(reader,token);
+            using var maximum = reader.Command("SELECT coalesce(max(sid),0) FROM symbols");
+            if (maximum.ExecuteScalar() is not long size || size is < 0 or > CsrGraphCache.MaximumSid)
+                throw InvalidSnapshot("Invalid symbol ID.");
+            var bySid = new int[size + 1];
+            var labels = new List<(int, string)>();
+            var ids = new Dictionary<(int, string),int>();
             using var command = reader.Command("""
                 SELECT sid,kind,CASE WHEN kind IN (10,11) THEN (SELECT path FROM files WHERE file_id=s.file_id)
                     ELSE full_name END FROM symbols s WHERE kind IN (10,11,12,14)
                 """);
             using var rows = command.ExecuteReader();
-            var result = new Dictionary<int,ImpactTarget>();
             while (rows.Read())
             {
                 token.ThrowIfCancellationRequested();
+                var sid = rows.GetInt64(0);
+                if (sid < 1 || sid > size || bySid[sid] != 0) throw InvalidSnapshot("Invalid impact target.");
                 var kind = rows.GetInt32(1);
                 var label = rows.GetString(2);
                 if (kind == 14 && label.LastIndexOf('.') is > 0 and var end) label = label[..end];
-                result.Add(rows.GetInt32(0),new(kind switch { 14 => 0, 12 => 1, _ => 2 },label));
+                var target = (kind switch { 14 => 0, 12 => 1, _ => 2 },label);
+                if (!ids.TryGetValue(target, out var id))
+                {
+                    labels.Add(target);
+                    id = labels.Count;
+                    ids.Add(target,id);
+                }
+                bySid[sid] = id;
             }
-            return impactTargets = result;
+            return impactTargets = new(bySid,labels);
         }
 
         internal (string Path, SourceFile? File) LastEdit;
@@ -366,13 +381,20 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         const int budget = 1900;
         var limit = Number("limit",0);
         var capacity = limit == 0 ? budget / 3 : limit;
-        HashSet<string>[] distinct = [[],[],[]];
+        var distinct = new BitArray(targets.Labels.Count);
         Graph.Impact(Seeds(), sid =>
         {
-            if (!targets.TryGetValue(sid, out var target)) return;
-            var (group, label) = target;
-            if (groups[group].Count == capacity) truncated |= !distinct[group].Contains(label);
-            else if (distinct[group].Add(label)) groups[group].Add(label);
+            if (sid >= targets.BySid.Length) return;
+            var id = targets.BySid[sid] - 1;
+            if (id < 0) return;
+            var (group, label) = targets.Labels[id];
+            if (truncated && groups[group].Count == capacity || distinct[id]) return;
+            if (groups[group].Count == capacity) truncated = true;
+            else
+            {
+                distinct[id] = true;
+                groups[group].Add(label);
+            }
         }, token);
         if (limit == 0)
         {

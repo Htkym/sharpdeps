@@ -234,6 +234,11 @@ public sealed partial class IncrementalSyncTests
         var shortList = JsonElement.Parse(session.Query(Root, "relations", limited, token: token));
         Assert.True(shortList.GetProperty("truncated").GetBoolean());
         Assert.Equal("Sales.Direct", Assert.Single(shortList.GetProperty("affectedTests").EnumerateArray()).GetString());
+        var sameClass = JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid,
+            mode = "impact", symbols = new[] { "Sales.Direct.Read", "Sales.Direct.AlsoRead" }, limit = 1 });
+        var distinct = JsonElement.Parse(session.Query(Root, "relations", sameClass, token: token));
+        Assert.Equal("Sales.Direct", Assert.Single(distinct.GetProperty("affectedTests").EnumerateArray()).GetString());
+        Assert.False(distinct.GetProperty("truncated").GetBoolean());
         Assert.Equal(["Sales.Inherited"], Tests("Sales.Base", "Sales.Derived.One"));
         Assert.Equal(["Sales.Inherited"], Tests("Sales.Derived.One", "Sales.Base"));
         Assert.DoesNotContain("Sales.Different", Tests("Sales.Handler"));
