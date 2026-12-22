@@ -9,20 +9,9 @@
 
 namespace SharpDeps.Analysis.Roslyn.Evidence;
 
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
-using Microsoft.CodeAnalysis.Text;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Diagnostics;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn.Symbols;
 using static SharpDeps.Analysis.Roslyn.Evidence.EvidenceMetadata;
 
 /// <summary>Reference kinds that the operation collector does not turn into edges.</summary>

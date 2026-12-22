@@ -1,13 +1,5 @@
 namespace SharpDeps.Analysis.Roslyn.Evidence;
 
-using System.Text;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Text;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Contracts.Harness;
-
 public sealed record CollectedEvidence(
     EvidenceRecord Evidence,
     string SourceVariantId,

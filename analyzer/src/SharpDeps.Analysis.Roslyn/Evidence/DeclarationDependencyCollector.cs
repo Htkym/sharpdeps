@@ -1,15 +1,7 @@
 namespace SharpDeps.Analysis.Roslyn.Evidence;
 
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Text;
 using System.Collections.Immutable;
 using static SharpDeps.Analysis.Roslyn.Evidence.EvidenceMetadata;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn.Symbols;
 
 public sealed class DeclarationDependencyCollector
 {

@@ -1,10 +1,5 @@
 namespace SharpDeps.Analysis.Roslyn;
 
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using SharpDeps.Analysis.Core.Diagnostics;
-using SharpDeps.Analysis.Roslyn.Symbols;
-
 internal sealed partial class ProjectBuildRecipeCache
 {
     private sealed record Invocation(ProjectBuildRecipe Recipe, CSharpParseOptions Parse, CSharpCompilationOptions Options);

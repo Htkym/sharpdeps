@@ -1,12 +1,5 @@
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Text;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Core.Identity;
-
 public sealed record SymbolDeclarationLocation(
     string DocumentId,
     string RelativePath,

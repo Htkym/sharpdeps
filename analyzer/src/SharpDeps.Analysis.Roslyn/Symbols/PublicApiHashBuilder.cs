@@ -1,9 +1,5 @@
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
-using Microsoft.CodeAnalysis;
-using System.Security.Cryptography;
-using System.Text;
-
 public static class PublicApiHashBuilder
 {
     private static readonly SymbolDisplayFormat Signature = new(

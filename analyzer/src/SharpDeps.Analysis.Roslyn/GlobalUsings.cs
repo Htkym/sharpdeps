@@ -1,0 +1,12 @@
+global using System.Collections.Concurrent;
+global using System.Security.Cryptography;
+global using System.Text;
+global using Microsoft.CodeAnalysis;
+global using Microsoft.CodeAnalysis.CSharp;
+global using Microsoft.CodeAnalysis.CSharp.Syntax;
+global using Microsoft.CodeAnalysis.Text;
+global using SharpDeps.Analysis.Contracts;
+global using SharpDeps.Analysis.Contracts.Harness;
+global using SharpDeps.Analysis.Core.Diagnostics;
+global using SharpDeps.Analysis.Core.Identity;
+global using SharpDeps.Analysis.Roslyn.Symbols;

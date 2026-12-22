@@ -1,11 +1,5 @@
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Text;
-using System.Security.Cryptography;
-using System.Text;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Core.Text;
 
 /// <summary>
@@ -38,7 +32,7 @@ public sealed partial class SourceDocumentRegistry(string rootId, string rootDir
     private readonly string _rootId = rootId;
     private readonly string _rootDirectory = rootDirectory;
     private readonly string _packageRootId = packageRootId ?? rootId;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SourceDocument> _byPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, SourceDocument> _byPath = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _generatedPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SourceDocument> _generatedByIdentity = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SourceDocument> _generatedByTree = new(StringComparer.OrdinalIgnoreCase);

@@ -1,8 +1,5 @@
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
-using Microsoft.CodeAnalysis;
-using System.Text;
-
 internal static class SymbolOutlineExtractor
 {
     internal static string? Extract(INamedTypeSymbol type, IReadOnlyList<SymbolDeclarationLocation> declarations,

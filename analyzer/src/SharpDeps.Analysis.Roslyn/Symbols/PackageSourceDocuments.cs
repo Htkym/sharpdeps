@@ -1,10 +1,5 @@
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
-using System.Security.Cryptography;
-using System.Text;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Core.Identity;
-
 /// <summary>A fail-closed package binding or registration failure, without local cache paths.</summary>
 public sealed class PackageDocumentRegistrationException(string code, string message) : InvalidOperationException(message)
 {
@@ -64,6 +59,6 @@ public sealed partial class SourceDocumentRegistry
         return document;
     }
 
-    public bool IsPackageTree(string variantKey, Microsoft.CodeAnalysis.SyntaxTree tree)
+    public bool IsPackageTree(string variantKey, SyntaxTree tree)
         => !string.IsNullOrEmpty(tree.FilePath) && _packageByTree.ContainsKey(TreeKey(variantKey, tree.FilePath));
 }

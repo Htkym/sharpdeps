@@ -1,8 +1,6 @@
 namespace SharpDeps.Analysis.Roslyn;
 
 using System.Text.RegularExpressions;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
 
 public sealed record JavaScriptSource(string SourceId, string Path, string ContentHash, string Text)
 {

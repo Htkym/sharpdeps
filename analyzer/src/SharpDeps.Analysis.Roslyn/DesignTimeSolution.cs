@@ -1,13 +1,10 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using Microsoft.Build.Construction;
 using Microsoft.Build.Evaluation;
 using Microsoft.Build.Evaluation.Context;
 using Microsoft.Build.Execution;
 using Microsoft.Build.Framework;
-using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
-using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Analysis.Core.Text;
 
 namespace SharpDeps.Analysis.Roslyn;

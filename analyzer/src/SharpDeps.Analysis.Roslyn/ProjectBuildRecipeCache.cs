@@ -1,23 +1,13 @@
 namespace SharpDeps.Analysis.Roslyn;
 
-using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
-using System.Security.Cryptography;
-using System.Text;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
-using Microsoft.CodeAnalysis.Text;
-using SharpDeps.Analysis.Core.Diagnostics;
-using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
 
 internal sealed record ReferenceRecipe(string Path, string[] Aliases, bool EmbedInteropTypes);
 

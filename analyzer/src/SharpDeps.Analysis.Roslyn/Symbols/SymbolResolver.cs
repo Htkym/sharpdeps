@@ -8,9 +8,7 @@
 
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
-using Microsoft.CodeAnalysis;
 using SharpDeps.Analysis.Roslyn.Evidence;
 
 public sealed class SymbolResolver
@@ -63,8 +61,8 @@ public sealed class SymbolResolver
         if (ids.TryGetValue(target, out var id)) return id;
         var key = SymbolIndexBuilder.TypeKeyOf(target);
         return ids.GetOrAdd(target, DeclaringVariantOf(target, ownerVariantKey) is { } variantKey
-            ? Core.Identity.Identity.TypeId(variantKey, key)
-            : Core.Identity.Identity.ExternalTypeId(AssemblyIdentityOf(target), key));
+            ? Identity.TypeId(variantKey, key)
+            : Identity.ExternalTypeId(AssemblyIdentityOf(target), key));
     }
 
     /// <summary>Resolves the id of a member, or null when it cannot be determined.</summary>
@@ -78,7 +76,7 @@ public sealed class SymbolResolver
 
         var key = SymbolIndexBuilder.MemberKey(member, containingType, out _);
         var owner = DeclaringVariantOf(containingType, ownerVariantKey) ?? AssemblyIdentityOf(containingType);
-        return ids.GetOrAdd(member, Core.Identity.Identity.MemberId(owner, key));
+        return ids.GetOrAdd(member, Identity.MemberId(owner, key));
     }
 
     public static ISymbol? NormalizeHarnessMember(ISymbol? member)

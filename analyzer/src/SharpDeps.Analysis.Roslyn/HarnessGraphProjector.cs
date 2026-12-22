@@ -1,10 +1,6 @@
 namespace SharpDeps.Analysis.Roslyn;
 
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
 using static SharpDeps.Analysis.Roslyn.Evidence.EvidenceMetadata;
 
 /// <summary>Persisted project scope comes from the trusted owner; Key is the loader's variant key.</summary>

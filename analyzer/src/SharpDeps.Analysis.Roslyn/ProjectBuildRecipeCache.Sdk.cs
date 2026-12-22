@@ -3,12 +3,7 @@ namespace SharpDeps.Analysis.Roslyn;
 using System.Collections.Immutable;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
-using Microsoft.CodeAnalysis.Text;
-using SharpDeps.Analysis.Core.Diagnostics;
 
 internal sealed partial class ProjectBuildRecipeCache
 {

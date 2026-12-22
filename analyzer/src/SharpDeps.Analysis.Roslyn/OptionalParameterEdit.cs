@@ -1,13 +1,5 @@
 namespace SharpDeps.Analysis.Roslyn;
 
-using System.Security.Cryptography;
-using System.Text;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Text;
-using SharpDeps.Analysis.Roslyn.Symbols;
-
 internal sealed record OptionalParameterEdit(BaseMethodDeclarationSyntax Method, TextSpan Inserted, SourceText Previous)
 {
     internal bool Constructor => Method is ConstructorDeclarationSyntax;

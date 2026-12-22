@@ -1,5 +1,3 @@
-using Microsoft.CodeAnalysis;
-
 namespace SharpDeps.Analysis.Roslyn;
 
 internal sealed class SemanticColdLoad(Workspace? workspace, Solution? solution, SemanticLoadResult result) : IDisposable

@@ -1,9 +1,6 @@
 namespace SharpDeps.Analysis.Roslyn.Evidence;
 
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
-using SharpDeps.Analysis.Core.Identity;
 
 internal sealed partial class EvidenceTree
 {

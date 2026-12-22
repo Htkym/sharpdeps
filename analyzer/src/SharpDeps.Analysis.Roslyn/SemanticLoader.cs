@@ -1,13 +1,8 @@
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Core.Diagnostics;
-using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
-using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.MSBuild;
-using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Core.Xml;
 using SharpDeps.Analysis.Core.Paths;
 
@@ -229,7 +224,7 @@ public static class SemanticLoader
         Dictionary<ProjectId, HashSet<ProjectId>> dependencies;
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> referenceMap;
         using (PhaseMetrics.Measure("semantic.reference-map"))
-            referenceMap = Symbols.SemanticReferenceMap.Build(solution, KeyOf, out dependencies);
+            referenceMap = SemanticReferenceMap.Build(solution, KeyOf, out dependencies);
         var builds = await BuildCompilationsAsync(solution, KeyOf, dependencies, limitations, cancellationToken);
 
         var variants = new List<ProjectVariantInfo>();
@@ -376,8 +371,8 @@ public static class SemanticLoader
     internal static GeneratedSourceDocumentInfo DescribeGeneratedDocument(string content, string hintName,
         string? path, string variantKey, string projectName, Action<ProbeLimitation> reportIssue)
     {
-        var bytes = System.Text.Encoding.UTF8.GetBytes(content);
-        var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+        var bytes = Encoding.UTF8.GetBytes(content);
+        var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
         var truncated = content.Length > MaxGeneratedDocumentChars;
         if (truncated)
             reportIssue(new("semantic.generatedDocumentTooLarge",
@@ -575,7 +570,7 @@ public static class SemanticLoader
     private static string? TryGetTargetFramework(Project project)
     {
         var framework = TargetFrameworkFromPath(project.OutputFilePath) ?? FrameworkFromName(project.Name);
-        if (framework != null || project.ParseOptions is not Microsoft.CodeAnalysis.CSharp.CSharpParseOptions options)
+        if (framework != null || project.ParseOptions is not CSharpParseOptions options)
             return framework;
         return options.PreprocessorSymbolNames.Where(name => name.StartsWith("NET", StringComparison.Ordinal))
             .Order(StringComparer.Ordinal).Select(name => name.ToLowerInvariant().Replace('_','.')).FirstOrDefault(IsFramework);
