@@ -225,7 +225,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         try
                         {
                             built?.AdoptCommittedState?.Invoke();
-                            if (built != null) queries?.Prepare(writer.WorkspaceUuid, operation.Token);
+                            queries?.Prepare(writer.WorkspaceUuid, operation.Token);
                             if (built != null && monitor != null) _ = writer.ScheduleCheckpointAsync();
                         }
                         catch (Exception)

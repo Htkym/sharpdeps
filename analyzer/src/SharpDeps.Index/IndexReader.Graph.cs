@@ -1,30 +1,43 @@
 namespace SharpDeps.Index;
 
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SharpDeps.Analysis.Core.Text;
 using Edge = SharpDeps.Index.CsrGraphCache.Edge;
+
+internal readonly record struct QueryRequest(Guid Workspace, JsonElement Arguments, bool Trusted, bool WorktreeReadonly)
+{
+    internal QueryRequest(JsonElement args) : this(args.GetProperty("workspaceUuid").GetGuid(), args,
+        args.TryGetProperty("trusted", out var trusted) && trusted.GetBoolean(),
+        args.TryGetProperty("worktreeReadonly", out var shared) && shared.GetBoolean()) { }
+}
 
 public static class IndexTools
 {
     public static string Query(string root, string indexPath, string tool, JsonElement arguments,
         bool json = false, CancellationToken cancellationToken = default, string? overlay = null)
+        => Query(root,indexPath,tool,new QueryRequest(arguments),json,cancellationToken,overlay);
+
+    internal static string Query(string root, string indexPath, string tool, QueryRequest request,
+        bool json, CancellationToken token, string? overlay)
     {
-        using var reader = IndexReader.Open(indexPath,arguments.GetProperty("workspaceUuid").GetGuid(),cancellationToken);
+        using var reader = IndexReader.Open(indexPath,request.Workspace,token);
         reader.AttachOverlay(overlay);
-        return new GraphQuery(reader,IndexPaths.Absolute(root),arguments,cancellationToken,new()).Run(tool,json);
+        return new GraphQuery(reader,IndexPaths.Absolute(root),request,token,new()).Run(tool,json);
     }
 }
 
-internal sealed class GraphQuery(IndexReader reader, string root, JsonElement args, CancellationToken token, GraphQuery.Cache cache)
+internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest request, CancellationToken token, GraphQuery.Cache cache)
 {
     private static readonly string[] Names = ["", "interface","class","struct","record","enum","method",
         "property","field","event","document","section","route","file","method"];
     internal sealed record Symbol(int Sid, string Name, string FullName, string Kind, string Path, int StartLine,
         int EndLine, bool IsTest, int Degree)
     {
-        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool StaleLines { get; init; }
         public override string ToString() => $"{Kind} {FullName} [#{Sid}] at {Path}:{StartLine}-{EndLine}" + (StaleLines ? " [stale-lines]" : "");
     }
@@ -32,16 +45,21 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
     internal sealed class Cache
     {
         internal readonly Dictionary<int,Symbol> Symbols = [];
-        internal Dictionary<int,(int Kind,string Label)>? ImpactTargets;
+        private Dictionary<int,(int Group,string Label)>? impactTargets;
         internal readonly Dictionary<Edge,(string Path, int Line)> Sites = [];
         internal CsrGraphCache? Graph;
         internal CsrGraphCache? PreviousGraph;
         internal CsrGraphCache Adjacency(IndexReader reader, CancellationToken token)
-            => Graph ??= CsrGraphCache.Load(reader, token, PreviousGraph);
-
-        internal Dictionary<int,(int Kind,string Label)> Targets(IndexReader reader, CancellationToken token)
         {
-            if (ImpactTargets != null) return ImpactTargets;
+            Graph ??= CsrGraphCache.Load(reader, token, PreviousGraph);
+            PreviousGraph = null;
+            return Graph;
+        }
+
+        internal Dictionary<int,(int Group,string Label)> PrepareImpact(IndexReader reader, CancellationToken token)
+        {
+            if (impactTargets != null) return impactTargets;
+            Adjacency(reader,token);
             using var command = reader.Command("""
                 SELECT sid,kind,CASE WHEN kind IN (10,11) THEN (SELECT path FROM files WHERE file_id=s.file_id)
                     ELSE full_name END FROM symbols s WHERE kind IN (10,11,12,14)
@@ -54,9 +72,9 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
                 var kind = rows.GetInt32(1);
                 var label = rows.GetString(2);
                 if (kind == 14 && label.LastIndexOf('.') is > 0 and var end) label = label[..end];
-                result.Add(rows.GetInt32(0),(kind == 11 ? 10 : kind,label));
+                result.Add(rows.GetInt32(0),(kind switch { 14 => 0, 12 => 1, _ => 2 },label));
             }
-            return ImpactTargets = result;
+            return impactTargets = result;
         }
 
         internal FreshnessChecker? Freshness;
@@ -70,17 +88,21 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
     private bool remapped;
     private List<(int Start, int Length)>? qualifiers;
     private CsrGraphCache Graph => cache.Adjacency(reader, token);
-    private bool Flag(string name) => args.TryGetProperty(name,out var v) && v.GetBoolean();
-    private int Number(string name,int fallback) => args.TryGetProperty(name,out var v) ? v.GetInt32() : fallback;
-    private string Text(string name,string fallback = "") => args.TryGetProperty(name,out var v) ? v.GetString()! : fallback;
-    private IEnumerable<string> Terms(string name) => args.TryGetProperty(name,out var v)
-        ? v.EnumerateArray().Select(s => s.GetString()!) : [];
+    private bool Flag(string name) => request.Arguments.TryGetProperty(name,out var v) && v.GetBoolean();
+    private int Number(string name,int fallback) => request.Arguments.TryGetProperty(name,out var v) ? v.GetInt32() : fallback;
+    private string Text(string name,string fallback = "") => request.Arguments.TryGetProperty(name,out var v) ? v.GetString()! : fallback;
+    private IEnumerable<string> Terms(string name, string? fallback = null)
+    {
+        if (request.Arguments.TryGetProperty(name,out var values) && values.GetArrayLength() != 0)
+            foreach (var value in values.EnumerateArray()) yield return value.GetString()!;
+        else if (fallback != null) yield return Text(fallback);
+    }
     private bool Allowed(Symbol s) => !s.IsTest || Flag("includeTests") || Text("mode") == "impact";
 
     internal string Run(string tool, bool json)
     {
         var epoch = reader.Generation;
-        var mode = reader.HasOverlay ? "worktree-overlay" : Flag("worktreeReadonly") ? "worktree-readonly" : "local";
+        var mode = reader.HasOverlay ? "worktree-overlay" : request.WorktreeReadonly ? "worktree-readonly" : "local";
         if (mode != "local") output.AppendLine("mode: " + mode);
         var max = Number("maxChars",tool == "inspect" ? 5000 : tool == "read" ? 8000 : 20000);
         if (tool == "status")
@@ -103,10 +125,11 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             case "locate":
                 foreach (var query in Terms("queries"))
                 {
-                    var matches = Find(query,Number("limit",10)).Select(Summary).ToArray();
-                    if (matches.Length == 0) output.AppendLine($"No match: {query}");
-                    foreach (var symbol in matches)
+                    var matches = Find(query,Number("limit",10));
+                    if (matches.Count == 0) output.AppendLine($"No match: {query}");
+                    foreach (var match in matches)
                     {
+                        var symbol = Summary(match);
                         results.Add(symbol);
                         output.AppendLine(symbol.ToString());
                         if (symbol.Kind is "document" or "section")
@@ -118,12 +141,12 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             case "read":
                 var bodies = new StringBuilder();
                 if (tool == "inspect") qualifiers = [];
-                if (tool == "read" && !Flag("trusted")) throw new IndexStoreException("WORKSPACE_UNTRUSTED","Source access requires --trusted.");
+                if (tool == "read" && !request.Trusted) throw new IndexStoreException("WORKSPACE_UNTRUSTED","Source access requires --trusted.");
                 foreach (var query in Terms(tool == "read" ? "targets" : "queries"))
                 {
                     var symbol = Resolve(query);
                     var header = output.Length;
-                    symbol = Flag("trusted") ? Source(symbol,tool == "read",bodies,max) : Summary(symbol);
+                    symbol = request.Trusted ? Source(symbol,tool == "read",bodies,max) : Summary(symbol);
                     results.Add(symbol);
                     output.Insert(header, $"# {symbol}{Environment.NewLine}");
                     if (tool == "inspect") Inspect(symbol);
@@ -185,27 +208,25 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             rows.GetInt32(4),rows.GetInt32(5),rows.GetBoolean(6),rows.GetInt32(7));
     }
 
-    private IEnumerable<Symbol> Find(string query, int limit)
+    private List<Symbol> Find(string query, int limit)
     {
         token.ThrowIfCancellationRequested();
+        List<Symbol> matches = [];
         var scope = Text("scope","all");
-        bool Match(Symbol symbol) => Allowed(symbol) && (scope == "all" || (scope == "docs") == (symbol.Kind is "document" or "section"));
         if (query.StartsWith('#') && int.TryParse(query.AsSpan(1),out var id))
         {
-            var symbol = Get(id);
-            if (Match(symbol)) yield return symbol;
-            yield break;
+            Add(Get(id));
+            return matches;
         }
         var key = query.ToLowerInvariant();
-        var exact = Catalog("SELECT sid FROM exact_catalog WHERE name=$q OR full_name=$q", ("$q",key));
+        Catalog("e.name=$q OR e.full_name=$q", ("$q",key));
         var separator = key.LastIndexOf('.');
-        if (exact.Length == 0 && separator > 0 && separator < key.Length - 1)
-            exact = Catalog("SELECT sid FROM exact_catalog WHERE name=$name AND substr(full_name,-length($suffix))=$suffix",
+        if (matches.Count == 0 && separator > 0 && separator < key.Length - 1)
+            Catalog("e.name=$name AND substr(e.full_name,-length($suffix))=$suffix",
                 ("$name",key[(separator+1)..]), ("$suffix","." + key));
-        foreach (var item in exact) yield return item;
-        if (exact.Length > 0) yield break;
+        if (matches.Count > 0) return matches;
         var pattern = SearchTokenizer.Match(query);
-        if (pattern.Length == 0) yield break;
+        if (pattern.Length == 0) return matches;
         const string search = """
             SELECT s.sid,bm25(search_fts,0,0,0,10,1) * (1+log2(1+s.in_degree)+
                 CASE WHEN s.kind=1 OR s.name LIKE '%Service' THEN 1 ELSE 0 END) AS score
@@ -216,27 +237,32 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             + search.Replace("FROM search_fts", "FROM delta.search_fts", StringComparison.Ordinal) : search;
         using var command = reader.Command(sql + " ORDER BY 2,1 LIMIT $limit", ("$q",pattern), ("$scope",scope), ("$tests",Flag("includeTests")), ("$limit",limit));
         using var rows = command.ExecuteReader();
-        while (rows.Read()) yield return Get(rows.GetInt32(0));
+        while (rows.Read()) matches.Add(Get(rows.GetInt32(0)));
+        return matches;
 
-        Symbol[] Catalog(string sql, params (string, object?)[] parameters)
+        void Add(Symbol symbol)
         {
-            using var lookup = reader.Command(sql, parameters);
-            var candidates = new List<int>();
-            using (var matches = lookup.ExecuteReader())
-                while (matches.Read()) candidates.Add(matches.GetInt32(0));
-            return candidates.Select(Get).Where(Match).OrderBy(x => x.IsTest)
-                .ThenByDescending(x => x.Degree).ThenBy(x => x.Sid).Take(limit).ToArray();
+            if (matches.Count < limit && Allowed(symbol) &&
+                (scope == "all" || (scope == "docs") == (symbol.Kind is "document" or "section"))) matches.Add(symbol);
+        }
+
+        void Catalog(string filter, params (string, object?)[] parameters)
+        {
+            using var lookup = reader.Command($"""
+                SELECT e.sid FROM exact_catalog e LEFT JOIN symbols s ON s.sid=e.sid
+                WHERE {filter} ORDER BY s.is_test,s.in_degree DESC,e.sid
+                """,parameters);
+            using var candidates = lookup.ExecuteReader();
+            while (candidates.Read()) Add(Get(candidates.GetInt32(0)));
         }
     }
 
-    private Symbol Resolve(string query)
+    private Symbol Resolve(string query) => Find(query,2) switch
     {
-        var candidates = Find(query,2).ToArray();
-        if (candidates.Length == 0) throw new IndexStoreException("SYMBOL_NOT_FOUND",$"No match for {query}. Use locate.");
-        if (candidates.Length > 1)
-            throw new IndexStoreException("SYMBOL_AMBIGUOUS",$"Choose a #sid via locate: {candidates[0]} or {candidates[1]}");
-        return candidates[0];
-    }
+        [] => throw new IndexStoreException("SYMBOL_NOT_FOUND",$"No match for {query}. Use locate."),
+        [var symbol] => symbol,
+        var choices => throw new IndexStoreException("SYMBOL_AMBIGUOUS",$"Choose a #sid via locate: {choices[0]} or {choices[1]}")
+    };
 
     private string Site(Edge edge)
     {
@@ -320,27 +346,28 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
             .ThenByDescending(x => x.e.Hits).Take(12)) Show(pair.e,pair.id);
     }
 
+    private static readonly string[] ImpactFields = ["affectedTests","affectedEndpoints","affectedDocs"];
+
     private string Impact(long epoch, string mode)
     {
-        var targets = cache.Targets(reader,token);
-        List<string> affectedTests = [], affectedEndpoints = [], affectedDocs = [];
+        var targets = cache.PrepareImpact(reader,token);
+        List<string>[] groups = [[],[],[]];
         var truncated = false;
         const int budget = 1900;
         var limit = Number("limit",0);
         var capacity = limit == 0 ? budget / 3 : limit;
-        var distinct = new HashSet<(int,string)>();
+        HashSet<string>[] distinct = [[],[],[]];
         foreach (var sid in Graph.Impact(Seeds(), token))
         {
             if (!targets.TryGetValue(sid, out var target)) continue;
-            var list = target.Kind switch { 14 => affectedTests, 12 => affectedEndpoints, _ => affectedDocs };
-            if (list.Count == capacity) truncated |= !distinct.Contains(target);
-            else if (distinct.Add(target)) list.Add(target.Label);
+            var (group, label) = target;
+            if (groups[group].Count == capacity) truncated |= !distinct[group].Contains(label);
+            else if (distinct[group].Add(label)) groups[group].Add(label);
         }
         if (limit == 0)
         {
-            List<string>[] groups = [affectedTests, affectedEndpoints, affectedDocs];
             var remaining = budget;
-            var count = groups.Max(group => group.Count);
+            var count = Math.Max(groups[0].Count, Math.Max(groups[1].Count, groups[2].Count));
             for (var i = 0; i < count; i++)
             foreach (var group in groups)
             {
@@ -354,11 +381,26 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
                 }
             }
         }
-        return JsonSerializer.Serialize(new { epoch,mode,affectedTests,affectedEndpoints,affectedDocs,truncated });
+        var result = new ArrayBufferWriter<byte>(2048);
+        using (var writer = new Utf8JsonWriter(result))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("epoch",epoch);
+            writer.WriteString("mode",mode);
+            for (var i = 0; i < groups.Length; i++)
+            {
+                writer.WriteStartArray(ImpactFields[i]);
+                foreach (var value in groups[i]) writer.WriteStringValue(value);
+                writer.WriteEndArray();
+            }
+            writer.WriteBoolean("truncated",truncated);
+            writer.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(result.WrittenSpan);
 
         IEnumerable<int> Seeds()
         {
-            foreach (var term in Terms("symbols").DefaultIfEmpty(Text("symbol")))
+            foreach (var term in Terms("symbols","symbol"))
             {
                 var path = term.Replace('\\','/');
                 if (path.StartsWith("./",StringComparison.Ordinal)) path = path[2..];
@@ -433,7 +475,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
                 IndexSnapshotValidator.ValidateRelativePath(path);
                 var file = new FileInfo(IndexPaths.Absolute(Path.Combine(root,path)));
                 changed = !file.Exists || file.Length != rows.GetInt64(0) || file.Length > IndexSnapshotValidator.MaximumInputFileBytes;
-                if (!changed && Flag("trusted"))
+                if (!changed && request.Trusted)
                 {
                     using var stream = WorkspaceFile.OpenRead(file.FullName);
                     changed = !SHA256.HashData(stream).AsSpan().SequenceEqual((byte[])rows[2]);

@@ -699,6 +699,25 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void PreparedImpactRechecksWorkspaceAndLabelsAfterAnExternalSameEpochCommit()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var fixture = new StoreFixture();
+        using var writer = fixture.Writer();
+        writer.WriteFull(fixture.Snapshot(1,"Before"),token);
+        using var session = new IndexToolSession(fixture.IndexPath);
+        session.Prepare(fixture.Workspace,token);
+        var request = JsonSerializer.SerializeToElement(new { workspaceUuid = fixture.Workspace, mode = "impact", symbol = "Before" });
+        string[] Documents() => JsonElement.Parse(session.Query(fixture.Root,"relations",request,token: token))
+            .GetProperty("affectedDocs").Deserialize<string[]>()!;
+        Assert.Equal(["readme.md"],Documents());
+        using var other = IndexDatabase.Open(fixture.IndexPath,SqliteOpenMode.ReadWrite);
+        IndexDatabase.Execute(other,null,"UPDATE files SET path='設計 & 手順.md' WHERE path='readme.md'");
+        Assert.Equal(["設計 & 手順.md"],Documents());
+        AssertCode("INDEX_WORKSPACE_MISMATCH",() => session.Prepare(Guid.NewGuid(),token));
+    }
+
+    [Fact]
     public void SessionTracksSameEpochCodeChangesAndDocumentTombstonesAgainstOnePackedBase()
     {
         var token = TestContext.Current.CancellationToken;

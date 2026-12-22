@@ -13,11 +13,14 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
 
     public string Query(string root, string tool, JsonElement arguments, bool json = false,
         CancellationToken token = default)
-        => Access(arguments.GetProperty("workspaceUuid").GetGuid(), token,
-            (reader, cache) => new GraphQuery(reader, IndexPaths.Absolute(root), arguments, token, cache).Run(tool, json));
+        => Query(root, tool, new QueryRequest(arguments), json, token);
+
+    internal string Query(string root, string tool, QueryRequest request, bool json, CancellationToken token)
+        => Access(request.Workspace, token,
+            (reader, cache) => new GraphQuery(reader, IndexPaths.Absolute(root), request, token, cache).Run(tool, json));
 
     internal void Prepare(Guid workspace, CancellationToken token)
-        => Access(workspace, token, (reader, cache) => cache.Adjacency(reader, token));
+        => Access(workspace, token, (reader, cache) => cache.PrepareImpact(reader, token));
 
     private T Access<T>(Guid workspace, CancellationToken token, Func<IndexReader, GraphQuery.Cache, T> action)
     {
@@ -39,6 +42,7 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
                 slot.Connection.Dispose();
                 slot = null;
             }
+            var opening = slot == null;
             if (slot == null)
             {
                 IndexDatabase.InspectHeader(path);
@@ -49,11 +53,11 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
             {
                 IndexDatabase.CheckIdentity(slot.Connection, transaction, HarnessIdentity.WorkspaceId(workspace));
                 var reader = new IndexReader(slot.Connection, transaction, path);
-                result = action(reader, slot.GetCache(reader, transaction, token));
+                result = action(reader, slot.GetCache(reader, transaction));
             }
             lock (gate)
             {
-                if (!disposed && idle == null)
+                if (!disposed && idle == null && (!opening || IsCurrent(slot.Connection,path)))
                 {
                     idle = slot;
                     slot = null;
@@ -80,16 +84,14 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
         private (long Version, long Epoch) version;
         private GraphQuery.Cache? cache;
 
-        internal GraphQuery.Cache GetCache(IndexReader reader, SqliteTransaction transaction, CancellationToken token)
+        internal GraphQuery.Cache GetCache(IndexReader reader, SqliteTransaction transaction)
         {
             using var command = reader.Command("PRAGMA data_version");
             var current = ((long)command.ExecuteScalar()!, reader.Generation);
             if (cache == null || current != version)
             {
                 IndexDatabase.CheckCatalog(Connection, transaction);
-                var next = new GraphQuery.Cache { PreviousGraph = reader.Generation > version.Epoch ? cache?.Graph ?? cache?.PreviousGraph : null };
-                if (cache?.ImpactTargets != null) next.Targets(reader, token);
-                cache = next;
+                cache = new GraphQuery.Cache { PreviousGraph = reader.Generation > version.Epoch ? cache?.Graph ?? cache?.PreviousGraph : null };
                 version = current;
             }
             return cache;
@@ -112,17 +114,11 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
             || !GetFileInformationByHandleEx(nativeFile, FileIdInfo, out var stored, 24))
             return false;
         using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        return GetFileInformationByHandleEx(file.DangerousGetHandle(), FileIdInfo, out var current, 24)
-            && current.Volume == stored.Volume && current.Low == stored.Low && current.High == stored.High;
+        return GetFileInformationByHandleEx(file.DangerousGetHandle(), FileIdInfo, out var current, 24) && current == stored;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct FileIdentity
-    {
-        internal ulong Volume;
-        internal ulong Low;
-        internal ulong High;
-    }
+    private readonly record struct FileIdentity(ulong Volume, ulong Low, ulong High);
 
     [DllImport("e_sqlite3", CallingConvention = CallingConvention.Cdecl)]
     private static extern int sqlite3_file_control(IntPtr database,

@@ -35,7 +35,7 @@ internal sealed class CsrGraphCache
 
     internal bool IsTest(int sid) => sid >= 0 && sid < tests.Length && tests[sid];
     internal int InDegree(int sid) => changes.ContainsKey((sid,true)) ? Adjacent(sid,"incoming").Count()
-        : sid < reverse.Length - 1 ? reverse[sid+1] - reverse[sid] : 0;
+        : Offset(sid+1,true) - Offset(sid,true);
 
     private CsrGraphCache(CsrGraphCache previous, BitArray flags)
     {
@@ -111,17 +111,14 @@ internal sealed class CsrGraphCache
 
     private static BitArray ReadFlags(IndexReader reader,CancellationToken token)
     {
-        int maximum;
-        using (var query = reader.Command($"""
+        using var query = reader.Command($"""
             SELECT coalesce(max(sid),0),(SELECT value FROM meta WHERE key='csr_tests' AND length(value)<={MaximumSid / 8 + 1})
             FROM symbols WHERE is_test=1
-            """))
-        using (var row = query.ExecuteReader())
-        {
-            if (!row.Read() || row.GetInt64(0) is < 0 or > MaximumSid) throw Invalid();
-            maximum = row.GetInt32(0);
-            if (row[1] is byte[] flags && flags.Length > maximum / 8) return new(flags);
-        }
+            """);
+        using var row = query.ExecuteReader();
+        if (!row.Read() || row.GetInt64(0) is < 0 or > MaximumSid) throw Invalid();
+        var maximum = row.GetInt32(0);
+        if (row[1] is byte[] flags && flags.Length > maximum / 8) return new(flags);
         var tests = new BitArray(maximum+1);
         using var command = reader.Command("SELECT sid FROM symbols WHERE is_test=1");
         using var rows = command.ExecuteReader();
@@ -234,43 +231,14 @@ internal sealed class CsrGraphCache
             hits == 0 ? largeCounts![index] : hits, 1 + ((int)(edge >> CertaintyShift) & 1));
     }
 
-    private struct Cursor
+    private int Offset(int sid, bool inbound)
+        => sid < forward.Length ? (inbound ? reverse : forward)[sid] : incoming.Length;
+
+    private struct Cursor(CsrGraphCache graph, int sid, bool inbound)
     {
-        private readonly CsrGraphCache graph;
-        private readonly bool inbound;
-        private readonly int end;
-        private readonly List<Edge>? delta;
-        private int i, j;
-
-        internal Cursor(CsrGraphCache graph, int sid, bool inbound)
-        {
-            this.graph = graph;
-            this.inbound = inbound;
-            var offsets = inbound ? graph.reverse : graph.forward;
-            if (sid < offsets.Length - 1) (i,end) = (offsets[sid],offsets[sid+1]);
-            if (graph.changes.Count > 0) graph.changes.TryGetValue((sid,inbound),out delta);
-        }
-
-        internal int NextKind(out int other)
-        {
-            if (delta != null)
-            {
-                if (Next(out var edge))
-                {
-                    other = inbound ? edge.Source : edge.Target;
-                    return edge.Kind;
-                }
-            }
-            else if (i < end)
-            {
-                var bits = graph.Edges[inbound ? graph.incoming[i] : i];
-                i++;
-                other = inbound ? Source(bits) : Target(bits);
-                return (int)(bits >> KindShift) & KindMask;
-            }
-            other = 0;
-            return 0;
-        }
+        private int i = graph.Offset(sid,inbound), j;
+        private readonly int end = graph.Offset(sid+1,inbound);
+        private readonly List<Edge>? delta = graph.changes.Count == 0 ? null : graph.changes.GetValueOrDefault((sid,inbound));
 
         internal bool Next(out Edge edge)
         {
@@ -317,8 +285,10 @@ internal sealed class CsrGraphCache
                 for (var side = HasOutgoing(id, FollowOutgoing) ? 0 : 1; side <= 1; side++)
                 {
                     var cursor = new Cursor(this,id,side == 1);
-                    while (cursor.NextKind(out var other) is > 0 and var kind)
+                    while (cursor.Next(out var edge))
                     {
+                        var other = edge.Other(id);
+                        var kind = edge.Kind;
                         if (side == 0 && other != id)
                         {
                             if (kind is 1 or 3 or 11) Visit(other, false, kind != 11);
@@ -350,8 +320,8 @@ internal sealed class CsrGraphCache
             seen[id] |= members;
             if (!HasOutgoing(id, ContainsMembers)) return;
             var cursor = new Cursor(this,id,false);
-            while (cursor.NextKind(out var other) is > 0 and var kind)
-                if (kind == 20) Visit(other,false);
+            while (cursor.Next(out var edge))
+                if (edge.Kind == 20) Visit(edge.Target,false);
         }
     }
 

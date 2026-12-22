@@ -10,23 +10,21 @@ public sealed partial class McpQueryAdapter(
     private readonly CancellationTokenSource stop = new();
     private readonly Dictionary<bool, Task<(string, bool)>> pending = [];
 
-    public async ValueTask<(string Text, bool Error)> CallAsync(string name, JsonElement input, CancellationToken token)
+    public ValueTask<(string Text, bool Error)> CallAsync(string name, JsonElement input, CancellationToken token)
+        => new(DispatchAsync(name, input, token));
+
+    internal async Task<(string Text, bool Error)> DispatchAsync(string name, JsonElement input, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         ValidateArguments(name, input);
-        return name == "sync" && !Flag("checkOnly")
-            ? await SyncAsync(Flag("full"), input).WaitAsync(token)
-            : await QueryAsync(name, input, token);
-
-        bool Flag(string name) => input.TryGetProperty(name, out var flag) && flag.GetBoolean();
-    }
-
-    private async Task<(string, bool)> QueryAsync(string name, JsonElement input, CancellationToken token)
-    {
+        if (name == "sync" && !Flag("checkOnly"))
+            return await SyncAsync(Flag("full"), input).WaitAsync(token);
         if (!await slots.WaitAsync(TimeSpan.FromSeconds(10), token))
             throw new TimeoutException("Query queue timed out. Retry with a smaller batch.");
         try { return await execute(name, input, token); }
         finally { slots.Release(); }
+
+        bool Flag(string field) => input.TryGetProperty(field, out var flag) && flag.GetBoolean();
     }
 
     private Task<(string, bool)> SyncAsync(bool full, JsonElement input)

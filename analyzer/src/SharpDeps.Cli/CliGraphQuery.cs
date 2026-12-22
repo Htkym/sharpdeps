@@ -3,6 +3,7 @@ namespace SharpDeps.Cli;
 using System.Text.Json;
 using SharpDeps.Index;
 using SharpDeps.Analysis.Contracts.Harness;
+using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Mcp;
 using Microsoft.Data.Sqlite;
 
@@ -45,9 +46,15 @@ public static partial class CliApplication
             var workspace = CliWorkspace.Resolve(host);
             using var session = new IndexToolSession(workspace.IndexPath);
             var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace, session), token));
-            if (host.Has("trusted") && File.Exists(workspace.IndexPath)) _ = pending.Value;
             try
             {
+                if (host.Has("trusted") && !workspace.WorktreeReadonly && File.Exists(workspace.IndexPath))
+                {
+                    try { session.Prepare(CliWorkspaceState.Open(workspace.Root,false).WorkspaceUuid,token); }
+                    catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
+                    { PhaseMetrics.Decision("query.prepare","deferred"); }
+                    _ = pending.Value;
+                }
                 await using var adapter = new McpQueryAdapter((tool, input, ct) =>
                     CallAsync(host, workspace, tool, input, ct, session, pending));
                 return await McpHost.RunAsync(adapter, token);
@@ -135,8 +142,7 @@ public static partial class CliApplication
                     return (output.ToString().Trim(), exit != 0);
                 }
             }
-            var owner = pending?.IsValueCreated == true ? await pending.Value : null;
-            return (await QueryAsync(host, workspace, tool, input, token, session, owner), false);
+            return (await QueryAsync(host, workspace, tool, input, token, session, pending), false);
         }
         catch (Exception error) when (error is not OutOfMemoryException and not OperationCanceledException)
         {
@@ -145,7 +151,7 @@ public static partial class CliApplication
     }
 
     private static async Task<string> QueryAsync(CliArguments options, CliWorkspace workspace, string tool,
-        JsonElement input, CancellationToken token, IndexToolSession? session = null, CliCoordinator? owner = null)
+        JsonElement input, CancellationToken token, IndexToolSession? session = null, Lazy<Task<CliCoordinator?>>? pending = null)
     {
         var trusted = options.Has("trusted");
         if (tool == "read" && !trusted) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
@@ -153,7 +159,8 @@ public static partial class CliApplication
         if (trusted && !workspace.WorktreeReadonly && (tool == "check_docs"
             || tool == "locate" && input.TryGetProperty("scope", out var scope) && scope.GetString() == "docs"))
         {
-            if (owner != null) await UpdateResidentAsync(owner, workspace, false, token);
+            if (pending?.IsValueCreated == true && await pending.Value is { } owner)
+                await UpdateResidentAsync(owner, workspace, false, token);
             else await IncrementalSyncPlanner.SyncMarkdownAsync(workspace.Root, workspace.IndexPath, token);
         }
         var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
@@ -162,11 +169,7 @@ public static partial class CliApplication
             using var reader = IndexReader.Open(workspace.IndexPath, uuid, token);
             return Map(reader.MapSnapshot(workspace.OverlayPath, token));
         }
-        var arguments = input.EnumerateObject().ToDictionary(item => item.Name, item => item.Value);
-        arguments["workspaceUuid"] = JsonSerializer.SerializeToElement(uuid);
-        arguments["trusted"] = JsonSerializer.SerializeToElement(trusted);
-        arguments["worktreeReadonly"] = JsonSerializer.SerializeToElement(workspace.WorktreeReadonly);
-        var request = JsonSerializer.SerializeToElement(arguments);
+        var request = new QueryRequest(uuid,input,trusted,workspace.WorktreeReadonly);
         return session is null || workspace.WorktreeReadonly
             ? IndexTools.Query(workspace.Root, workspace.IndexPath, tool, request, options.Has("json"), token, workspace.OverlayPath)
             : session.Query(workspace.Root, tool, request, options.Has("json"), token);

@@ -60,21 +60,21 @@ public sealed partial class McpQueryAdapter
         ]
         """u8);
 
-    private static class Schema
-    {
-        internal static readonly Dictionary<string, JsonElement> Fields = Tools.EnumerateArray()
-            .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("inputSchema"));
-    }
+    private static readonly Dictionary<string, JsonElement> Fields = Tools.EnumerateArray()
+        .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("inputSchema"));
 
     public static void ValidateArguments(string operation, JsonElement request)
     {
-        if (!Schema.Fields.TryGetValue(operation, out var schema))
+        if (!Fields.TryGetValue(operation, out var schema))
             throw Invalid("Use locate, inspect, relations, read, check_docs or sync.");
         if (request.ValueKind != JsonValueKind.Object) throw Invalid("Expected an arguments object.");
         var fields = schema.GetProperty("properties");
+        var impactFields = true;
         foreach (var argument in request.EnumerateObject())
         {
-            if (!fields.TryGetProperty(argument.Name, out var field))
+            var name = argument.Name;
+            if (name is not ("mode" or "symbol" or "symbols" or "limit")) impactFields = false;
+            if (!fields.TryGetProperty(name, out var field))
                 throw Invalid($"Allowed {operation} fields: {string.Join(", ", fields.EnumerateObject().Select(p => p.Name))}.");
             if (!Matches(argument.Value, field))
                 throw Invalid($"{operation}.{argument.Name} must match {field}.");
@@ -89,7 +89,7 @@ public sealed partial class McpQueryAdapter
             var symbols = request.TryGetProperty("symbols", out _);
             if (mode == "impact")
             {
-                if (symbol == symbols || request.EnumerateObject().Any(p => p.Name is not ("mode" or "symbol" or "symbols" or "limit")))
+                if (symbol == symbols || !impactFields)
                     throw Invalid("Impact accepts symbol or symbols and an optional limit.");
             }
             else if (!symbol || symbols || mode == "shortest_path" && !to || mode == "neighbors" && to)
@@ -104,19 +104,29 @@ public sealed partial class McpQueryAdapter
 
         static McpArgumentException Invalid(string message) => new(message);
 
-        static bool Matches(JsonElement value, JsonElement field) => field.GetProperty("type").GetString() switch
+        static bool Matches(JsonElement value, JsonElement field)
         {
-            "string" => value.ValueKind == JsonValueKind.String && value.GetString() is { } text &&
-                !string.IsNullOrWhiteSpace(text) && !text.Any(char.IsControl) &&
-                (!field.TryGetProperty("maxLength", out var length) || text.Length <= length.GetInt32()) &&
-                (!field.TryGetProperty("enum", out var choices) || choices.EnumerateArray().Any(choice => choice.GetString() == text)),
-            "integer" => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) &&
-                number >= field.GetProperty("minimum").GetInt32() && number <= field.GetProperty("maximum").GetInt32(),
-            "boolean" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
-            "array" => value.ValueKind == JsonValueKind.Array && value.GetArrayLength() >= 1 &&
-                value.GetArrayLength() <= field.GetProperty("maxItems").GetInt32() &&
-                value.EnumerateArray().All(item => Matches(item, field.GetProperty("items"))),
-            _ => false
-        };
+            switch (field.GetProperty("type").GetString())
+            {
+                case "string":
+                    if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } text ||
+                        string.IsNullOrWhiteSpace(text) || field.TryGetProperty("maxLength", out var length) && text.Length > length.GetInt32())
+                        return false;
+                    foreach (var ch in text) if (char.IsControl(ch)) return false;
+                    if (!field.TryGetProperty("enum", out var choices)) return true;
+                    foreach (var choice in choices.EnumerateArray()) if (choice.ValueEquals(text)) return true;
+                    return false;
+                case "integer": return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) &&
+                    number >= field.GetProperty("minimum").GetInt32() && number <= field.GetProperty("maximum").GetInt32();
+                case "boolean": return value.ValueKind is JsonValueKind.True or JsonValueKind.False;
+                case "array":
+                    if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() < 1 ||
+                        value.GetArrayLength() > field.GetProperty("maxItems").GetInt32()) return false;
+                    var items = field.GetProperty("items");
+                    foreach (var item in value.EnumerateArray()) if (!Matches(item, items)) return false;
+                    return true;
+                default: return false;
+            }
+        }
     }
 }

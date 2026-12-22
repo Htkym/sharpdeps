@@ -23,6 +23,7 @@ public sealed partial class McpHost
     private readonly ArrayBufferWriter<byte> buffer = new(4096);
     private readonly Stream output;
     private bool modernSession;
+    private sealed record Call(Task Task, CancellationTokenSource Cancellation);
 
     internal McpHost(Stream output) => this.output = output;
 
@@ -38,7 +39,7 @@ public sealed partial class McpHost
     {
         using var reader = new StreamReader(input, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
         using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var calls = new Dictionary<string,(Task Task,CancellationTokenSource Cancellation)>();
+        var calls = new Dictionary<string,Call>();
         try
         {
             while (true)
@@ -69,7 +70,7 @@ public sealed partial class McpHost
                 {
                     if (method == "notifications/cancelled" && args.ValueKind == JsonValueKind.Object
                         && args.TryGetProperty("requestId",out var cancelled) && Key(cancelled) is { } cancelKey)
-                        calls.GetValueOrDefault(cancelKey).Cancellation?.Cancel();
+                        calls.GetValueOrDefault(cancelKey)?.Cancellation.Cancel();
                     continue;
                 }
                 if (Key(id) is not { } key)
@@ -105,7 +106,7 @@ public sealed partial class McpHost
                 modernSession = modern;
                 if (method == "tools/call")
                 {
-                    await StartCall(args, id, key, modern);
+                    StartCall(args, id, key, modern);
                 }
                 else if (method == "tools/list")
                     Reply(id,modern,w =>
@@ -163,18 +164,19 @@ public sealed partial class McpHost
             finally { foreach (var call in calls.Values) call.Cancellation.Dispose(); }
         }
 
-        async ValueTask StartCall(JsonElement args, JsonElement id, string key, bool modern)
+        void StartCall(JsonElement args, JsonElement id, string key, bool modern)
         {
             if (Text(args, "name") is not { } name)
             {
                 Error(id, -32602, "Expected a tool name.");
                 return;
             }
-            foreach (var completed in calls.Where(pair => pair.Value.Task.IsCompleted).ToArray())
+            foreach (var completed in calls)
             {
+                if (!completed.Value.Task.IsCompleted) continue;
                 calls.Remove(completed.Key);
                 completed.Value.Cancellation.Dispose();
-                await completed.Value.Task;
+                completed.Value.Task.GetAwaiter().GetResult();
             }
             if (calls.Count >= 256 || calls.ContainsKey(key))
             {
@@ -187,7 +189,7 @@ public sealed partial class McpHost
             {
                 try
                 {
-                    var result = await adapter!.CallAsync(name,arguments,cancellation.Token);
+                    var result = await adapter!.DispatchAsync(name,arguments,cancellation.Token);
                     Reply(id,modern,w =>
                     {
                         w.WriteStartArray("content");
@@ -204,7 +206,7 @@ public sealed partial class McpHost
                 catch (Exception error) when (error is not OutOfMemoryException)
                 { Error(id,-32603,"Tool call failed.", token:cancellation.Token); }
             });
-            calls.Add(key, (task,cancellation));
+            calls.Add(key, new(task,cancellation));
         }
     }
 
