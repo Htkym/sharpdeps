@@ -1,5 +1,7 @@
 # SharpDeps 2.0 measurements
 
+For the current Syntamark 4.0.1 build, see the [upgrade results and reproduction steps](syntamark-v4.md) and [sample data](syntamark-v4-measurements.json). The measurements below describe the earlier Syntamark 3.0.0 build.
+
 This report covers the packaged product from commit `b68b6dfedc78d629b4c202b72436f243d1cb12f0` on one Intel Core Ultra 7 258V machine. The [sample data](measurements.json) includes startup, warmup, individual edits and verification results. The repository was clean at build time. Only this report and its recorded data postdate the build.
 
 The private DigitalSignage checkout was unavailable. The generated solution matches its 26 projects and 2,029 tracked inputs, with 40,109 analysis nodes and 152,705 edges against a reference of 30,997 and 91,647. It exercises Razor generation, a separate referenced assembly, method and document edits and search by Japanese headings. [Jellyfin at 83d0d0e](https://github.com/jellyfin/jellyfin/tree/83d0d0e7f76e23e2e085c8ff67d28b772d35967d) supplies an independent, larger application. Results describe these inputs only.
