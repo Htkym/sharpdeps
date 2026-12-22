@@ -9,7 +9,7 @@ public sealed partial class IndexReader
         => new((string)Meta("snapshot_id"), IndexDatabase.SymbolIds(connection,transaction), masked);
 
     private int Count(string key, string table) => HasOverlay
-        ? Convert.ToInt32(IndexDatabase.Scalar(connection, transaction, "SELECT count(*) FROM " + table))
+        ? Convert.ToInt32(Scalar("SELECT count(*) FROM " + table))
         : Convert.ToInt32(Meta(key));
 
     private IndexFile[] MergedFiles(CancellationToken token)
@@ -17,7 +17,7 @@ public sealed partial class IndexReader
         var files = SyncInputs.Manifest(this, (byte[])Meta("manifest_documents"));
         if (!HasOverlay) return files;
         var masked = Masked("delta", token);
-        byte[] Bytes(string key) => (byte[])IndexDatabase.Scalar(connection,transaction,
+        byte[] Bytes(string key) => (byte[])Scalar(
             "SELECT value FROM delta.meta WHERE key=$key", ("$key",key))!;
         return files.Where(f => !masked.Contains(f.RelativePath))
             .Concat(SyncInputs.Manifest(this, Bytes("manifest_documents"), overlay: true)).ToArray();
@@ -52,8 +52,8 @@ public sealed partial class IndexReader
         IndexPaths.RejectLinks(path + "-shm");
         IndexPaths.RejectLinks(path + "-wal");
         IndexDatabase.Execute(connection, transaction, "PRAGMA query_only=OFF; ATTACH DATABASE $path AS delta", ("$path",path));
-        RequireOwner(path, IndexDatabase.Scalar(connection,transaction,"SELECT value FROM delta.meta WHERE key='workspace_root'"));
-        if (IndexDatabase.Scalar(connection, transaction, """
+        RequireOwner(path, Scalar("SELECT value FROM delta.meta WHERE key='workspace_root'"));
+        if (Scalar("""
             SELECT 1 WHERE (SELECT value FROM delta.meta WHERE key='workspace_id')=(SELECT value FROM main.meta WHERE key='workspace_id')
             AND (SELECT value FROM delta.meta WHERE key='schema_version')=(SELECT value FROM main.meta WHERE key='schema_version')
             AND (SELECT value FROM delta.meta WHERE key='overlay_base')=(SELECT value FROM main.meta WHERE key='snapshot_id')

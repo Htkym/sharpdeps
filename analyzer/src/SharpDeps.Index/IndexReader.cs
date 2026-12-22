@@ -25,18 +25,20 @@ public sealed partial class IndexReader : IDisposable
     public long Generation { get; private set; }
     public string ManifestHash => (string)Meta("manifest");
     public string? OptionsHash => (string)Meta("options_hash") is { Length: > 0 } hash ? hash : null;
-    internal bool RequiresMarkdownUpgrade => IndexDatabase.Scalar(connection, transaction, """
+    internal bool RequiresMarkdownUpgrade => Scalar("""
         SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key='markdown_contract')
         AND EXISTS (SELECT 1 FROM files WHERE kind=3)
         """) != null;
-    internal string? TrackedKey => IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='tracked_inputs'") as string;
+    internal string? TrackedKey => OptionalMeta("tracked_inputs") as string;
     public int NodeCount => Count("node_count", "symbols");
     public int EdgeCount => Count("edge_count", "edges");
     public IReadOnlyDictionary<string,long> ExternalInputs => SyncInputs.External(this);
     internal SqliteCommand Command(string sql, params (string Name, object? Value)[] args)
         => IndexDatabase.Command(connection, transaction, sql, args);
-    internal object Meta(string key) => IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key=$key", ("$key",key))
-        ?? throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", $"Missing {key}.");
+    private object? Scalar(string sql, params (string Name,object? Value)[] args)
+        => IndexDatabase.Scalar(connection, transaction, sql, args);
+    private object? OptionalMeta(string key) => Scalar("SELECT value FROM meta WHERE key=$key", ("$key",key));
+    internal object Meta(string key) => OptionalMeta(key) ?? throw InvalidSnapshot($"Missing {key}.");
     public (string Workspace, string Snapshot, long Generation, HarnessCoverage Coverage, string[] Variants, int Count) ReadSummary()
     {
         var variants = JsonSerializer.Deserialize((string)Meta("variant_ids"), IndexJson.Default.StringArray)!;
@@ -78,25 +80,19 @@ public sealed partial class IndexReader : IDisposable
 
     internal IndexSnapshot ForCodeUpdate(CancellationToken token)
     {
-        if (IndexDatabase.Scalar(connection, transaction, $"""
+        if (Scalar("""
             SELECT count(*) FROM meta WHERE key IN ('markdown_unscoped','code_terms_recoverable') AND value='1'
             """) is not 2L)
             return ForUpdate(false, token);
 
-        var header = ReadSourceHeader(token);
-        var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token);
-        var rebound = ReadMap("rebound_sources");
-        if (docs.Graph.WorkspaceId != header.Graph.WorkspaceId || docs.Graph.SnapshotId != (string)Meta("markdown_snapshot_id")
-            || docs.Graph.Generation > Generation || docs.Graph.Generation != Generation && rebound == null)
-            throw Invalid();
+        var (header, docs) = ReadPartitions(token);
         var prior = header with
         {
             Graph = header.Graph with
             {
                 Nodes = header.Graph.Nodes.Concat(docs.Graph.Nodes).ToArray(), Markdown = docs.Graph.Markdown
             },
-            DocumentGraph = docs.Graph, Documents = docs.Documents, SearchText = docs.SearchText,
-            ReboundSources = rebound
+            DocumentGraph = docs.Graph, Documents = docs.Documents, SearchText = docs.SearchText
         };
         return ReadSnapshot(true, false, token, selected: prior);
     }
@@ -114,7 +110,7 @@ public sealed partial class IndexReader : IDisposable
         var files = Files(token);
         var generated = new List<IndexGeneratedBody>();
         var packages = new List<IndexPackageBody>();
-        foreach (var file in files.Where(f => !f.Deleted && f.Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource))
+        foreach (var file in files.Where(f => !f.Deleted && f.IsStored))
         {
             token.ThrowIfCancellationRequested();
             var body = StoredBody(Convert.FromHexString(file.ContentHash),file.ByteLength);
@@ -152,7 +148,7 @@ public sealed partial class IndexReader : IDisposable
         if (path != null) command.Parameters.AddWithValue("$path",path);
         using var rows = command.ExecuteReader();
         var projects = new List<IndexProject>();
-        var remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
+        var remaining = MaximumInputTotalBytes;
         while (ReadRow(rows,token))
         {
             var bytes = IndexDatabase.Expand((byte[])rows[6],remaining);
@@ -166,21 +162,15 @@ public sealed partial class IndexReader : IDisposable
     }
 
     internal string StoredBody(byte[] hash, long size)
-    {
-        var bytes = IndexDatabase.Scalar(connection,transaction,"SELECT body_compressed FROM generated_bodies WHERE content_hash=$hash",("$hash",hash));
-        if (bytes is not byte[] compressed || size > IndexSnapshotValidator.MaximumInputFileBytes) throw Invalid();
-        var body = IndexDatabase.Expand(compressed,size);
-        if (!System.Security.Cryptography.SHA256.HashData(body).AsSpan().SequenceEqual(hash)) throw Invalid();
-        return Encoding.UTF8.GetString(body);
-    }
+        => Encoding.UTF8.GetString(IndexDatabase.VerifiedBody(connection, transaction, hash, size));
 
-    private static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT","Saved evidence does not match the index.");
+    private static IndexStoreException Invalid() => InvalidSnapshot("Saved evidence does not match the index.");
 
     public IReadOnlyList<IndexSearchHit> Search(string term, int limit = 100, CancellationToken token = default)
     {
         ObjectDisposedException.ThrowIf(disposed,this);
         token.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(term) || term.Length > 128 || IndexSnapshotValidator.ContainsControlCharacters(term) || limit is < 1 or > 500)
+        if (string.IsNullOrWhiteSpace(term) || term.Length > 128 || ContainsControlCharacters(term) || limit is < 1 or > 500)
             throw new ArgumentException("Search requires a short literal term and 1..500 results.");
         var query = SearchTokenizer.Match(term);
         if (query.Length == 0) return [];

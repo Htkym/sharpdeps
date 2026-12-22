@@ -81,7 +81,7 @@ internal static class IndexDatabase
     {
         const string complete = "SELECT (SELECT count(*) FROM exact_catalog) = (SELECT count(*) FROM symbols)";
         if (Scalar(connection, transaction, complete) is not 1L)
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Document lookup data is incomplete.");
+            throw InvalidSnapshot("Document lookup data is incomplete.");
     }
 
     public static void Create(SqliteConnection c, string workspace, int schemaVersion)
@@ -93,6 +93,17 @@ internal static class IndexDatabase
         Execute(c, transaction, $"PRAGMA user_version={schemaVersion}; PRAGMA application_id={ApplicationId};");
         transaction.Commit();
         Execute(c, null, "PRAGMA wal_checkpoint(FULL);");
+    }
+
+    internal static byte[] VerifiedBody(SqliteConnection connection, SqliteTransaction transaction, byte[] hash, long size)
+    {
+        if (size is < 0 or > MaximumInputFileBytes ||
+            Scalar(connection, transaction, "SELECT body_compressed FROM generated_bodies WHERE content_hash=$hash",
+                ("$hash",hash)) is not byte[] compressed) throw InvalidSnapshot("Missing stored source.");
+        var body = Expand(compressed, size);
+        if (body.Length != size || !SHA256.HashData(body).AsSpan().SequenceEqual(hash))
+            throw InvalidSnapshot("Stored source changed.");
+        return body;
     }
 
     internal static Dictionary<string,int> SymbolIds(SqliteConnection connection, SqliteTransaction transaction)
@@ -149,7 +160,7 @@ internal static class IndexDatabase
         return result.ToArray();
     }
 
-    internal static byte[] Expand(byte[] bytes, long limit = IndexSnapshotValidator.MaximumInputTotalBytes)
+    internal static byte[] Expand(byte[] bytes, long limit = MaximumInputTotalBytes)
     {
         using var input = new MemoryStream(bytes);
         using var stream = new BrotliStream(input, CompressionMode.Decompress);
@@ -161,13 +172,13 @@ internal static class IndexDatabase
             while ((count = stream.Read(buffer)) > 0)
             {
                 if (result.Length + count > limit)
-                    throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Compressed input exceeds its size limit.");
+                    throw InvalidSnapshot("Compressed input exceeds its size limit.");
                 result.Write(buffer[..count]);
             }
         }
         catch (Exception error) when (error is InvalidOperationException or InvalidDataException)
         {
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid compressed data.", error);
+            throw InvalidSnapshot("Invalid compressed data.", error);
         }
         return result.ToArray();
     }

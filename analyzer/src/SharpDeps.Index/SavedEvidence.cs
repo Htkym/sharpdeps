@@ -150,7 +150,7 @@ internal static class SavedEvidence
             _ => null
         };
         return string.IsNullOrWhiteSpace(seed) || seed.Length > 128 || variant.ProjectId.Length != 68 ||
-            string.IsNullOrWhiteSpace(signature) || signature.Length > IndexSnapshotValidator.MaximumSearchFieldUtf16 ? null
+            string.IsNullOrWhiteSpace(signature) || signature.Length > MaximumSearchFieldUtf16 ? null
             : HarnessIdentity.LogicalSymbolId(workspace, variant.ProjectId, seed, signature);
     }
 
@@ -289,7 +289,7 @@ internal static class SavedEvidence
         catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or OverflowException
             or IndexOutOfRangeException or FormatException)
         {
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid saved evidence.", error);
+            throw InvalidSnapshot("Invalid saved evidence.", error);
         }
     }
 }

@@ -115,7 +115,7 @@ internal static class GraphProjection
             ids.Add(key, id);
             if (file.Kind == "markdown") documentIds.Add(key);
             fileIds.Add(file.SourceId, id);
-            var stored = file.Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource;
+            var stored = file.IsStored;
             var kind = stored ? 4 : Path.GetExtension(path).ToLowerInvariant() switch
             {
                 ".cs" => 1, ".razor" => 2, ".md" or ".markdown" or ".mdx" => 3, _ => 5
@@ -131,8 +131,7 @@ internal static class GraphProjection
                 ("$test",project?.Contains("Tests", StringComparison.OrdinalIgnoreCase) == true));
         }
         if (!markdownOnly)
-        foreach (var (source,body) in snapshot.StoredGeneratedBodies.Select(b => (b.SourceId,b.Body))
-            .Concat(snapshot.StoredPackageBodies.Select(b => (b.SourceId,b.Body))))
+        foreach (var (source,body) in lookups.StoredBodies)
             insert("INSERT OR IGNORE INTO generated_bodies VALUES($hash,$body)",
                 ("$hash",Convert.FromHexString(files[source].ContentHash)), ("$body",IndexDatabase.Compress(Encoding.UTF8.GetBytes(body))));
         var declarations = graph.SymbolOccurrences.ToLookup(o => o.LogicalSymbolId);
@@ -271,7 +270,7 @@ internal static class GraphProjection
         }
         int Role(Position pos) => pos.Path.EndsWith(".razor",StringComparison.OrdinalIgnoreCase) ? 1 :
             pos.Path.EndsWith(".razor.cs",StringComparison.OrdinalIgnoreCase) ? 2 :
-            files[pos.Source].Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource ? 4 : 3;
+            files[pos.Source].IsStored ? 4 : 3;
         foreach (var group in graph.Nodes.Where(n => n.Anchor != null && n.Location?.RawSpan != null)
                      .GroupBy(n => files[n.Location!.SourceId].RelativePath))
             headings[group.Key] = group.Select(n => n.Anchor!).ToHashSet(StringComparer.Ordinal);
@@ -495,7 +494,7 @@ internal static class GraphProjection
             }
             else if (fileIds.TryGetValue(file.SourceId, out var id) || previous?.TryGetValue(":" + file.RelativePath, out id) == true)
                 resolved = id;
-            else throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing target file ID.");
+            else throw InvalidSnapshot("Missing target file ID.");
             if (hash >= 0 && hash < target.Length - 1 && resolved != null && IsMarkdown(relative)
                 && !headings.ContainsKey(relative) && snapshot.Partition != null && !changed!.Contains(relative))
             {

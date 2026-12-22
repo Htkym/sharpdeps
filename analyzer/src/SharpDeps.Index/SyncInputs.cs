@@ -18,8 +18,8 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         var nodes = Count("node_count");
         var edges = Count("edge_count");
         if (!Enum.IsDefined((HarnessCoverage)coverage) ||
-            nodes is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
-            edges is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
+            nodes is < 0 or > MaximumCollectionItems ||
+            edges is < 0 or > MaximumCollectionItems ||
             reader.Meta("snapshot_id") is not string snapshot || string.IsNullOrWhiteSpace(snapshot) ||
             reader.Meta("options_hash") is not string options)
             throw Invalid();
@@ -28,7 +28,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
 
         int Count(string key) => reader.Meta(key) is string value && int.TryParse(value, CultureInfo.InvariantCulture, out var number)
             ? number : throw Invalid();
-        static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid sync metadata.");
+        static IndexStoreException Invalid() => InvalidSnapshot("Invalid sync metadata.");
     }
 
     internal static byte[] DocumentManifest(IReadOnlyList<IndexFile> files)
@@ -73,7 +73,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
             using var command = database.Command($"SELECT value FROM {table} WHERE key=$key", ("$key", key));
             using var row = command.ExecuteReader();
             if (!row.Read() || SQLitePCL.raw.sqlite3_column_type(row.Handle, 0) != SQLitePCL.raw.SQLITE_BLOB)
-                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", $"Invalid {key}.");
+                throw InvalidSnapshot($"Invalid {key}.");
             var data = SQLitePCL.raw.sqlite3_column_blob(row.Handle, 0);
             if (recent is { } hit && data.SequenceEqual(hit.Source)) return hit.Value;
             var source = data.ToArray();
@@ -98,9 +98,9 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         {
             if (entries[i] is { } file) files[i] = file;
             else if (index < docs.Length && docs[index++] is { Kind: "markdown" } doc) files[i] = doc;
-            else throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing document.");
+            else throw InvalidSnapshot("Missing document.");
         }
-        if (index != docs.Length) throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Unexpected document.");
+        if (index != docs.Length) throw InvalidSnapshot("Unexpected document.");
         return files;
     }
 
@@ -138,7 +138,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or OverflowException or FormatException)
         {
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid input manifest.", error);
+            throw InvalidSnapshot("Invalid input manifest.", error);
         }
     }
 
@@ -164,7 +164,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
             using var reader = new SnapshotDecoder(stream, CancellationToken.None);
             if (reader.ReadByte() != 1) throw new InvalidDataException();
             var count = reader.Read7BitEncodedInt();
-            if (count is < 0 or > IndexSnapshotValidator.MaximumCollectionItems) throw new InvalidDataException();
+            if (count is < 0 or > MaximumCollectionItems) throw new InvalidDataException();
             var paths = new Dictionary<string,long>();
             for (var i = 0; i < count; i++) paths.Add(reader.ReadString(), reader.ReadInt64());
             if (stream.Position != stream.Length) throw new InvalidDataException();
@@ -173,7 +173,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or FormatException
             or InvalidOperationException or OverflowException)
         {
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid external inputs.", error);
+            throw InvalidSnapshot("Invalid external inputs.", error);
         }
     }
 }

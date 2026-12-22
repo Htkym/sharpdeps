@@ -14,10 +14,10 @@ internal sealed class SourceFile(string text, bool changed)
 
     internal static SourceFile Open(string root, string path, byte[] hash, long size, SourceFile? previous, CancellationToken token)
     {
-        IndexSnapshotValidator.ValidateRelativePath(path);
+        ValidateRelativePath(path);
         using var stream = WorkspaceFile.OpenRead(IndexPaths.Absolute(Path.Combine(root,path)));
         var length = stream.Length;
-        if (length > IndexSnapshotValidator.MaximumInputFileBytes || size is < 0 or > IndexSnapshotValidator.MaximumInputFileBytes)
+        if (length > MaximumInputFileBytes || size is < 0 or > MaximumInputFileBytes)
             throw new IndexStoreException("SOURCE_CHANGED_SINCE_STAGING",$"Source exceeds the reading limit: {path}.");
         var bytes = WorkspaceFile.Read(stream, length);
         var text = SourceTextEncoding.Decode(bytes);

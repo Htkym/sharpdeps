@@ -100,7 +100,7 @@ internal static class MarkdownBindings
         var paths = IndexJson.Expand<Dictionary<string,int>>(packed)!;
         using var reader = new SnapshotDecoder(new MemoryStream(data), token);
         var workspace = reader.Required();
-        long remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
+        long remaining = MaximumInputTotalBytes;
         var groups = reader.RequiredItems(() =>
         {
             var filter = reader.ReadBytes(FilterSize);
@@ -111,7 +111,7 @@ internal static class MarkdownBindings
             return new Group(filter, length, reader.ReadBytes(size));
         });
         if (reader.BaseStream.Position != reader.BaseStream.Length ||
-            groups.Length > (IndexSnapshotValidator.MaximumCollectionItems + GroupSize - 1) / GroupSize) throw new InvalidDataException();
+            groups.Length > (MaximumCollectionItems + GroupSize - 1) / GroupSize) throw new InvalidDataException();
         return recent = new(workspace, revision, paths, groups);
     }
 
@@ -163,23 +163,14 @@ public sealed partial class IndexReader
         IReadOnlySet<string> changed, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (IndexDatabase.Scalar(connection, transaction, """
-            SELECT 1 FROM meta WHERE key='markdown_unscoped' AND value='0'
-            """) != null)
-            return ForUpdate(true, token);
+        if (OptionalMeta("markdown_unscoped") is "0") return ForUpdate(true, token);
         try
         {
-            if (ReferenceChanges.RequiresCatalog(IndexDatabase.Scalar(connection, transaction, ReferenceChanges.NameChanges), names))
+            if (ReferenceChanges.RequiresCatalog(Scalar(ReferenceChanges.NameChanges), names))
                 return ForUpdate(true, token);
-            var header = ReadSourceHeader(token, false);
-            var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token, changed: changed);
+            var (header, docs) = ReadPartitions(token, changed);
             if (docs.Partition == null && docs.Documents.Count > 0) return ForUpdate(true, token);
-            if (docs.Graph.WorkspaceId != header.Graph.WorkspaceId ||
-                docs.Graph.SnapshotId != (string)Meta("markdown_snapshot_id") ||
-                docs.Graph.Generation > Generation || docs.Graph.Generation < Generation && ReadMap("rebound_sources") == null ||
-                !int.TryParse((string)Meta("code_edge_count"), out var edges) || edges + docs.TotalEdges != EdgeCount)
-                throw Invalid();
-
+            if (header.DeferredCodeEdges + docs.TotalEdges != EdgeCount) throw Invalid();
             var nodes = header.Graph.Nodes.Concat(docs.Graph.Nodes).ToDictionary(n => n.Id);
             var catalog = new List<IndexReuseSymbol>();
             var occurrences = new List<HarnessSymbolOccurrence>();
@@ -198,13 +189,13 @@ public sealed partial class IndexReader
                 },
                 Partition = (docs.Partition ?? new([], 0, 0, 0)) with { Revision = (byte[])Meta("markdown_revision") },
                 Catalog = catalog, OptionsHash = header.OptionsHash, MarkdownIds = (all, documentIds),
-                OmittedCodeNodes = NodeCount - nodes.Count, DeferredCodeEdges = edges,
-                DeferredSearchLength = long.Parse((string)Meta("code_search_length")) + (docs.Partition?.Search ?? 0)
+                OmittedCodeNodes = NodeCount - nodes.Count, DeferredCodeEdges = header.DeferredCodeEdges,
+                DeferredSearchLength = header.DeferredSearchLength + (docs.Partition?.Search ?? 0)
             };
             return ReadSnapshot(true, true, token, selected: selected);
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException
-            or KeyNotFoundException or OverflowException or FormatException or InvalidOperationException or InvalidCastException or System.Text.Json.JsonException)
+            or KeyNotFoundException or OverflowException or FormatException or InvalidOperationException or InvalidCastException or JsonException)
         {
             throw Invalid();
         }

@@ -101,6 +101,6 @@ internal sealed record RelationChunk(string Key, byte[]? Data, int[] References)
         {
             throw Invalid();
         }
-        static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid relation partition.");
+        static IndexStoreException Invalid() => InvalidSnapshot("Invalid relation partition.");
     }
 }

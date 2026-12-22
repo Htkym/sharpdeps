@@ -7,3 +7,4 @@ global using SharpDeps.Analysis.Contracts.Harness;
 global using SharpDeps.Analysis.Core.Diagnostics;
 global using SharpDeps.Analysis.Core.Identity;
 global using SharpDeps.Analysis.Core.Text;
+global using static SharpDeps.Index.IndexSnapshotValidator;

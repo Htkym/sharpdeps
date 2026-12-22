@@ -63,7 +63,7 @@ internal static class IndexPaths
         void Verify(IndexFile input, HashSet<string>? directories)
         {
             token.ThrowIfCancellationRequested();
-            if (input.Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource)
+            if (input.IsStored)
             {
                 // A retained input has a virtual path: only its stored body can be
                 // verified, and it must never be resolved against the filesystem.
@@ -79,7 +79,7 @@ internal static class IndexPaths
                 else Changed();
                 return;
             }
-            IndexSnapshotValidator.ValidateRelativePath(input.RelativePath);
+            ValidateRelativePath(input.RelativePath);
             var path = Path.GetFullPath(Path.Combine(root, input.RelativePath));
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!path.StartsWith(rootPrefix, comparison))
@@ -94,7 +94,7 @@ internal static class IndexPaths
             }
             try
             {
-                if (input.ByteLength is < 0 or > IndexSnapshotValidator.MaximumInputFileBytes) Changed();
+                if (input.ByteLength is < 0 or > MaximumInputFileBytes) Changed();
                 var size = checked((int)input.ByteLength);
                 using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, WorkspaceFile.Sharing);
                 var buffer = ArrayPool<byte>.Shared.Rent(size + 1);

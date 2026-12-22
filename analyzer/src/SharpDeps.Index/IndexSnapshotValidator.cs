@@ -25,7 +25,7 @@ public static class IndexSnapshotValidator
         token.ThrowIfCancellationRequested();
         try { var result = ValidateCore(snapshot, token); token.ThrowIfCancellationRequested(); return result; }
         catch (Exception error) when (error is ArgumentException or JsonException or OverflowException or InvalidOperationException)
-        { throw Invalid("Snapshot data does not satisfy the index contract.", error); }
+        { throw InvalidSnapshot("Snapshot data does not satisfy the index contract.", error); }
     }
 
     public static void ValidateRelativePath(string path)
@@ -71,6 +71,7 @@ public static class IndexSnapshotValidator
             }
             Require(filesByPath.TryAdd(file.RelativePath, file), "File paths must be unique, including case aliases.");
         }
+        var storedBodies = new Dictionary<string,string>(StringComparer.Ordinal);
         IndexStoreException? bodyIntegrityError = null;
         Bodies(snapshot.StoredGeneratedBodies, IndexFileKinds.GeneratedSource, b => b.SourceId, b => b.Body);
         Bodies(snapshot.StoredPackageBodies, IndexFileKinds.PackageSource, b => b.SourceId, b => b.Body);
@@ -367,7 +368,7 @@ public static class IndexSnapshotValidator
         if (bodyIntegrityError is not null)
             throw bodyIntegrityError;
 
-        return new(nodes, files, filesByPath, search);
+        return new(nodes, files, filesByPath, search, storedBodies);
 
         void Fields(ref long total, int limit, string label, string overflow, bool optional, params ReadOnlySpan<string?> fields)
         {
@@ -397,9 +398,10 @@ public static class IndexSnapshotValidator
                 Require(files.TryGetValue(source, out var file) && file.Kind == kind && !file.Deleted, missing);
                 var body = text(value);
                 Require(body != null, empty);
+                storedBodies.Add(source, body);
                 var bytes = StrictUtf8.GetBytes(body);
                 var lengthMismatch = bytes.LongLength != file.ByteLength || body.Length != file.Utf16Length;
-                if (!lengthMismatch && Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)) == file.ContentHash) continue;
+                if (!lengthMismatch && Convert.ToHexStringLower(SHA256.HashData(bytes)) == file.ContentHash) continue;
                 bodyIntegrityError ??= generated
                     ? new("INDEX_GENERATED_BODY_INVALID", "A stored generated body must match its input " +
                         (lengthMismatch ? "byte and UTF-16 lengths." : "content hash."))
@@ -498,9 +500,9 @@ public static class IndexSnapshotValidator
         var identityLabel = label + " ID";
         foreach (var value in Checked(values,token))
         {
-            if (value is null) throw Invalid(label + " cannot be null.");
+            if (value is null) throw InvalidSnapshot(label + " cannot be null.");
             var id = key(value); Identifier(id, identityLabel);
-            if (!result.TryAdd(id, value)) throw Invalid(label + " IDs must be unique.");
+            if (!result.TryAdd(id, value)) throw InvalidSnapshot(label + " IDs must be unique.");
         }
         return result;
     }
@@ -516,7 +518,7 @@ public static class IndexSnapshotValidator
 
     private static void Count<T>(IReadOnlyList<T> values, string label)
     {
-        if (values == null || values.Count > MaximumCollectionItems) throw Invalid(label + " must be present and bounded.");
+        if (values == null || values.Count > MaximumCollectionItems) throw InvalidSnapshot(label + " must be present and bounded.");
     }
 
     private static void HashId(string id, string prefix)
@@ -534,7 +536,7 @@ public static class IndexSnapshotValidator
             PrintableAscii(value)) return;
         Text(value, label, limit);
         if (string.IsNullOrWhiteSpace(value) || value != value.Trim() || ContainsControlCharacters(value.AsSpan()))
-            throw Invalid(label + " must be nonempty and owner-normalized.");
+            throw InvalidSnapshot(label + " must be nonempty and owner-normalized.");
     }
 
     private static bool PrintableAscii(string value) => !value.AsSpan().ContainsAnyExceptInRange(' ', '~');
@@ -545,19 +547,20 @@ public static class IndexSnapshotValidator
     private static void Text([NotNull] string? value, string label, int limit = MaximumSearchFieldUtf16)
     {
         if (value is null || value.Length > limit || value.Contains('\0'))
-            throw Invalid(label + " must be present and bounded without NUL.");
+            throw InvalidSnapshot(label + " must be present and bounded without NUL.");
         if (!Utf16.IsValid(value))
-            throw Invalid(label + " contains invalid UTF-16.");
+            throw InvalidSnapshot(label + " contains invalid UTF-16.");
     }
 
-    private static IndexStoreException Invalid(string message, Exception? inner = null)
+    internal static IndexStoreException InvalidSnapshot(string message, Exception? inner = null)
         => new("INDEX_INVALID_SNAPSHOT", message, inner);
 
     private static void Require([DoesNotReturnIf(false)] bool condition, string message)
     {
-        if (!condition) throw Invalid(message);
+        if (!condition) throw InvalidSnapshot(message);
     }
 }
 
 internal sealed record IndexValidationLookups(Dictionary<string, HarnessNode> Nodes,
-    Dictionary<string, IndexFile> Files, Dictionary<string, IndexFile> FilesByPath, Dictionary<string, IndexSearchText> Search);
+    Dictionary<string, IndexFile> Files, Dictionary<string, IndexFile> FilesByPath,
+    Dictionary<string, IndexSearchText> Search, Dictionary<string, string> StoredBodies);

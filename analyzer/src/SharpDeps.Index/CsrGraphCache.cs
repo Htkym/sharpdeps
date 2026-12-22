@@ -26,7 +26,7 @@ internal sealed class CsrGraphCache
     private readonly int[] forward, reverse, incoming;
     private const byte FollowOutgoing = 1, ContainsMembers = 2;
     private readonly byte[] impactDirections;
-    private const int MaximumEdges = IndexSnapshotValidator.MaximumCollectionItems * 2;
+    private const int MaximumEdges = MaximumCollectionItems * 2;
     private readonly Dictionary<int,List<Edge>> outgoingChanges = [], incomingChanges = [];
     private readonly record struct ImpactStep(int Sid, bool ViaImplementation, bool First);
     private ImpactStep[]? spareQueue;
@@ -127,7 +127,7 @@ internal sealed class CsrGraphCache
         return tests;
     }
 
-    private static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid graph reference.");
+    private static IndexStoreException Invalid() => InvalidSnapshot("Invalid graph reference.");
 
     internal static byte[] PackOrdered(int length, IEnumerable<Edge> input)
     {

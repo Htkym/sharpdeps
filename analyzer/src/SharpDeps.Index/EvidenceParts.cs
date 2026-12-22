@@ -109,7 +109,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
         var details = SavedEvidence.Decode(bytes, token, graph.SymbolOccurrences, lookupNodes: graph.Nodes);
         if (details.Graph.WorkspaceId != graph.WorkspaceId || details.Graph.Generation != graph.Generation
             || details.Graph.SnapshotId != graph.SnapshotId)
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Code search data belongs to another snapshot.");
+            throw InvalidSnapshot("Code search data belongs to another snapshot.");
         return lookup with
         {
             Graph = graph with { LegacyReferences = details.Graph.LegacyReferences },
@@ -128,16 +128,16 @@ public sealed partial class IndexReader
         using (var rows = command.ExecuteReader())
             while (ReadRow(rows, token))
             {
-                if (deltas.Count >= IndexSnapshotValidator.MaximumCollectionItems) throw Invalid();
+                if (deltas.Count >= MaximumCollectionItems) throw Invalid();
                 deltas.Add(SourcePartition.Decode((byte[])rows[0]));
             }
         var extra = deltas.Sum(d => d.EdgeChange);
         IndexSnapshot code;
-        if (IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='markdown_inputs'") is byte[] inputs)
+        if (OptionalMeta("markdown_inputs") is byte[] inputs)
         {
             var lookup = SavedEvidence.Decode(inputs, token, rebound: rebound);
             if (!long.TryParse((string)Meta("code_search_length"), out var length) || length < 0 ||
-                IndexDatabase.Scalar(connection, transaction,
+                Scalar(
                     "SELECT 1 FROM meta WHERE key='evidence' AND typeof(value)='blob' AND length(value)>0") is null)
                 throw Invalid();
             code = markdownOnly ? lookup with { DeferredSearchLength = length }
@@ -145,23 +145,23 @@ public sealed partial class IndexReader
 
         }
         else code = SavedEvidence.Decode((byte[])Meta("evidence"), token, rebound: rebound);
-        if (IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='code_edge_count'") is not string count)
+        if (OptionalMeta("code_edge_count") is not string count)
         {
             if (code.DeferredSearchLength != null || code.Graph.Nodes.Count != NodeCount || code.Graph.Edges.Count != EdgeCount) throw Invalid();
             return code;
         }
         if (!int.TryParse(count, out var deferred) || deferred < 0 || deferred < extra ||
-            deferred > IndexSnapshotValidator.MaximumCollectionItems || (long)deferred - extra > IndexSnapshotValidator.MaximumCollectionItems)
+            deferred > MaximumCollectionItems || (long)deferred - extra > MaximumCollectionItems)
             throw Invalid();
         var graph = code.Graph;
-        if (forUpdate && IndexDatabase.Scalar(connection, transaction,
+        if (forUpdate && Scalar(
             "SELECT 1 FROM meta WHERE key='relations' AND typeof(value)='blob' AND length(value)>0") is null)
             throw Invalid();
         var relations = forUpdate ? null : RelationChunk.Read((byte[])Meta("relations"), graph, deferred - extra, rebound,
             key => (byte[])Meta(key), token);
         if (deltas.Count > 0)
         {
-            var bindings = IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='source_bindings'");
+            var bindings = OptionalMeta("source_bindings");
             code = SourcePartition.Apply(code, rebound, relations, deltas,
                 bindings is byte[] bytes ? ReferenceChanges.Decode(bytes) : new([],[]));
             graph = code.Graph;
@@ -199,32 +199,44 @@ public sealed partial class IndexReader
         };
     }
 
-    internal SourceEdits? EditProofs => field ??= IndexDatabase.Scalar(connection, transaction,
-        "SELECT value FROM meta WHERE key='edit_proofs'") is byte[] data
+    internal SourceEdits? EditProofs => field ??= OptionalMeta("edit_proofs") is byte[] data
             ? IndexJson.Expand<SourceEdits>(data) : null;
 
     internal IndexSnapshot ForSourceEdit(CancellationToken token)
         => ReadSnapshot(true, true, token, sourceOnly: true);
 
+    private (IndexSnapshot Header, IndexSnapshot Documents) ReadPartitions(CancellationToken token, IReadOnlySet<string>? changed = null)
+    {
+        var header = ReadSourceHeader(token, changed == null);
+        var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token, changed: changed);
+        var rebound = changed == null || docs.Graph.Generation < Generation ? ReadMap("rebound_sources") : null;
+        if (docs.Graph.WorkspaceId != header.Graph.WorkspaceId || docs.Graph.SnapshotId != (string)Meta("markdown_snapshot_id")
+            || docs.Graph.Generation > Generation || docs.Graph.Generation != Generation && rebound == null)
+            throw Invalid();
+        return (header with { ReboundSources = rebound }, docs);
+    }
+
     private IndexSnapshot ReadSourceHeader(CancellationToken token, bool sourceEdit = true)
     {
-        if (IndexDatabase.Scalar(connection, transaction, """
+        var nodes = NodeCount;
+        var total = EdgeCount;
+        if (Scalar("""
             SELECT count(*) FROM meta WHERE key IN ('markdown','markdown_inputs','relations','evidence')
                 AND typeof(value)='blob' AND length(value)>0
-            """) is not 4L || NodeCount is < 1 or > IndexSnapshotValidator.MaximumCollectionItems ||
-            EdgeCount is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
-            Meta("code_edge_count") is not string count || !int.TryParse(count, out var edges) || edges < 0 || edges > EdgeCount ||
+            """) is not 4L || nodes is < 1 or > MaximumCollectionItems || total is < 0 or > MaximumCollectionItems ||
+            Meta("code_edge_count") is not string count || !int.TryParse(count, out var edges) || edges < 0 || edges > total ||
             Meta("code_search_length") is not string size || !long.TryParse(size, out var length) ||
-            length is < 0 or > IndexSnapshotValidator.MaximumSearchTextUtf16 ||
+            length is < 0 or > MaximumSearchTextUtf16 ||
             Meta("markdown_snapshot_id") is not string id || string.IsNullOrWhiteSpace(id)) throw Invalid();
         return SavedEvidence.Decode((byte[])Meta("source_header"), token) with
         {
             EditProofs = sourceEdit ? EditProofs : null, SourceLayouts = sourceEdit ? ReadMap("source_layouts") : null,
-            DeferredNodeCount = NodeCount, DeferredCodeEdges = EdgeCount
+            DeferredNodeCount = nodes, DeferredCodeEdges = sourceEdit ? total : edges,
+            DeferredSearchLength = sourceEdit ? null : length
         };
     }
 
     private Dictionary<string,string>? ReadMap(string key) =>
-        IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key=$key", ("$key", key)) is byte[] data
+        OptionalMeta(key) is byte[] data
             ? IndexJson.Expand<Dictionary<string,string>>(data) : null;
 }

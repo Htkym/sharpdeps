@@ -278,7 +278,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                 WHERE e.src_sid=$src AND e.dst_sid=$dst AND e.kind_id=$kind
                 """, ("$src",edge.Source), ("$dst",edge.Target), ("$kind",edge.Kind));
             using var rows = command.ExecuteReader();
-            if (!rows.Read()) throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing edge location.");
+            if (!rows.Read()) throw InvalidSnapshot("Missing edge location.");
             if (cache.Sites.Count >= 1024) cache.Sites.Clear();
             cache.Sites[edge] = site = (rows.GetString(0),rows.GetInt32(1));
         }
@@ -476,9 +476,9 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         using var command = reader.Command("SELECT size,mtime_ns,sha256 FROM files WHERE path=$path AND kind<>4", ("$path",path));
         using var rows = command.ExecuteReader();
         if (!rows.Read()) return false;
-        IndexSnapshotValidator.ValidateRelativePath(path);
+        ValidateRelativePath(path);
         var file = new FileInfo(IndexPaths.Absolute(Path.Combine(root,path)));
-        if (!file.Exists || file.Length != rows.GetInt64(0) || file.Length > IndexSnapshotValidator.MaximumInputFileBytes)
+        if (!file.Exists || file.Length != rows.GetInt64(0) || file.Length > MaximumInputFileBytes)
             return true;
         if (!request.Trusted)
             return (file.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100 != rows.GetInt64(1);

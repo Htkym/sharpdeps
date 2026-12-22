@@ -16,7 +16,7 @@ internal sealed class FreshnessChecker
         {
             token.ThrowIfCancellationRequested();
             var path = rows.GetString(0);
-            IndexSnapshotValidator.ValidateRelativePath(path);
+            ValidateRelativePath(path);
             var file = new FileInfo(Path.Combine(root, path));
             inputs.Add(new(path, file, file.DirectoryName!, rows.GetInt64(1), rows.GetInt64(2), (byte[])rows[3]));
         }
@@ -59,7 +59,7 @@ internal sealed class FreshnessChecker
                     }
                     return true;
                 }
-                if (file.Length > IndexSnapshotValidator.MaximumInputFileBytes) return false;
+                if (file.Length > MaximumInputFileBytes) return false;
                 IndexPaths.RejectLinks(file.FullName);
                 using var stream = WorkspaceFile.OpenRead(file.FullName);
                 return SHA256.HashData(stream).AsSpan().SequenceEqual(input.Hash);

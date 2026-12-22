@@ -101,7 +101,7 @@ internal sealed record DocumentPartition(Dictionary<Guid, byte[]> Retained, int 
         if (!bytes.AsSpan().StartsWith("MDP2"u8)) return SavedEvidence.Decode(bytes, token, table);
         if (bytes.Length <= 24) throw Invalid();
         var length = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(20));
-        if (length is < 1 or > IndexSnapshotValidator.MaximumCollectionItems || 24L + 32L * length >= bytes.Length) throw Invalid();
+        if (length is < 1 or > MaximumCollectionItems || 24L + 32L * length >= bytes.Length) throw Invalid();
         var hashes = bytes.AsSpan(24, 32 * length);
         var snapshot = SavedEvidence.Decode(bytes[(24 + hashes.Length)..], token);
         if (snapshot.Documents.Count != length) throw Invalid();
@@ -109,9 +109,9 @@ internal sealed record DocumentPartition(Dictionary<Guid, byte[]> Retained, int 
         var count = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4));
         var links = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(8));
         var search = BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(12));
-        if (count is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
-            links is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
-            search is < 0 or > IndexSnapshotValidator.MaximumSearchTextUtf16) throw Invalid();
+        if (count is < 0 or > MaximumCollectionItems ||
+            links is < 0 or > MaximumCollectionItems ||
+            search is < 0 or > MaximumSearchTextUtf16) throw Invalid();
         var nodes = new List<HarnessNode>();
         var edges = new List<HarnessEdge>();
         var fields = new List<IndexSearchText>();
@@ -154,5 +154,5 @@ internal sealed record DocumentPartition(Dictionary<Guid, byte[]> Retained, int 
         };
     }
 
-    private static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid document partition.");
+    private static IndexStoreException Invalid() => InvalidSnapshot("Invalid document partition.");
 }

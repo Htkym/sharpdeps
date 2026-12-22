@@ -48,7 +48,7 @@ internal sealed record ReferenceChanges(ExternalReference[] Added, ExternalRefer
         return match;
     }
 
-    private static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid source bindings.");
+    private static IndexStoreException Invalid() => InvalidSnapshot("Invalid source bindings.");
 }
 
 internal sealed record SourcePartition(string SourceId, int Length, int PreviousEdges, HarnessEdge[] Edges,
@@ -58,10 +58,10 @@ internal sealed record SourcePartition(string SourceId, int Length, int Previous
     internal HashSet<string> Rewritten { get; init; } = [];
     internal bool MovedLines { get; init; }
     internal const int MaxComparedEdges = 16 * 1024;
-    internal bool Fits => Length >= 0 && Length <= IndexSnapshotValidator.MaximumInputFileBytes && PreviousEdges >= 0
+    internal bool Fits => Length >= 0 && Length <= MaximumInputFileBytes && PreviousEdges >= 0
         && Edges.Length <= MaxComparedEdges && Edges.All(e => e.Evidence?.SourceId == SourceId)
-        && References.Added.All(a => a.Node.Name.Length <= IndexSnapshotValidator.MaximumSearchFieldUtf16 &&
-            a.Node.Signature?.Length is not > IndexSnapshotValidator.MaximumSearchFieldUtf16);
+        && References.Added.All(a => a.Node.Name.Length <= MaximumSearchFieldUtf16 &&
+            a.Node.Signature?.Length is not > MaximumSearchFieldUtf16);
 
     internal int NodeChange => References.Added.Count(a => a.Unique) - References.Removed.Count(a => a.Unique);
     internal int EdgeChange => Edges.Length - PreviousEdges;
@@ -149,5 +149,5 @@ internal sealed record SourcePartition(string SourceId, int Length, int Previous
         };
     }
 
-    private static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid saved source partition.");
+    private static IndexStoreException Invalid() => InvalidSnapshot("Invalid saved source partition.");
 }

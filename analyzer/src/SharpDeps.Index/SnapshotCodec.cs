@@ -73,7 +73,7 @@ internal sealed class SnapshotDecoder(Stream input, CancellationToken token) : B
     {
         var count = Read7BitEncodedInt();
         if (count == 0) return null;
-        if (count < 0 || count > IndexSnapshotValidator.MaximumCollectionItems + 1 ||
+        if (count < 0 || count > MaximumCollectionItems + 1 ||
             count - 1 > BaseStream.Length - BaseStream.Position) throw new InvalidDataException();
         var values = new T[count - 1];
         for (var i = 0; i < values.Length; i++)
