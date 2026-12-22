@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TieredPGO>false</TieredPGO>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <DefineConstants Condition="'$(Legacy)' == 'true'">$(DefineConstants);LEGACY</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SharpDeps.Analysis.Markdown" HintPath="$(ToolDir)/SharpDeps.Analysis.Markdown.dll" />
+    <Reference Include="SharpDeps.Analysis.Contracts" HintPath="$(ToolDir)/SharpDeps.Analysis.Contracts.dll" />
+    <Reference Include="SharpDeps.Analysis.Core" HintPath="$(ToolDir)/SharpDeps.Analysis.Core.dll" />
+    <Reference Include="Syntamark" HintPath="$(ToolDir)/Syntamark.dll" />
+  </ItemGroup>
+</Project>
