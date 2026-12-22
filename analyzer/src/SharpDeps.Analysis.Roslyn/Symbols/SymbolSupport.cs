@@ -29,17 +29,33 @@ public sealed class GeneratedDocumentRegistrationException(string code, string m
 
 public sealed partial class SourceDocumentRegistry(string rootId, string rootDirectory, string? packageRootId = null)
 {
-    private readonly string _rootId = rootId;
     private readonly string _rootDirectory = rootDirectory;
-    private readonly string _packageRootId = packageRootId ?? rootId;
     private readonly ConcurrentDictionary<string, SourceDocument> _byPath = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _generatedPaths = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, SourceDocument> _generatedByIdentity = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, SourceDocument> _generatedByTree = new(StringComparer.OrdinalIgnoreCase);
+    private readonly VirtualDocuments _generated = new(rootId, "generatedSource");
+    private readonly VirtualDocuments _packages = new(packageRootId ?? rootId, "packageSource");
+
+    private sealed class VirtualDocuments(string root, string origin)
+    {
+        private readonly HashSet<string> paths = new(StringComparer.OrdinalIgnoreCase);
+        internal readonly Dictionary<string, SourceDocument> Identities = new(StringComparer.Ordinal);
+        internal readonly Dictionary<string, SourceDocument> Trees = new(StringComparer.OrdinalIgnoreCase);
+
+        internal SourceDocument? Add(string identity, string? tree, string path, string hash, long length)
+        {
+            if (!paths.Add(path)) return null;
+            var document = new SourceDocument(Identity.DocumentId(root, path, origin), path, origin, hash, length, null);
+            Identities.Add(identity, document);
+            if (tree != null) Trees.Add(tree, document);
+            return document;
+        }
+
+        internal bool Contains(string variant, SyntaxTree tree) =>
+            !string.IsNullOrEmpty(tree.FilePath) && Trees.ContainsKey(TreeKey(variant, tree.FilePath));
+    }
 
     public IReadOnlyList<SourceDocument> Documents => _byPath.Values
-        .Concat(_generatedByIdentity.Values)
-        .Concat(_packageByIdentity.Values)
+        .Concat(_generated.Identities.Values)
+        .Concat(_packages.Identities.Values)
         .OrderBy(document => document.RelativePath, StringComparer.Ordinal)
         .ToArray();
 
@@ -68,7 +84,7 @@ public sealed partial class SourceDocumentRegistry(string rootId, string rootDir
     {
         if (_byPath.TryGetValue(normalized, out var existing)) return existing;
         var relativePath = Identity.NormalizeRelativePath(Path.GetRelativePath(_rootDirectory, normalized));
-        var id = Identity.DocumentId(_rootId, relativePath, "userSource");
+        var id = Identity.DocumentId(rootId, relativePath, "userSource");
         var document = new SourceDocument(id, relativePath, "userSource", length == 0 ? "unavailable" : hash, length, null);
         _byPath[normalized] = document;
         return document;
@@ -83,14 +99,15 @@ public sealed partial class SourceDocumentRegistry(string rootId, string rootDir
         var mapped = syntax.SyntaxTree.GetMappedLineSpan(syntax.Span);
         if (!mapped.IsValid || (!mapped.HasMappedPath && mapped.StartLinePosition == physical.StartLinePosition)) return null;
         var directory = Path.GetDirectoryName(Path.GetFullPath(syntax.SyntaxTree.FilePath)) ?? _rootDirectory;
-        string fullPath;
-        try { fullPath = Path.GetFullPath(mapped.Path, directory); }
-        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return null;
-        }
+        if (MappedPath(mapped.Path, directory) is not { } fullPath) return null;
         return new MappedLocation(Identity.NormalizeRelativePath(Path.GetRelativePath(_rootDirectory, fullPath)),
             mapped.StartLinePosition.Line, mapped.StartLinePosition.Character);
+    }
+
+    private static string? MappedPath(string path, string directory)
+    {
+        try { return Path.GetFullPath(path, directory); }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 
     /// <summary>
@@ -128,7 +145,7 @@ public sealed partial class SourceDocumentRegistry(string rootId, string rootDir
                 + (fullPath is null ? string.Empty : $" from its generated file path '{fullPath}'")
                 + "; refusing to index it.");
         var identityKey = string.Join('\u001f', variantKey, projectName, generatorIdentity, hintName);
-        if (_generatedByIdentity.TryGetValue(identityKey, out var existing))
+        if (_generated.Identities.TryGetValue(identityKey, out var existing))
         {
             if (existing.ContentHash != contentHash || existing.ByteLength != byteLength)
                 throw new GeneratedDocumentRegistrationException(
@@ -140,21 +157,16 @@ public sealed partial class SourceDocumentRegistry(string rootId, string rootDir
         // One workspace tree belongs to one generated identity. A second identity
         // claiming the same tree is ambiguous, so it fails instead of overwriting.
         var treeKey = string.IsNullOrEmpty(fullPath) ? null : TreeKey(variantKey, fullPath);
-        if (treeKey is not null && _generatedByTree.TryGetValue(treeKey, out var priorTree))
+        if (treeKey is not null && _generated.Trees.TryGetValue(treeKey, out var priorTree))
             throw new GeneratedDocumentRegistrationException(
                 GeneratedDocumentRegistrationException.IdentityAmbiguous,
                 $"The generated tree '{fullPath}' was reported for two different generated identities "
                 + $"('{priorTree.RelativePath}' and '{projectName}/{generatorIdentity}/{hintName}'); refusing to merge them.");
 
         var path = GeneratedPath(projectName, variantKey, generatorIdentity, hintName, identityKey);
-        if (!_generatedPaths.Add(path))
-            throw new GeneratedDocumentRegistrationException(GeneratedDocumentRegistrationException.PathCollision,
+        return _generated.Add(identityKey, treeKey, path, contentHash, byteLength)
+            ?? throw new GeneratedDocumentRegistrationException(GeneratedDocumentRegistrationException.PathCollision,
                 $"Generated document path '{path}' collides for distinct identities.");
-        var document = new SourceDocument(Identity.DocumentId(_rootId, path, "generatedSource"),
-            path, "generatedSource", contentHash, byteLength, null);
-        _generatedByIdentity.Add(identityKey, document);
-        if (treeKey != null) _generatedByTree.Add(treeKey, document);
-        return document;
     }
 
     /// <summary>
@@ -167,14 +179,13 @@ public sealed partial class SourceDocumentRegistry(string rootId, string rootDir
         if (string.IsNullOrEmpty(tree.FilePath)) return null;
 
         var key = TreeKey(variantKey, tree.FilePath);
-        return _generatedByTree.TryGetValue(key, out var generated) ? generated
-            : _packageByTree.TryGetValue(key, out var package) ? package : Register(tree.FilePath);
+        return _generated.Trees.TryGetValue(key, out var generated) ? generated
+            : _packages.Trees.TryGetValue(key, out var package) ? package : Register(tree.FilePath);
     }
 
     /// <summary>True when the tree is a pre-registered generated tree of this variant.</summary>
     public bool IsGeneratedTree(string variantKey, SyntaxTree tree)
-        => !string.IsNullOrEmpty(tree.FilePath)
-            && _generatedByTree.ContainsKey(TreeKey(variantKey, tree.FilePath));
+        => _generated.Contains(variantKey, tree);
 
     private static string TreeKey(string variantKey, string fullPath)
         => variantKey + "\u001f" + Path.GetFullPath(fullPath);

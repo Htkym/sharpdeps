@@ -33,10 +33,8 @@ public sealed partial class SourceDocumentRegistry
                 .FirstOrDefault(IsRazor)
                 ?? t.GetLineMappings().Select(mapping => mapping.MappedSpan.Path)
                     .FirstOrDefault(IsRazor) ?? "");
-        if (path.Length == 0) return null;
-        try { path = Path.GetFullPath(path, _rootDirectory); }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
-        if (!_razor.TryGetValue(path, out var text) || !_byPath.TryGetValue(path, out var document)) return null;
+        if (path.Length == 0 || MappedPath(path, _rootDirectory) is not { } fullPath
+            || !_razor.TryGetValue(fullPath, out var text) || !_byPath.TryGetValue(fullPath, out var document)) return null;
         var lines = text.Lines;
         var first = 0;
         var last = lines.Count - 1;

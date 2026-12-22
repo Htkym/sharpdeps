@@ -12,10 +12,6 @@ public sealed class PackageDocumentRegistrationException(string code, string mes
 
 public sealed partial class SourceDocumentRegistry
 {
-    private readonly Dictionary<string, SourceDocument> _packageByIdentity = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, SourceDocument> _packageByTree = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _packagePaths = new(StringComparer.OrdinalIgnoreCase);
-
     /// <summary>Registers an already verified package input. Only stableVariantIdentity decides persistent identity;
     /// variantKey and fullPath are transient compilation lookup keys, never hashed into the document ID.</summary>
     public SourceDocument RegisterPackage(string variantKey, string projectName, string stableVariantIdentity,
@@ -26,10 +22,11 @@ public sealed partial class SourceDocumentRegistry
             || string.IsNullOrWhiteSpace(version) || string.IsNullOrWhiteSpace(packageRelativePath))
             throw new PackageDocumentRegistrationException(PackageDocumentRegistrationException.ProvenanceUnidentified,
                 $"Package '{label}' at RegisterPackage has no identified provenance.");
-        var identityKey = string.Join('\u001f', stableVariantIdentity, packageId.ToLowerInvariant(), version, packageRelativePath);
+        var normalizedId = packageId.ToLowerInvariant();
+        var identityKey = string.Join('\u001f', stableVariantIdentity, normalizedId, version, packageRelativePath);
         var treeKey = TreeKey(variantKey, fullPath);
-        _packageByIdentity.TryGetValue(identityKey, out var existing);
-        if (_packageByTree.TryGetValue(treeKey, out var prior) && prior != existing)
+        _packages.Identities.TryGetValue(identityKey, out var existing);
+        if (_packages.Trees.TryGetValue(treeKey, out var prior) && prior != existing)
             throw new PackageDocumentRegistrationException(PackageDocumentRegistrationException.IdentityAmbiguous,
                 $"Package '{label}' at RegisterPackage claims a tree already bound to another package identity.");
         if (existing is not null)
@@ -37,7 +34,7 @@ public sealed partial class SourceDocumentRegistry
             if (existing.ContentHash != contentHash || existing.ByteLength != byteLength)
                 throw new PackageDocumentRegistrationException(PackageDocumentRegistrationException.BodyConflict,
                     $"Package '{label}' at RegisterPackage has conflicting bodies for one identity.");
-            _packageByTree[treeKey] = existing;
+            _packages.Trees[treeKey] = existing;
             return existing;
         }
         static string Segment(string text)
@@ -47,18 +44,13 @@ public sealed partial class SourceDocumentRegistry
         }
         var discriminator = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identityKey)));
         var path = string.Join('/', new[] { "package", Segment(projectName), Segment(stableVariantIdentity),
-            Segment(packageId.ToLowerInvariant()), Segment(version), discriminator }
+            Segment(normalizedId), Segment(version), discriminator }
             .Concat(packageRelativePath.Split('/').Select(Segment)));
-        if (!_packagePaths.Add(path))
-            throw new PackageDocumentRegistrationException(PackageDocumentRegistrationException.PathCollision,
+        return _packages.Add(identityKey, treeKey, path, contentHash, byteLength)
+            ?? throw new PackageDocumentRegistrationException(PackageDocumentRegistrationException.PathCollision,
                 $"Package '{label}' at RegisterPackage collides with another virtual path.");
-        var document = new SourceDocument(Identity.DocumentId(_packageRootId, path, "packageSource"), path,
-            "packageSource", contentHash, byteLength, null);
-        _packageByIdentity.Add(identityKey, document);
-        _packageByTree.Add(treeKey, document);
-        return document;
     }
 
     public bool IsPackageTree(string variantKey, SyntaxTree tree)
-        => !string.IsNullOrEmpty(tree.FilePath) && _packageByTree.ContainsKey(TreeKey(variantKey, tree.FilePath));
+        => _packages.Contains(variantKey, tree);
 }
