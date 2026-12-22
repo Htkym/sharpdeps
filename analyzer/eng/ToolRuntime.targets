@@ -20,18 +20,20 @@
       <_TargetOs Condition="'$(RuntimeIdentifier)' == 'linux-x64'">linux</_TargetOs>
       <_TargetOs Condition="'$(RuntimeIdentifier)' == 'win-x64'">windows</_TargetOs>
       <_Directory>$(IntermediateOutputPath)startup/</_Directory>
+      <_Launcher>$(SharpDepsStartupDir)/$(RuntimeIdentifier)</_Launcher>
       <_Payload>tools/$(TargetFramework)/$(RuntimeIdentifier)/</_Payload>
       <_References>$(NuGetPackageRoot)/microsoft.netcore.app.runtime.$(RuntimeIdentifier)/$(BundledNETCoreAppPackageVersion)/runtimes/$(RuntimeIdentifier)/lib/$(TargetFramework)/</_References>
       <_Crossgen>$(NuGetPackageRoot)/$(_CrossgenId.ToLowerInvariant())/$(BundledNETCoreAppPackageVersion)/tools/crossgen2</_Crossgen>
       <_Crossgen Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(_Crossgen).exe</_Crossgen>
     </PropertyGroup>
     <ItemGroup>
-      <_Startup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SharpDeps.Analysis.Markdown.dll" />
+      <_Startup Include="$(PublishDir)SharpDeps.Cli.dll"
+                Condition="'$(_TargetOs)' != 'windows' or '$(SharpDepsStartupDir)' == '' or !Exists('$(_Launcher)/sharpdeps.exe')" />
+      <_Startup Include="$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SharpDeps.Analysis.Markdown.dll" />
     </ItemGroup>
     <MakeDir Directories="$(_Directory)" />
     <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; -r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; --targetos $(_TargetOs) --targetarch x64 -O --Ot --strip-debug-info --strip-inlining-info --compilebubblegenerics -o &quot;$(_Directory)%(_Startup.Filename).dll&quot;" />
     <PropertyGroup>
-      <_Launcher>$(SharpDepsStartupDir)/$(RuntimeIdentifier)</_Launcher>
       <_Shim Condition="'$(_TargetOs)' == 'windows'">sharpdeps.exe</_Shim>
       <_Shim Condition="'$(_TargetOs)' == 'linux'">sharpdeps</_Shim>
       <_Host Condition="'$(_TargetOs)' == 'windows'">nethost.dll</_Host>

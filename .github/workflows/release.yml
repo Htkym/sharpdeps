@@ -15,7 +15,58 @@ permissions:
   actions: read
 
 jobs:
+  windows-tool:
+    runs-on: windows-latest # agent-policy: native-os-approved
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      package-sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Verify release tag equals current reviewed main
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/Test-MainRelease.ps1 -CiWorkflow ci.yml -ReleaseTag $env:GITHUB_REF_NAME -RequireTag
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: 11.0.101
+          skip-lts-prepass: true
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.14.0
+          cache: npm
+      - name: Pack and verify the native Windows tool
+        id: pack
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm install --global npm@12.2.3
+          npm ci --ignore-scripts
+          node scripts/check-release.js --tag $env:GITHUB_REF_NAME
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64 -no_logo'
+          dotnet restore analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj --locked-mode --configfile NuGet.Config
+          node eng/markdown/Verify-ConsumerArtifacts.mjs analyzer/src/SharpDeps.Analysis.Markdown/obj/project.assets.json
+          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true -p:BuildNativeLauncher=true "-p:SharpDepsStartupDir=$env:RUNNER_TEMP/sharpdeps-startup" "-p:Version=$version" --artifacts-path "$env:RUNNER_TEMP/sharpdeps-cli" -o artifacts/windows
+          node scripts/check-mcp-mutation.js "artifacts/windows/SharpDeps.$version.nupkg" "$version"
+          $sha = (Get-FileHash "artifacts/windows/SharpDeps.win-x64.$version.nupkg" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$sha" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sharpdeps-windows-${{ github.sha }}
+          path: artifacts/windows/SharpDeps.win-x64.*.nupkg
+          if-no-files-found: error
+
   release:
+    needs: windows-tool
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -77,12 +128,21 @@ jobs:
           mv sharpdeps-check.vsix "$VSIX_PATH"
           sha256sum "$VSIX_PATH" > "$VSIX_PATH.sha256"
 
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: sharpdeps-windows-${{ github.sha }}
+          path: ${{ runner.temp }}/sharpdeps-windows
+
       - name: Pack and verify release tools
         env:
+          WINDOWS_SHA256: ${{ needs.windows-tool.outputs.package-sha256 }}
           INCLUDE_VSIX: ${{ steps.targets.outputs.include_vsix }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true -p:BuildNativeLauncher=true -p:SharpDepsStartupDir="$RUNNER_TEMP/sharpdeps-startup" -p:Version="$version" --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/release-tools
+          windows="SharpDeps.win-x64.$version.nupkg"
+          cp "$RUNNER_TEMP/sharpdeps-windows/$windows" "artifacts/release-tools/$windows"
+          printf '%s  %s\n' "$WINDOWS_SHA256" "artifacts/release-tools/$windows" | sha256sum -c -
           vsix_args=()
           if [ "$INCLUDE_VSIX" = true ]; then vsix_args=(--vsix "$VSIX_PATH"); fi
           node scripts/check-release.js \

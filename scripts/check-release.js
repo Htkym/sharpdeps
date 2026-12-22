@@ -471,8 +471,14 @@ async function main() {
   const { manifest, ...report } = definition;
   void manifest;
   if (options['--vsix']) report.vsix = await checkVsix(options['--vsix'], definition);
-  if (options['--cli-package'])
+  if (options['--cli-package']) {
     report.cli = await checkCli(options['--cli-package'], options['--cli-version'], definition);
+    if (options['--tag']) {
+      for (const pkg of report.cli.packages) {
+        if (pkg.rid !== 'any') assert.ok(pkg.launcher, `Missing native launcher for ${pkg.rid}`);
+      }
+    }
+  }
   if (process.argv.length === 2) {
     report.cli = await withTool(undefined, undefined, async (executable) => {
       const stdout = execFileSync(executable, ['help', '--json'], {
