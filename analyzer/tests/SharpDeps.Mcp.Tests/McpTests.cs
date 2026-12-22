@@ -162,7 +162,7 @@ public sealed class McpTests
         var split = bytes.AsSpan().IndexOf("日本"u8) + 1;
         using var start = new MemoryStream(bytes, 0, split);
         using var output = new MemoryStream();
-        var pending = await new McpHost(output).ServeAsync(start, null, token, preflight: (_, _) => null);
+        var pending = await new McpHost(output).DiscoverAsync(start, (_, _) => null, token);
         Assert.Equal(bytes[(Array.IndexOf(bytes, (byte)'\n') + 1)..split], pending.ToArray());
         using var rest = new MemoryStream(bytes[split..]);
         var reader = new BoundedMcpInput(rest, pending);

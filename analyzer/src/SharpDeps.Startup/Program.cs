@@ -29,9 +29,9 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
             {
                 using var input = Console.OpenStandardInput();
                 using var output = Console.OpenStandardOutput();
-                prefix = new McpHost(output).ServeAsync(input, null, cancellation.Token,
-                    preflight: (name, arguments) => CliApplication.ToolError(host, workspace, name, arguments) is { } e
-                        ? CliApplication.Message(e.Code, e) : null).GetAwaiter().GetResult();
+                prefix = new McpHost(output).DiscoverAsync(input,
+                    (name, arguments) => CliApplication.ToolError(host, workspace, name, arguments) is { } e
+                        ? CliApplication.Message(e.Code, e) : null, cancellation.Token).GetAwaiter().GetResult();
                 if (prefix.IsEmpty) return 0;
                 if (!host.Has("root")) args = [.. args, "--root", workspace.Root];
                 if (!host.Has("index") && !workspace.WorktreeReadonly)

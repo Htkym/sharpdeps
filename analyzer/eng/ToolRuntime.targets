@@ -22,17 +22,19 @@
       <_Directory>$(IntermediateOutputPath)startup/</_Directory>
       <_Launcher>$(SharpDepsStartupDir)/$(RuntimeIdentifier)</_Launcher>
       <_Payload>tools/$(TargetFramework)/$(RuntimeIdentifier)/</_Payload>
+      <_Optimization>--Ot</_Optimization>
+      <_Optimization Condition="'$(_TargetOs)' == 'windows' and Exists('$(_Launcher)/sharpdeps.exe')">--Os</_Optimization>
       <_References>$(NuGetPackageRoot)/microsoft.netcore.app.runtime.$(RuntimeIdentifier)/$(BundledNETCoreAppPackageVersion)/runtimes/$(RuntimeIdentifier)/lib/$(TargetFramework)/</_References>
       <_Crossgen>$(NuGetPackageRoot)/$(_CrossgenId.ToLowerInvariant())/$(BundledNETCoreAppPackageVersion)/tools/crossgen2</_Crossgen>
       <_Crossgen Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(_Crossgen).exe</_Crossgen>
     </PropertyGroup>
     <ItemGroup>
-      <_Startup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll" />
-      <_Startup Include="$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SharpDeps.Analysis.Markdown.dll"
+      <_Startup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll" />
+      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SharpDeps.Analysis.Markdown.dll"
                 Condition="'$(_TargetOs)' != 'windows' or '$(SharpDepsStartupDir)' == '' or !Exists('$(_Launcher)/sharpdeps.exe')" />
     </ItemGroup>
     <MakeDir Directories="$(_Directory)" />
-    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; -r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; --targetos $(_TargetOs) --targetarch x64 -O --Ot --strip-debug-info --strip-inlining-info --compilebubblegenerics -o &quot;$(_Directory)%(_Startup.Filename).dll&quot;" />
+    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; -r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; --targetos $(_TargetOs) --targetarch x64 -O $(_Optimization) --strip-debug-info --strip-inlining-info --compilebubblegenerics -o &quot;$(_Directory)%(_Startup.Filename).dll&quot;" />
     <PropertyGroup>
       <_Shim Condition="'$(_TargetOs)' == 'windows'">sharpdeps.exe</_Shim>
       <_Shim Condition="'$(_TargetOs)' == 'linux'">sharpdeps</_Shim>

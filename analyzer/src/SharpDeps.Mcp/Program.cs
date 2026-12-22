@@ -34,143 +34,159 @@ public sealed partial class McpHost
         return 0;
     }
 
-    internal async Task<ReadOnlyMemory<byte>> ServeAsync(Stream input, McpQueryAdapter? adapter, CancellationToken token,
-        ReadOnlyMemory<byte> pending = default, Func<string, JsonElement, string?>? preflight = null)
+    internal async Task<ReadOnlyMemory<byte>> DiscoverAsync(Stream input, Func<string, JsonElement, string?> preflight,
+        CancellationToken token)
+    {
+        var reader = new BoundedMcpInput(input, default);
+        while (await ReadCallAsync(reader, null, token) is { } call)
+        {
+            try
+            {
+                McpQueryAdapter.ValidateArguments(call.Name, call.Arguments);
+                if (preflight(call.Name, call.Arguments) is not { } error) return reader.Pending;
+                ToolReply(call.Id, call.Modern, (error, true), token);
+            }
+            catch (McpArgumentException error) { Error(call.Id, -32602, error.Message); }
+        }
+        return default;
+    }
+
+    private sealed record ToolCall(string Name, JsonElement Arguments, JsonElement Id, string Key, bool Modern);
+
+    private async ValueTask<ToolCall?> ReadCallAsync(BoundedMcpInput reader, Action<string>? cancel, CancellationToken token)
+    {
+        while (await reader.ReadLineAsync(token) is { } line)
+        {
+            JsonElement request;
+            try
+            {
+                request = JsonElement.Parse(line.Span, new() { AllowDuplicateProperties = false });
+                if (line.Span.IndexOf("\\u"u8) >= 0) ValidateEscapes(request);
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException)
+            {
+                Error(default, -32700, "Parse error");
+                continue;
+            }
+
+            if (request.ValueKind != JsonValueKind.Object || Text(request,"jsonrpc") != "2.0"
+                || Text(request,"method") is not { } method)
+            {
+                Error(default, -32600, "Invalid request");
+                continue;
+            }
+
+            var args = request.TryGetProperty("params", out var parameters) ? parameters : Empty;
+            if (!request.TryGetProperty("id", out var id))
+            {
+                if (method == "notifications/cancelled" && args.ValueKind == JsonValueKind.Object
+                    && args.TryGetProperty("requestId",out var cancelled) && Key(cancelled) is { } cancelKey)
+                    cancel?.Invoke(cancelKey);
+                continue;
+            }
+            if (Key(id) is not { } key)
+            {
+                Error(default, -32600, "Request id must be a string or integer.");
+                continue;
+            }
+            if (args.ValueKind != JsonValueKind.Object)
+            {
+                Error(id, -32602, "Expected a params object.");
+                continue;
+            }
+
+            var meta = args.TryGetProperty("_meta", out var value) ? value : Empty;
+            var version = Text(meta, "io.modelcontextprotocol/protocolVersion");
+            if (version != null && version != Modern)
+            {
+                Error(id, -32022, "Unsupported protocol version", version);
+                continue;
+            }
+            if (version == null && (modernSession || method == "server/discover"))
+            {
+                Error(id, -32602, "Include _meta.io.modelcontextprotocol/protocolVersion.");
+                continue;
+            }
+            var modern = version == Modern;
+            if (modern && (!meta.TryGetProperty("io.modelcontextprotocol/clientCapabilities", out var caps)
+                || caps.ValueKind != JsonValueKind.Object))
+            {
+                Error(id, -32602, "Include _meta.io.modelcontextprotocol/clientCapabilities.");
+                continue;
+            }
+            modernSession = modern;
+            if (method == "tools/call")
+            {
+                if (Text(args, "name") is not { } name)
+                {
+                    Error(id, -32602, "Expected a tool name.");
+                    continue;
+                }
+                var arguments = args.TryGetProperty("arguments", out var supplied) ? supplied : Empty;
+                return new(name, arguments, id, key, modern);
+            }
+            else if (method == "tools/list")
+                Reply(id,modern,w =>
+                {
+                    w.WritePropertyName("tools");
+                    McpQueryAdapter.Tools.WriteTo(w);
+                    if (modern) WriteCache(w);
+                });
+            else if (method is "skills/list" or "skills/get" or "resources/read" or "resources/list"
+                or "resources/templates/list" or "resources/directory/read")
+                ServeSkill(method, args, id, modern);
+            else if (method == "server/discover" || !modern && method == "initialize" && Text(args,"protocolVersion") != Modern)
+                Reply(id,modern,w =>
+                {
+                    if (modern)
+                    {
+                        w.WriteStartArray("supportedVersions");
+                        w.WriteStringValue(Modern);
+                        w.WriteEndArray();
+                        WriteCache(w);
+                    }
+                    else
+                    {
+                        w.WriteString("protocolVersion", Text(args,"protocolVersion") switch
+                        {
+                            "2024-11-05" or "2025-03-26" or "2025-06-18" => Text(args,"protocolVersion"),
+                            _ => "2025-11-25"
+                        });
+                        WriteInfo(w,"serverInfo");
+                    }
+                    w.WriteStartObject("capabilities");
+                    w.WriteStartObject("tools");
+                    w.WriteBoolean("listChanged",false);
+                    w.WriteEndObject();
+                    w.WriteStartObject("resources");
+                    w.WriteEndObject();
+                    w.WriteStartObject("extensions");
+                    w.WriteStartObject("io.modelcontextprotocol/skills");
+                    w.WriteBoolean("directoryRead", true);
+                    w.WriteEndObject();
+                    w.WriteEndObject();
+                    w.WriteEndObject();
+                    w.WriteString("instructions",Instructions);
+                });
+            else if (!modern && method == "ping")
+                Reply(id,false,_ => { });
+            else
+                Error(id,-32601,"Method not found.");
+        }
+        return null;
+    }
+
+    internal async Task ServeAsync(Stream input, McpQueryAdapter? adapter, CancellationToken token,
+        ReadOnlyMemory<byte> pending = default)
     {
         var reader = new BoundedMcpInput(input, pending);
         using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
         var calls = new Dictionary<string,Call>();
+        void Cancel(string key) => calls.GetValueOrDefault(key)?.Cancellation.Cancel();
         try
         {
-            while (await reader.ReadLineAsync(session.Token) is { } line)
-            {
-                JsonElement request;
-                try
-                {
-                    request = JsonElement.Parse(line.Span, new() { AllowDuplicateProperties = false });
-                    if (line.Span.IndexOf("\\u"u8) >= 0) ValidateEscapes(request);
-                }
-                catch (Exception error) when (error is JsonException or InvalidOperationException)
-                {
-                    Error(default, -32700, "Parse error");
-                    continue;
-                }
-
-                if (request.ValueKind != JsonValueKind.Object || Text(request,"jsonrpc") != "2.0"
-                    || Text(request,"method") is not { } method)
-                {
-                    Error(default, -32600, "Invalid request");
-                    continue;
-                }
-
-                var args = request.TryGetProperty("params", out var parameters) ? parameters : Empty;
-                if (!request.TryGetProperty("id", out var id))
-                {
-                    if (method == "notifications/cancelled" && args.ValueKind == JsonValueKind.Object
-                        && args.TryGetProperty("requestId",out var cancelled) && Key(cancelled) is { } cancelKey)
-                        calls.GetValueOrDefault(cancelKey)?.Cancellation.Cancel();
-                    continue;
-                }
-                if (Key(id) is not { } key)
-                {
-                    Error(default, -32600, "Request id must be a string or integer.");
-                    continue;
-                }
-                if (args.ValueKind != JsonValueKind.Object)
-                {
-                    Error(id, -32602, "Expected a params object.");
-                    continue;
-                }
-
-                var meta = args.TryGetProperty("_meta", out var value) ? value : Empty;
-                var version = Text(meta, "io.modelcontextprotocol/protocolVersion");
-                if (version != null && version != Modern)
-                {
-                    Error(id, -32022, "Unsupported protocol version", version);
-                    continue;
-                }
-                if (version == null && (modernSession || method == "server/discover"))
-                {
-                    Error(id, -32602, "Include _meta.io.modelcontextprotocol/protocolVersion.");
-                    continue;
-                }
-                var modern = version == Modern;
-                if (modern && (!meta.TryGetProperty("io.modelcontextprotocol/clientCapabilities", out var caps)
-                    || caps.ValueKind != JsonValueKind.Object))
-                {
-                    Error(id, -32602, "Include _meta.io.modelcontextprotocol/clientCapabilities.");
-                    continue;
-                }
-                modernSession = modern;
-                if (method == "tools/call")
-                {
-                    if (Text(args, "name") is not { } name)
-                    {
-                        Error(id, -32602, "Expected a tool name.");
-                        continue;
-                    }
-                    var arguments = args.TryGetProperty("arguments", out var supplied) ? supplied : Empty;
-                    if (preflight != null)
-                    {
-                        try
-                        {
-                            McpQueryAdapter.ValidateArguments(name, arguments);
-                            if (preflight(name, arguments) is not { } error) return reader.Pending;
-                            ToolReply(id, modern, (error, true), session.Token);
-                        }
-                        catch (McpArgumentException error) { Error(id, -32602, error.Message); }
-                    }
-                    else StartCall(name, arguments, id, key, modern);
-                }
-                else if (method == "tools/list")
-                    Reply(id,modern,w =>
-                    {
-                        w.WritePropertyName("tools");
-                        McpQueryAdapter.Tools.WriteTo(w);
-                        if (modern) WriteCache(w);
-                    });
-                else if (method is "skills/list" or "skills/get" or "resources/read" or "resources/list"
-                    or "resources/templates/list" or "resources/directory/read")
-                    ServeSkill(method, args, id, modern);
-                else if (method == "server/discover" || !modern && method == "initialize" && Text(args,"protocolVersion") != Modern)
-                    Reply(id,modern,w =>
-                    {
-                        if (modern)
-                        {
-                            w.WriteStartArray("supportedVersions");
-                            w.WriteStringValue(Modern);
-                            w.WriteEndArray();
-                            WriteCache(w);
-                        }
-                        else
-                        {
-                            w.WriteString("protocolVersion", Text(args,"protocolVersion") switch
-                            {
-                                "2024-11-05" or "2025-03-26" or "2025-06-18" => Text(args,"protocolVersion"),
-                                _ => "2025-11-25"
-                            });
-                            WriteInfo(w,"serverInfo");
-                        }
-                        w.WriteStartObject("capabilities");
-                        w.WriteStartObject("tools");
-                        w.WriteBoolean("listChanged",false);
-                        w.WriteEndObject();
-                        w.WriteStartObject("resources");
-                        w.WriteEndObject();
-                        w.WriteStartObject("extensions");
-                        w.WriteStartObject("io.modelcontextprotocol/skills");
-                        w.WriteBoolean("directoryRead", true);
-                        w.WriteEndObject();
-                        w.WriteEndObject();
-                        w.WriteEndObject();
-                        w.WriteString("instructions",Instructions);
-                    });
-                else if (!modern && method == "ping")
-                    Reply(id,false,_ => { });
-                else
-                    Error(id,-32601,"Method not found.");
-            }
-            return default;
+            while (await ReadCallAsync(reader, Cancel, session.Token) is { } call)
+                StartCall(call.Name, call.Arguments, call.Id, call.Key, call.Modern);
         }
         finally
         {
