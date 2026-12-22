@@ -6,12 +6,14 @@ namespace SharpDeps.Analysis.Tests;
 [Collection("semantic")]
 public sealed class ProjectVariantResolverTests
 {
+    static ProjectVariantResolverTests() =>
+        Assert.True(SemanticEnvironment.TryRegister(TestPaths.RepositoryRoot, out var reason), reason);
+
     [Theory]
     [InlineData("<TargetFramework>net11.0</TargetFramework><TargetFrameworks>net8.0;netstandard2.0</TargetFrameworks>", "net11.0")]
     [InlineData("", null)]
     public async Task LoaderUsesTheEvaluatedFrameworkAndLeavesMissingFrameworksUnknown(string properties, string? expected)
     {
-        Assert.True(SemanticEnvironment.TryRegister(TestPaths.RepositoryRoot, out var reason), reason);
         var directory = Directory.CreateTempSubdirectory("sd-framework-");
         try
         {
@@ -49,6 +51,8 @@ public sealed class ProjectVariantResolverTests
     [InlineData("net10.0", "net10.0", "exact")]
     [InlineData("net10.0", "net8.0", "compatible")]
     [InlineData("net8.0", "netstandard2.0", "compatible")]
+    [InlineData("net462", "netstandard2.0", "compatible")]
+    [InlineData("net10.0-windows", "net10.0", "compatible")]
     [InlineData("netcoreapp3.1", "netstandard2.0", "compatible")]
     [InlineData("netstandard2.0", "netstandard2.0", "exact")]
     public void ResolvesCompatibleTargets(string source, string candidate, string expectedResolution)
@@ -68,6 +72,9 @@ public sealed class ProjectVariantResolverTests
     [InlineData("net8.0", "net10.0")]
     [InlineData("net8.0", "net9.0")]
     [InlineData("net10.0", "net48")]
+    [InlineData("net10.0", "net10.0-windows")]
+    [InlineData("net10.0-android", "net10.0-ios")]
+    [InlineData("netcoreapp2.1", "netstandard2.1")]
     [InlineData("netstandard2.0", "net10.0")]
     public void RefusesIncompatibleTargets(string source, string candidate)
     {

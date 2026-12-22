@@ -287,7 +287,7 @@ public static class SemanticLoader
             }
 
             if (targetFramework is not null
-                && TryReadNameSuffix(project.Name, out var nameTargetFramework)
+                && FrameworkFromName(project.Name) is { } nameTargetFramework
                 && !string.Equals(nameTargetFramework, targetFramework, StringComparison.OrdinalIgnoreCase))
             {
                 limitations.Add(
@@ -362,26 +362,11 @@ public static class SemanticLoader
                 }
 
                 var (targetFrameworkValue, targetKey) = identities[target.Id];
-                string resolution;
-                string? note;
-                if (targetFramework is null || targetFrameworkValue is null)
-                {
-                    resolution = "unresolved";
-                    note = "A TFM is missing on the source or target project.";
-                    unresolvedReferences++;
-                }
-                else
-                {
-                    ProjectVariantResolver.ResolveReferenceTarget(
-                        targetFramework,
-                        [targetFrameworkValue],
-                        out resolution,
-                        out note);
-                    if (resolution == "unresolved")
-                    {
-                        unresolvedReferences++;
-                    }
-                }
+                var resolution = "unresolved";
+                string? note = "A TFM is missing on the source or target project.";
+                if (targetFramework is not null && targetFrameworkValue is not null)
+                    ProjectVariantResolver.ResolveReferenceTarget(targetFramework, [targetFrameworkValue], out resolution, out note);
+                if (resolution == "unresolved") unresolvedReferences++;
 
                 references.Add(
                     new ReferenceEdgeInfo(
@@ -827,114 +812,28 @@ public static class SemanticLoader
             options.Configuration, options.Platform));
     }
 
-    /// <summary>
-    /// Roslyn does not expose the evaluated TFM on Project. Derive it from data
-    /// MSBuild gave Roslyn: the TFM-specific preprocessor symbols first, then the
-    /// output path segment. Return null when neither is available so the caller
-    /// records an unresolved reference instead of guessing.
-    /// </summary>
     private static string? TryGetTargetFramework(Project project)
     {
-        // Keep platform and platform-version suffixes; NET10_0 alone cannot
-        // distinguish net10.0 from net10.0-windows.
-        var outputFramework = TargetFrameworkFromPath(project.OutputFilePath);
-        if (outputFramework is not null)
-        {
-            return outputFramework;
-        }
-        if (TryReadNameSuffix(project.Name, out var namedFramework))
-        {
-            return namedFramework;
-        }
-        var symbols = (project.ParseOptions as Microsoft.CodeAnalysis.CSharp.CSharpParseOptions)
-            ?.PreprocessorSymbolNames;
-        if (symbols is not null)
-        {
-            foreach (var symbol in symbols.OrderBy(value => value, StringComparer.Ordinal))
-            {
-                var fromSymbol = TargetFrameworkFromSymbol(symbol);
-                if (fromSymbol is not null)
-                {
-                    return fromSymbol;
-                }
-            }
-        }
-
-        return null;
+        var framework = TargetFrameworkFromPath(project.OutputFilePath) ?? FrameworkFromName(project.Name);
+        if (framework != null || project.ParseOptions is not Microsoft.CodeAnalysis.CSharp.CSharpParseOptions options)
+            return framework;
+        return options.PreprocessorSymbolNames.Where(name => name.StartsWith("NET", StringComparison.Ordinal))
+            .Order(StringComparer.Ordinal).Select(name => name.ToLowerInvariant().Replace('_','.')).FirstOrDefault(IsFramework);
     }
 
-    private static string? TargetFrameworkFromSymbol(string symbol)
+    private static bool IsFramework(string text) =>
+        Regex.IsMatch(text, @"^net(?:(?:standard|coreapp)?\d+\.\d+|[1-4]\d{1,2})(?:-[a-zA-Z0-9.]+)?$", RegexOptions.CultureInvariant);
+
+    private static string? FrameworkFromName(string name)
     {
-        var match = Regex.Match(
-            symbol,
-            "^NET(?<major>\\d+)_(?<minor>\\d+)$",
-            RegexOptions.CultureInvariant);
-        if (match.Success)
-        {
-            return $"net{match.Groups["major"].Value}.{match.Groups["minor"].Value}";
-        }
-
-        var standard = Regex.Match(
-            symbol,
-            "^NETSTANDARD(?<major>\\d+)_(?<minor>\\d+)$",
-            RegexOptions.CultureInvariant);
-        if (standard.Success)
-        {
-            return $"netstandard{standard.Groups["major"].Value}.{standard.Groups["minor"].Value}";
-        }
-
-        return null;
+        var open = name.LastIndexOf('(');
+        if (open < 0 || !name.EndsWith(')')) return null;
+        var suffix = name[(open + 1)..^1];
+        return IsFramework(suffix) ? suffix : null;
     }
 
-    /// <summary>
-    /// MSBuildWorkspace disambiguates multi-targeted projects by appending the TFM
-    /// to the project name ("Domain(net10.0)"). It is only used as a cross-check
-    /// against the evaluated symbols, never as the primary source.
-    /// </summary>
-    private static bool TryReadNameSuffix(string projectName, out string targetFramework)
-    {
-        targetFramework = string.Empty;
-        var open = projectName.LastIndexOf('(');
-        if (open < 0 || !projectName.EndsWith(')'))
-        {
-            return false;
-        }
-
-        var value = projectName[(open + 1)..^1];
-        if (!Regex.IsMatch(
-                value,
-                "^(net\\d+\\.\\d+|netstandard\\d+\\.\\d+|netcoreapp\\d+\\.\\d+)(?:-[a-zA-Z0-9.]+)?$",
-                RegexOptions.CultureInvariant))
-        {
-            return false;
-        }
-
-        targetFramework = value;
-        return true;
-    }
-
-    internal static string? TargetFrameworkFromPath(string? outputFilePath)
-    {
-        if (string.IsNullOrWhiteSpace(outputFilePath))
-        {
-            return null;
-        }
-
-        var segments = outputFilePath.Replace('\\', '/').Split('/');
-        for (var index = segments.Length - 1; index >= 0; index--)
-        {
-            var segment = segments[index];
-            if (Regex.IsMatch(
-                    segment,
-                    "^(net\\d+\\.\\d+|netstandard\\d+\\.\\d+|netcoreapp\\d+\\.\\d+)(?:-[a-zA-Z0-9.]+)?$",
-                    RegexOptions.CultureInvariant))
-            {
-                return segment;
-            }
-        }
-
-        return null;
-    }
+    internal static string? TargetFrameworkFromPath(string? path) =>
+        path?.Replace('\\', '/').Split('/').LastOrDefault(IsFramework);
 
     /// <summary>
     /// Opens the target with the matching workspace entry point. A single project
