@@ -42,7 +42,7 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
             if (slot == null)
             {
                 IndexDatabase.InspectHeader(path);
-                slot = new Slot(IndexDatabase.Open(path, true));
+                slot = new Slot(IndexDatabase.Open(path, SqliteOpenMode.ReadOnly));
             }
             T result;
             using (var transaction = slot.Connection.BeginTransaction(deferred: true))

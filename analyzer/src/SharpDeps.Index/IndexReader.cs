@@ -32,7 +32,7 @@ public sealed partial class IndexReader : IDisposable
     internal string? TrackedKey => IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='tracked_inputs'") as string;
     public int NodeCount => Count("node_count", "symbols");
     public int EdgeCount => Count("edge_count", "edges");
-    public IReadOnlyDictionary<string,long> ExternalInputs => SyncInputs.External((byte[])Meta("inputs"));
+    public IReadOnlyDictionary<string,long> ExternalInputs => SyncInputs.External(this);
     internal IReadOnlyList<HarnessGraphDiagnostic> Diagnostics => Snapshot().Graph.Diagnostics ?? [];
     internal SQLitePCL.sqlite3 Handle => connection.Handle ?? throw new ObjectDisposedException(nameof(IndexReader));
     internal SqliteCommand Command(string sql, params (string Name, object? Value)[] args)
@@ -54,7 +54,7 @@ public sealed partial class IndexReader : IDisposable
         var path = IndexPaths.Absolute(indexPath);
         if (!File.Exists(path)) throw new IndexStoreException("INDEX_NOT_FOUND", "No local index. Run 'sharpdeps sync'.");
         IndexDatabase.InspectHeader(path);
-        var connection = IndexDatabase.Open(path, true);
+        var connection = IndexDatabase.Open(path, SqliteOpenMode.ReadOnly);
         try
         {
             var transaction = connection.BeginTransaction(deferred:true);
@@ -68,7 +68,7 @@ public sealed partial class IndexReader : IDisposable
     {
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed, this);
-        return manifest ??= Array.AsReadOnly(MergedFiles(token).ToArray());
+        return manifest ??= Array.AsReadOnly(MergedFiles(token));
     }
 
     public IndexSnapshot Snapshot(CancellationToken token = default)

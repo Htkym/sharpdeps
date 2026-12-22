@@ -24,17 +24,17 @@ internal static class IndexDatabase
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "This index schema is not supported; retain it and rebuild into a separate index.");
         return version;
     }
-    public static SqliteConnection Open(string path, bool readOnly)
+    public static SqliteConnection Open(string path, SqliteOpenMode mode)
     {
         IndexPaths.RejectLinks(path + "-wal");
         IndexPaths.RejectLinks(path + "-shm");
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        { DataSource=path, Mode=readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
+        { DataSource=path, Mode=mode,
             Cache=SqliteCacheMode.Private, Pooling=false, ForeignKeys=false, DefaultTimeout=5 }.ToString());
         try
         {
             connection.Open();
-            Execute(connection, null, readOnly
+            Execute(connection, null, mode == SqliteOpenMode.ReadOnly
                 ? "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;"
                 : "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA trusted_schema=OFF;");
             return connection;

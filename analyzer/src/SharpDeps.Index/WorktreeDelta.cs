@@ -14,15 +14,15 @@ public sealed partial class IndexReader
         ? Convert.ToInt32(IndexDatabase.Scalar(connection, transaction, "SELECT count(*) FROM " + table))
         : Convert.ToInt32(Meta(key));
 
-    private IEnumerable<IndexFile> MergedFiles(CancellationToken token)
+    private IndexFile[] MergedFiles(CancellationToken token)
     {
-        var files = SyncInputs.Manifest((byte[])Meta("manifest_files"), () => (byte[])Meta("manifest_documents"));
+        var files = SyncInputs.Manifest(this, (byte[])Meta("manifest_documents"));
         if (!HasOverlay) return files;
         var masked = Masked("delta", token);
         byte[] Bytes(string key) => (byte[])IndexDatabase.Scalar(connection,transaction,
             "SELECT value FROM delta.meta WHERE key=$key", ("$key",key))!;
         return files.Where(f => !masked.Contains(f.RelativePath))
-            .Concat(SyncInputs.Manifest(Bytes("manifest_files"), () => Bytes("manifest_documents")));
+            .Concat(SyncInputs.Manifest(this, Bytes("manifest_documents"), overlay: true)).ToArray();
     }
 
     private HashSet<string> Masked(string schema, CancellationToken token)

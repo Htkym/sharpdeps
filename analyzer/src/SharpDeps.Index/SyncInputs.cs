@@ -58,20 +58,41 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         return output.ToArray();
     }
 
-    private sealed record ManifestCache(byte[] Data, IndexFile?[] Entries);
-    private static volatile ManifestCache? recent;
-
-    internal static IReadOnlyList<IndexFile> Manifest(byte[] bytes, Func<byte[]> documents)
+    private sealed class Cached<T>(string key, Func<byte[],T> decode)
     {
-        var stored = recent;
-        if (stored == null || !stored.Data.AsSpan().SequenceEqual(bytes))
-            recent = stored = new(bytes, DecodeManifest(bytes, true));
-        var docs = DecodeManifest(documents(), false);
-        var files = new IndexFile[stored.Entries.Length];
+        private sealed record Entry(byte[] Source, T Value);
+        private volatile Entry? recent;
+
+        internal T Read(IndexReader database, bool overlay = false)
+        {
+            var table = overlay ? "delta.meta" : "main.meta";
+            using var command = database.Command($"SELECT value FROM {table} WHERE key=$key", ("$key", key));
+            using var row = command.ExecuteReader();
+            if (!row.Read() || SQLitePCL.raw.sqlite3_column_type(row.Handle, 0) != SQLitePCL.raw.SQLITE_BLOB)
+                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", $"Invalid {key}.");
+            var data = SQLitePCL.raw.sqlite3_column_blob(row.Handle, 0);
+            if (recent is { } hit && data.SequenceEqual(hit.Source)) return hit.Value;
+            var source = data.ToArray();
+            var value = decode(source);
+            recent = new(source, value);
+            return value;
+        }
+    }
+
+    private static readonly Cached<IndexFile?[]> manifest = new("manifest_files", data => DecodeManifest(data, true));
+    private static readonly Cached<IReadOnlyDictionary<string,long>> external = new("inputs", DecodeExternal);
+
+    internal static IReadOnlyDictionary<string,long> External(IndexReader reader) => external.Read(reader);
+
+    internal static IndexFile[] Manifest(IndexReader reader, byte[] documents, bool overlay = false)
+    {
+        var entries = manifest.Read(reader, overlay);
+        var docs = DecodeManifest(documents, false);
+        var files = new IndexFile[entries.Length];
         var index = 0;
         for (var i = 0; i < files.Length; ++i)
         {
-            if (stored.Entries[i] is { } file) files[i] = file;
+            if (entries[i] is { } file) files[i] = file;
             else if (index < docs.Length && docs[index++] is { Kind: "markdown" } doc) files[i] = doc;
             else throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing document.");
         }
@@ -131,7 +152,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         return IndexDatabase.Compress(output.GetBuffer().AsSpan(0, (int)output.Length));
     }
 
-    internal static IReadOnlyDictionary<string,long> External(byte[] bytes)
+    private static IReadOnlyDictionary<string,long> DecodeExternal(byte[] bytes)
     {
         try
         {
@@ -143,7 +164,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
             var paths = new Dictionary<string,long>();
             for (var i = 0; i < count; i++) paths.Add(reader.ReadString(), reader.ReadInt64());
             if (stream.Position != stream.Length) throw new InvalidDataException();
-            return paths;
+            return paths.AsReadOnly();
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or FormatException
             or InvalidOperationException or OverflowException)

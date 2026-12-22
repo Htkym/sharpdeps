@@ -389,10 +389,15 @@ public sealed class IndexStoreTests
     {
         using var fixture = new StoreFixture();
         using var writer = fixture.Writer();
-        writer.Commit(IndexStage.Create(fixture.Snapshot(1, "Before")));
+        var dependency = Path.Combine(fixture.Root, "obj", "project.assets.json");
+        void Publish(int epoch, string name) => writer.Commit(IndexStage.Create(fixture.Snapshot(epoch, name) with
+        {
+            ExternalInputs = new Dictionary<string,long> { [dependency] = epoch }
+        }));
+        Publish(1, "Before");
         using var oldReader = fixture.Reader();
         Assert.Equal(1, oldReader.Snapshot().Graph.Generation);
-        writer.Commit(IndexStage.Create(fixture.Snapshot(2, "After")));
+        Publish(2, "After");
 
         Assert.Equal(1, oldReader.Snapshot().Graph.Generation);
         Assert.Equal(fixture.MemberId, Assert.Single(oldReader.Search("Before")).NodeId);
@@ -400,10 +405,46 @@ public sealed class IndexStoreTests
         using var current = fixture.Reader();
         var saved = current.Snapshot();
         Assert.Equal(2, saved.Graph.Generation);
+        Assert.Equal(2, saved.ExternalInputs[dependency]);
+        Assert.Equal(1, oldReader.ExternalInputs[dependency]);
         Assert.Equal("snapshot-2", saved.Graph.SnapshotId);
         Assert.Equal("After", Assert.Single(saved.Graph.Nodes, n => n.Id == fixture.MemberId).Name);
         Assert.Equal(fixture.MemberId, Assert.Single(current.Search("After")).NodeId);
         Assert.Empty(current.Search("Before"));
+    }
+
+    [Fact]
+    public async Task AResidentWriterCanCheckpointAfterTheOldestReaderLeaves()
+    {
+        using var fixture = new StoreFixture();
+        var token = TestContext.Current.CancellationToken;
+        using var writer = fixture.Writer();
+        var generation = 1;
+        writer.WriteFull(fixture.Snapshot(generation, "Before"), token);
+        using var probe = IndexDatabase.Open(fixture.IndexPath, SqliteOpenMode.ReadWrite);
+        using (var pinned = fixture.Reader())
+        {
+            var initial = PendingPages();
+            while (PendingPages() - initial < 1000 && generation < 128)
+                writer.WriteFull(fixture.Snapshot(++generation, "After"), token);
+            await writer.ScheduleCheckpointAsync();
+            var retained = PendingPages();
+            Assert.True(retained >= 1000, $"Expected the reader to retain the new frames. Initial {initial}, retained {retained}.");
+            Assert.NotEmpty(pinned.Search("Before", token: token));
+        }
+        await writer.ScheduleCheckpointAsync();
+        Assert.Equal(0, PendingPages());
+        using var current = fixture.Reader();
+        Assert.Equal(generation, current.Generation);
+        Assert.NotEmpty(current.Search("After", token: token));
+
+        int PendingPages()
+        {
+            using var command = IndexDatabase.Command(probe, null, "PRAGMA wal_checkpoint(NOOP)");
+            using var result = command.ExecuteReader();
+            Assert.True(result.Read());
+            return result.GetInt32(1) - result.GetInt32(2);
+        }
     }
 
     [Fact]
@@ -479,7 +520,7 @@ public sealed class IndexStoreTests
         using var fixture = new StoreFixture();
         using (var writer = fixture.Writer())
             writer.WriteFull(fixture.Snapshot(1, "Before"), TestContext.Current.CancellationToken);
-        using (var db = IndexDatabase.Open(fixture.IndexPath, false))
+        using (var db = IndexDatabase.Open(fixture.IndexPath, SqliteOpenMode.ReadWriteCreate))
             IndexDatabase.Execute(db, null, "UPDATE meta SET value='5invalid' WHERE key='schema_version'");
         AssertCode("INDEX_SCHEMA_UNSUPPORTED", () => SyncInputs.Load(fixture.IndexPath, fixture.Workspace));
         AssertCode("INDEX_SCHEMA_UNSUPPORTED", () => fixture.Reader());
@@ -640,7 +681,7 @@ public sealed class IndexStoreTests
         writer.WriteFull(fixture.Snapshot(1, "Before"), token);
         using var pinned = fixture.Reader();
         int source;
-        using (var db = IndexDatabase.Open(fixture.IndexPath, false))
+        using (var db = IndexDatabase.Open(fixture.IndexPath, SqliteOpenMode.ReadWriteCreate))
         {
             source = Convert.ToInt32(IndexDatabase.Scalar(db, null, "SELECT src_sid FROM edges LIMIT 1"));
             IndexDatabase.Execute(db, null, "UPDATE symbols SET is_test=1 WHERE sid=$id", ("$id", source));
@@ -669,7 +710,7 @@ public sealed class IndexStoreTests
             SourceOccurrenceId = mention.TargetOccurrenceId, Producer = "roslyn-operation",
             Certainty = HarnessCertainty.Resolved, Origin = "userSource", Evidence = fixture.CodeLocation };
         writer.WriteFull(snapshot with { Graph = snapshot.Graph with { Edges = [mention,call] } },token);
-        using var db = IndexDatabase.Open(fixture.IndexPath,false);
+        using var db = IndexDatabase.Open(fixture.IndexPath, SqliteOpenMode.ReadWriteCreate);
         using var session = new IndexToolSession(fixture.IndexPath);
         var query = JsonSerializer.SerializeToElement(new { workspaceUuid = fixture.Workspace, symbol = "Before" });
         string Read() => session.Query(fixture.Root,"relations",query, token: token);
@@ -706,7 +747,7 @@ public sealed class IndexStoreTests
         using var fixture = new StoreFixture();
         using var writer = fixture.Writer();
         writer.WriteFull(fixture.Snapshot(1,"Before"),token);
-        using var db = IndexDatabase.Open(fixture.IndexPath,false);
+        using var db = IndexDatabase.Open(fixture.IndexPath, SqliteOpenMode.ReadWriteCreate);
         IndexDatabase.Execute(db,null,"DELETE FROM edges");
         Gen.Int[0, 143].Array[30].Sample(input =>
         {
@@ -889,7 +930,7 @@ public sealed class IndexStoreTests
     {
         using var fixture = new StoreFixture();
         Directory.CreateDirectory(Path.GetDirectoryName(fixture.IndexPath)!);
-        using (var connection = IndexDatabase.Open(fixture.IndexPath, readOnly: false))
+        using (var connection = IndexDatabase.Open(fixture.IndexPath, SqliteOpenMode.ReadWriteCreate))
         {
             IndexDatabase.Execute(connection, null, "PRAGMA journal_mode=WAL;");
             IndexDatabase.Create(connection, HarnessIdentity.WorkspaceId(fixture.Workspace), schema);

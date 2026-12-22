@@ -45,7 +45,7 @@ public sealed class IndexStage
                 json.WriteBoolean("deleted"u8, file.Deleted);
                 json.WriteNumber("mtimeNs"u8, 0);
                 json.WriteEndObject();
-                if (json.BytesPending >= 32768) json.Flush();
+                if (json.BytesPending >= 4096) json.Flush();
             }
             json.WriteEndArray();
         }

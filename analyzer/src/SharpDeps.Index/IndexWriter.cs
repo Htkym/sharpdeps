@@ -18,6 +18,8 @@ public sealed partial class IndexWriter : IDisposable
     private readonly object gate = new();
     private bool disposed;
     private bool published;
+    private SqliteConnection? checkpointConnection;
+    private Task checkpoint = Task.CompletedTask;
     private bool Created { get; init; }
     internal bool CanReadSnapshot => !Created || published;
     private IndexWriter(string root, string path, Guid workspace, FileStream lease, SqliteConnection connection, int schemaVersion)
@@ -69,19 +71,18 @@ public sealed partial class IndexWriter : IDisposable
         {
             if (existing)
             {
-                using var probe=IndexDatabase.Open(path,readOnly:true);
+                using var probe=IndexDatabase.Open(path, SqliteOpenMode.ReadOnly);
                 schemaVersion=IndexDatabase.CheckMetadata(probe,null,workspace);
             }
-            connection=IndexDatabase.Open(path,readOnly:false);
+            connection=IndexDatabase.Open(path, existing ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadWriteCreate);
             if (existing) schemaVersion=IndexDatabase.CheckMetadata(connection,null,workspace);
             if (!string.Equals((string?)IndexDatabase.Scalar(connection,null,"PRAGMA journal_mode=WAL;"),"wal",StringComparison.OrdinalIgnoreCase))
                 throw new IndexStoreException("INDEX_WAL_UNAVAILABLE", "This index requires WAL mode on a local filesystem.");
-            IndexDatabase.Execute(connection,null,"PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=0; PRAGMA cache_size=-65536;");
-            if (!existing)
-            {
-                IndexDatabase.Execute(connection, null, "PRAGMA wal_autocheckpoint=8192;");
-                IndexDatabase.Create(connection,workspace,schemaVersion);
-            }
+            IndexDatabase.Execute(connection, null, """
+                PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-65536;
+                PRAGMA wal_autocheckpoint=8192; PRAGMA journal_size_limit=8388608;
+                """);
+            if (!existing) IndexDatabase.Create(connection,workspace,schemaVersion);
             if (!OperatingSystem.IsWindows())
                 foreach (var file in new[]{path,path+"-wal",path+"-shm",path+".writer.lock"})
                     if (File.Exists(file)) File.SetUnixFileMode(file,UnixFileMode.UserRead|UnixFileMode.UserWrite);
@@ -426,7 +427,7 @@ public sealed partial class IndexWriter : IDisposable
             if (File.Exists(path)) throw new IndexStoreException("INDEX_BACKUP_EXISTS", "Backups never overwrite an existing index.");
             using var targetLease=new FileStream(path+".writer.lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
             if (File.Exists(path)) throw new IndexStoreException("INDEX_BACKUP_EXISTS", "The backup destination now exists.");
-            using var target=IndexDatabase.Open(path,readOnly:false);
+            using var target=IndexDatabase.Open(path, SqliteOpenMode.ReadWriteCreate);
             connection.BackupDatabase(target);
             IndexDatabase.Execute(target,null,"PRAGMA journal_mode=WAL;");
             if (!OperatingSystem.IsWindows())
@@ -436,6 +437,33 @@ public sealed partial class IndexWriter : IDisposable
     }
     private static void RequireTrust(bool trusted)
     { if(!HarnessTrustPolicy.Allows(HarnessOperation.WriteStore,trusted)) throw new IndexStoreException("INDEX_UNTRUSTED", "Storage writes require workspace trust."); }
+
+    internal Task ScheduleCheckpointAsync()
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (!checkpoint.IsCompleted) return checkpoint;
+            using var command = IndexDatabase.Command(connection, null, "PRAGMA wal_checkpoint(NOOP)");
+            using var status = command.ExecuteReader();
+            if (!status.Read() || status.GetInt32(1) - status.GetInt32(2) < 1000) return Task.CompletedTask;
+            if (checkpointConnection == null)
+            {
+                var next = IndexDatabase.Open(IndexPaths.Absolute(IndexPath), SqliteOpenMode.ReadWrite);
+                try
+                {
+                    IndexDatabase.CheckIdentity(next, null, HarnessIdentity.WorkspaceId(WorkspaceUuid));
+                    IndexDatabase.Execute(next, null, "PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=0;");
+                    checkpointConnection = next;
+                }
+                catch { next.Dispose(); throw; }
+            }
+            var handle = checkpointConnection.Handle!;
+            return checkpoint = Task.Run(() =>
+                raw.sqlite3_wal_checkpoint_v2(handle, "main", raw.SQLITE_CHECKPOINT_PASSIVE, out _, out _));
+        }
+    }
+
     public void Dispose()
     {
         lock(gate)
@@ -443,6 +471,8 @@ public sealed partial class IndexWriter : IDisposable
             if(disposed)return;disposed=true;
             try
             {
+                try { checkpoint.GetAwaiter().GetResult(); }
+                finally { checkpointConnection?.Dispose(); }
                 if (published && connection.Handle is { } database &&
                     SQLitePCL.raw.sqlite3_busy_timeout(database, 0) == SQLitePCL.raw.SQLITE_OK)
                 {
