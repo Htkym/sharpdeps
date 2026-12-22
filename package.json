@@ -183,7 +183,7 @@
     }
   },
   "scripts": {
-    "vscode:prepublish": "npm run check:release && npm run build:analyzer && npm run build -- --production",
+    "vscode:prepublish": "npm run build:analyzer && npm run build -- --production",
     "build": "node esbuild.js",
     "watch": "node esbuild.js --watch",
     "build:analyzer": "node scripts/build-analyzer.js",

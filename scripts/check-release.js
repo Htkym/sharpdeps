@@ -392,6 +392,7 @@ async function withTool(file, version, verify) {
         '-c',
         'Release',
         '-p:RestoreLockedMode=true',
+        `-p:Version=${version}`,
         '-o',
         feed
       ]);
@@ -453,11 +454,36 @@ async function withTool(file, version, verify) {
     if (runtime.launcher) assert.equal(hash(fs.readFileSync(executable)), runtime.launcher);
     const installedBytes = files.reduce((total, name) => total + fs.statSync(name).size, 0);
     assert.ok(installedBytes <= 40_000_000, `SharpDeps installed payload: ${installedBytes} bytes`);
-    return { ...identity, installedBytes, ...(await verify(executable, scratch)) };
+    const portable = path.join(feed, identity.packages.find((pkg) => pkg.rid === 'any').file);
+    return { ...identity, installedBytes, ...(await verify(executable, scratch, portable)) };
   } finally {
     assert.equal(path.dirname(scratch), fs.realpathSync(os.tmpdir()));
     fs.rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+async function checkToolLaunch(file, stage) {
+  return withTool(file, undefined, async (executable, _, portable) => {
+    const stdout = execFileSync(executable, ['help', '--json'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15000
+    });
+    assert.match(JSON.parse(stdout).usage, /sharpdeps mcp/);
+    await stage?.(portable);
+    return { launch: 'ok' };
+  });
+}
+
+async function payloadHashes(file, prefix) {
+  const entries = await readArchive(
+    file,
+    (name) => name.startsWith(prefix) && !name.endsWith('/'),
+    true
+  );
+  return Object.fromEntries(
+    Object.entries(entries).map(([name, digest]) => [name.slice(prefix.length), digest])
+  );
 }
 
 async function main() {
@@ -493,17 +519,17 @@ async function main() {
       }
     }
   }
-  if (process.argv.length === 2) {
-    report.cli = await withTool(undefined, undefined, async (executable) => {
-      const stdout = execFileSync(executable, ['help', '--json'], {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 15000
-      });
-      assert.match(JSON.parse(stdout).usage, /sharpdeps mcp/);
-      return { launch: 'ok' };
-    });
+  if (report.vsix && report.cli) {
+    const portable = report.cli.packages.find((pkg) => pkg.rid === 'any');
+    const file = path.join(path.dirname(options['--cli-package']), portable.file);
+    const payload = await payloadHashes(file, `tools/${analyzerTargetFramework()}/any/`);
+    assert.deepEqual(
+      await payloadHashes(options['--vsix'], 'extension/analyzer/bin/cli/'),
+      payload
+    );
+    report.vsix.matchingCliFiles = Object.keys(payload).length;
   }
+  if (process.argv.length === 2) report.cli = await checkToolLaunch();
   if (options['--sealed-package']) {
     await checkPublishedTool(options['--sealed-package'], options['--published-package']);
     report.publishedToolMatches = true;
@@ -525,6 +551,7 @@ module.exports = {
   checkVsix,
   checkCli,
   withTool,
+  checkToolLaunch,
   checkPublishedTool
 };
 if (require.main === module)

@@ -121,13 +121,6 @@ jobs:
           npm run format:check
           npm run compile
 
-      - name: Check and package VSIX
-        if: steps.targets.outputs.include_vsix == 'true'
-        run: |
-          npm run check:vsix
-          mv sharpdeps-check.vsix "$VSIX_PATH"
-          sha256sum "$VSIX_PATH" > "$VSIX_PATH.sha256"
-
       - uses: actions/download-artifact@v8.0.2
         with:
           name: sharpdeps-windows-${{ github.sha }}
@@ -144,7 +137,12 @@ jobs:
           cp "$RUNNER_TEMP/sharpdeps-windows/$windows" "artifacts/release-tools/$windows"
           printf '%s  %s\n' "$WINDOWS_SHA256" "artifacts/release-tools/$windows" | sha256sum -c -
           vsix_args=()
-          if [ "$INCLUDE_VSIX" = true ]; then vsix_args=(--vsix "$VSIX_PATH"); fi
+          if [ "$INCLUDE_VSIX" = true ]; then
+            SHARPDEPS_CLI_PACKAGE="$PWD/artifacts/release-tools/SharpDeps.$version.nupkg" npm run check:vsix
+            mv sharpdeps-check.vsix "$VSIX_PATH"
+            sha256sum "$VSIX_PATH" > "$VSIX_PATH.sha256"
+            vsix_args=(--vsix "$VSIX_PATH")
+          fi
           node scripts/check-release.js \
             --tag "$GITHUB_REF_NAME" \
             "${vsix_args[@]}" \
