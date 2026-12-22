@@ -70,9 +70,9 @@ internal static class IndexDatabase
     {
         var version = CheckVersion(Convert.ToInt32(Scalar(connection,transaction,"PRAGMA user_version;")),
             Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")), "The index schema is unsupported.");
-        if ((string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='schema_version'") != "6")
+        if ((string?)Scalar(connection,transaction,"SELECT value FROM main.meta WHERE key='schema_version'") != "6")
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The schema version does not match the index header.");
-        if (workspace != null && (string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='workspace_id'") != workspace)
+        if (workspace != null && (string?)Scalar(connection,transaction,"SELECT value FROM main.meta WHERE key='workspace_id'") != workspace)
             throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "The persisted workspace UUID differs.");
         return version;
     }

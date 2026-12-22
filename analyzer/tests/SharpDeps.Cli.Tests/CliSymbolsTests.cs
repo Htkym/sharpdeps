@@ -95,21 +95,54 @@ public sealed partial class CliTests
             Assert.True(result.Exit == 0,result.Json);
             return JsonElement.Parse(result.Json);
         }
+        var host = CliArguments.Parse(["mcp", "--trusted", "--root", branch.Root]);
+        var workspace = CliWorkspace.Resolve(host);
+        var overlay = workspace.OverlayPath!;
+        using var session = new IndexToolSession(workspace.IndexPath, overlay);
+        var request = JsonElement.Parse("""{"symbol":"Store.Get","direction":"incoming"}""");
+        async Task<string> Incoming()
+        {
+            var cached = await CliApplication.CallAsync(host, workspace, "relations", request, token, session);
+            Assert.Equal(await CliApplication.CallAsync(host, workspace, "relations", request, token), cached);
+            return cached.Text;
+        }
+        Assert.DoesNotContain("QueueReader", await Incoming());
         File.WriteAllText(Path.Combine(branch.Root,"QueueReader.cs"),"class QueueReader { public int Load() => Store.Get(); }");
         var updated = await Query("sync","--trusted");
         Assert.Equal("worktree-overlay",updated.GetProperty("syncMode").GetString());
         Assert.False(File.Exists(branch.IndexPath));
-        Assert.True(new FileInfo(Path.Combine(branch.Root,".sharpdeps","overlay.sqlite")).Length < 2_000_000);
+        Assert.True(new FileInfo(overlay).Length < 2_000_000);
+        Assert.Contains("QueueReader.Load", await Incoming());
         var found = await Query("locate","Queue");
         Assert.Contains("QueueReader",found.GetProperty("text").GetString());
         Assert.Contains("QueueReader.Load",(await Query("relations","Store.Get","--direction","incoming")).GetProperty("text").GetString());
         Assert.Contains("Store.Get",(await Query("relations","QueueReader.Load")).GetProperty("text").GetString());
+        using (var database = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = overlay, Pooling = false }.ToString()))
+        {
+            database.Open();
+            using var command = database.CreateCommand();
+            command.CommandText = "UPDATE symbols SET full_name='Updated.Load' WHERE name='Load'";
+            Assert.Equal(1, command.ExecuteNonQuery());
+            Assert.Contains("Updated.Load", await Incoming());
+            command.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+            Assert.Equal(0L, command.ExecuteScalar());
+        }
+        if (!OperatingSystem.IsWindows())
+        {
+            var retired = overlay + ".retired";
+            File.Move(overlay, retired);
+            Assert.DoesNotContain("QueueReader", await Incoming());
+            File.Move(retired, overlay);
+            Assert.Contains("Updated.Load", await Incoming());
+        }
         File.WriteAllText(Path.Combine(branch.Root,"App.cs"),"class App { public int Run() => new QueueReader().Load(); }");
         File.Delete(Path.Combine(branch.Root,"Old.cs"));
         await Query("sync","--trusted");
         Assert.Empty((await Query("locate","ObsoleteWidget")).GetProperty("results").EnumerateArray());
         var callers = (await Query("relations","Store.Get","--direction","incoming")).GetProperty("text").GetString();
         Assert.DoesNotContain("App.Run",callers);
+        Assert.Contains("QueueReader.Load", await Incoming());
+        Assert.DoesNotContain("App.Run", await Incoming());
         Assert.Contains("QueueReader.Load",callers);
         Assert.Contains("QueueReader.Load",(await Query("relations","App.Run")).GetProperty("text").GetString());
         var map = await Query("relations","--map");
@@ -119,7 +152,9 @@ public sealed partial class CliTests
         File.AppendAllText(Path.Combine(main.Root,"Store.cs"),"\nclass Next {}");
         Assert.Equal(0,(await Run("sync","--trusted","--root",main.Root)).Exit);
         Assert.Equal("WORKTREE_BASE_CHANGED",Code((await Run("locate","App","--root",branch.Root)).Json));
+        Assert.Contains("WORKTREE_BASE_CHANGED", await Incoming());
         await Query("sync","--trusted");
         Assert.Empty((await Query("locate","Next")).GetProperty("results").EnumerateArray());
+        Assert.Contains("QueueReader.Load", await Incoming());
     }
 }

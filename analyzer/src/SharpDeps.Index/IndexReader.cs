@@ -8,13 +8,15 @@ public sealed partial class IndexReader : IDisposable
     private IReadOnlyList<IndexFile>? manifest;
     private bool disposed;
     private readonly bool leaveOpen;
-    internal IndexReader(SqliteConnection connection, SqliteTransaction transaction, string path, bool leaveOpen = false)
+    internal IndexReader(SqliteConnection connection, SqliteTransaction transaction, string path, bool leaveOpen = false, bool attached = false)
     {
         this.connection = connection;
         this.transaction = transaction;
         this.leaveOpen = leaveOpen;
         IndexPath = path;
-        if (Meta("state_epoch") is not string epoch || !long.TryParse(epoch, System.Globalization.CultureInfo.InvariantCulture, out var generation)
+        HasOverlay = attached;
+        var state = attached ? Scalar("SELECT value FROM delta.meta WHERE key='state_epoch'") : Meta("state_epoch");
+        if (state is not string epoch || !long.TryParse(epoch, System.Globalization.CultureInfo.InvariantCulture, out var generation)
             || generation < 0) throw Invalid();
         Generation = generation;
         if (Generation == 0) throw new IndexStoreException("INDEX_NO_SNAPSHOT", "No committed snapshot. Run 'sharpdeps sync'.");

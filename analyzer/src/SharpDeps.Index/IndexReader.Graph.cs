@@ -59,7 +59,9 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         {
             if (impactTargets != null) return impactTargets;
             Adjacency(reader,token);
-            using var maximum = reader.Command("SELECT coalesce(max(sid),0) FROM symbols");
+            using var maximum = reader.Command(reader.HasOverlay
+                ? "SELECT max((SELECT coalesce(max(sid),0) FROM main.symbols),(SELECT coalesce(max(sid),0) FROM delta.symbols))"
+                : "SELECT coalesce(max(sid),0) FROM symbols");
             if (maximum.ExecuteScalar() is not long size || size is < 0 or > CsrGraphCache.MaximumSid)
                 throw InvalidSnapshot("Invalid symbol ID.");
             var bySid = new int[size + 1];
@@ -269,10 +271,14 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
 
         void Catalog(string filter, params (string, object?)[] parameters)
         {
-            foreach (var sid in Sids($"""
+            var sql = reader.HasOverlay ? $"""
+                SELECT e.sid FROM exact_catalog e LEFT JOIN main.symbols m ON m.sid=e.sid LEFT JOIN delta.symbols d ON d.sid=e.sid
+                WHERE {filter} ORDER BY coalesce(d.is_test,m.is_test),coalesce(d.in_degree,m.in_degree) DESC,e.sid
+                """ : $"""
                 SELECT e.sid FROM exact_catalog e LEFT JOIN symbols s ON s.sid=e.sid
                 WHERE {filter} ORDER BY s.is_test,s.in_degree DESC,e.sid
-                """,parameters))
+                """;
+            foreach (var sid in Sids(sql,parameters))
             {
                 Add(Get(sid));
                 if (matches.Count == limit) break;

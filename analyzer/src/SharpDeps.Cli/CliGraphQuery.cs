@@ -40,16 +40,16 @@ public static partial class CliApplication
         {
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
-            using var session = new IndexToolSession(workspace.IndexPath);
+            using var session = new IndexToolSession(workspace.IndexPath, workspace.OverlayPath);
             var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace, session), token));
             try
             {
-                if (host.Has("trusted") && !workspace.WorktreeReadonly && File.Exists(workspace.IndexPath))
+                if (host.Has("trusted") && File.Exists(workspace.IndexPath))
                 {
-                    try { session.Prepare(CliWorkspaceState.Open(workspace.Root,false).WorkspaceUuid,token); }
+                    try { session.Prepare(CliWorkspaceState.Open(workspace.BaseRoot,false).WorkspaceUuid,token); }
                     catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
                     { PhaseMetrics.Decision("query.prepare","deferred"); }
-                    _ = pending.Value;
+                    if (!workspace.WorktreeReadonly) _ = pending.Value;
                 }
                 await using var adapter = new McpQueryAdapter((tool, input, ct) =>
                     CallAsync(host, workspace, tool, input, ct, session, pending));
@@ -152,7 +152,7 @@ public static partial class CliApplication
                 return (Map(reader.MapSnapshot(workspace.OverlayPath, token)), false);
             }
             var request = new QueryRequest(uuid,input,trusted,workspace.WorktreeReadonly);
-            var text = session is null || workspace.WorktreeReadonly
+            var text = session is null
                 ? IndexTools.Query(workspace.Root, workspace.IndexPath, tool, request, host.Has("json"), token, workspace.OverlayPath)
                 : session.Query(workspace.Root, tool, request, host.Has("json"), token);
             return (text, false);

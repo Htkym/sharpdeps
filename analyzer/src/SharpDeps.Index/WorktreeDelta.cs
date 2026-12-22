@@ -80,9 +80,9 @@ public sealed partial class IndexReader
                 AND (sid,file_id,start_line) NOT IN (SELECT sid,file_id,start_line FROM promoted) UNION ALL SELECT * FROM delta.symbol_partials
                 UNION ALL SELECT sid,file_id,CASE WHEN is_generated THEN 4 ELSE 3 END,start_line,end_line FROM main.symbols
                     WHERE sid IN (SELECT sid FROM delta.symbols) AND file_id NOT IN (SELECT file_id FROM delta.tombstones);
-            CREATE TEMP VIEW hidden_edges AS SELECT e.* FROM main.edges e WHERE site_file_id IN (SELECT file_id FROM delta.tombstones)
-                OR src_sid IN (SELECT sid FROM masked_symbols) OR dst_sid IN (SELECT sid FROM masked_symbols)
-                OR (src_sid,dst_sid,kind_id) IN (SELECT src_sid,dst_sid,kind_id FROM delta.edges);
+            CREATE TEMP VIEW hidden_edges AS SELECT e.* FROM main.edges e WHERE EXISTS (SELECT 1 FROM delta.tombstones)
+                AND (site_file_id IN (SELECT file_id FROM delta.tombstones)
+                OR src_sid IN (SELECT sid FROM masked_symbols) OR dst_sid IN (SELECT sid FROM masked_symbols));
             CREATE TEMP VIEW edges AS SELECT e.* FROM main.edges e WHERE site_file_id NOT IN (SELECT file_id FROM delta.tombstones)
                 AND src_sid NOT IN (SELECT sid FROM masked_symbols) AND dst_sid NOT IN (SELECT sid FROM masked_symbols)
                 AND (src_sid,dst_sid,kind_id) NOT IN (SELECT src_sid,dst_sid,kind_id FROM delta.edges)

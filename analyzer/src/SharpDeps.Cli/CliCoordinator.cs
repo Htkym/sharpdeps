@@ -215,9 +215,12 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         // Acceleration-cache failures cannot turn a durable publication into a failed update.
                         try
                         {
-                            built?.AdoptCommittedState?.Invoke();
-                            queries?.Prepare(writer.WorkspaceUuid, operation.Token);
-                            if (built != null && monitor != null) _ = writer.ScheduleCheckpointAsync();
+                            if (built != null)
+                            {
+                                built.AdoptCommittedState?.Invoke();
+                                queries?.Prepare(writer.WorkspaceUuid, operation.Token);
+                                if (monitor != null) _ = writer.ScheduleCheckpointAsync();
+                            }
                         }
                         catch (Exception)
                         {
