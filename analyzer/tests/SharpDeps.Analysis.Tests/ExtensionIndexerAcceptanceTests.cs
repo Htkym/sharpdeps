@@ -1,6 +1,5 @@
 namespace SharpDeps.Analysis.Tests;
 
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using SharpDeps.Analysis.Contracts.Harness;
@@ -124,34 +123,7 @@ public sealed class ExtensionIndexerAcceptanceTests(ExtensionIndexerAcceptanceTe
             => Environment.GetEnvironmentVariable("SHARPDEPS_TEST_REPOSITORY_ROOT")
                 ?? Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourcePath)!, "..", "..", ".."));
 
-        private static async Task<string> RunAsync(string directory, params string[] arguments)
-        {
-            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
-            {
-                WorkingDirectory = directory,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false
-            };
-            foreach (var argument in arguments) start.ArgumentList.Add(argument);
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start dotnet.");
-            var output = process.StandardOutput.ReadToEndAsync();
-            var error = process.StandardError.ReadToEndAsync();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token);
-            }
-            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-            {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync();
-                throw new TimeoutException($"dotnet {string.Join(' ', arguments)} timed out.");
-            }
-            var stdout = await output;
-            var stderr = await error;
-            Assert.True(process.ExitCode == 0, $"dotnet {string.Join(' ', arguments)} exited {process.ExitCode}:\n{stdout}\n{stderr}");
-            return stdout;
-        }
+        private static Task<string> RunAsync(string directory, params string[] arguments)
+            => TestDotnet.RunAsync(directory, TimeSpan.FromMinutes(4), arguments);
     }
 }

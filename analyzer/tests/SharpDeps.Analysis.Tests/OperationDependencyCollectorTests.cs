@@ -1,8 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Analysis.Roslyn.Evidence;
 using SharpDeps.Analysis.Roslyn.Symbols;
 using Xunit;
@@ -10,28 +8,11 @@ using Xunit;
 namespace SharpDeps.Analysis.Tests;
 
 [Collection("semantic")]
-public sealed class OperationDependencyCollectorTests : IDisposable
+public sealed class OperationDependencyCollectorTests
 {
     private const string ProfileHash = "0123456789abcdef";
-    private readonly List<string> _temporaryDirectories = [];
 
-    static OperationDependencyCollectorTests()
-    {
-        Assert.True(
-            SemanticEnvironment.TryRegister(TestPaths.RepositoryRoot, out var reason),
-            reason ?? "MSBuild registration failed.");
-    }
-
-    public void Dispose()
-    {
-        foreach (var directory in _temporaryDirectories)
-        {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
-        }
-    }
+    static OperationDependencyCollectorTests() => SemanticFixture.RegisterMSBuild();
 
     private sealed record Collected(
         SymbolIndex Index,
@@ -55,62 +36,19 @@ public sealed class OperationDependencyCollectorTests : IDisposable
                 && (kind is null || entry.Evidence.Kind == kind));
     }
 
-    private Collected Collect(params (string Path, string Text)[] files)
+    private static Collected Collect(params (string Path, string Text)[] files)
         => CollectCore(allowErrors: false, files);
 
-    private Collected CollectAllowingErrors(params (string Path, string Text)[] files)
+    private static Collected CollectAllowingErrors(params (string Path, string Text)[] files)
         => CollectCore(allowErrors: true, files);
 
-    private Collected CollectCore(bool allowErrors, (string Path, string Text)[] files, bool dependencyInjection = false,
+    private static Collected CollectCore(bool allowErrors, (string Path, string Text)[] files, bool dependencyInjection = false,
         bool compareProject = false)
     {
-        var root = CreateTemporaryDirectory();
-        var trees = new List<SyntaxTree>();
-        foreach (var (relativePath, text) in files)
-        {
-            var fullPath = Path.Combine(root, relativePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-            File.WriteAllText(fullPath, text);
-            trees.Add(CSharpSyntaxTree.ParseText(text, path: fullPath));
-        }
-
-        var hasTopLevelStatements = trees.Any(tree =>
-            tree.GetRoot().ChildNodes().Any(node => node is Microsoft.CodeAnalysis.CSharp.Syntax.GlobalStatementSyntax));
-        var references = PlatformReferences();
-        if (dependencyInjection)
-        {
-            var assembly = typeof(Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions).Assembly.Location;
-            references = references.Where(reference => !string.Equals(reference.Display, assembly, StringComparison.OrdinalIgnoreCase))
-                .Append(MetadataReference.CreateFromFile(assembly)).ToArray();
-        }
-        var compilation = CSharpCompilation.Create(
-            "Sample",
-            trees,
-            references,
-            new CSharpCompilationOptions(
-                hasTopLevelStatements ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary));
-
-        if (!allowErrors)
-        {
-            var errors = compilation.GetDiagnostics()
-                .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-                .ToArray();
-            Assert.True(errors.Length == 0, string.Join(Environment.NewLine, errors.Select(error => error.ToString())));
-        }
-
-        var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(root), root);
-        var input = new SymbolIndexInput("var_sample", "Sample", compilation);
-        var index = SymbolIndexBuilder.Build(documents, [input]);
-        var resolver = new SymbolResolver(new Dictionary<string, IReadOnlyDictionary<string, string>>
-        {
-            ["var_sample"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Sample"] = "var_sample"
-            }
-        });
-
+        using var sources = new TestSources();
+        var (input, documents, index, resolver) = sources.Analyze(files, allowErrors, dependencyInjection);
         var collector = new OperationDependencyCollector(resolver, documents, index, ProfileHash);
-        var result = collector.Collect([input]);
+        var result = collector.Collect([input], TestContext.Current.CancellationToken);
         if (compareProject)
         {
             var repeated = collector.Collect([input], TestContext.Current.CancellationToken);
@@ -130,13 +68,12 @@ public sealed class OperationDependencyCollectorTests : IDisposable
     [Fact]
     public void ReorderedGeneratorOutputsReuseTheMatchingOperations()
     {
-        var root = CreateTemporaryDirectory();
-        var registry = new SourceDocumentRegistry(Identity.WorkspaceRootId(root), root);
+        using var sources = new TestSources();
+        var registry = sources.Registry();
         var first = Generated("A.g.cs", "public class A { public int Get() => B.Value(); }");
         var second = Generated("B.g.cs", "public class B { public static int Value() => 42; }");
         var token = TestContext.Current.CancellationToken;
-        var compilation = CSharpCompilation.Create("Sample", [second, first], PlatformReferences(),
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var compilation = TestSources.Compile([second, first]);
         var input = new SymbolIndexInput("sample", "Sample", compilation);
         var symbols = SymbolIndexBuilder.Build(registry, [input], token);
         var resolver = new SymbolResolver(new Dictionary<string, IReadOnlyDictionary<string, string>>
@@ -155,7 +92,7 @@ public sealed class OperationDependencyCollectorTests : IDisposable
         Assert.Equal(original.Declarations, replay.Declarations);
         Assert.Equal(Collector().CollectProject(other, token).Evidence, replay.Evidence);
 
-        registry = new SourceDocumentRegistry(Identity.WorkspaceRootId(root), root);
+        registry = sources.Registry();
         var caller = Generated("A.g.cs", first.GetText(token).ToString());
         var overload = Generated("B.g.cs", "public class B { public static int Value(int n = 1) => n; }");
         var changed = input with { Compilation = compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(caller, overload) };
@@ -166,7 +103,7 @@ public sealed class OperationDependencyCollectorTests : IDisposable
         SyntaxTree Generated(string name, string text)
         {
             var bytes = System.Text.Encoding.UTF8.GetBytes(text);
-            var path = Path.Combine(root, name);
+            var path = Path.Combine(sources.Root, name);
             registry.RegisterGenerated("sample", "Sample", "Demo/Generator", name, path,
                 Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)), bytes.Length);
             return CSharpSyntaxTree.ParseText(text, path: path, cancellationToken: TestContext.Current.CancellationToken);
@@ -1002,22 +939,9 @@ public sealed class OperationDependencyCollectorTests : IDisposable
     [Fact]
     public async Task CollectsTheGoldenFixtureUsage()
     {
-        var fixtureRoot = TestPaths.Fixture("semantic-baseline");
-        var target = Path.Combine(fixtureRoot, "SemanticBaseline.sln");
-        var load = await SemanticLoader.LoadAsync(new SemanticLoadOptions(target, "Debug"));
-        var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(fixtureRoot), fixtureRoot);
-
-        var inputs = load.Report.Variants
-            .Where(variant => variant.LoadState == "loaded" && load.Compilations.ContainsKey(variant.VariantKey))
-            .Select(variant => new SymbolIndexInput(variant.VariantKey, variant.ProjectName, load.Compilations[variant.VariantKey]))
-            .ToArray();
-
-        Assert.True(inputs.Length != 0, string.Join(Environment.NewLine,
-            load.Report.Diagnostics.Select(d => d.Message).Concat(load.Report.Limitations.Select(d => d.Message))));
-        var index = SymbolIndexBuilder.Build(documents, inputs);
-        var resolver = new SymbolResolver(load.DefiningVariantByAssembly);
+        var (inputs, documents, index, resolver, load) = await SemanticFixture.IndexBaselineAsync();
         var collector = new OperationDependencyCollector(resolver, documents, index, "golden0000000000");
-        var result = collector.Collect(inputs);
+        var result = collector.Collect(inputs, TestContext.Current.CancellationToken);
 
         var orderStore = index.Types.First(type => type.Name == "OrderStore");
         var sharedLog = index.Types.First(type => type.Name == "SharedLog");
@@ -1038,25 +962,5 @@ public sealed class OperationDependencyCollectorTests : IDisposable
 
         Assert.True(result.Stats.BodiesScanned > 0);
         Assert.Equal(0, result.Stats.DynamicReferences);
-    }
-
-    private static MetadataReference[] PlatformReferences()
-    {
-        var trustedPlatformAssemblies =
-            (string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? string.Empty;
-        return trustedPlatformAssemblies
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-            .Select(path => MetadataReference.CreateFromFile(path))
-            .ToArray();
-    }
-
-    private string CreateTemporaryDirectory()
-    {
-        var directory = Path.Combine(
-            Path.GetTempPath(),
-            "sharpdeps-operations-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        _temporaryDirectories.Add(directory);
-        return directory;
     }
 }

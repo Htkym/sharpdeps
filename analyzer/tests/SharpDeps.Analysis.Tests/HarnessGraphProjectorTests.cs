@@ -14,12 +14,9 @@ namespace SharpDeps.Analysis.Tests;
 public sealed class HarnessGraphProjectorTests : IDisposable
 {
     private static readonly Guid Workspace = Guid.Parse("11111111-2222-4333-8444-555555555555");
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "sharpdeps-harness-" + Guid.NewGuid().ToString("N"));
+    private readonly TestSources _sources = new();
 
-    public void Dispose()
-    {
-        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
-    }
+    public void Dispose() => _sources.Dispose();
 
     [Fact]
     public void ProjectsActualMemberEvidenceWithSeparateVariantsAndStableLogicalIds()
@@ -117,7 +114,7 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         Assert.Contains(localGraph.Diagnostics!, d => d.Code == "roslyn.missingTarget" && d.Count == 1);
         Assert.Equal(HarnessCoverage.Partial, localGraph.Coverage);
         Assert.Throws<ArgumentException>(() => HarnessGraphProjector.Project(Workspace, "snapshot", 1,
-            HarnessCoverage.Partial, [], sample.Index, sample.Evidence, sample.Stats));
+            HarnessCoverage.Partial, [], sample.Index, sample.Evidence, sample.Stats, TestContext.Current.CancellationToken));
         Assert.Throws<OperationCanceledException>(() => HarnessGraphProjector.Project(Workspace, "snapshot", 1,
             HarnessCoverage.Partial, [], sample.Index with { Namespaces = [], Types = [], Members = [] }, [],
             new(0, 0, 0, 0), new CancellationToken(canceled: true)));
@@ -671,7 +668,7 @@ public sealed class HarnessGraphProjectorTests : IDisposable
                 }
             }
             """);
-        var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(_root), _root);
+        var documents = _sources.Registry();
         var token = TestContext.Current.CancellationToken;
         var graph = HarnessGraphProjector.Project(Workspace, "snapshot", 1, HarnessCoverage.CompleteWithinScope,
             sample.Projects, sample.Index, sample.Evidence, sample.Stats, token, javaScript:
@@ -691,17 +688,17 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         Assert.Equal("Client/wwwroot/modules/player.js", nodes[targets.Single(n => n.Name == "play").ParentId!].Name);
         Assert.DoesNotContain(graph.Nodes, n => n.Name == "wrong");
 
-        var path = Path.Combine(_root, ".sharpdeps", "index.sqlite");
+        var path = Path.Combine(_sources.Root, ".sharpdeps", "index.sqlite");
         var files = sample.Index.Documents.Concat(documents.Documents).Select(d => new IndexFile(
-            d.Id, d.RelativePath, "source", d.ContentHash, d.ByteLength!.Value, File.ReadAllText(Path.Combine(_root, d.RelativePath)).Length));
-        using (var writer = IndexWriter.Open(_root, path, Workspace, true))
+            d.Id, d.RelativePath, "source", d.ContentHash, d.ByteLength!.Value, File.ReadAllText(Path.Combine(_sources.Root, d.RelativePath)).Length));
+        using (var writer = IndexWriter.Open(_sources.Root, path, Workspace, true))
             writer.WriteFull(new(graph, files.ToArray(), [], [], []), token);
-        var rows = IndexTools.Query(_root, path, "relations", JsonSerializer.SerializeToElement(new
+        var rows = IndexTools.Query(_sources.Root, path, "relations", JsonSerializer.SerializeToElement(new
         {
             workspaceUuid = Workspace, symbol = "Viewer.Render", edgeKinds = new[] { "calls_js" }
         }), cancellationToken: token);
         Assert.Contains("calls_js Client/wwwroot/modules/player.js.stop", rows, StringComparison.Ordinal);
-        var location = IndexTools.Query(_root, path, "locate", JsonSerializer.SerializeToElement(new
+        var location = IndexTools.Query(_sources.Root, path, "locate", JsonSerializer.SerializeToElement(new
         {
             workspaceUuid = Workspace, queries = new[] { "stop" }
         }), cancellationToken: token);
@@ -710,10 +707,7 @@ public sealed class HarnessGraphProjectorTests : IDisposable
 
         JavaScriptSource Script(string path, string text)
         {
-            var file = Path.Combine(_root, path);
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            File.WriteAllText(file, text);
-            var document = documents.Register(file);
+            var document = documents.Register(_sources.Write(path, text));
             return new(document.Id, path, document.ContentHash, text);
         }
     }
@@ -1031,39 +1025,21 @@ public sealed class HarnessGraphProjectorTests : IDisposable
     private Sample Collect(string text, bool twoVariants = false, bool includeDeclarations = false,
         string? referencedSource = null, bool includeDi = false, string? razor = null)
     {
-        Directory.CreateDirectory(_root);
-        var path = Path.Combine(_root, "Sample.cs");
-        File.WriteAllText(path, text);
-        var tree = CSharpSyntaxTree.ParseText(text, path: path);
-        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Concat(includeDi ? new[] { typeof(Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions).Assembly.Location } : [])
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p)).ToArray();
-        CSharpCompilation? library = null;
-        if (referencedSource is not null)
-        {
-            var libraryPath = Path.Combine(_root, "Library.cs");
-            File.WriteAllText(libraryPath, referencedSource);
-            library = CSharpCompilation.Create("Library", [CSharpSyntaxTree.ParseText(referencedSource, path: libraryPath)],
-                references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-            Assert.DoesNotContain(library.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
-        }
-        var compilation = CSharpCompilation.Create("Sample", [tree],
-            library is null ? references : references.Append(library.ToMetadataReference()),
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
-        Assert.True(errors.Length == 0, string.Join(Environment.NewLine, errors.Select(e => e.ToString())));
+        var tree = _sources.Parse("Sample.cs", text);
+        var references = TestSources.PlatformReferences(includeDi);
+        var library = referencedSource is null ? null
+            : TestSources.Compile([_sources.Parse("Library.cs", referencedSource)], references, "Library");
+        var compilation = TestSources.Compile([tree],
+            library is null ? references : references.Append(library.ToMetadataReference()));
         var sampleInputs = twoVariants
             ? new[] { new SymbolIndexInput("sample10", "Sample", compilation), new SymbolIndexInput("sample9", "Sample", compilation) }
             : new[] { new SymbolIndexInput("sample10", "Sample", compilation) };
         var inputs = library is null ? sampleInputs : sampleInputs.Append(new("library10", "Library", library)).ToArray();
-        var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(_root), _root);
+        var documents = _sources.Registry();
         if (razor is not null)
         {
-            var markup = Path.Combine(_root, "Page.razor");
-            File.WriteAllText(markup, razor);
-            documents.Register(markup);
-            documents.RegisterGenerated("sample10", "Sample", "Razor", "Page_razor.g.cs", path, "sample-hash", text.Length);
+            documents.Register(_sources.Write("Page.razor", razor));
+            documents.RegisterGenerated("sample10", "Sample", "Razor", "Page_razor.g.cs", tree.FilePath, "sample-hash", text.Length);
         }
         var index = SymbolIndexBuilder.Build(documents, inputs);
         var resolver = new SymbolResolver(inputs.ToDictionary(i => i.VariantId, i =>

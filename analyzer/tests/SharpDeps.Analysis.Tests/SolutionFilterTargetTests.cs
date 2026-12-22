@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Analysis.Core.Identity;
 using Xunit;
@@ -17,7 +16,7 @@ public sealed class SolutionFilterTargetTests
         var domain = Identity.ProjectLogicalId(Identity.WorkspaceRootId(root), "src/Domain/Domain.csproj");
         var options = new SemanticLoadOptions(Path.Combine(root, "SemanticBaseline.sln"),
             ProjectVariants: [new(domain, framework)]);
-        Assert.True(SemanticEnvironment.TryRegister(TestPaths.RepositoryRoot, out var failure), failure);
+        SemanticFixture.RegisterMSBuild();
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             SemanticLoader.LoadAsync(options, TestContext.Current.CancellationToken));
         Assert.Contains(reason, error.Message, StringComparison.OrdinalIgnoreCase);
@@ -57,8 +56,8 @@ public sealed class SolutionFilterTargetTests
             File.WriteAllText(filter, """{"solution":{"path":"../solution/Target.sln","projects":["Caller/Caller.csproj"]}}""");
             var rootId = Identity.WorkspaceRootId(solution);
             var projectLogicalId = Identity.ProjectLogicalId(rootId, "Caller/Caller.csproj");
-            await RunDotnetAsync(solution, "restore", "Target.sln");
-            Assert.True(SemanticEnvironment.TryRegister(TestPaths.RepositoryRoot, out var reason), reason);
+            await TestDotnet.RunAsync(solution, TimeSpan.FromMinutes(2), "restore", "Target.sln");
+            SemanticFixture.RegisterMSBuild();
             var load = await SemanticLoader.LoadAsync(new(filter,
                 ProjectVariants: [new(projectLogicalId, "net10.0")]), TestContext.Current.CancellationToken);
             var variant = Assert.Single(load.Report.Variants);
@@ -71,37 +70,5 @@ public sealed class SolutionFilterTargetTests
         {
             Directory.Delete(root, recursive: true);
         }
-    }
-
-    private static async Task RunDotnetAsync(string directory, params string[] arguments)
-    {
-        using var process = new Process
-        {
-            StartInfo = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
-            {
-                WorkingDirectory = directory,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            }
-        };
-        foreach (var argument in arguments)
-            process.StartInfo.ArgumentList.Add(argument);
-        process.Start();
-        var output = process.StandardOutput.ReadToEndAsync();
-        var error = process.StandardError.ReadToEndAsync();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(2));
-        try
-        {
-            await process.WaitForExitAsync(timeout.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            if (!process.HasExited)
-                process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync();
-            throw;
-        }
-        Assert.True(process.ExitCode == 0, $"dotnet exited {process.ExitCode}:\n{await output}\n{await error}");
     }
 }

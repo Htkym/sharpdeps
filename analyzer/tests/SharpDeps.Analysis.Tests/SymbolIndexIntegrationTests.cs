@@ -1,7 +1,3 @@
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Symbols;
 using Xunit;
 
 namespace SharpDeps.Analysis.Tests;
@@ -13,36 +9,9 @@ namespace SharpDeps.Analysis.Tests;
 [Collection("semantic")]
 public sealed class SymbolIndexIntegrationTests
 {
-    private static readonly string FixtureRoot = TestPaths.Fixture("semantic-baseline");
+    static SymbolIndexIntegrationTests() => SemanticFixture.RegisterMSBuild();
 
-    static SymbolIndexIntegrationTests()
-    {
-        Assert.True(
-            SemanticEnvironment.TryRegister(TestPaths.RepositoryRoot, out var reason),
-            reason ?? "MSBuild registration failed.");
-    }
-
-    private sealed record IndexedFixture(SymbolIndex Index, SymbolResolver Resolver, SemanticLoadResult Load);
-
-    private static async Task<IndexedFixture> BuildIndexAsync()
-    {
-        var target = Path.Combine(FixtureRoot, "SemanticBaseline.sln");
-        var load = await SemanticLoader.LoadAsync(new SemanticLoadOptions(target, "Debug"));
-        var rootId = Identity.WorkspaceRootId(Path.GetDirectoryName(target)!);
-
-        var inputs = load.Report.Variants
-            .Where(variant => variant.LoadState == "loaded" && load.Compilations.ContainsKey(variant.VariantKey))
-            .Select(variant => new SymbolIndexInput(
-                variant.VariantKey,
-                variant.ProjectName,
-                load.Compilations[variant.VariantKey]))
-            .ToArray();
-
-        var index = SymbolIndexBuilder.Build(rootId, Path.GetDirectoryName(target)!, inputs);
-        return new IndexedFixture(index, new SymbolResolver(load.DefiningVariantByAssembly), load);
-    }
-
-    private static string VariantKeyOf(IndexedFixture fixture, string projectName)
+    private static string VariantKeyOf(SemanticFixture fixture, string projectName)
         => fixture.Load.Report.Variants
             .First(variant => variant.ProjectName == projectName || variant.ProjectName.StartsWith(projectName + "(", StringComparison.Ordinal))
             .VariantKey;
@@ -50,7 +19,7 @@ public sealed class SymbolIndexIntegrationTests
     [Fact]
     public async Task IndexesTheFixtureWithFlagsAndKinds()
     {
-        var fixture = await BuildIndexAsync();
+        var fixture = await SemanticFixture.IndexBaselineAsync();
         var index = fixture.Index;
 
         Assert.NotEmpty(index.Types);
@@ -99,7 +68,7 @@ public sealed class SymbolIndexIntegrationTests
     [Fact]
     public async Task KeepsSameNamedTypesApartAcrossProjects()
     {
-        var fixture = await BuildIndexAsync();
+        var fixture = await SemanticFixture.IndexBaselineAsync();
         var info = fixture.Index.Types.Where(type => type.Name == "Info").ToArray();
 
         // Domain.Info exists once per Domain variant; Application.Info is a different project.
@@ -117,7 +86,7 @@ public sealed class SymbolIndexIntegrationTests
     [Fact]
     public async Task SeparatesMultiTargetedVariants()
     {
-        var fixture = await BuildIndexAsync();
+        var fixture = await SemanticFixture.IndexBaselineAsync();
         var domainTypes = fixture.Index.Types
             .Where(type => type.Name == "Order")
             .ToArray();
@@ -130,7 +99,7 @@ public sealed class SymbolIndexIntegrationTests
     [Fact]
     public async Task ResolvesReferencedTypesToTheirDefiningVariant()
     {
-        var fixture = await BuildIndexAsync();
+        var fixture = await SemanticFixture.IndexBaselineAsync();
 
         var testProjectVariant = VariantKeyOf(fixture, "Infrastructure.Tests");
         var domainVariant = VariantKeyOf(fixture, "Domain(net10.0)");
@@ -162,7 +131,7 @@ public sealed class SymbolIndexIntegrationTests
     [Fact]
     public async Task DistinguishesExternalTypesByAssemblyIdentity()
     {
-        var fixture = await BuildIndexAsync();
+        var fixture = await SemanticFixture.IndexBaselineAsync();
         var variant = VariantKeyOf(fixture, "Infrastructure");
         var compilation = fixture.Load.Compilations[variant];
         var stringSymbol = compilation.GetSpecialType(Microsoft.CodeAnalysis.SpecialType.System_String);
@@ -187,8 +156,8 @@ public sealed class SymbolIndexIntegrationTests
     [Fact]
     public async Task KeepsIdsStableAcrossAnalyses()
     {
-        var first = await BuildIndexAsync();
-        var second = await BuildIndexAsync();
+        var first = await SemanticFixture.IndexBaselineAsync();
+        var second = await SemanticFixture.IndexBaselineAsync();
 
         Assert.Equal(
             first.Index.Types.Select(type => type.Id).OrderBy(id => id, StringComparer.Ordinal),

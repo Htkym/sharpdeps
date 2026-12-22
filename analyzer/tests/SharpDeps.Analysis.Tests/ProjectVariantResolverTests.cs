@@ -6,25 +6,19 @@ namespace SharpDeps.Analysis.Tests;
 [Collection("semantic")]
 public sealed class ProjectVariantResolverTests
 {
-    static ProjectVariantResolverTests() =>
-        Assert.True(SemanticEnvironment.TryRegister(TestPaths.RepositoryRoot, out var reason), reason);
+    static ProjectVariantResolverTests() => SemanticFixture.RegisterMSBuild();
 
     [Theory]
     [InlineData("<TargetFramework>net11.0</TargetFramework><TargetFrameworks>net8.0;netstandard2.0</TargetFrameworks>", "net11.0")]
     [InlineData("", null)]
     public async Task LoaderUsesTheEvaluatedFrameworkAndLeavesMissingFrameworksUnknown(string properties, string? expected)
     {
-        var directory = Directory.CreateTempSubdirectory("sd-framework-");
-        try
-        {
-            var path = Path.Combine(directory.FullName, "App.csproj");
-            File.WriteAllText(path, $"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>{properties}</PropertyGroup></Project>""");
-            var load = await SemanticLoader.LoadAsync(new(path), TestContext.Current.CancellationToken);
-            var variant = Assert.Single(load.Report.Variants);
-            Assert.Equal(expected, variant.TargetFramework);
-            Assert.Equal(ProjectVariantResolver.VariantKey(path, expected, "Debug", null), variant.VariantKey);
-        }
-        finally { directory.Delete(true); }
+        using var sources = new TestSources();
+        var path = sources.Write("App.csproj", $"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>{properties}</PropertyGroup></Project>""");
+        var load = await SemanticLoader.LoadAsync(new(path), TestContext.Current.CancellationToken);
+        var variant = Assert.Single(load.Report.Variants);
+        Assert.Equal(expected, variant.TargetFramework);
+        Assert.Equal(ProjectVariantResolver.VariantKey(path, expected, "Debug", null), variant.VariantKey);
     }
 
     [Fact]
