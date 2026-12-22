@@ -30,8 +30,7 @@ public sealed partial class IncrementalSyncTests
         if (largeGraph)
             File.WriteAllText(Path.Combine(Root, "App/Catalog.cs"), "internal class Catalog {" +
                 string.Concat(Enumerable.Range(1, 1024).Select(i => $"public int Entry{i} => {i};")) + "}");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         using var executor = new CoordinatorExecutor(writer);
         var full = await PublishInitialAsync(writer, token);
         var updated = initial.Replace("public static int Read()", declaration + "\n    public static int Read()");
@@ -140,8 +139,7 @@ public sealed partial class IncrementalSyncTests
             """;
         File.WriteAllText(GuidePath, "# Guide\n");
         File.WriteAllText(LibrarySourcePath, source);
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
 
         File.WriteAllText(LibrarySourcePath, source.Replace("public static int Read()", "public static int get_Number() => 4;\n    public static int Read()"));
@@ -177,8 +175,7 @@ public sealed partial class IncrementalSyncTests
         if (!linked) File.WriteAllText(GuidePath, "# Guide\n");
         const string source = "public static class Library { public static bool IsReady(int id) => System.Math.Abs(id) > 0; public static bool Valid() => IsReady(1); }";
         File.WriteAllText(LibrarySourcePath, source);
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var full = await PublishInitialAsync(writer, token);
         Assert.DoesNotContain(full.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.compilerErrors");
 
@@ -237,8 +234,7 @@ public sealed partial class IncrementalSyncTests
             }
             """);
         File.WriteAllText(Path.Combine(Root, "Client/Client.cs"), $"class Client {{ bool Use() => {call}; }}");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var initial = await PublishInitialAsync(writer, token);
         Assert.DoesNotContain(initial.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.compilerErrors");
         File.WriteAllText(LibrarySourcePath, original.Replace("hint = null", "hint = null, int? revision = null"));
@@ -279,8 +275,7 @@ public sealed partial class IncrementalSyncTests
         File.WriteAllText(LibrarySourcePath, library);
         File.WriteAllText(AppSourcePath,
             "public static class App { public static bool Check(int id) => " + use + "; }");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
         File.WriteAllText(LibrarySourcePath, library.Replace("match)", "match, bool force = false)"));
         await PublishEdit();
@@ -316,8 +311,7 @@ public sealed partial class IncrementalSyncTests
             static class Fallback { public const int \u0056ersionNumber = 0; }
             class App { public int Read() => \u0056ersionNumber; }
             """);
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var full = await PublishInitialAsync(writer, token);
         Assert.DoesNotContain(full.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.compilerErrors");
         File.AppendAllText(LibrarySourcePath, " public static partial class Item { public static int VersionNumber => 1; }");
@@ -343,8 +337,7 @@ public sealed partial class IncrementalSyncTests
             """);
         File.AppendAllText(LibrarySourcePath, " public partial class Item { }");
         File.AppendAllText(AppSourcePath, " partial class App { public Item Value = new Item(); }");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var full = await PublishInitialAsync(writer, token);
         using var storage = new SqliteConnection(new SqliteConnectionStringBuilder
         {

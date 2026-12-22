@@ -9,8 +9,7 @@ public sealed partial class IncrementalSyncTests
         File.WriteAllText(source, "public class Base { public int Get() => 1; public int Read() => 0; }");
         File.WriteAllText(AppSourcePath,
             "public interface IService { int Read(); } public class Service : Base, IService { }");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
         using var reader = OpenReader(token);
         var previous = reader.Snapshot(token);
@@ -26,8 +25,7 @@ public sealed partial class IncrementalSyncTests
     [Fact]
     public async Task EditingConsumerReusesGeneratedDependencyAndKeepsCompilerErrors()
     {
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
         using var reader = OpenReader(token);
         var previous = reader.Snapshot(token);

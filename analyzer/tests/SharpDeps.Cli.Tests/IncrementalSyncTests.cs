@@ -56,6 +56,12 @@ public sealed partial class IncrementalSyncTests : IDisposable
         return app;
     }
 
+    private async Task<IndexWriter> RestoreAndOpenWriterAsync()
+    {
+        await Restore(token);
+        return OpenWriter();
+    }
+
     private IndexWriter OpenWriter() => IndexWriter.Open(Root, options.IndexPath, options.WorkspaceUuid, true);
 
     private IndexReader OpenReader(CancellationToken cancellation)
@@ -123,8 +129,7 @@ public sealed partial class IncrementalSyncTests : IDisposable
             public class C : Handler, ISender { }
             public class D : Handler, ISender { }
             """);
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
 
         JsonElement Inspect(int maxChars) => JsonElement.Parse(IndexTools.Query(Root, options.IndexPath, "inspect",
@@ -264,8 +269,7 @@ public sealed partial class IncrementalSyncTests : IDisposable
     [Fact(DisplayName = "Generated C# body, public API and Markdown edits preserve the full graph")]
     public async Task IncrementalGraphMatchesColdAfterEdits()
     {
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var full = await PublishInitialAsync(writer, token);
         Assert.NotEmpty(full.Snapshot.StoredGeneratedBodies);
         var update = new CoordinatorUpdate(options, false);
@@ -332,8 +336,7 @@ public sealed partial class IncrementalSyncTests : IDisposable
             @page "/editor"
             <b>@Label()</b>
             """);
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var full = await PublishInitialAsync(writer, token);
         Assert.Contains(full.Snapshot.StoredGeneratedBodies, b => b.Body.Contains("/editor"));
         File.WriteAllText(source, """namespace App; public partial class Page { public string Label() { int unused; return "one"; } }""");

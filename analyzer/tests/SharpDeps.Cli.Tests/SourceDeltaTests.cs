@@ -10,8 +10,7 @@ public sealed partial class IncrementalSyncTests
             File.WriteAllText(Path.Combine(Root,"App",name+".cs"),
                 $"class {name} {{ int First() => 1; int Second() => 2; public int Run() => {line}{target}(); }}");
         foreach (var name in paths) Write(name,"First","");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         using var executor = new CoordinatorExecutor(writer);
         var baseline = await PublishInitialAsync(writer, token);
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -64,8 +63,7 @@ public sealed partial class IncrementalSyncTests
             }
             """);
         Edit("System.Math.Abs(n)");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         using var executor = new CoordinatorExecutor(writer);
         var initial = await PublishInitialAsync(writer, token);
 
@@ -109,8 +107,7 @@ public sealed partial class IncrementalSyncTests
         File.WriteAllText(AppSourcePath, initial);
         File.WriteAllText(Path.Combine(Root, "App/.editorconfig"), "root = true\n[*.cs]\ndotnet_diagnostic.CS8602.severity = error\n");
         File.WriteAllText(GuidePath, "---\nsharpdeps:\n  symbols:\n    - documentationId: M:System.String.TrimEnd\n---\n# Guide\n");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         using var executor = new CoordinatorExecutor(writer);
         await PublishInitialAsync(writer, token);
         await Verify(initial.Replace("Echo(text)", "Echo(text.Trim())"), 1);

@@ -151,10 +151,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
     [Trait("Category", "Integration")]
     public async Task HttpGetLiteralSurvivesPublicationWithItsOwnSpanAndDeclaringMethod()
     {
-        using var fixture = new Fixture();
-        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"),
-            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>"
-            + "<ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>", Fixture.Utf8);
+        using var fixture = new Fixture(aspNet: true);
         const string source = """
             using Microsoft.AspNetCore.Mvc;
             public sealed class Api
@@ -166,17 +163,12 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             """;
         File.WriteAllText(fixture.SourcePath, source, Fixture.Utf8);
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        await fixture.Restore(deadline.Token);
-        var built = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token);
-        using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
-        writer.Commit(IndexStage.Create(built.Snapshot), deadline.Token, built.VerifySelection);
-        using var reader = fixture.Open();
-        var saved = reader.Snapshot();
+        var (built, saved) = await fixture.Publish(deadline.Token);
         var edge = Assert.Single(saved.Graph.Edges, edge => edge.HttpGetDeclaration is not null);
         Assert.Equal("attribute", edge.Kind);
         Assert.Equal("roslyn-declaration", edge.Producer);
         Assert.Equal(HarnessCertainty.Resolved, edge.Certainty);
-        Assert.Equal(Assert.Single(built.Snapshot.Graph.Edges, before => before.Id == edge.Id), edge);
+        Assert.Equal(Assert.Single(built.Graph.Edges, before => before.Id == edge.Id), edge);
         var owner = Assert.Single(saved.Graph.Nodes, node => node.Id == edge.SourceNodeId);
         Assert.Equal(HarnessNodeKind.Member, owner.Kind);
         Assert.Equal("Read", owner.Name);
@@ -211,22 +203,14 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             }
             """, Fixture.Utf8);
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        await fixture.Restore(deadline.Token);
-        var built = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token);
-        using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
-        writer.Commit(IndexStage.Create(built.Snapshot), deadline.Token, built.VerifySelection);
-        using var reader = fixture.Open();
-        var saved = reader.Snapshot();
+        var (built, saved) = await fixture.Publish(deadline.Token);
         var edge = Assert.Single(saved.Graph.Edges, edge => edge.ExtensionBinding is not null);
         Assert.Equal("calls", edge.Kind);
-        Assert.Equal(Assert.Single(built.Snapshot.Graph.Edges, before => before.Id == edge.Id), edge);
+        Assert.Equal(Assert.Single(built.Graph.Edges, before => before.Id == edge.Id), edge);
         Assert.Equal(HarnessExtensionBindingState.Saved, edge.ExtensionBinding!.State);
         Assert.Contains("List<int>", edge.ExtensionBinding.ReceiverTypeDisplay!, StringComparison.Ordinal);
         Assert.Contains("Convert<int, string>", edge.ExtensionBinding.ConstructedMethodDisplay!, StringComparison.Ordinal);
-        var source = saved.Files.Single(file => file.SourceId == edge.Evidence!.SourceId);
-        var bytes = File.ReadAllBytes(Path.Combine(fixture.Root, source.RelativePath));
-        Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), edge.Evidence!.ContentHash);
-        Assert.Equal("items.Convert(\"saved\")", Fixture.Utf8.GetString(bytes).Substring(edge.Evidence.RawSpan!.Value.Start, edge.Evidence.RawSpan.Value.Length));
+        Assert.Equal("items.Convert(\"saved\")", fixture.EvidenceText(saved, edge));
         Assert.Contains("Convert", fixture.Calls("Run", "outgoing"));
     }
 
@@ -234,10 +218,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
     [Trait("Category", "Integration")]
     public async Task ScopedRegistrationRolesSurvivePublicationWithoutBecomingCalls()
     {
-        using var fixture = new Fixture();
-        File.WriteAllText(Path.Combine(fixture.Root, "App.csproj"),
-            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>"
-            + "<ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>", Fixture.Utf8);
+        using var fixture = new Fixture(aspNet: true);
         const string site = "services.AddScoped<IWork, Worker>()";
         File.WriteAllText(fixture.SourcePath, """
             using Microsoft.Extensions.DependencyInjection;
@@ -249,30 +230,16 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             }
             """, new UTF8Encoding(true, true));
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        await fixture.Restore(deadline.Token);
-        var built = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token);
-        using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
-        built.Publish(writer, deadline.Token);
-        using var reader = fixture.Open();
-        var saved = reader.Snapshot();
-        var roles = saved.Graph.Edges.Where(edge => edge.Producer == "roslyn-di-registration").ToArray();
-        var registration = Assert.Single(roles);
-        Assert.Equal("registers_scoped", registration.Kind);
-        Assert.Equal("IWork", saved.Graph.Nodes.Single(node => node.Id == registration.SourceNodeId).Name);
-        Assert.Equal("Worker", saved.Graph.Nodes.Single(node => node.Id == registration.TargetNodeId).Name);
-        foreach (var edge in roles)
-        {
-            Assert.Equal(Assert.Single(built.Snapshot.Graph.Edges, before => before.Id == edge.Id), edge);
-            Assert.Equal(HarnessCertainty.Resolved, edge.Certainty);
-            var file = Assert.Single(saved.Files, file => file.SourceId == edge.Evidence!.SourceId);
-            var bytes = File.ReadAllBytes(Path.Combine(fixture.Root, file.RelativePath));
-            Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), edge.Evidence!.ContentHash);
-            var span = edge.Evidence.RawSpan!.Value;
-            Assert.Equal(site, Fixture.Utf8.GetString(bytes).Substring(span.Start, span.Length));
-            Assert.Equal(edge.VariantId, saved.Graph.SymbolOccurrences.Single(o => o.Id == edge.TargetOccurrenceId).VariantId);
-            Assert.DoesNotContain("registers_scoped ", fixture.Calls("Worker", "incoming"));
-        }
-
+        var (built, saved) = await fixture.Publish(deadline.Token, staged: false);
+        var edge = Assert.Single(saved.Graph.Edges, e => e.Producer == "roslyn-di-registration");
+        Assert.Equal("registers_scoped", edge.Kind);
+        Assert.Equal("IWork", saved.Graph.Nodes.Single(node => node.Id == edge.SourceNodeId).Name);
+        Assert.Equal("Worker", saved.Graph.Nodes.Single(node => node.Id == edge.TargetNodeId).Name);
+        Assert.Equal(Assert.Single(built.Graph.Edges, before => before.Id == edge.Id), edge);
+        Assert.Equal(HarnessCertainty.Resolved, edge.Certainty);
+        Assert.Equal(site, fixture.EvidenceText(saved, edge));
+        Assert.Equal(edge.VariantId, saved.Graph.SymbolOccurrences.Single(o => o.Id == edge.TargetOccurrenceId).VariantId);
+        Assert.DoesNotContain("registers_scoped ", fixture.Calls("Worker", "incoming"));
     }
 
     [Fact]
@@ -291,18 +258,13 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             }
             """, Fixture.Utf8);
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        await fixture.Restore(deadline.Token);
-        var built = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token);
-        using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
-        writer.Commit(IndexStage.Create(built.Snapshot), deadline.Token, built.VerifySelection);
-        using var reader = fixture.Open();
-        var saved = reader.Snapshot();
+        var (built, saved) = await fixture.Publish(deadline.Token);
         var overridden = Assert.Single(saved.Graph.Edges, edge => edge.Kind == "overrides");
         var implemented = Assert.Single(saved.Graph.Edges, edge => edge.Kind == "implements"
             && saved.Graph.Nodes.Any(node => node.Id == edge.TargetNodeId && node.Kind == HarnessNodeKind.Member));
         foreach (var edge in new[] { overridden, implemented })
         {
-            Assert.Equal(Assert.Single(built.Snapshot.Graph.Edges, before => before.Id == edge.Id), edge);
+            Assert.Equal(Assert.Single(built.Graph.Edges, before => before.Id == edge.Id), edge);
             Assert.Equal(HarnessCertainty.Resolved, edge.Certainty);
             Assert.Equal("roslyn-declaration", edge.Producer);
             Assert.Equal("userSource", edge.Origin);
@@ -310,12 +272,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
                 occurrence => occurrence.Id == edge.SourceOccurrenceId).VariantId);
             Assert.Equal(edge.VariantId, Assert.Single(saved.Graph.SymbolOccurrences,
                 occurrence => occurrence.Id == edge.TargetOccurrenceId).VariantId);
-            var source = Assert.Single(saved.Files, file => file.SourceId == edge.Evidence!.SourceId);
-            var bytes = File.ReadAllBytes(Path.Combine(fixture.Root, source.RelativePath));
-            Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), edge.Evidence!.ContentHash);
-            var span = edge.Evidence.RawSpan!.Value;
-            Assert.Equal(edge.Kind == "overrides" ? "Run" : "IWork.",
-                Fixture.Utf8.GetString(bytes).Substring(span.Start, span.Length));
+            Assert.Equal(edge.Kind == "overrides" ? "Run" : "IWork.", fixture.EvidenceText(saved, edge));
             Assert.Equal(HarnessNodeKind.Member, Assert.Single(saved.Graph.Nodes, node => node.Id == edge.TargetNodeId).Kind);
         }
         var calls = fixture.Calls("Demo.Cell.Run", "incoming");
@@ -420,12 +377,13 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         private string RestoreConfig => Root + ".restore.config";
         public CliIndexOptions Options { get; }
 
-        public Fixture()
+        public Fixture(bool aspNet = false)
         {
             Directory.CreateDirectory(Root);
             CliTests.PinRegisteredSdk(Root);
+            var reference = aspNet ? "<ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup>" : "";
             File.WriteAllText(Path.Combine(Root, "App.csproj"),
-                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>", Utf8);
+                $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>{reference}</Project>", Utf8);
             File.WriteAllText(Path.Combine(Root, "Anchor.cs"), "public sealed class Anchor { }", Utf8);
             File.WriteAllText(RestoreConfig, "<configuration><packageSources><clear /></packageSources></configuration>", Utf8);
             Write(OriginalField, OriginalEvent, "Changed");
@@ -456,6 +414,26 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
                     var span = location.RawSpan!.Value;
                     return (text.Substring(span.Start, span.Length), file.RelativePath);
                 }).ToArray();
+        }
+
+        public async Task<(IndexSnapshot Built, IndexSnapshot Saved)> Publish(CancellationToken token, bool staged = true)
+        {
+            await Restore(token);
+            var built = await CliIndexer.BuildForPublicationAsync(Options, null, token);
+            using var writer = IndexWriter.Open(Root, Options.IndexPath, Options.WorkspaceUuid, true);
+            if (staged) writer.Commit(IndexStage.Create(built.Snapshot), token, built.VerifySelection);
+            else built.Publish(writer, token);
+            using var reader = Open();
+            return (built.Snapshot, reader.Snapshot(token));
+        }
+
+        public string EvidenceText(IndexSnapshot saved, HarnessEdge edge)
+        {
+            var file = Assert.Single(saved.Files, file => file.SourceId == edge.Evidence!.SourceId);
+            var bytes = File.ReadAllBytes(Path.Combine(Root, file.RelativePath));
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bytes)), edge.Evidence!.ContentHash);
+            var span = edge.Evidence.RawSpan!.Value;
+            return Utf8.GetString(bytes).Substring(span.Start, span.Length);
         }
 
         public async Task Restore(CancellationToken token)

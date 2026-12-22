@@ -12,8 +12,7 @@ public sealed partial class IncrementalSyncTests
             ["public static class Exports {", .. Enumerable.Range(1, callers)
                 .Select(i => $"public static int Export{i:D4}() => Library.Read();"), "}"]);
         File.WriteAllText(GuidePath, "# Exports\n");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
         using var session = new IndexToolSession(options.IndexPath);
         var request = JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, symbol = "Exports.Export1200" });
@@ -282,8 +281,7 @@ public sealed partial class IncrementalSyncTests
     [Fact]
     public async Task JoinedSyncReturnsOnlyTheOwnersResultAfterALocalReadFailure()
     {
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
         await using var owner = new CliCoordinator(writer);
         File.AppendAllText(GuidePath, "\n## New section\n");
@@ -511,8 +509,7 @@ public sealed partial class IncrementalSyncTests
     [Fact]
     public async Task ModifiedSymbolTableInvalidatesTheWarmCatalogAndStagedDocument()
     {
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
         using var executor = new CoordinatorExecutor(writer);
         File.AppendAllText(GuidePath, "\nUse Library.Read.\n");
@@ -541,8 +538,7 @@ public sealed partial class IncrementalSyncTests
         File.WriteAllText(Path.Combine(Root, "App/Library.cs"), "namespace Screen; public class Control { }");
         File.WriteAllText(nested, "# Usage\n");
         File.WriteAllText(Path.Combine(Root, "Index.md"), "# Home\n");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var full = await PublishInitialAsync(writer, token);
         var method = Assert.Single(full.Snapshot.Catalog, s => s.FullName == "Library.Read");
         var control = Assert.Single(full.Snapshot.Catalog, s => s.FullName == "Screen.Control");

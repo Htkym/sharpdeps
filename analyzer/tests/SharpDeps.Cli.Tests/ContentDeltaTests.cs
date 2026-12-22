@@ -9,8 +9,7 @@ public sealed partial class IncrementalSyncTests
         const string source = "namespace Sample; class Outer { class Inner { public int Read() { " +
             "var text = \"\"\"\n// data\n\"\"\"; /**/// note\nreturn text.Length + Library.Read(); } } }";
         File.WriteAllText(path, source);
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
         using var reader = OpenReader(token);
         Assert.NotNull(await Reuse("note"));
@@ -32,8 +31,7 @@ public sealed partial class IncrementalSyncTests
         void Edit(string operation, int number) => File.WriteAllText(app,
             $"class App {{ public int Use() => System.Math.{operation}(Library.Read(), {number}); }}");
         Edit("Max", 1);
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var initial = await PublishInitialAsync(writer, token);
         using var executor = new CoordinatorExecutor(writer);
         foreach (var (method, value, unchanged) in new[] { ("Max", 2, true), ("Min", 2, false) })

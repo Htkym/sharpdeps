@@ -23,8 +23,7 @@ public sealed partial class IncrementalSyncTests
             }
             """;
         File.WriteAllText(app, source);
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var initial = await PublishInitialAsync(writer, token);
         File.WriteAllText(app, source.Replace("Original", "Modified"));
         using var executor = new CoordinatorExecutor(writer);
@@ -42,8 +41,7 @@ public sealed partial class IncrementalSyncTests
     {
         var app = Path.Combine(Root, "App", "App.cs");
         File.WriteAllText(app, """class App { string Name() => "first"; }""");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var initial = await CliIndexer.BuildForPublicationAsync(options, null, token);
         var obsolete = initial.Snapshot.Projects.Select(p => p with { BuildCache = [1] }).ToArray();
         (initial with { Snapshot = initial.Snapshot with { Projects = obsolete } }).Publish(writer, token);
@@ -68,8 +66,7 @@ public sealed partial class IncrementalSyncTests
             }
             """);
         Edit("Value", "Read()", "// demo");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var initial = await PublishInitialAsync(writer, token);
         using var executor = new CoordinatorExecutor(writer);
         Edit("Value", "Read()", "// demo", "3");

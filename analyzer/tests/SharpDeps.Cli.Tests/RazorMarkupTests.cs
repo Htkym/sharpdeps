@@ -28,8 +28,7 @@ public sealed partial class IncrementalSyncTests
 
             """).ReplaceLineEndings(ending));
         Edit("保存", "\n");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var initial = await PublishInitialAsync(writer, token);
         using var executor = new CoordinatorExecutor(writer);
         Edit("変更を保存");

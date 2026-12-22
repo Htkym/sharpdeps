@@ -21,8 +21,7 @@ public sealed partial class IncrementalSyncTests
             public class OtherPage { public string Label() => "other"; }
             """);
         File.WriteAllText(markup, "@page \"/prices\"\n<p>@Label()</p>\n@code { public int Count() => 1; }\n");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
         using var session = new IndexToolSession(options.IndexPath);
         Assert.Contains("App.Page.Label", Query("inspect", "Page.Label").GetProperty("text").GetString());
@@ -96,8 +95,7 @@ public sealed partial class IncrementalSyncTests
         const string right = "    public string Find(Right.Item value) => \"right\";\n";
         const string prefix = "namespace Left { public class Item {} }\nnamespace Right { public class Item {} }\nclass App {\n";
         File.WriteAllText(AppSourcePath, prefix + left + right + "}");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
         using var session = new IndexToolSession(options.IndexPath);
         var located = JsonElement.Parse(session.Query(Root, "locate", JsonSerializer.SerializeToElement(
@@ -122,8 +120,7 @@ public sealed partial class IncrementalSyncTests
         var body = File.ReadAllText(AppSourcePath);
         File.WriteAllText(AppSourcePath, body + "\n");
         var stamp = File.GetLastWriteTimeUtc(AppSourcePath);
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
         using var session = new IndexToolSession(options.IndexPath);
         string Inspect() => session.Query(Root, "inspect", JsonSerializer.SerializeToElement(
@@ -212,8 +209,7 @@ public sealed partial class IncrementalSyncTests
         File.WriteAllLines(Path.Combine(Root, "App/Routes.cs"),
             ["class Routes {", .. Enumerable.Range(0, 60).Select(i =>
                 $"[Microsoft.AspNetCore.Mvc.HttpGet(\"many/screens/inventory/catalog/item/{i}\")] public int Route{i}() => {i};"), "}"]);
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
 
         using var output = new StringWriter();

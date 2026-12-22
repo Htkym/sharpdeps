@@ -19,8 +19,7 @@ public sealed partial class IncrementalSyncTests
         var path = Path.Combine(web.FullName, "screens.js");
         File.WriteAllText(path, "export function refresh() {}");
         File.WriteAllText(Path.Combine(Root, "ignored.js"), "export function refresh() {}");
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var initial = await PublishInitialAsync(writer, token);
         Assert.Single(initial.Snapshot.Graph.Edges, e => e.Kind == "calls_js");
         File.WriteAllText(path, "export function refreshLater() {}");
@@ -50,8 +49,7 @@ public sealed partial class IncrementalSyncTests
                 object Hub() => typeof(IHubContext<App>);
             }
             """);
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         await PublishInitialAsync(writer, token);
 
         await Verify(AppSourcePath, source.Replace("Max", "Min"), true, true);
@@ -108,8 +106,7 @@ public sealed partial class IncrementalSyncTests
         var file = Path.Combine(app, "Factory.cs");
         const string factory = "class Factory { public static IService Create(System.IServiceProvider p) => new First(); }";
         File.WriteAllText(file, factory);
-        await Restore(token);
-        using var writer = OpenWriter();
+        using var writer = await RestoreAndOpenWriterAsync();
         var full = await PublishInitialAsync(writer, token);
         Assert.Equal("First", Implementation(full.Snapshot));
         File.WriteAllText(file, factory.Replace("First", "Other"));
