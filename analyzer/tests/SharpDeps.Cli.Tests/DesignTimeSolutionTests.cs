@@ -8,12 +8,10 @@ public sealed partial class IncrementalSyncTests
     [Fact]
     public async Task ThreadedDesignTimeBuildPreservesReferencesAndGeneratedSources()
     {
-        using var fixture = new Fixture();
-        var token = TestContext.Current.CancellationToken;
-        var library = Path.Combine(fixture.Root, "Library", "Library.csproj");
-        File.WriteAllText(Path.Combine(fixture.Root, "Shared.cs"), "public record Shared(int Id);");
-        File.WriteAllText(Path.Combine(fixture.Root, "rules.txt"), "checks");
-        File.WriteAllText(Path.Combine(fixture.Root, ".editorconfig"), """
+        var library = Path.Combine(Root, "Library", "Library.csproj");
+        File.WriteAllText(Path.Combine(Root, "Shared.cs"), "public record Shared(int Id);");
+        File.WriteAllText(Path.Combine(Root, "rules.txt"), "checks");
+        File.WriteAllText(Path.Combine(Root, ".editorconfig"), """
             root = true
 
             [Shared.cs]
@@ -30,25 +28,25 @@ public sealed partial class IncrementalSyncTests
             </ItemGroup>
             </Project>
             """, StringComparison.Ordinal));
-        await fixture.Restore(token);
-        Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        await Restore(token);
+        Assert.True(SemanticEnvironment.TryRegister(Root, out var reason), reason);
         Assert.SkipUnless(SemanticEnvironment.SupportsThreadedBuild, "The registered SDK does not support threaded builds.");
         using var candidate = MSBuildWorkspace.Create();
-        var commands = await DesignTimeSolution.TryBuildAsync(candidate.Properties, fixture.Options.Target, null, token);
+        var commands = await DesignTimeSolution.TryBuildAsync(candidate.Properties, options.Target, null, token);
         Assert.NotNull(commands);
         var actual = DesignTimeSolution.TryOpen(commands, candidate, token);
         Assert.NotNull(actual);
-        var options = new SemanticLoadOptions(fixture.Options.Target);
-        var result = await SemanticLoader.EvaluateAsync(actual, options, [], token);
+        var semanticOptions = new SemanticLoadOptions(options.Target);
+        var result = await SemanticLoader.EvaluateAsync(actual, semanticOptions, [], token);
         Assert.NotEmpty(result.GeneratedDocuments);
         using var compiler = new ProjectBuildRecipeCache();
-        using var direct = await compiler.TryLoadAsync(commands, options, token);
+        using var direct = await compiler.TryLoadAsync(commands, semanticOptions, token);
         Assert.NotNull(direct);
         Assert.NotNull(direct.Recipes);
         Assert.Equal(result.GeneratedDocuments.OrderBy(d => d.FilePath),
             direct.Result.GeneratedDocuments.OrderBy(d => d.FilePath));
         using var reference = MSBuildWorkspace.Create();
-        var expected = await reference.OpenSolutionAsync(fixture.Options.Target, cancellationToken: token);
+        var expected = await reference.OpenSolutionAsync(options.Target, cancellationToken: token);
         Assert.Equal(expected.ProjectIds.Count, actual.ProjectIds.Count);
         foreach (var project in expected.Projects)
         {
@@ -56,10 +54,10 @@ public sealed partial class IncrementalSyncTests
             Assert.Equal(project.ProjectReferences.Select(r => expected.GetProject(r.ProjectId)!.FilePath),
                 loaded.ProjectReferences.Select(r => actual.GetProject(r.ProjectId)!.FilePath));
             var before = await project.GetCompilationAsync(token);
-            var key = SemanticLoader.VariantKeyFor(loaded, options);
+            var key = SemanticLoader.VariantKeyFor(loaded, semanticOptions);
             Assert.NotNull(before);
             var variant = result.Report.Variants.Single(v => v.VariantKey == key);
-            var recipe = ProjectBuildRecipe.Capture(loaded, variant, options);
+            var recipe = ProjectBuildRecipe.Capture(loaded, variant, semanticOptions);
             Assert.Equal(recipe.Sources, direct.Recipes[key].Sources);
             Assert.Equal(recipe.Additional, direct.Recipes[key].Additional);
             Assert.Equal(recipe.Analyzers, direct.Recipes[key].Analyzers);
@@ -87,27 +85,25 @@ public sealed partial class IncrementalSyncTests
     [Fact]
     public async Task FreshAndCachedCompilationsRespectDiagnosticSeverity()
     {
-        using var fixture = new Fixture();
-        var token = TestContext.Current.CancellationToken;
-        var project = Path.Combine(fixture.Root, "App", "App.csproj");
+        var project = Path.Combine(Root, "App", "App.csproj");
         File.WriteAllText(project, File.ReadAllText(project).Replace("</PropertyGroup>",
             "<WarningsAsErrors>CS0219</WarningsAsErrors></PropertyGroup>", StringComparison.Ordinal));
-        File.WriteAllText(Path.Combine(fixture.Root, ".editorconfig"), """
+        File.WriteAllText(Path.Combine(Root, ".editorconfig"), """
             root = true
 
             [*.cs]
             dotnet_diagnostic.CS0168.severity = error
             """);
-        File.WriteAllText(Path.Combine(fixture.Root, "App", "Missing.cs"), "class Missing : UnknownBase { }");
-        var source = Path.Combine(fixture.Root, "App", "Checks.cs");
+        File.WriteAllText(Path.Combine(Root, "App", "Missing.cs"), "class Missing : UnknownBase { }");
+        var source = Path.Combine(Root, "App", "Checks.cs");
         File.WriteAllText(source, "class Checks { void Run() { int unset; int assigned = 1; } }");
-        await fixture.Restore(token);
-        var full = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, token);
+        await Restore(token);
+        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
         Assert.Contains(full.Snapshot.Graph.Diagnostics ?? [], d => d is { Code: "cli.compilerErrors", Count: 3 });
         Assert.Contains(full.Snapshot.Graph.Diagnostics ?? [], d => d is { Code: "cli.loaderLimitations", Count: 2 });
 
         File.WriteAllText(source, "class Checks { void Run() { int assigned = 2; } }");
-        var edited = await CliIndexer.BuildForPublicationAsync(fixture.Options, full.Snapshot, token);
+        var edited = await CliIndexer.BuildForPublicationAsync(options, full.Snapshot, token);
         Assert.Equal("tier1a-local", edited.SyncMode);
         Assert.Contains(edited.Snapshot.Graph.Diagnostics ?? [], d => d is { Code: "cli.compilerErrors", Count: 2 });
         Assert.Contains(edited.Snapshot.Graph.Diagnostics ?? [], d => d is { Code: "cli.loaderLimitations", Count: 2 });
@@ -116,13 +112,11 @@ public sealed partial class IncrementalSyncTests
     [Fact]
     public async Task CustomDesignTimeTargetsRunOnlyOnceDuringFallback()
     {
-        using var fixture = new Fixture();
-        var token = TestContext.Current.CancellationToken;
-        await fixture.Restore(token);
-        Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        await Restore(token);
+        Assert.True(SemanticEnvironment.TryRegister(Root, out var reason), reason);
         Assert.SkipUnless(SemanticEnvironment.SupportsThreadedBuild, "The registered SDK does not support threaded builds.");
-        var project = Path.Combine(fixture.Root, "Library", "Library.csproj");
-        var marker = Path.Combine(fixture.Root, "Library", "marker.txt");
+        var project = Path.Combine(Root, "Library", "Library.csproj");
+        var marker = Path.Combine(Root, "Library", "marker.txt");
         File.WriteAllText(project, File.ReadAllText(project).Replace("</Project>", """
             <Target Name="RecordBuild" BeforeTargets="CoreCompile">
               <WriteLinesToFile File="$(MSBuildProjectDirectory)/marker.txt" Lines="run" />
@@ -139,10 +133,8 @@ public sealed partial class IncrementalSyncTests
     [Fact]
     public async Task FallbackForCustomEncodingRunsAnImportedBuildTargetOnce()
     {
-        using var fixture = new Fixture();
-        var token = TestContext.Current.CancellationToken;
-        var directory = Path.Combine(fixture.Root, "Library");
-        await fixture.Restore(token);
+        var directory = Path.Combine(Root, "Library");
+        await Restore(token);
         File.WriteAllText(Path.Combine(directory, "Directory.Build.targets"), """
             <Project>
               <PropertyGroup><CodePage>65001</CodePage></PropertyGroup>
@@ -151,7 +143,7 @@ public sealed partial class IncrementalSyncTests
               </Target>
             </Project>
             """);
-        Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        Assert.True(SemanticEnvironment.TryRegister(Root, out var reason), reason);
         using var compiler = new ProjectBuildRecipeCache();
         using var loaded = await SemanticLoader.LoadCandidateAsync(
             new(Path.Combine(directory, "Library.csproj")), token, compiler: compiler);
@@ -163,21 +155,18 @@ public sealed partial class IncrementalSyncTests
     [Fact]
     public async Task SharedEvaluationKeepsImportedOutputExclusions()
     {
-        using var fixture = new Fixture();
-        var token = TestContext.Current.CancellationToken;
-        var props = Path.Combine(fixture.Root, "Directory.Build.props");
+        var props = Path.Combine(Root, "Directory.Build.props");
         File.WriteAllText(props, """
             <Project><PropertyGroup><BaseOutputPath>generated-site/</BaseOutputPath></PropertyGroup></Project>
             """);
-        await fixture.Restore(token);
-        Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        await Restore(token);
+        Assert.True(SemanticEnvironment.TryRegister(Root, out var reason), reason);
         Assert.SkipUnless(SemanticEnvironment.SupportsThreadedBuild, "The registered SDK does not support threaded builds.");
-        var options = fixture.Options;
-        using var prepared = CliOutputDirectories.TryPrepare(fixture.Root, options.Target, options, token);
+        using var prepared = CliOutputDirectories.TryPrepare(Root, options.Target, options, token);
         Assert.NotNull(prepared);
-        var expected = CliOutputDirectories.Evaluate(fixture.Root, options.Target, new HashSet<string>(), options, token);
-        var actual = CliOutputDirectories.Evaluate(fixture.Root, options.Target, new HashSet<string>(), options, token, prepared);
-        Assert.Contains(Path.Combine(fixture.Root, "App", "generated-site"), actual.Paths);
+        var expected = CliOutputDirectories.Evaluate(Root, options.Target, new HashSet<string>(), options, token);
+        var actual = CliOutputDirectories.Evaluate(Root, options.Target, new HashSet<string>(), options, token, prepared);
+        Assert.Contains(Path.Combine(Root, "App", "generated-site"), actual.Paths);
         Assert.Contains(props, actual.Imports);
         Assert.True(expected.Paths.SetEquals(actual.Paths));
         Assert.True(expected.Imports.SetEquals(actual.Imports));
@@ -190,9 +179,7 @@ public sealed partial class IncrementalSyncTests
     [Fact]
     public void OutputScanKeepsItsOwnConditionsWhenCompilerGlobalsDiffer()
     {
-        using var fixture = new Fixture();
-        var token = TestContext.Current.CancellationToken;
-        var props = Path.Combine(fixture.Root, "Directory.Build.props");
+        var props = Path.Combine(Root, "Directory.Build.props");
         File.WriteAllText(props, """
             <Project>
               <PropertyGroup Condition="'$(SkipCompilerExecution)' != 'true'">
@@ -200,32 +187,28 @@ public sealed partial class IncrementalSyncTests
               </PropertyGroup>
             </Project>
             """);
-        Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
-        var options = fixture.Options;
-        using var prepared = CliOutputDirectories.TryPrepare(fixture.Root, options.Target, options, token);
+        Assert.True(SemanticEnvironment.TryRegister(Root, out var reason), reason);
+        using var prepared = CliOutputDirectories.TryPrepare(Root, options.Target, options, token);
         Assert.Null(prepared);
-        var outputs = CliOutputDirectories.Evaluate(fixture.Root, options.Target, new HashSet<string>(), options, token);
-        Assert.Contains(Path.Combine(fixture.Root, "App", "generated-site"), outputs.Paths);
+        var outputs = CliOutputDirectories.Evaluate(Root, options.Target, new HashSet<string>(), options, token);
+        Assert.Contains(Path.Combine(Root, "App", "generated-site"), outputs.Paths);
     }
 
     [Fact]
     public async Task ChangedImportWithSameTimestampForcesFreshEvaluation()
     {
-        using var fixture = new Fixture();
-        var token = TestContext.Current.CancellationToken;
-        var props = Path.Combine(fixture.Root, "Directory.Build.props");
+        var props = Path.Combine(Root, "Directory.Build.props");
         const string build = "<Project><PropertyGroup><DefineConstants>OLD</DefineConstants></PropertyGroup></Project>";
         File.WriteAllText(props, build);
-        File.WriteAllText(Path.Combine(fixture.Root, "Library", "Extra.cs"), """
+        File.WriteAllText(Path.Combine(Root, "Library", "Extra.cs"), """
             #if NEW
             public class Extra { }
             #endif
             """);
-        await fixture.Restore(token);
-        Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        await Restore(token);
+        Assert.True(SemanticEnvironment.TryRegister(Root, out var reason), reason);
         Assert.SkipUnless(SemanticEnvironment.SupportsThreadedBuild, "The registered SDK does not support threaded builds.");
-        var options = fixture.Options;
-        using var prepared = CliOutputDirectories.TryPrepare(fixture.Root, options.Target, options, token);
+        using var prepared = CliOutputDirectories.TryPrepare(Root, options.Target, options, token);
         Assert.NotNull(prepared);
         var stamp = File.GetLastWriteTimeUtc(props);
         File.WriteAllText(props, build.Replace("OLD", "NEW", StringComparison.Ordinal));
