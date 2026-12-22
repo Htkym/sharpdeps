@@ -225,7 +225,7 @@ public static partial class CliIndexer
             HarnessCoverage.Partial,projects,symbols,evidence,new(0,0,0,0),token,
             changed.Values.Where(i => i.HasBom).Select(i => i.File.SourceId).ToHashSet());
         var files = changed.Values.Select(i => i.File).ToArray();
-        var snapshot = Slice(new(graph,files,[],[],[]),files);
+        var snapshot = Slice(new(graph,files,[],[]),files);
         return snapshot with { SearchText = MakeSearch(snapshot.Graph,files,[],Classify(graph,symbols,variants),
             new Dictionary<string,IndexSearchText>(),null) };
     }
@@ -252,7 +252,7 @@ public static partial class CliIndexer
         var selected = graph with { Nodes = nodes, SymbolOccurrences = occurrences, Edges = edges, LegacyReferences = [],
             Variants = graph.Variants.Where(v => keep.Contains(v.ProjectId)).ToArray() };
         return new(selected,files,snapshot.Documents.Where(d => files.Any(f => f.RelativePath == d.RelativePath)).ToArray(),
-            [],snapshot.SearchText.Where(r => keep.Contains(r.NodeId)).ToArray(),
+            snapshot.SearchText.Where(r => keep.Contains(r.NodeId)).ToArray(),
             snapshot.StoredGeneratedBodies.Where(b => sources.Contains(b.SourceId)).ToArray(),
             snapshot.StoredPackageBodies.Where(b => sources.Contains(b.SourceId)).ToArray());
     }

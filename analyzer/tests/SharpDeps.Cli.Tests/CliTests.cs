@@ -110,7 +110,7 @@ public sealed partial class CliTests
                 projection.Sections.Select(s => new IndexSectionIdentity(s.Source.LocalKey,
                     tokens[s.Source.LocalKey], null, null)).ToArray())] };
         using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true);
-        writer.Commit(IndexStage.Create(snapshot));
+        writer.WriteFull(snapshot, TestContext.Current.CancellationToken);
         var result = await Run("relations", "--map", "--root", fixture.Root);
         Assert.True(result.Exit == 0, result.Json);
         Assert.DoesNotContain(fixture.Root, result.Json);
@@ -140,7 +140,7 @@ public sealed partial class CliTests
             catalog with { Graph = graph with { Coverage = HarnessCoverage.CompleteWithinScope } },
             new(VariantId: primary.Id));
         var scopedGraph = MarkdownSymbolResolver.ProjectGraph(graph, scoped);
-        writer.Commit(IndexStage.Create(snapshot with { Graph = scopedGraph with { Generation = 3, SnapshotId = "scoped" } }));
+        writer.WriteFull(snapshot with { Graph = scopedGraph with { Generation = 3, SnapshotId = "scoped" } }, TestContext.Current.CancellationToken);
         var selected = await Run("relations", "--map", "--root", fixture.Root);
         Assert.True(selected.Exit == 0, selected.Json);
         var updated = JsonElement.Parse(selected.Json);
@@ -690,7 +690,6 @@ public sealed partial class CliTests
         var previous = pinned.Snapshot();
         var next = previous with { Graph = previous.Graph with { Generation = previous.Graph.Generation + 1,
             SnapshotId = Guid.NewGuid().ToString("N") } };
-        var stage = IndexStage.Create(next);
         using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true);
         var buildGuardCalled = false;
         var guard = CoordinatorExecutor.PublicationGuard(sdk, fixture.Root, () => buildGuardCalled = true);
@@ -698,7 +697,7 @@ public sealed partial class CliTests
         File.WriteAllText(Path.Combine(fixture.Root, "global.json"),
             "{\"sdk\":{\"version\":\"99.0.999\",\"rollForward\":\"disable\"}}");
         Assert.Equal("CLI_SDK_UNAVAILABLE", Assert.Throws<CliFailure>(() => CliSdkSelection.Capture(fixture.Root)).Code);
-        var failure = Assert.Throws<CliFailure>(() => writer.Commit(stage, verifySelection: guard));
+        var failure = Assert.Throws<CliFailure>(() => writer.WriteFull(next, TestContext.Current.CancellationToken, guard));
         Assert.Equal("COORDINATOR_SDK_RESTART_REQUIRED", failure.Code);
         Assert.Equal(6, failure.ExitCode);
         Assert.False(buildGuardCalled);
@@ -790,7 +789,7 @@ public sealed partial class CliTests
         // A custom index with an input-like suffix must never become a Markdown input or an event loop.
         var customIndex = Path.Combine(fixture.Root, "state", "index.mdx");
         using var writer = IndexWriter.Open(fixture.Root, customIndex, fixture.Uuid, true);
-        writer.Commit(IndexStage.Create(original));
+        writer.WriteFull(original, TestContext.Current.CancellationToken);
         var neighbor = customIndex + ".owner.json.notes.md";
         File.WriteAllText(neighbor, "# User source\n");
         Assert.False(CliIndexer.IsIndexOutput(neighbor, customIndex));
@@ -968,7 +967,7 @@ public sealed partial class CliTests
                 Assert.Contains("class OrderFactory", body.Body, StringComparison.Ordinal);
             });
 
-            writer.Commit(IndexStage.Create(snapshot), deadline.Token);
+            writer.WriteFull(snapshot, deadline.Token);
             using var reader = IndexReader.Open(indexPath, workspace);
             var saved = reader.Snapshot();
             Assert.Equal(generated.OrderBy(file => file.SourceId, StringComparer.Ordinal),
@@ -1010,7 +1009,7 @@ public sealed partial class CliTests
             var options = new CliIndexOptions(root, target, indexPath, workspace);
             var first = await CliIndexer.BuildAsync(options, null, deadline.Token);
             Assert.Equal(2, first.Files.Count(file => file.Kind == IndexFileKinds.GeneratedSource));
-            writer.Commit(IndexStage.Create(first), deadline.Token);
+            writer.WriteFull(first, deadline.Token);
 
             // The marker makes the generator emit a document over the retained-content
             // budget, so the build must fail before publishing anything.
@@ -1181,7 +1180,7 @@ public sealed partial class CliTests
         File.Copy(typeof(IndexReader).Assembly.Location, replacement);
         File.Move(replacement, reference, overwrite: true);
         var failure = Assert.Throws<IndexStoreException>(() =>
-            writer.Commit(IndexStage.Create(build.Snapshot), deadline.Token, build.VerifySelection));
+            writer.WriteFull(build.Snapshot, deadline.Token, build.VerifySelection));
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", failure.Code);
         using var saved = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
         Assert.Equal(previous.Graph.SnapshotId, saved.Snapshot().Graph.SnapshotId);
@@ -1350,10 +1349,10 @@ public sealed partial class CliTests
                 [new(workspace, HarnessNodeKind.Workspace, "Fixture", null, null), new(Project, HarnessNodeKind.Project, "App", workspace, null), .. nodes],
                 nodes.Select(n => new HarnessSymbolOccurrence(HarnessIdentity.SymbolOccurrenceId(uuid, n.Id, Variant), n.Id, Variant, location, [location])).ToArray(),
                 [], [], null);
-            var snapshot = new IndexSnapshot(graph, [new("src", "Service.cs", "code", hash, bytes.Length, Text.Length)], [], [],
+            var snapshot = new IndexSnapshot(graph, [new("src", "Service.cs", "code", hash, bytes.Length, Text.Length)], [],
                 nodes.Select(n => new IndexSearchText(n.Id, n.Name, "", "", "", "Service.cs")).ToArray());
             using var writer = IndexWriter.Open(Root, IndexPath, uuid, true);
-            writer.Commit(IndexStage.Create(snapshot));
+            writer.WriteFull(snapshot);
         }
         public void Dispose()
         {

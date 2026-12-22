@@ -218,7 +218,7 @@ public sealed class CliMarkdownInputTests
         await fixture.Restore(deadline.Token);
         using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
         var build = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, deadline.Token);
-        writer.Commit(IndexStage.Create(build.Snapshot), deadline.Token, build.VerifySelection);
+        build.Publish(writer, deadline.Token);
         var found = await Query("locate", "PublishCsv");
         var id = found.GetProperty("results").EnumerateArray()
             .Single(row => row.GetProperty("fullName").GetString() == "IPublisher.PublishCsv").GetProperty("sid").GetInt32();
@@ -284,14 +284,14 @@ public sealed class CliMarkdownInputTests
         Assert.Equal(1, initial.Snapshot.Graph.Generation);
         Assert.Equal(HarnessCoverage.Partial, initial.Snapshot.Graph.Coverage);
         Assert.Single(initial.Snapshot.Documents);
-        writer.Commit(IndexStage.Create(initial.Snapshot), deadline.Token, initial.VerifySelection);
+        initial.Publish(writer, deadline.Token);
         initial.AdoptCommittedState!();
         File.WriteAllText(fixture.MarkdownPath, "`IReadOnlyState<T>`");
         var complete = await Build();
         Assert.Equal(1, complete.MarkdownPrepareCalls);
         Assert.Equal(0, complete.MarkdownPreparedCacheHits);
         Assert.Single(complete.Snapshot.Documents);
-        writer.Commit(IndexStage.Create(complete.Snapshot), deadline.Token, complete.VerifySelection);
+        complete.Publish(writer, deadline.Token);
         complete.AdoptCommittedState!();
         using var pinned = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid);
         var original = JsonSerializer.Serialize(pinned.Snapshot(), CliApplication.Json);
@@ -305,7 +305,7 @@ public sealed class CliMarkdownInputTests
         Assert.Equal(Assert.Single(complete.Snapshot.Documents).DocumentUuid, Assert.Single(partial.Snapshot.Documents).DocumentUuid);
         Assert.NotEmpty(Assert.Single(partial.Snapshot.Documents).Sections);
         IndexSnapshotValidator.Validate(partial.Snapshot);
-        writer.Commit(IndexStage.Create(partial.Snapshot), deadline.Token, partial.VerifySelection);
+        partial.Publish(writer, deadline.Token);
         partial.AdoptCommittedState!();
         Assert.Equal(original, JsonSerializer.Serialize(pinned.Snapshot(), CliApplication.Json));
         using var current = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid);
@@ -435,7 +435,7 @@ public sealed class CliMarkdownInputTests
         using var fixture = new Fixture();
         var previous = fixture.CompleteSnapshot();
         using var writer = IndexWriter.Open(fixture.Root, fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, true);
-        writer.Commit(IndexStage.Create(previous));
+        writer.WriteFull(previous, TestContext.Current.CancellationToken);
         using var pinned = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid);
         var original = pinned.Snapshot();
         File.WriteAllText(fixture.MarkdownPath, "---\na: [\n---\n# A\nbody\n");
@@ -518,7 +518,7 @@ public sealed class CliMarkdownInputTests
 
         File.WriteAllText(fixture.MarkdownPath, editedRaw.Replace("longer", "rejected publication"));
         var rejected = await Build("full");
-        Assert.Throws<CliFailure>(() => writer.Commit(IndexStage.Create(rejected.Snapshot), deadline.Token,
+        Assert.Throws<CliFailure>(() => rejected.Publish(writer, deadline.Token,
             () => throw new CliFailure("TEST_PUBLICATION_REJECTED", 4)));
         rejected.DiscardPreparedState!();
         using (var afterRejection = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid))
@@ -567,7 +567,7 @@ public sealed class CliMarkdownInputTests
 
         void Commit(CliIndexBuild build)
         {
-            writer.Commit(IndexStage.Create(build.Snapshot), deadline.Token, build.VerifySelection);
+            build.Publish(writer, deadline.Token);
             build.AdoptCommittedState!();
         }
 
@@ -580,7 +580,7 @@ public sealed class CliMarkdownInputTests
                     .Select(section => Guid.ParseExact(section.Token, "N"))));
             var cold = await CliIndexer.BuildForPublicationAsync(fixture.Options, previous, deadline.Token, null, () => allocations.Dequeue());
             Assert.Empty(allocations);
-            oracleWriter.Commit(IndexStage.Create(cold.Snapshot), deadline.Token, cold.VerifySelection);
+            oracleWriter.WriteFull(cold.Snapshot, deadline.Token, cold.VerifySelection);
             using var coldReader = IndexReader.Open(oraclePath, fixture.Options.WorkspaceUuid);
             using var actualReader = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid);
             var differences = FullBuildOracle.Differences(Observe(coldReader), Observe(actualReader));

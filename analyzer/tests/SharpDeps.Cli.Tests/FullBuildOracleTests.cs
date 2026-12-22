@@ -277,7 +277,7 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
             [new("symbol", HarnessNodeKind.Type, "Service", null, location)], [],
             [new("edge", "symbol", "symbol", null, null, null, "calls", HarnessCertainty.Resolved, "semantic", location)], [], null,
             [new("cli.compilerErrors", 1), new("cli.projectCollectorsExtracted", 3)]);
-        var baseline = new OracleObservation(new(graph, [], [], [], []),
+        var baseline = new OracleObservation(new(graph, [], [], []),
             new() { ["Service"] = [new("symbol", 1, "fts")] }, new(), 1);
         var changed = baseline with { Snapshot = baseline.Snapshot with { Graph = graph with { SnapshotId = "other", Generation = 7 } }, ProcessId = 2 };
         Assert.Empty(FullBuildOracle.Differences(baseline, changed));
@@ -303,7 +303,7 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
             "hw_11111111222243338444555555555555", "baseline", 1, HarnessCoverage.Partial, [], [], [], [], [], null, []);
         var catalog = Enumerable.Range(0, 1024).ToDictionary(i => $"term-{i:D4}",
             _ => new[] { new IndexSearchHit("symbol", 1, "fts") }, StringComparer.Ordinal);
-        var baseline = new OracleObservation(new(graph, [], [], [], []), catalog, new(), 1);
+        var baseline = new OracleObservation(new(graph, [], [], []), catalog, new(), 1);
         var reordered = catalog.Reverse().ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
         var changed = baseline with { Fts = reordered, ProcessId = 2 };
         Assert.Empty(FullBuildOracle.Differences(baseline, changed));
@@ -337,7 +337,7 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
         var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, 1, HarnessGraphContract.IdentityVersion,
             "hw_11111111222243338444555555555555", "baseline", 1, HarnessCoverage.Partial, [], [], [], [], [], null, []);
         var hits = Enumerable.Range(0, 1024).Select(i => new IndexSearchHit($"symbol-{i:D4}", 1, "fts")).ToArray();
-        var baseline = new OracleObservation(new(graph, [], [], [], []), new() { ["Service"] = hits }, new(), 1);
+        var baseline = new OracleObservation(new(graph, [], [], []), new() { ["Service"] = hits }, new(), 1);
         var changedHits = hits.ToArray();
         var changed = baseline with { Fts = new() { ["Service"] = changedHits } };
         Assert.Empty(FullBuildOracle.Differences(baseline, changed));

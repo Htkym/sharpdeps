@@ -10,7 +10,7 @@ public sealed class IndexReadCancellationTests
     {
         using var fixture = new Fixture();
         using (var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Workspace, true))
-            writer.Commit(IndexStage.Create(fixture.Snapshot), TestContext.Current.CancellationToken);
+            writer.WriteFull(fixture.Snapshot, TestContext.Current.CancellationToken);
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() =>
@@ -23,7 +23,7 @@ public sealed class IndexReadCancellationTests
     {
         using var fixture = new Fixture();
         using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Workspace, true);
-        writer.Commit(IndexStage.Create(fixture.Snapshot));
+        writer.WriteFull(fixture.Snapshot, TestContext.Current.CancellationToken);
         var database = ReadShared(fixture.IndexPath);
         var wal = ReadShared(fixture.IndexPath + "-wal");
         using var cancellation = new CancellationTokenSource();
@@ -124,7 +124,7 @@ public sealed class IndexReadCancellationTests
                 [], [new(workspaceId, HarnessNodeKind.Workspace, "Fixture", null, null),
                     new("file-App", HarnessNodeKind.SourceFile, "Before", workspaceId, location)], [], [], [], null);
             return new(graph, [new("App.cs", "App.cs", "source", hash, Utf8.GetByteCount(Source), Source.Length)],
-                [], [], [new("file-App", "Before", "", "", "", "App.cs")]);
+                [], [new("file-App", "Before", "", "", "", "App.cs")]);
         }
         public void Dispose()
         {

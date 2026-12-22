@@ -49,7 +49,6 @@ internal static class FullBuildOracle
                 {
                     Sections = d.Sections.OrderBy(s => s.LocalKey, StringComparer.Ordinal).ToArray()
                 }).ToArray(),
-                Aliases = snapshot.Aliases.OrderBy(Json, StringComparer.Ordinal).ToArray(),
                 SearchText = snapshot.SearchText.OrderBy(s => s.NodeId, StringComparer.Ordinal).ToArray(),
                 GeneratedBodies = snapshot.StoredGeneratedBodies.OrderBy(b => b.SourceId, StringComparer.Ordinal).ToArray(),
                 PackageBodies = snapshot.StoredPackageBodies.OrderBy(b => b.SourceId, StringComparer.Ordinal).ToArray()

@@ -33,7 +33,7 @@ public sealed class PackageSourceTests
         var type = Assert.Single(first.Snapshot.Graph.Nodes, n => n.Name == "PackageType");
         var occurrence = Assert.Single(first.Snapshot.Graph.SymbolOccurrences,
             o => o.LogicalSymbolId == type.Id && o.Location?.SourceId == package.SourceId);
-        writer.Commit(IndexStage.Create(first.Snapshot), deadline.Token, first.VerifySelection);
+        writer.WriteFull(first.Snapshot, deadline.Token, first.VerifySelection);
         var savedBody = Assert.Single(first.Snapshot.StoredPackageBodies).Body;
         var location = Assert.IsType<HarnessLocation>(occurrence.Location);
         var span = Assert.IsType<HarnessRawSpan>(location.RawSpan);
@@ -60,13 +60,13 @@ public sealed class PackageSourceTests
         var originalAssets = File.ReadAllText(assetsPath);
         File.AppendAllText(assetsPath, "\n");
         Assert.Null(IncrementalSyncPlanner.Plan(update, deadline.Token).Noop);
-        var changed = Assert.Throws<CliIndexException>(() => writer.Commit(IndexStage.Create(pending.Snapshot),
+        var changed = Assert.Throws<CliIndexException>(() => writer.WriteFull(pending.Snapshot,
             deadline.Token, pending.VerifySelection));
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", changed.Code);
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<CliIndexException>(cold.VerifySelection).Code);
         File.WriteAllText(assetsPath, originalAssets);
         File.WriteAllText(fixture.SourcePath, PackageFixture.Text + "// changed after staging");
-        changed = Assert.Throws<CliIndexException>(() => writer.Commit(IndexStage.Create(pending.Snapshot),
+        changed = Assert.Throws<CliIndexException>(() => writer.WriteFull(pending.Snapshot,
             deadline.Token, pending.VerifySelection));
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", changed.Code);
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<CliIndexException>(cold.VerifySelection).Code);
@@ -200,12 +200,12 @@ public sealed class PackageSourceTests
             [], [new(id, HarnessNodeKind.Workspace, "Workspace", null, null)], [], [], [], null);
         var input = new IndexFile(first.Id, first.RelativePath, IndexFileKinds.PackageSource,
             info.ContentHash, info.ByteLength, info.Text.Length);
-        var snapshot = new IndexSnapshot(graph, [input], [], [], [], PackageBodies: [new(first.Id, info.Text)]);
+        var snapshot = new IndexSnapshot(graph, [input], [], [], PackageBodies: [new(first.Id, info.Text)]);
         var index = Path.Combine(fixture.Root, ".sharpdeps", "index.sqlite");
         using (var writer = IndexWriter.Open(fixture.Root, index, workspace, true))
         {
             Assert.Equal(6, writer.SchemaVersion);
-            writer.Commit(IndexStage.Create(snapshot));
+            writer.WriteFull(snapshot, TestContext.Current.CancellationToken);
         }
         // Neither verification nor stored reads may depend on the extracted package cache.
         File.Delete(fixture.SourcePath);

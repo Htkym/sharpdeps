@@ -366,7 +366,7 @@ public static partial class CliIndexer
                     .Select(i => new IndexPackageBody(i.File.SourceId, i.Text))
                     .OrderBy(b => b.SourceId, StringComparer.Ordinal).ToArray();
             var snapshot = new IndexSnapshot(graph, indexedFiles,
-                identities.OrderBy(d => d.RelativePath, StringComparer.Ordinal).ToArray(), [], search, generatedBodies, packageBodies)
+                identities.OrderBy(d => d.RelativePath, StringComparer.Ordinal).ToArray(), search, generatedBodies, packageBodies)
             {
                 EditProofs = EditProofs,
                 ProjectedRelations = semanticEdges,

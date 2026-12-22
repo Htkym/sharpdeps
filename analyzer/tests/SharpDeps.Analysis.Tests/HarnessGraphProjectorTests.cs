@@ -684,7 +684,7 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         var files = sample.Index.Documents.Concat(documents.Documents).Select(d => new IndexFile(
             d.Id, d.RelativePath, "source", d.ContentHash, d.ByteLength!.Value, File.ReadAllText(Path.Combine(_sources.Root, d.RelativePath)).Length));
         using (var writer = IndexWriter.Open(_sources.Root, path, Workspace, true))
-            writer.WriteFull(new(graph, files.ToArray(), [], [], []), token);
+            writer.WriteFull(new(graph, files.ToArray(), [], []), token);
         var rows = IndexTools.Query(_sources.Root, path, "relations", JsonSerializer.SerializeToElement(new
         {
             workspaceUuid = Workspace, symbol = "Viewer.Render", edgeKinds = new[] { "calls_js" }

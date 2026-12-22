@@ -125,7 +125,7 @@ public sealed partial class IndexReader : IDisposable
             PackageBodies = packages.Count == 0 ? null : packages.AsReadOnly() };
         if (saved.Partition == null) IndexSnapshotValidator.Validate(saved,token);
         if (graph.Generation != Generation || graph.WorkspaceId != (string)Meta("workspace_id") ||
-            graph.SnapshotId != (string)Meta("snapshot_id") || IndexStage.ComputeManifestHash(files) != ManifestHash) throw Invalid();
+            graph.SnapshotId != (string)Meta("snapshot_id") || SyncInputs.ComputeManifestHash(files) != ManifestHash) throw Invalid();
         if (forUpdate) return saved;
         return saved with
         {
@@ -136,7 +136,7 @@ public sealed partial class IndexReader : IDisposable
                 SymbolOccurrences = Freeze(graph.SymbolOccurrences.Select(o => o with { Declarations = o.Declarations?.ToList().AsReadOnly() })),
                 Diagnostics = graph.Diagnostics?.ToList().AsReadOnly()
             },
-            Aliases = Freeze(saved.Aliases), SearchText = Freeze(saved.SearchText),
+            SearchText = Freeze(saved.SearchText),
             Documents = Freeze(saved.Documents.Select(d => d with { Sections = Freeze(d.Sections) }))
         };
 

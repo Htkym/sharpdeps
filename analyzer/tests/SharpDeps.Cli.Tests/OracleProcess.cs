@@ -298,7 +298,7 @@ internal static class OracleProcess
                 File.SetLastWriteTimeUtc(target, originalTime);
         }
         using (var writer = IndexWriter.Open(run.Options.Root, run.Options.IndexPath, run.Options.WorkspaceUuid, true))
-            writer.Commit(IndexStage.Create(build.Snapshot), verifySelection: build.VerifySelection);
+            writer.WriteFull(build.Snapshot, verifySelection: build.VerifySelection);
         File.WriteAllText(output, JsonSerializer.Serialize(Observe(run.Options.IndexPath, run.Options.WorkspaceUuid, run.Terms), CliApplication.Json));
         return 0;
     }

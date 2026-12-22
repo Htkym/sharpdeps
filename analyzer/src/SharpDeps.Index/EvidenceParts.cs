@@ -21,7 +21,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
             Nodes = graph.Nodes.Where(n => n.Kind is HarnessNodeKind.Workspace or HarnessNodeKind.Project).ToArray(),
             SymbolOccurrences = [], LegacyReferences = [], Edges = [], Markdown = null
         };
-        return SavedEvidence.Encode(new IndexSnapshot(header, [], [], [], []) { OptionsHash = snapshot.OptionsHash }, token);
+        return SavedEvidence.Encode(new IndexSnapshot(header, [], [], []) { OptionsHash = snapshot.OptionsHash }, token);
     }
 
     internal static EvidenceParts Encode(IndexSnapshot snapshot, IReadOnlyDictionary<string,int[]> lines,
@@ -42,7 +42,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
         {
             Nodes = graph.Nodes.Where(n => docs.Contains(n.Id)).ToArray(),
             Edges = graph.Edges.Where(DocumentEdge).ToArray()
-        }, [], snapshot.Documents, snapshot.Aliases, snapshot.SearchText.Where(t => docs.Contains(t.NodeId)).ToArray());
+        }, [], snapshot.Documents, snapshot.SearchText.Where(t => docs.Contains(t.NodeId)).ToArray());
         var unscoped = !scopedDocuments && documents.Graph.Edges.All(e => e.SourceOccurrenceId == null);
         Dictionary<string, byte[]>? fragments = null;
         var markdown = unscoped
@@ -60,14 +60,14 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
                 Nodes = graph.Nodes.Where(n => !docs.Contains(n.Id)).ToArray(),
                 Edges = [], Markdown = null, Diagnostics = null
             },
-            Documents = [], Aliases = [],
+            Documents = [],
             SearchText = snapshot.SearchText.Where(t => !docs.Contains(t.NodeId)).ToArray()
         };
         var relations = new IndexSnapshot(empty with
         {
             Nodes = [], Edges = graph.Edges.Where(e => !DocumentEdge(e)).ToArray(),
             Markdown = null, Diagnostics = null
-        }, [], [], [], []);
+        }, [], [], []);
         var derived = snapshot.ProjectedRelations != null &&
             relations.Graph.Edges.SequenceEqual(snapshot.ProjectedRelations, ReferenceEqualityComparer.Instance);
         var lookup = semantic with { Graph = semantic.Graph with { LegacyReferences = [] }, SearchText = [] };
@@ -194,7 +194,7 @@ public sealed partial class IndexReader
             EditProofs = forUpdate && !markdownOnly ? EditProofs : null,
             ReboundSources = rebound,
             SourceLayouts = forUpdate && !markdownOnly ? ReadMap("source_layouts") : null,
-            Documents = docs.Documents, Aliases = docs.Aliases,
+            Documents = docs.Documents,
             SearchText = code.SearchText.Concat(docs.SearchText).OrderBy(t => t.NodeId, StringComparer.Ordinal).ToArray()
         };
     }

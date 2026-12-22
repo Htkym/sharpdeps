@@ -138,7 +138,7 @@ static void Publish(IndexWriter writer, string root, Guid workspace, int generat
         [new(id, HarnessNodeKind.Workspace, "Fixture", null, null),
          new("file-App", HarnessNodeKind.SourceFile, name, id, new(path, null, hash, new(0, source.Length)))],
         [], [], [], null);
-    writer.Commit(IndexStage.Create(new IndexSnapshot(graph,
-        [new(path, path, "source", hash, bytes.Length, source.Length)], [], [],
-        [new("file-App", name, "", "", name + " body", path)])));
+    writer.WriteFull(new IndexSnapshot(graph,
+        [new(path, path, "source", hash, bytes.Length, source.Length)], [],
+        [new("file-App", name, "", "", name + " body", path)]));
 }

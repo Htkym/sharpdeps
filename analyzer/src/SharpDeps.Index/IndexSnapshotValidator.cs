@@ -344,16 +344,6 @@ public static class IndexSnapshotValidator
             Require((node.Kind != NodeKind.Document || documentIds.Contains(node.Id))
                 && (node.Kind != NodeKind.Section || sectionIds.Contains(node.Id)),
                 "Graph documents and sections must have corresponding persisted identities.");
-        Count(snapshot.Aliases, "Aliases");
-        var aliases = new HashSet<(string Kind, string Old, string New)>();
-        foreach (var alias in Checked(snapshot.Aliases,token))
-        {
-            Require(alias is not null, "Alias cannot be null.");
-            Identifier(alias.Kind, "Alias kind", 128); Identifier(alias.OldId, "Alias old ID"); Identifier(alias.NewId, "Alias new ID");
-            Identifier(alias.Reason, "Alias reason", 4096);
-            Require(Enum.IsDefined(alias.Certainty) && nodes.ContainsKey(alias.NewId), "Alias certainty or target is invalid.");
-            Require(aliases.Add((alias.Kind, alias.OldId, alias.NewId)), "Aliases must be unique.");
-        }
         var search = Unique(snapshot.SearchText, s => s.NodeId, "Search node", token);
         long searchLength = snapshot.DeferredSearchLength ?? 0;
         Require(searchLength is >= 0 and <= MaximumSearchTextUtf16, "Invalid deferred search size.");

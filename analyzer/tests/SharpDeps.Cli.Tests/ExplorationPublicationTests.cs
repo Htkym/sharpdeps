@@ -230,7 +230,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             }
             """, new UTF8Encoding(true, true));
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        var (built, saved) = await fixture.Publish(deadline.Token, staged: false);
+        var (built, saved) = await fixture.Publish(deadline.Token);
         var edge = Assert.Single(saved.Graph.Edges, e => e.Producer == "roslyn-di-registration");
         Assert.Equal("registers_scoped", edge.Kind);
         Assert.Equal("IWork", saved.Graph.Nodes.Single(node => node.Id == edge.SourceNodeId).Name);
@@ -347,7 +347,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
             var build = await CliIndexer.BuildForPublicationAsync(fixture.Options, previous, deadline.Token);
             Assert.Equal(previous is null ? 1 : previous.Graph.Generation + 1, build.Snapshot.Graph.Generation);
             Assert.Equal(HarnessCoverage.Partial, build.Snapshot.Graph.Coverage);
-            writer.Commit(IndexStage.Create(build.Snapshot), deadline.Token, build.VerifySelection);
+            writer.WriteFull(build.Snapshot, deadline.Token, build.VerifySelection);
             return build.Snapshot;
         }
 
@@ -416,13 +416,12 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
                 }).ToArray();
         }
 
-        public async Task<(IndexSnapshot Built, IndexSnapshot Saved)> Publish(CancellationToken token, bool staged = true)
+        public async Task<(IndexSnapshot Built, IndexSnapshot Saved)> Publish(CancellationToken token)
         {
             await Restore(token);
             var built = await CliIndexer.BuildForPublicationAsync(Options, null, token);
             using var writer = IndexWriter.Open(Root, Options.IndexPath, Options.WorkspaceUuid, true);
-            if (staged) writer.Commit(IndexStage.Create(built.Snapshot), token, built.VerifySelection);
-            else built.Publish(writer, token);
+            built.Publish(writer, token);
             using var reader = Open();
             return (built.Snapshot, reader.Snapshot(token));
         }

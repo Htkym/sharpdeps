@@ -8,7 +8,7 @@ public sealed class IndexTextAcceptanceTests
         var workspace = HarnessIdentity.WorkspaceId(Guid.Parse("75427887-b968-46c5-9057-da123acdb04b"));
         IndexSnapshot Snapshot(string name) => new(new(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
             HarnessGraphContract.IdentityVersion, workspace, "text-validation", 1, HarnessCoverage.CompleteWithinScope,
-            [], [new(workspace, HarnessNodeKind.Workspace, name, null, null)], [], [], [], null), [], [], [], []);
+            [], [new(workspace, HarnessNodeKind.Workspace, name, null, null)], [], [], [], null), [], [], []);
 
         var token = TestContext.Current.CancellationToken;
         var limit = IndexSnapshotValidator.MaximumSearchFieldUtf16;

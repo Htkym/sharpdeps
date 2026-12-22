@@ -2,6 +2,8 @@ namespace SharpDeps.Index;
 
 internal static class SavedEvidence
 {
+    private const int EmptyAliasList = 1;
+
     internal static byte[] Encode(IndexSnapshot snapshot, CancellationToken token,
         IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, IReadOnlyList<HarnessNode>? lookupNodes = null)
         => IndexDatabase.CompressCache(Serialize(snapshot, token, referenceTable, lookupNodes).Span, quality: 3);
@@ -98,10 +100,7 @@ internal static class SavedEvidence
             w.Items(d.BindingNames, w.Text);
             w.Text(d.BindingHash);
         });
-        w.Items(snapshot.Aliases, a =>
-        {
-            w.Text(a.Kind); w.Text(a.OldId); w.Text(a.NewId); w.Text(a.Reason); w.Write7BitEncodedInt((int)a.Certainty);
-        });
+        w.Write7BitEncodedInt(EmptyAliasList);
         var ordinals = lookupNodes?.Select((node, index) => (node.Id, index)).ToDictionary(pair => pair.Id, pair => pair.index);
         w.Items(snapshot.SearchText, t =>
         {
@@ -253,8 +252,8 @@ internal static class SavedEvidence
                     BindingNames = r.Items(r.Required),
                     BindingHash = r.Text()
                 });
-            var aliases = r.RequiredItems(() => new IndexAlias(r.Required(), r.Required(), r.Required(),
-                r.Required(), (HarnessCertainty)r.Read7BitEncodedInt()));
+            if (r.Read7BitEncodedInt() != EmptyAliasList)
+                throw new IndexStoreException("INDEX_SCHEMA_UPGRADE_REQUIRED", "Retain the previous alias index and rebuild using --index <new-path>.");
             var search = r.RequiredItems(() =>
             {
                 var node = lookupNodes?[r.Read7BitEncodedInt()];
@@ -266,7 +265,7 @@ internal static class SavedEvidence
                 r.Text(), r.Text(), r.Text(), r.Text(), r.Text()));
             var options = r.Text();
             if (!r.AtEnd) throw new InvalidDataException();
-            return new(graph, [], documents, aliases, search) { Catalog = catalog, OptionsHash = options };
+            return new(graph, [], documents, search) { Catalog = catalog, OptionsHash = options };
 
             HarnessLocation? Location()
             {

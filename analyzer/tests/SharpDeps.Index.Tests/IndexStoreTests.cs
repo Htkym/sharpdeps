@@ -65,7 +65,7 @@ public sealed class IndexStoreTests
         nodes.Add(new(parent, HarnessNodeKind.Type, "App.Service", variant.ProjectId, null, "App.Service", "class"));
         Declare(parent);
         graph = graph with { Nodes = nodes, SymbolOccurrences = declarations, Edges = [], LegacyReferences = [], Markdown = null };
-        var saved = new IndexSnapshot(graph, [], [], [], []);
+        var saved = new IndexSnapshot(graph, [], [], []);
         var actual = SavedEvidence.Decode(SavedEvidence.Encode(saved, token), token).Graph;
         Assert.Equal(graph.Nodes, actual.Nodes);
         Assert.Equal(graph.SymbolOccurrences, actual.SymbolOccurrences);
@@ -115,7 +115,7 @@ public sealed class IndexStoreTests
         "next"u8.CopyTo(buffer);
         var second = first with { Name = "B", Path = "B.csproj", BuildCache = buffer[..4] };
         var snapshot = fixture.Snapshot(1, "Before") with { Projects = [first, second] };
-        using (var writer = fixture.Writer()) writer.Commit(IndexStage.Create(snapshot));
+        using (var writer = fixture.Writer()) writer.WriteFull(snapshot, TestContext.Current.CancellationToken);
         using var reader = fixture.Reader();
         var projects = reader.Snapshot().Projects;
         Assert.Equal("first recipe"u8.ToArray(), projects[0].BuildCache);
@@ -141,7 +141,7 @@ public sealed class IndexStoreTests
             attribute with { Id = "http-get-omitted", Evidence = attribute.Evidence! with { RawSpan = new(omittedStart, 7) }, HttpGetDeclaration = omitted },
             attribute with { Id = "legacy-attribute", HttpGetDeclaration = null }
         ] } };
-        using (var writer = fixture.Writer()) writer.Commit(IndexStage.Create(snapshot));
+        using (var writer = fixture.Writer()) writer.WriteFull(snapshot, TestContext.Current.CancellationToken);
         using var reader = fixture.Reader();
         var edges = reader.Snapshot().Graph.Edges.ToDictionary(edge => edge.Id, StringComparer.Ordinal);
         Assert.Equal(saved, edges["http-get-saved"].HttpGetDeclaration);
@@ -235,7 +235,7 @@ public sealed class IndexStoreTests
             call with { Id = "extension-omitted", ExtensionBinding = omitted },
             call with { Id = "legacy-call", ExtensionBinding = null }
         ] } };
-        using (var writer = fixture.Writer()) writer.Commit(IndexStage.Create(snapshot));
+        using (var writer = fixture.Writer()) writer.WriteFull(snapshot, TestContext.Current.CancellationToken);
         using var reader = fixture.Reader();
         var edges = reader.Snapshot().Graph.Edges.ToDictionary(edge => edge.Id, StringComparer.Ordinal);
         Assert.Equal(saved, edges["extension-saved"].ExtensionBinding);
@@ -302,9 +302,9 @@ public sealed class IndexStoreTests
             HarnessGraphContract.IdentityVersion, workspace, "root-workspace", 1, HarnessCoverage.Partial,
             [], [new(workspace, HarnessNodeKind.Workspace, "Workspace", null, null)], [], [], [], null);
         var snapshot = new IndexSnapshot(graph, [new("owned-input", relative, "code",
-            Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), bytes.Length, StoreFixture.Code.Length)], [], [], []);
+            Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), bytes.Length, StoreFixture.Code.Length)], [], []);
         using (var writer = IndexWriter.Open(root, fixture.IndexPath, fixture.Workspace, isTrusted: true))
-            writer.Commit(IndexStage.Create(snapshot));
+            writer.WriteFull(snapshot, TestContext.Current.CancellationToken);
         using var reader = fixture.Reader();
         Assert.Equal(relative, Assert.Single(reader.Snapshot().Files).RelativePath);
     }
@@ -316,28 +316,30 @@ public sealed class IndexStoreTests
         var snapshot = fixture.Snapshot(1, "Before");
         snapshot = snapshot with { Files = snapshot.Files.Select((file, i) => i == 0
             ? file with { Kind = "source" } : file).ToArray() };
-        var inputManifestHash = IndexStage.Create(snapshot).ManifestHash;
+        var inputManifestHash = SyncInputs.ComputeManifestHash(snapshot.Files);
         var reuseCatalog = new[] { new IndexReuseSymbol(fixture.MemberId, "App.Service.Before", "Before",
             "M:App.Service.Before", "src/App.csproj", null, snapshot.Graph.Variants[0].Id, fixture.CodeLocation.SourceId) };
         snapshot = snapshot with { Catalog = reuseCatalog };
+        var mutableFiles = snapshot.Files.ToArray();
         var mutableNodes = snapshot.Graph.Nodes.ToArray();
         var mutableSections = snapshot.Documents[0].Sections.ToArray();
         var mutableSearch = snapshot.SearchText.ToArray();
         snapshot = snapshot with
         {
-            Graph = snapshot.Graph with { Nodes = mutableNodes },
+            Files = mutableFiles, Graph = snapshot.Graph with { Nodes = mutableNodes },
             Documents = [snapshot.Documents[0] with { Sections = mutableSections }],
             SearchText = mutableSearch
         };
-        var stage = IndexStage.Create(snapshot);
-        Assert.Equal(inputManifestHash, stage.ManifestHash); // Optional optimization metadata does not change schema-1 input hashes.
-        reuseCatalog[0] = reuseCatalog[0] with { FullName = "mutated-after-staging" };
-        mutableNodes[0] = mutableNodes[0] with { Name = "mutated-after-staging" };
-        mutableSections[0] = mutableSections[0] with { Token = "mutated-token" };
-        mutableSearch[0] = mutableSearch[0] with { Name = "mutated-search" };
         using (var writer = fixture.Writer())
         {
-            writer.Commit(stage);
+            writer.WriteFull(snapshot, TestContext.Current.CancellationToken, () =>
+            {
+                mutableFiles[0] = mutableFiles[0] with { ContentHash = new string('0', 64) };
+                reuseCatalog[0] = reuseCatalog[0] with { FullName = "mutated-after-staging" };
+                mutableNodes[0] = mutableNodes[0] with { Name = "mutated-after-staging" };
+                mutableSections[0] = mutableSections[0] with { Token = "mutated-token" };
+                mutableSearch[0] = mutableSearch[0] with { Name = "mutated-search" };
+            });
             writer.BackupTo(fixture.BackupPath, isTrusted: true);
         }
 
@@ -348,16 +350,15 @@ public sealed class IndexStoreTests
         ReadOnly(saved.Graph.SymbolOccurrences[0].Declarations!); ReadOnly(saved.Graph.Edges);
         ReadOnly(saved.Graph.LegacyReferences); ReadOnly(saved.Graph.Diagnostics!);
         ReadOnly(saved.Files); ReadOnly(saved.Documents); ReadOnly(saved.Documents[0].Sections);
-        ReadOnly(saved.Aliases); ReadOnly(saved.SearchText); ReadOnly(saved.StoredGeneratedBodies); ReadOnly(saved.StoredPackageBodies);
+        ReadOnly(saved.SearchText); ReadOnly(saved.StoredGeneratedBodies); ReadOnly(saved.StoredPackageBodies);
         Assert.Equal(HarnessIdentity.WorkspaceId(fixture.Workspace), saved.Graph.WorkspaceId);
-        Assert.Equal(stage.ManifestHash, reader.ManifestHash);
+        Assert.Equal(inputManifestHash, reader.ManifestHash);
         Assert.Equal("App.Service.Before", Assert.Single(saved.Catalog).FullName);
         Assert.Equal("Workspace", Assert.Single(saved.Graph.Nodes, n => n.Kind == HarnessNodeKind.Workspace).Name);
         var document = Assert.Single(saved.Documents);
         Assert.Equal(fixture.Document, document.DocumentUuid);
         Assert.Equal("persisted:intro", Assert.Single(document.Sections).Token);
         Assert.Contains(saved.Graph.Nodes, n => n.Id == fixture.SectionId);
-        Assert.Equal(snapshot.Aliases[0], Assert.Single(saved.Aliases));
         var mention = Assert.Single(saved.Graph.Nodes, n => n.Kind == HarnessNodeKind.SymbolMention);
         var evidence = Assert.Single(saved.Graph.Edges);
         Assert.Equal(mention.Id, evidence.SourceNodeId);
@@ -369,7 +370,7 @@ public sealed class IndexStoreTests
         Assert.Empty(reader.Search("mutated-search"));
         using var backup = IndexReader.Open(fixture.BackupPath, fixture.Workspace);
         Assert.Equal(saved.Graph.SnapshotId, backup.Snapshot().Graph.SnapshotId);
-        Assert.Equal(stage.ManifestHash, backup.ManifestHash);
+        Assert.Equal(inputManifestHash, backup.ManifestHash);
         Assert.Equal(fixture.SectionId, Assert.Single(backup.Search("設定")).NodeId);
 
         static void ReadOnly<T>(IReadOnlyList<T> collection)
@@ -386,10 +387,10 @@ public sealed class IndexStoreTests
         using var fixture = new StoreFixture();
         using var writer = fixture.Writer();
         var dependency = Path.Combine(fixture.Root, "obj", "project.assets.json");
-        void Publish(int epoch, string name) => writer.Commit(IndexStage.Create(fixture.Snapshot(epoch, name) with
+        void Publish(int epoch, string name) => writer.WriteFull(fixture.Snapshot(epoch, name) with
         {
             ExternalInputs = new Dictionary<string,long> { [dependency] = epoch }
-        }));
+        });
         Publish(1, "Before");
         using var oldReader = fixture.Reader();
         Assert.Equal(1, oldReader.Snapshot().Graph.Generation);
@@ -449,7 +450,7 @@ public sealed class IndexStoreTests
         var token = TestContext.Current.CancellationToken;
         using var fixture = new StoreFixture();
         var wal = fixture.IndexPath + "-wal";
-        using (var first = fixture.Writer()) first.Commit(IndexStage.Create(fixture.Snapshot(1, "Before")), token);
+        using (var first = fixture.Writer()) first.WriteFull(fixture.Snapshot(1, "Before"), token);
         Assert.True(!File.Exists(wal) || new FileInfo(wal).Length == 0);
         using (var pinned = IndexReader.Open(fixture.IndexPath, fixture.Workspace, token))
         {
@@ -458,14 +459,14 @@ public sealed class IndexStoreTests
                 using (var mode = pinned.Command("PRAGMA auto_vacuum"))
                     Assert.Equal(2L, mode.ExecuteScalar());
                 Assert.True(!File.Exists(wal) || new FileInfo(wal).Length == 0);
-                second.Commit(IndexStage.Create(fixture.Snapshot(2, "After")), token);
+                second.WriteFull(fixture.Snapshot(2, "After"), token);
             }
             Assert.True(new FileInfo(wal).Length > 0);
             Assert.Equal(1, pinned.ReadSummary().Generation);
             using var current = IndexReader.Open(fixture.IndexPath, fixture.Workspace, token);
             Assert.Equal(2, current.ReadSummary().Generation);
         }
-        using (var third = fixture.Writer()) third.Commit(IndexStage.Create(fixture.Snapshot(3, "Latest")), token);
+        using (var third = fixture.Writer()) third.WriteFull(fixture.Snapshot(3, "Latest"), token);
         Assert.True(!File.Exists(wal) || new FileInfo(wal).Length == 0);
         using var latest = IndexReader.Open(fixture.IndexPath, fixture.Workspace, token);
         Assert.Equal(3, latest.ReadSummary().Generation);
@@ -479,14 +480,14 @@ public sealed class IndexStoreTests
         var token = TestContext.Current.CancellationToken;
         using var editor = File.OpenHandle(fixture.CodePath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
         writer.WriteFull(fixture.Snapshot(1, "Before"), token);
-        var pending = IndexStage.Create(fixture.Snapshot(2, "After"));
+        var pending = fixture.Snapshot(2, "After");
         writer.BeforePublish = () =>
         {
             var moved = fixture.CodePath + ".saved";
             File.Move(fixture.CodePath, moved);
             File.CreateSymbolicLink(fixture.CodePath, moved);
         };
-        AssertCode("INDEX_INVALID_PATH", () => writer.Commit(pending, token));
+        AssertCode("INDEX_INVALID_PATH", () => writer.WriteFull(pending, token));
         using var reader = fixture.Reader();
         Assert.Equal(1, reader.Generation);
         Assert.Empty(reader.Search("After", token: token));
@@ -497,16 +498,16 @@ public sealed class IndexStoreTests
     {
         using var fixture = new StoreFixture();
         using var writer = fixture.Writer();
-        var baseline = IndexStage.Create(fixture.Snapshot(1, "Before"));
-        writer.Commit(baseline);
-        var pending = IndexStage.Create(fixture.Snapshot(2, "After"));
+        var baseline = fixture.Snapshot(1, "Before");
+        writer.WriteFull(baseline, TestContext.Current.CancellationToken);
+        var pending = fixture.Snapshot(2, "After");
         using var cancellation = new CancellationTokenSource();
         writer.BeforePublish = cancellation.Cancel;
-        Assert.Throws<OperationCanceledException>(() => writer.Commit(pending, cancellation.Token));
+        Assert.Throws<OperationCanceledException>(() => writer.WriteFull(pending, cancellation.Token));
         AssertBaseline();
 
         writer.BeforePublish = () => File.WriteAllText(fixture.CodePath, "changed after FTS insert", StoreFixture.Utf8);
-        AssertCode("SOURCE_CHANGED_SINCE_STAGING", () => writer.Commit(pending));
+        AssertCode("SOURCE_CHANGED_SINCE_STAGING", () => writer.WriteFull(pending));
         AssertBaseline();
         writer.BeforePublish = null;
         File.WriteAllText(fixture.CodePath, StoreFixture.Code, StoreFixture.Utf8);
@@ -514,7 +515,7 @@ public sealed class IndexStoreTests
         // still roll back the already-inserted rows/FTS before a new generation becomes visible.
         var lateInput = Path.Combine(fixture.Root, "Late.cs");
         writer.BeforePublish = () => File.WriteAllText(lateInput, "public class Late {}", StoreFixture.Utf8);
-        AssertCode("SOURCE_CHANGED_SINCE_STAGING", () => writer.Commit(pending, verifySelection: () =>
+        AssertCode("SOURCE_CHANGED_SINCE_STAGING", () => writer.WriteFull(pending, verifySelection: () =>
         {
             if (File.Exists(lateInput))
                 throw new IndexStoreException("SOURCE_CHANGED_SINCE_STAGING", "Input membership changed.");
@@ -522,7 +523,7 @@ public sealed class IndexStoreTests
         AssertBaseline();
         writer.BeforePublish = null;
         File.Delete(lateInput);
-        writer.Commit(pending); // Failed publication does not poison the writer or reserve generation 2.
+        writer.WriteFull(pending, TestContext.Current.CancellationToken);
         using var committed = fixture.Reader();
         Assert.Equal(2, committed.Snapshot().Graph.Generation);
         Assert.Equal(fixture.MemberId, Assert.Single(committed.Search("After")).NodeId);
@@ -531,7 +532,7 @@ public sealed class IndexStoreTests
         {
             using var reader = fixture.Reader();
             Assert.Equal("snapshot-1", reader.Snapshot().Graph.SnapshotId);
-            Assert.Equal(baseline.ManifestHash, reader.ManifestHash);
+            Assert.Equal(SyncInputs.ComputeManifestHash(baseline.Files), reader.ManifestHash);
             Assert.Equal(fixture.MemberId, Assert.Single(reader.Search("Before")).NodeId);
             Assert.Empty(reader.Search("After"));
         }
@@ -581,7 +582,7 @@ public sealed class IndexStoreTests
         Assert.Equal(beforeUntrusted, fixture.FileNames());
         using (var writer = fixture.Writer())
         {
-            writer.Commit(IndexStage.Create(fixture.Snapshot(1, "Before")));
+            writer.WriteFull(fixture.Snapshot(1, "Before"), TestContext.Current.CancellationToken);
             AssertCode("INDEX_UNTRUSTED", () => writer.BackupTo(fixture.BackupPath, isTrusted: false));
             Assert.False(File.Exists(fixture.BackupPath));
         }
@@ -627,7 +628,7 @@ public sealed class IndexStoreTests
         using var fixture = new StoreFixture();
         var signatureOnly = HarnessIdentity.LogicalSymbolId(fixture.Workspace, fixture.ProjectId, "method", "M:App.UseService");
         var snapshot = RankedSnapshot(fixture, 1);
-        using (var writer = fixture.Writer()) writer.Commit(IndexStage.Create(snapshot));
+        using (var writer = fixture.Writer()) writer.WriteFull(snapshot, TestContext.Current.CancellationToken);
         using var reader = fixture.Reader();
         Assert.Equal(fixture.SectionId, Assert.Single(reader.Search("定の手")).NodeId);
         var hits = reader.Search("Service");
@@ -640,6 +641,7 @@ public sealed class IndexStoreTests
     [Fact]
     public void IdenticalGenerationRanksDoNotDependOnHistoryAndPinnedReadersKeepTheSameScores()
     {
+        var token = TestContext.Current.CancellationToken;
         using var fresh = new StoreFixture();
         using var longHistory = new StoreFixture(fresh.Workspace, fresh.Document);
         using var shortHistory = new StoreFixture(fresh.Workspace, fresh.Document);
@@ -649,18 +651,18 @@ public sealed class IndexStoreTests
         for (var generation = 1; generation <= 4; generation++)
         {
             var historical = longHistory.Snapshot(generation, "Archived");
-            longWriter.Commit(IndexStage.Create(historical with
+            longWriter.WriteFull(historical with
             {
                 SearchText = historical.SearchText.Select(row => row with
                 { Body = string.Join(' ', Enumerable.Repeat("Service", 1024)) }).ToArray()
-            }));
+            }, token);
         }
-        shortWriter.Commit(IndexStage.Create(shortHistory.Snapshot(1, "Unrelated")));
+        shortWriter.WriteFull(shortHistory.Snapshot(1, "Unrelated"), token);
         // The same graph IDs and current search corpus are stored after zero, four and one older generations.
         var current = RankedSnapshot(fresh, 10);
-        freshWriter.Commit(IndexStage.Create(current));
-        longWriter.Commit(IndexStage.Create(current));
-        shortWriter.Commit(IndexStage.Create(current));
+        freshWriter.WriteFull(current, token);
+        longWriter.WriteFull(current, token);
+        shortWriter.WriteFull(current, token);
         using var baseline = fresh.Reader();
         var expected = baseline.Search("Service").ToArray();
         Assert.Equal(new[] { fresh.MemberId,
@@ -681,7 +683,7 @@ public sealed class IndexStoreTests
         Assert.Equal(10, sameGenerationNewReader.Snapshot().Graph.Generation);
 
         // Adding another corpus cannot change the score/order of either pinned generation-10 reader.
-        longWriter.Commit(IndexStage.Create(RankedSnapshot(longHistory, 11)));
+        longWriter.WriteFull(RankedSnapshot(longHistory, 11), token);
         using var latest = longHistory.Reader();
         Assert.Equal(11, latest.Snapshot().Graph.Generation);
         Assert.Equal(expected, latest.Search("Service").ToArray());
@@ -989,7 +991,7 @@ public sealed class IndexStoreTests
             using var recovered = recoveredWriter;
             using var owner = Process.GetCurrentProcess();
             Assert.Equal(owner.StartTime.ToUniversalTime().ToString("o"), recovered.LeaseStartUtc);
-            recovered.Commit(IndexStage.Create(fixture.Snapshot(1, "Recovered")));
+            recovered.WriteFull(fixture.Snapshot(1, "Recovered"), TestContext.Current.CancellationToken);
             using var reader = fixture.Reader();
             Assert.Equal(fixture.MemberId, Assert.Single(reader.Search("Recovered")).NodeId);
         }
@@ -1019,7 +1021,7 @@ public sealed class IndexStoreTests
         using (var writer = fixture.Writer())
         {
             Assert.Equal(6, writer.SchemaVersion);
-            writer.Commit(IndexStage.Create(snapshot));
+            writer.WriteFull(snapshot, TestContext.Current.CancellationToken);
         }
         using var reader = fixture.Reader();
         var saved = reader.Snapshot();
@@ -1086,10 +1088,10 @@ public sealed class IndexStoreTests
         using var fixture = new StoreFixture();
         using var writer = fixture.Writer();
         var original = WithStoredBody(fixture.Snapshot(1, "Before"), "public class Original { }\n", package);
-        writer.Commit(IndexStage.Create(original));
+        writer.WriteFull(original, TestContext.Current.CancellationToken);
         var pending = WithStoredBody(fixture.Snapshot(2, "After"), "public class Replacement { }\n", package);
         writer.BeforePublish = () => throw new InvalidOperationException("Injected publication failure.");
-        var error = Assert.Throws<InvalidOperationException>(() => writer.Commit(IndexStage.Create(pending)));
+        var error = Assert.Throws<InvalidOperationException>(() => writer.WriteFull(pending, TestContext.Current.CancellationToken));
         Assert.Equal("Injected publication failure.", error.Message);
 
         using var reader = fixture.Reader();
@@ -1224,7 +1226,6 @@ public sealed class IndexStoreTests
                 [Manifest("src/App.cs", "code", _code), Manifest("readme.md", "markdown", Markdown)],
                 [new(Document, "readme.md", "guide", Hash(Markdown), "scope", "2.0.0-preview.3", "1.0.0",
                     "lithosharp-markdown/1", Hash("options"), [new("section-local", "persisted:intro", "1:設定", Hash(Markdown))])],
-                [new("verified-move", "retired-section", SectionId, "verified-owner-move", HarnessCertainty.Resolved)],
                 [new(MemberId, memberName, memberName + "()", "", "", "src/App.cs"),
                     new(SectionId, "", "", "設定", "設定の手順を説明する。", "readme.md")]);
         }

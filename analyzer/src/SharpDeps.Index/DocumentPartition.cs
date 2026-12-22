@@ -90,7 +90,7 @@ internal sealed record DocumentPartition(Dictionary<Guid, byte[]> Retained, int 
             var targets = edges.Select(e => e.TargetOccurrenceId).OfType<string>().Distinct()
                 .Select(id => occurrences![id] with { Location = null, Declarations = null }).ToArray();
             var part = new IndexSnapshot(graph with { Nodes = nodes, Edges = edges, Diagnostics = null,
-                Markdown = null, SymbolOccurrences = targets }, [], [document], [], fields);
+                Markdown = null, SymbolOccurrences = targets }, [], [document], fields);
             return SavedEvidence.Encode(part, token);
         }
     }

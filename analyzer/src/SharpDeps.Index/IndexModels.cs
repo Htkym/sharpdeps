@@ -53,7 +53,6 @@ public sealed record IndexDocumentIdentity(Guid DocumentUuid, string RelativePat
     internal string? BindingHash { get; init; }
     public string[] Diagnostics { get; init; } = [];
 }
-public sealed record IndexAlias(string Kind, string OldId, string NewId, string Reason, HarnessCertainty Certainty);
 /// <summary>Only explicitly selected search text is stored, never unrestricted source blobs.</summary>
 public sealed record IndexSearchText(string NodeId, string Name, string Signature, string Heading, string Body, string Path)
 {
@@ -85,7 +84,7 @@ internal sealed record SourceEdits(Dictionary<string, SourceEditProof> Files, by
     Dictionary<string,string> Owners, string Profile);
 internal sealed record SourceEditProof(string Hash, int[] Ranges);
 public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<IndexFile> Files,
-    IReadOnlyList<IndexDocumentIdentity> Documents, IReadOnlyList<IndexAlias> Aliases,
+    IReadOnlyList<IndexDocumentIdentity> Documents,
     IReadOnlyList<IndexSearchText> SearchText,
     IReadOnlyList<IndexGeneratedBody>? GeneratedBodies = null,
     IReadOnlyList<IndexPackageBody>? PackageBodies = null)

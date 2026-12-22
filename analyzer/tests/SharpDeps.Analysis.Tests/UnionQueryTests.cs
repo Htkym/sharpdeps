@@ -23,10 +23,10 @@ public sealed class UnionQueryTests
         var document = Assert.Single(index.Documents);
         var snapshot = new IndexSnapshot(graph,
             [new(document.Id, document.RelativePath, "source", document.ContentHash, Encoding.UTF8.GetByteCount(source), source.Length)],
-            [], [], graph.Nodes.Select(node => new IndexSearchText(node.Id, node.Name, node.Signature ?? "", "", "", "")).ToArray());
+            [], graph.Nodes.Select(node => new IndexSearchText(node.Id, node.Name, node.Signature ?? "", "", "", "")).ToArray());
         var indexPath = Path.Combine(sources.Root, ".sharpdeps", "index.sqlite");
         using (var writer = IndexWriter.Open(sources.Root, indexPath, workspace, isTrusted: true))
-            writer.Commit(IndexStage.Create(snapshot), token);
+            writer.WriteFull(snapshot, token);
         using var reader = IndexReader.Open(indexPath, workspace, token);
         var saved = reader.Snapshot(token).Graph;
         var union = Assert.Single(saved.Nodes, n => n.Name == "ReportFixture.Result");

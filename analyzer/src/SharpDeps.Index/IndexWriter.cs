@@ -109,12 +109,6 @@ public sealed partial class IndexWriter : IDisposable
         catch { connection?.Dispose();throw; }
     }
 
-    public void Commit(IndexStage stage, CancellationToken cancellationToken=default, Action? verifySelection=null)
-    {
-        ArgumentNullException.ThrowIfNull(stage);
-        WriteFull(stage.Materialize(), cancellationToken, verifySelection);
-    }
-
     public void WriteFull(IndexSnapshot snapshot, CancellationToken token = default, Action? verifySelection = null)
         => Publish(snapshot, null, token, verifySelection);
 
@@ -132,6 +126,7 @@ public sealed partial class IndexWriter : IDisposable
             IndexValidationLookups lookups;
             using (PhaseMetrics.Measure("writer.validate"))
                 lookups = ValidateWithLookups(snapshot, cancellationToken);
+            if (changed == null) snapshot = snapshot with { Files = snapshot.Files.ToArray() };
             var storedBodies = lookups.StoredBodies;
             if (graph.WorkspaceId!=HarnessIdentity.WorkspaceId(WorkspaceUuid))
                 throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "Staging belongs to a different workspace.");
@@ -180,7 +175,7 @@ public sealed partial class IndexWriter : IDisposable
             var sameInputs = markdownOnly && previous!.Files.Count == snapshot.Files.Count &&
                 previous.Files.Zip(snapshot.Files).All(p => p.First.Kind == "markdown"
                     ? p.Second.Kind == "markdown" : p.First == p.Second);
-            var manifest = Task.Run(() => (Hash: IndexStage.ComputeManifestHash(snapshot.Files),
+            var manifest = Task.Run(() => (Hash: SyncInputs.ComputeManifestHash(snapshot.Files),
                 Files: sameInputs ? null : IndexDatabase.CompressCache(SyncInputs.EncodeManifest(snapshot.Files), quality: 4),
                 Documents: SyncInputs.DocumentManifest(snapshot.Files)), cancellationToken);
             var statements = new Dictionary<string, sqlite3_stmt>(StringComparer.Ordinal);

@@ -6,6 +6,36 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
     int NodeCount, int EdgeCount, string OptionsHash, IReadOnlyList<IndexFile> Files,
     IReadOnlyDictionary<string,long> ExternalInputs, string? TrackedKey)
 {
+    internal static string ComputeManifestHash(IReadOnlyList<IndexFile> files)
+    {
+        using var hash = SHA256.Create();
+        using var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
+        using (var json = new Utf8JsonWriter(stream))
+        {
+            json.WriteStartArray();
+            var ordered = files.ToArray();
+            Array.Sort(ordered, static (a,b) => string.CompareOrdinal(a.SourceId, b.SourceId));
+            foreach (var file in ordered)
+            {
+                json.WriteStartObject();
+                json.WriteString("sourceId"u8, file.SourceId);
+                json.WriteString("relativePath"u8, file.RelativePath);
+                json.WriteString("kind"u8, file.Kind);
+                json.WriteString("contentHash"u8, file.ContentHash);
+                json.WriteNumber("byteLength"u8, file.ByteLength);
+                if (file.Utf16Length is int length) json.WriteNumber("utf16Length"u8, length);
+                else json.WriteNull("utf16Length"u8);
+                json.WriteBoolean("deleted"u8, file.Deleted);
+                json.WriteNumber("mtimeNs"u8, 0);
+                json.WriteEndObject();
+                if (json.BytesPending >= 4096) json.Flush();
+            }
+            json.WriteEndArray();
+        }
+        stream.FlushFinalBlock();
+        return Convert.ToHexStringLower(hash.Hash!);
+    }
+
     internal static SyncInputs Load(string indexPath, Guid workspace, CancellationToken token = default)
     {
         using var reader = IndexReader.Open(indexPath, workspace, token);

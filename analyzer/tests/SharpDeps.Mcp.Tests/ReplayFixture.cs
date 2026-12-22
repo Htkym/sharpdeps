@@ -116,7 +116,7 @@ internal sealed class ReplayFixture : IDisposable
         var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
             HarnessGraphContract.IdentityVersion, workspace, "fixed-query-fixture-1", 1, HarnessCoverage.Partial,
             variants, nodes, occurrences, edges, [], markdownIdentity);
-        Snapshot = new(graph, sources.Values.Select(value => value.File).ToArray(), documentIdentities, [],
+        Snapshot = new(graph, sources.Values.Select(value => value.File).ToArray(), documentIdentities,
             nodes.Where(node => node.Kind is HarnessNodeKind.Type or HarnessNodeKind.Member)
                 .Select(node => new IndexSearchText(node.Id, node.Name, node.Signature ?? "", "", "", "")).ToArray(),
             sources.Values.Where(value => value.File.Kind == IndexFileKinds.GeneratedSource).Select(value => new IndexGeneratedBody(value.File.SourceId, value.Text)).ToArray(),
@@ -139,7 +139,7 @@ internal sealed class ReplayFixture : IDisposable
     {
         Snapshot = Snapshot with { Graph = Snapshot.Graph with { Generation = generation, SnapshotId = "fixed-query-fixture-" + generation } };
         using var writer = IndexWriter.Open(Root, IndexPath, Workspace, true);
-        writer.Commit(IndexStage.Create(Snapshot));
+        writer.WriteFull(Snapshot);
     }
 
     internal void ChangeSource()
