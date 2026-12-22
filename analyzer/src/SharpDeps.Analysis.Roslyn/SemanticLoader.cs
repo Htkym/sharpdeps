@@ -13,13 +13,10 @@ public sealed record SemanticLoadOptions(
     string Configuration = "Debug",
     string? Platform = null,
     int TimeoutSeconds = 180,
-    IReadOnlyList<ProjectVariantSelection>? ProjectVariants = null)
+    IReadOnlyDictionary<string, string>? TargetFrameworks = null)
 {
     internal IReadOnlySet<string>? SelectedProjectPaths { get; init; }
-    internal string? SelectedTargetFramework { get; init; }
 }
-
-public sealed record ProjectVariantSelection(string ProjectLogicalId, string TargetFramework);
 
 /// <summary>
 /// Result of a semantic load: the probe report, the per-variant compilations the
@@ -72,6 +69,7 @@ public static class SemanticLoader
         if (!File.Exists(targetPath))
             throw new FileNotFoundException($"Analysis target was not found: {targetPath}", targetPath);
 
+        var paths = options.SelectedProjectPaths;
         if (SolutionFilterTarget.IsFilter(targetPath))
         {
             var filter = SolutionFilterTarget.Read(targetPath);
@@ -79,7 +77,8 @@ public static class SemanticLoader
             var selected = filter.Projects.Where(ProjectPaths.LooksLikeProjectPath).ToHashSet(DesignTimeSolution.PathComparer);
             if (selected.Count == 0)
                 throw new InvalidDataException("The .slnf filter must select at least one supported project.");
-            options = options with { TargetPath = targetPath, SelectedProjectPaths = selected };
+            paths = selected;
+            options = options with { TargetPath = targetPath };
         }
 
         var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Configuration"] = options.Configuration };
@@ -103,12 +102,12 @@ public static class SemanticLoader
             DesignTimeSolution.Command[]? commands = null;
             using (PhaseMetrics.Measure("semantic.msbuild-open"))
             {
-                var loading = SemanticEnvironment.SupportsThreadedBuild && options.SelectedProjectPaths is not { Count: > 0 }
+                var loading = SemanticEnvironment.SupportsThreadedBuild && paths is not { Count: > 0 }
                     ? Task.Run(() => DesignTimeSolution.TryBuildAsync(properties, targetPath, progress, cancellationToken, prepared), cancellationToken)
                     : null;
                 try
                 {
-                    if (loading is null || compiler is null || options.ProjectVariants is { Count: > 0 })
+                    if (loading is null || compiler is null || options.TargetFrameworks is { Count: > 0 })
                         workspace = CreateWorkspace();
                 }
                 finally
@@ -126,7 +125,7 @@ public static class SemanticLoader
             {
                 workspace ??= CreateWorkspace();
                 var inProcess = commands is null ? null : DesignTimeSolution.TryOpen(commands, workspace, cancellationToken);
-                solution = inProcess ?? await OpenAsync(workspace, targetPath, options.SelectedProjectPaths, progress, cancellationToken);
+                solution = inProcess ?? await OpenAsync(workspace, targetPath, paths, progress, cancellationToken);
             }
         }
         catch (Exception error) when (error is not OperationCanceledException)
@@ -149,8 +148,8 @@ public static class SemanticLoader
 
         try
         {
-            var selected = SelectVariants(solution, options);
-            var omitted = options.SelectedProjectPaths is { Count: > 0 }
+            var selected = SelectVariants(solution, options, paths);
+            var omitted = paths is { Count: > 0 }
                 ? solution.ProjectIds.Except(selected.ProjectIds).ToHashSet() : [];
             // An unattributed MSBuild failure can belong to a required dependency. Keep it.
             var relevant = diagnostics.Where(diagnostic => diagnostic switch
@@ -169,16 +168,21 @@ public static class SemanticLoader
         }
     }
 
-    private static Solution SelectVariants(Solution solution, SemanticLoadOptions options)
+    private static Solution SelectVariants(Solution solution, SemanticLoadOptions options, IReadOnlySet<string>? paths)
     {
-        var targetPath = Path.GetFullPath(options.TargetPath);
-        if (options.SelectedProjectPaths is { Count: > 0 } paths)
+        if (paths is not { Count: > 0 } && options.TargetFrameworks is not { Count: > 0 }) return solution;
+        var root = Path.GetDirectoryName(Path.GetFullPath(options.TargetPath))!;
+        var targets = options.TargetFrameworks?.ToDictionary(t => Path.GetFullPath(t.Key, root),
+            t => t.Value, DesignTimeSolution.PathComparer);
+        bool Matches(Project p) => p.FilePath == null || targets == null ||
+            !targets.TryGetValue(p.FilePath, out var tfm) || TryGetTargetFramework(p) == tfm;
+
+        if (paths is { Count: > 0 })
         {
-            // Keep each selected compilation's actual reference variants, which can target a different TFM.
             var graph = solution.GetProjectDependencyGraph();
             var closure = new HashSet<ProjectId>();
-            foreach (var project in solution.Projects.Where(p => p.FilePath is not null && paths.Contains(p.FilePath)
-                         && (options.SelectedTargetFramework is null || TryGetTargetFramework(p) == options.SelectedTargetFramework)))
+            foreach (var project in solution.Projects.Where(p => p.FilePath != null && paths.Contains(p.FilePath) &&
+                         (options.SelectedProjectPaths == null || Matches(p))))
             {
                 closure.Add(project.Id);
                 closure.UnionWith(graph.GetProjectsThatThisProjectTransitivelyDependsOn(project.Id));
@@ -186,30 +190,19 @@ public static class SemanticLoader
             foreach (var id in solution.ProjectIds.Where(id => !closure.Contains(id)).ToArray())
                 solution = solution.RemoveProject(id);
         }
-        if (options.ProjectVariants is { Count: > 0 })
-        {
-            var root = Path.GetDirectoryName(targetPath)!;
-            var rootId = Identity.WorkspaceRootId(root);
-            var requested = options.ProjectVariants.ToDictionary(item => item.ProjectLogicalId, item => item.TargetFramework);
-            var csharp = solution.Projects.Where(p => p.Language == LanguageNames.CSharp && p.FilePath != null).ToArray();
-            var found = new HashSet<string>(StringComparer.Ordinal);
-            var omitted = new HashSet<ProjectId>();
-            foreach (var project in csharp)
-            {
-                var id = Identity.ProjectLogicalId(rootId, Path.GetRelativePath(root, project.FilePath!));
-                if (!requested.TryGetValue(id, out var framework)) continue;
-                if (TryGetTargetFramework(project) == framework) found.Add(id);
-                else omitted.Add(project.Id);
-            }
-            foreach (var (id, framework) in requested)
-                if (!found.Contains(id))
-                    throw new InvalidOperationException($"The requested project/TFM is not available: {id} / {framework}.");
-            foreach (var project in csharp)
-                if (!omitted.Contains(project.Id) && project.ProjectReferences.Any(r => omitted.Contains(r.ProjectId)))
-                    throw new InvalidOperationException($"The selected TFMs conflict with evaluated ProjectReferences in '{project.Name}'. Choose compatible TFMs or Automatic.");
-            foreach (var id in omitted) solution = solution.RemoveProject(id);
-        }
+        if (options.SelectedProjectPaths is { Count: > 0 } || targets is not { Count: > 0 }) return solution;
 
+        var projects = solution.Projects.Where(p => p.Language == LanguageNames.CSharp && p.FilePath != null).ToArray();
+        var omitted = projects.Where(p => !Matches(p)).Select(p => p.Id).ToHashSet();
+        var retained = projects.Where(p => !omitted.Contains(p.Id)).ToArray();
+        var found = retained.Select(p => p.FilePath!).ToHashSet(DesignTimeSolution.PathComparer);
+        foreach (var (path, framework) in targets)
+            if (!found.Contains(path))
+                throw new InvalidOperationException($"The requested project/TFM is not available: {path} / {framework}.");
+        foreach (var project in retained)
+            if (project.ProjectReferences.Any(r => omitted.Contains(r.ProjectId)))
+                throw new InvalidOperationException($"The selected TFMs conflict with evaluated ProjectReferences in '{project.Name}'. Choose compatible TFMs or Automatic.");
+        foreach (var id in omitted) solution = solution.RemoveProject(id);
         return solution;
     }
 

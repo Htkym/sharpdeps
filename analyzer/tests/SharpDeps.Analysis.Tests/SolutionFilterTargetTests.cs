@@ -9,9 +9,9 @@ public sealed class SolutionFilterTargetTests
     public async Task RejectsMissingFrameworksAndIncompatibleReferences(string framework, string reason)
     {
         var root = TestPaths.Fixture("semantic-baseline");
-        var domain = Identity.ProjectLogicalId(Identity.WorkspaceRootId(root), "src/Domain/Domain.csproj");
+        const string domain = "src/Domain/Domain.csproj";
         var options = new SemanticLoadOptions(Path.Combine(root, "SemanticBaseline.sln"),
-            ProjectVariants: [new(domain, framework)]);
+            TargetFrameworks: new Dictionary<string, string> { [domain] = framework });
         SemanticFixture.RegisterMSBuild();
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             SemanticLoader.LoadAsync(options, TestContext.Current.CancellationToken));
@@ -50,15 +50,14 @@ public sealed class SolutionFilterTargetTests
                 """);
             var filter = Path.Combine(filters, "Target.slnf");
             File.WriteAllText(filter, """{"solution":{"path":"../solution/Target.sln","projects":["Caller/Caller.csproj"]}}""");
-            var rootId = Identity.WorkspaceRootId(solution);
-            var projectLogicalId = Identity.ProjectLogicalId(rootId, "Caller/Caller.csproj");
+            var projectPath = Path.Combine(caller, "Caller.csproj");
             await TestDotnet.RunAsync(solution, TimeSpan.FromMinutes(2), "restore", "Target.sln");
             SemanticFixture.RegisterMSBuild();
             var load = await SemanticLoader.LoadAsync(new(filter,
-                ProjectVariants: [new(projectLogicalId, "net10.0")]), TestContext.Current.CancellationToken);
+                TargetFrameworks: new Dictionary<string, string> { [projectPath] = "net10.0" }), TestContext.Current.CancellationToken);
             var variant = Assert.Single(load.Report.Variants);
             Assert.Equal("net10.0", variant.TargetFramework);
-            Assert.Equal(Path.Combine(caller, "Caller.csproj"), variant.ProjectPath);
+            Assert.Equal(projectPath, variant.ProjectPath);
             Assert.Contains(load.Compilations[variant.VariantKey].SyntaxTrees,
                 tree => tree.FilePath == Path.Combine(caller, "Caller.cs"));
         }

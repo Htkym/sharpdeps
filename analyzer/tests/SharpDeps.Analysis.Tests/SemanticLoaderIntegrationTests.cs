@@ -65,7 +65,7 @@ public sealed class SemanticLoaderIntegrationTests
         var load = await SemanticLoader.LoadAsync(new(target)
         {
             SelectedProjectPaths = new HashSet<string> { application },
-            SelectedTargetFramework = "net8.0"
+            TargetFrameworks = new Dictionary<string, string> { [application] = "net8.0" }
         }, TestContext.Current.CancellationToken);
 
         Assert.Collection(load.Report.Variants.OrderBy(v => v.ProjectName),

@@ -59,20 +59,11 @@ public static partial class CliIndexer
             HarnessGraphEnvelope graph;
             IReadOnlyList<MarkdownSymbolCandidate> catalogSymbols;
             Dictionary<string, int> diagnostics;
-            IReadOnlyList<ProjectVariantSelection>? selections = null;
-            if (selectedPaths.Count == 0 && !string.IsNullOrWhiteSpace(options.TargetFramework))
-            {
-                string[] requested = target.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ? [target] : [];
-                var loaderRoot = Path.GetDirectoryName(target)!;
-                selections = requested.Select(path => new ProjectVariantSelection(
-                    Identity.ProjectLogicalId(Identity.WorkspaceRootId(loaderRoot), Path.GetRelativePath(loaderRoot, path)),
-                    options.TargetFramework!)).ToArray();
-            }
             var loadOptions = new SemanticLoadOptions(semanticTarget, options.Configuration, options.Platform,
-                options.TimeoutSeconds, selections)
+                options.TimeoutSeconds, options.TargetFramework is { } framework
+                    ? selectedPaths.ToDictionary(path => path, _ => framework) : null)
             {
-                SelectedProjectPaths = selectedPaths,
-                SelectedTargetFramework = options.TargetFramework
+                SelectedProjectPaths = selectedPaths
             };
             var cached = new Dictionary<string, CliProjectReuse.Cached>();
             var savedGeneratedBodies = new Lazy<Dictionary<string, string>>(() =>
