@@ -9,7 +9,7 @@ import sys
 import time
 
 from queries import check_impact, client
-from verify import corpus, inputs, launch, reference, sync
+from verify import check_call, corpus, inputs, launch, reference, sync
 
 
 def setup(base, cli):
@@ -44,16 +44,20 @@ def stored(root, content, device, index=None):
         return int(state["state_epoch"]), state["snapshot_id"], hits[0][0], digest.hex()
 
 
+def timed_sync(cli, location, env=None):
+    command = [*launch(cli), "sync", *location, "--trusted", "--quiet", "--json"]
+    start = time.perf_counter_ns()
+    raw = subprocess.check_output(command, env=env, timeout=90)
+    end = time.perf_counter_ns()
+    return json.loads(raw), start, end
+
+
 def edit(root, cli, before, content, device, epoch, snapshot, env=None, index=None):
     md = root / "Guide0.md"
     assert md.read_bytes() == before
     md.write_bytes(content)
     location = ["--root", root] + (["--index", index] if index else [])
-    command = [*launch(cli), "sync", *location, "--trusted", "--quiet", "--json"]
-    start = time.perf_counter_ns()
-    raw = subprocess.check_output(command, env=env, timeout=90)
-    end = time.perf_counter_ns()
-    result = json.loads(raw)
+    result, start, end = timed_sync(cli, location, env)
     assert result["syncMode"] == "markdown-delta" and result["files"] == 2029, result
     actual, current, sid, digest = stored(root, content, device, index)
     assert actual == result["epoch"] == epoch + 1 and current == result["snapshotId"] != snapshot, result
@@ -116,6 +120,12 @@ def first_impact(root, builds, output):
                 print(json.dumps(sample), file=stream, flush=True)
 
 
+def builds_for(root, baseline, candidate):
+    directory = root / ".sharpdeps"
+    return [("baseline", baseline, directory / "prior.sqlite"),
+            ("candidate", candidate, directory / "index.sqlite")]
+
+
 def compare(base, baseline, candidate, output):
     if output.exists():
         raise FileExistsError(output)
@@ -123,13 +133,11 @@ def compare(base, baseline, candidate, output):
     with output.open("x", encoding="utf8") as stream:
         for name in ("git", "plain"):
             root = base / name
-            directory = root / ".sharpdeps"
             md = root / "Guide0.md"
             before = md.read_bytes()
             assert before.count(b"`Device22`") == 1 and b"`Device44`" not in before
             after = before.replace(b"`Device22`", b"`Device44`")
-            builds = [("baseline", baseline, directory / "prior.sqlite"),
-                      ("candidate", candidate, directory / "index.sqlite")]
+            builds = builds_for(root, baseline, candidate)
             result = sync(root, baseline, "--index", builds[0][2])
             assert result["syncMode"] == "tier2-full" and result["files"] == 2029
             (base / f"{name}_prior.json").write_text(json.dumps(result), encoding="utf8")
@@ -149,9 +157,52 @@ def compare(base, baseline, candidate, output):
             first_impact(root, builds, base / f"{name}_impact.jsonl")
 
 
+def compare_code(base, baseline, candidate, output):
+    with output.open("x", encoding="utf8") as stream:
+        for name in ("git", "plain"):
+            root = base / name
+            source = root / "Area25/Device25.cs"
+            before = source.read_bytes()
+            assert before.count(b"value + 100") == 1
+            builds = builds_for(root, baseline, candidate)
+            guide = (root / "Guide0.md").read_bytes()
+
+            def checked_state(index, content, target):
+                with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as db:
+                    check_call(db, target)
+                    row = db.execute("SELECT sha256 FROM files WHERE path='Area25/Device25.cs'").fetchone()
+                    assert row == (sha256(content).digest(),)
+                return stored(root, guide, "Device22", index)[:2]
+
+            states = {key: checked_state(index, before, None) for key, _, index in builds}
+            edits = (b"value + 101", b"value + 102", b"Limit(value) - 31", b"Scale(value) - 32",
+                     b"Limit(value) - 33", b"value + 100")
+            try:
+                for i, body in enumerate(edits):
+                    content = before.replace(b"value + 100", body)
+                    target = body.partition(b"(")[0].decode() if b"(" in body else None
+                    for key, cli, index in (reversed(builds) if i % 2 else builds):
+                        epoch, snapshot = states[key]
+                        source.write_bytes(content)
+                        result, start, end = timed_sync(cli, ["--root", root, "--index", index])
+                        assert result["files"] == 2029 and result["syncMode"] == "tier1a-local", result
+                        states[key] = checked_state(index, content, target)
+                        assert states[key] == (epoch + 1, result["snapshotId"]) and result["snapshotId"] != snapshot
+                        assert result["epoch"] == epoch + 1
+                        sample = dict(pair=i, source=name, build=key, ms=(end - start) / 1e6, body=body.decode(),
+                                      sha256=sha256(content).hexdigest(), **result)
+                        print(json.dumps(sample), file=stream, flush=True)
+                    print(name, i + 1, states["candidate"][0], flush=True)
+            finally:
+                if source.read_bytes() != before:
+                    source.write_bytes(before)
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "setup":
         setup(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve())
+    elif sys.argv[1] == "code":
+        compare_code(*(Path(path).resolve() for path in sys.argv[2:]))
     elif sys.argv[1] == "compare":
         compare(*(Path(path).resolve() for path in sys.argv[2:]))
     else:

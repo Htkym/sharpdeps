@@ -92,8 +92,8 @@ def verify(root, cli, index):
                     raise RuntimeError("Concurrent edit detected. Leaving the changed file untouched.")
                 source.write_bytes(content)
                 current = content
-                publish()
                 epoch += 1
+                publish()
                 assert int(db.execute("SELECT value FROM meta WHERE key='state_epoch'").fetchone()[0]) == epoch
                 assert files() == initial
                 assert db.execute("SELECT sha256 FROM files WHERE path=?", (relative,)).fetchone() == (sha256(current).digest(),)
@@ -107,21 +107,25 @@ def verify(root, cli, index):
 
         def standalone():
             result = sync(root, cli, "--index", index)
-            assert result["syncMode"] == "tier1a-local" and result["files"] == 2404
+            assert result["syncMode"] == "tier1a-local" and result["files"] == 2404 and result["epoch"] == epoch
 
         series(5, standalone)
         with client(root, cli, "--index", index, "--allow-mutations") as (call, _):
-            assert call("sync", {})[0].startswith("noop")
-            samples = []
+            assert call("sync", {})[0].startswith(f"noop (epoch: {epoch}) 2404 files,")
+            samples, watcher_joins = [], []
 
             def resident():
                 text, elapsed = call("sync", {})
-                assert text.startswith("tier1a-local") and "2404 files" in text, text
+                mode, _, details = text.partition(" ")
+                assert mode in ("tier1a-local", "noop") and details.startswith(f"(epoch: {epoch}) 2404 files,"), text
+                if mode == "noop":
+                    watcher_joins.append(len(samples))
                 samples.append(elapsed)
 
             series(24, resident)
             dense = impact(db, call, epoch)
-        print(json.dumps({"warmup_ms": samples[:4], "samples_ms": samples[4:-1],
+        print(json.dumps({"watcher_joins": watcher_joins, "epoch": epoch,
+                          "warmup_ms": samples[:4], "samples_ms": samples[4:-1],
                           "warm_ms": summarize(samples[4:-1]), "restore_ms": samples[-1], "impact": dense}))
     status = json.loads(subprocess.check_output([*launch(cli), "sync", "--root", root, "--index", index, "--check", "--json"]))
     assert status["freshness"] == "fresh" and status["epoch"] == epoch
