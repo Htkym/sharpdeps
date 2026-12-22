@@ -237,7 +237,7 @@ public static partial class CliIndexer
         SourcePartition? delta = null, int[]? lines = null)
     {
         var graph = previous.Graph;
-        var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliProjectReuse.IsExecutionDiagnostic(d.Code)
+        var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliIndexDiagnostics.IsExecutionDiagnostic(d.Code)
             && d.Code != "cli.semanticGraphReused").ToList();
         var reused = graph.Variants.Count - (extracted?.Count ?? 0);
         if (extracted == null) diagnostics.Add(new("cli.semanticGraphReused", 1));

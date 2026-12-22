@@ -1,6 +1,7 @@
 namespace SharpDeps.Cli;
 
 using System.Collections.Concurrent;
+using System.Text;
 using System.Security.Cryptography;
 using Microsoft.CodeAnalysis;
 using SharpDeps.Analysis.Core.Diagnostics;
@@ -15,13 +16,27 @@ using SharpDeps.Index;
 
 public static partial class CliIndexer
 {
+    public static async Task<IndexSnapshot> BuildAsync(CliIndexOptions options, IndexSnapshot? previous,
+        CancellationToken token = default)
+        => (await BuildForPublicationAsync(options, previous, token)).Snapshot;
+
+    public static Task<CliIndexBuild> BuildForPublicationAsync(CliIndexOptions options, IndexSnapshot? previous,
+        CancellationToken token = default)
+        => BuildForPublicationAsync(options, previous, token, null);
+
+    internal static Task<CliIndexBuild> BuildForPublicationAsync(CliIndexOptions options, IndexSnapshot? previous,
+        CancellationToken token, Action<int, int>? afterPartialExtraction, Func<Guid>? allocateIdentity = null,
+        MarkdownPreparedCache.Candidate? preparedCache = null, CliSemanticSession? session = null)
+        => BuildAsync(options, previous, token, allocateIdentity, preparedCache, null,
+            (extraction, selected) => extraction.AnalyzeCodeAsync(selected, afterPartialExtraction, session));
+
     private sealed partial class Extraction
     {
-        internal async Task<Analysis> AnalyzeCodeAsync(Action<int, int>? afterPartialExtraction, CliSemanticSession? session)
+        internal async Task<Analysis> AnalyzeCodeAsync(HashSet<string> selectedPaths, Action<int, int>? afterPartialExtraction, CliSemanticSession? session)
         {
             var packageInputs = new HashSet<string>(PathComparer);
             var packageBatches = new List<CliPackageSource.ProjectBatch>();
-            verifyPackages = cancellation => CliPackageSource.Run(packageBatches, cancellation, verify: true);
+            VerifyPackages = cancellation => CliPackageSource.Run(packageBatches, cancellation, verify: true);
             var semanticTarget = target;
             var isFilter = SolutionFilterTarget.IsFilter(target);
             if (isFilter)
@@ -154,13 +169,12 @@ public static partial class CliIndexer
                 foreach (var import in evaluation.Imports)
                     await Capture(import, "configuration");
             }
-            trackedKey = plan?.TrackedKey;
             string[] paths;
             if (plan == null && gitWorkspace && !scoped)
             {
                 var inventory = GitInventory(root, token);
                 paths = ResolveGit(root, options.IndexPath, inventory.Paths, token).ToArray();
-                trackedKey = inventory.TrackedKey;
+                TrackedKey = inventory.TrackedKey;
             }
             else paths = plan?.Inputs ?? WalkInputs(root, options.IndexPath, token, outputs,
                 warmed is null ? gitWorkspace : null).ToArray();
@@ -204,18 +218,18 @@ public static partial class CliIndexer
                     if (compiler != null && previous is null && allocateIdentity is null && markdownInputs.Length > 0)
                     {
                         await Task.WhenAny(loading, compiler.CompilationReady);
-                        projected = new(StringComparer.Ordinal);
+                        Projected = new(StringComparer.Ordinal);
                         foreach (var input in markdownInputs)
                         {
                             var parsed = coldDocuments[input.File.SourceId];
                             if (MarkdownIdentityMatcher.HasCompleteSectionStructure(parsed.Facts))
-                                projected.Add(input.File.SourceId, ProjectDocument(input, parsed, Guid.NewGuid(), null));
+                                Projected.Add(input.File.SourceId, ProjectDocument(input, parsed, Guid.NewGuid(), null));
                         }
                     }
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 {
-                    markdownFailure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
+                    MarkdownFailure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
                 }
             }
             using var coldLoad = loading is null ? null : await loading;
@@ -559,16 +573,16 @@ public static partial class CliIndexer
                 var verification = packageBatches.Count == 0 ? Task.CompletedTask : Task.Run(() =>
                 {
                     using var metric = PhaseMetrics.Measure("package.verify-staging");
-                    verifyPackages(token);
+                    VerifyPackages(token);
                 }, token);
                 await Task.WhenAll(projection, SaveRecipes(), verification);
-                stagedPackages = true;
+                PackagesVerified = true;
                 graph = await projection;
             }
             else
             {
                 await SaveRecipes();
-                if (contentUpdate != null) return new([], contentUpdate.Graph, [], []);
+                if (ContentUpdate != null) return new([], ContentUpdate.Graph, [], []);
                 graph = ProjectGraph();
             }
 
@@ -621,17 +635,17 @@ public static partial class CliIndexer
                     .Concat(packageInputs).Distinct(PathComparer).ToDictionary(p => p, IncrementalSyncPlanner.Timestamp, PathComparer);
                 if (canRefresh)
                 {
-                    contentUpdate = TryRefreshContent(options.WorkspaceUuid, previous!, manifest,
+                    ContentUpdate = TryRefreshContent(options.WorkspaceUuid, previous!, manifest,
                         recipes, external, plan!.Changed, builds, cached, reused, snapshotId, generation, projects, symbols,
                         sourceOffsets, token);
-                    if (contentUpdate != null)
+                    if (ContentUpdate != null)
                     {
                         deltaPaths = plan.Changed.ToHashSet(StringComparer.Ordinal);
                         return;
                     }
                 }
                 if (!scoped)
-                    editProofs = CollectEditProofs(builds, loaded.Compilations, manifest, previous, reused, loaded.Report.Profile.ProfileHash, token);
+                    EditProofs = CollectEditProofs(builds, loaded.Compilations, manifest, previous, reused, loaded.Report.Profile.ProfileHash, token);
                 if (warmed is not null)
                     foreach (var build in builds.Where(b => !reused.Contains(b.Recipe.Variant.VariantKey)))
                         deltaPaths.UnionWith(build.Recipe.Sources.Concat(build.Recipe.Additional)
@@ -718,5 +732,99 @@ public static partial class CliIndexer
             RejectLinks(path);
             referenceFiles.Add(path, (new("cli-reference:" + relative, relative, "reference", hash, bytes, null) { MtimeNs = IncrementalSyncPlanner.Timestamp(path) }, moduleVersion));
         }
+    }
+
+    private static IReadOnlyList<MarkdownSymbolCandidate> MakeCatalog(HarnessGraphEnvelope graph, SymbolIndex index,
+        IReadOnlyList<CollectedEvidence> evidence, IReadOnlyDictionary<string, string> projectPaths)
+    {
+        var legacy = graph.LegacyReferences.ToLookup(l => l.LegacyId, StringComparer.Ordinal);
+        var occurrences = graph.SymbolOccurrences.ToDictionary(o => o.Id, StringComparer.Ordinal);
+        var projects = graph.Variants.ToDictionary(v => v.Id, v => projectPaths[v.ProjectId], StringComparer.Ordinal);
+        var types = index.Types.ToDictionary(t => t.Id, StringComparer.Ordinal);
+        var namespaces = index.Namespaces.ToDictionary(n => n.Id, n => n.Name, StringComparer.Ordinal);
+        var externalIds = graph.Nodes.Where(n => n.Kind == HarnessNodeKind.ExternalSymbol)
+            .Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+        var workspaceUuid = Guid.ParseExact(graph.WorkspaceId[3..], "N");
+        var result = new List<MarkdownSymbolCandidate>();
+        foreach (var type in index.Types)
+            Add(type.Id, type.FullName, type.Name, type.DocumentationId, type.NamespaceId is { } ns ? namespaces.GetValueOrDefault(ns) : null);
+        foreach (var member in index.Members)
+        {
+            var type = types[member.TypeId];
+            Add(member.Id, type.FullName + "." + member.Name, member.Name, member.DocumentationId,
+                type.NamespaceId is { } ns ? namespaces.GetValueOrDefault(ns) : null);
+        }
+
+        (string Legacy, string Assembly, string Signature, string Name)? previous = null;
+        var external = evidence.Where(e => e.TargetIsExternal && e.TargetSymbol is not null)
+            .Select(e => e.TargetSymbol!)
+            .Distinct<HarnessTargetSymbol>(ReferenceEqualityComparer.Instance)
+            .Distinct();
+        foreach (var symbol in external.OrderBy(s => s.LegacyTypeId, StringComparer.Ordinal).ThenBy(s => s.LegacyMemberId, StringComparer.Ordinal))
+        {
+            var typeName = symbol.TypeName.StartsWith("global::", StringComparison.Ordinal) ? symbol.TypeName[8..] : symbol.TypeName;
+            var identity = (symbol.LegacyTypeId, symbol.AssemblyIdentity, symbol.TypeCanonicalSignature, typeName);
+            if (previous != identity)
+            {
+                previous = identity;
+                var shortName = typeName.Split('.').Last().Split('<')[0];
+                var docId = symbol.TypeCanonicalSignature.StartsWith("doc:", StringComparison.Ordinal)
+                    ? symbol.TypeCanonicalSignature[4..] : null;
+                if (legacy.Contains(symbol.LegacyTypeId))
+                    Add(symbol.LegacyTypeId, typeName, shortName, docId, null);
+                else
+                {
+                    var typeId = HarnessIdentity.ExternalSymbolId(workspaceUuid,
+                        symbol.AssemblyIdentity, "type", symbol.TypeCanonicalSignature);
+                    if (externalIds.Contains(typeId))
+                        result.Add(new(typeId, typeName, shortName, docId));
+                }
+            }
+            if (symbol.LegacyMemberId is { } member)
+            {
+                var documentationId = symbol.CanonicalSignature.Split('|', 2)[0];
+                Add(member, typeName + "." + symbol.Name, symbol.Name,
+                    documentationId.Length > 2 && documentationId[1] == ':' ? documentationId : null, null);
+            }
+        }
+        return Array.AsReadOnly(result.Distinct().ToArray());
+
+        void Add(string oldId, string fullName, string shortName, string? documentationId, string? ns)
+        {
+            foreach (var reference in legacy[oldId])
+            {
+                if (reference.OccurrenceId is null)
+                    continue;
+                var occurrence = occurrences[reference.OccurrenceId];
+                var locations = occurrence.Declarations ?? (occurrence.Location is { } primary ? [primary] : []);
+                if (locations.Count == 0)
+                    result.Add(new(reference.NodeId, fullName, shortName, documentationId,
+                    projects[occurrence.VariantId], ns, occurrence.VariantId));
+                else
+                    foreach (var location in locations)
+                        result.Add(new(reference.NodeId, fullName, shortName, documentationId,
+                            projects[occurrence.VariantId], ns, occurrence.VariantId, location.SourceId));
+            }
+        }
+    }
+
+    private static Dictionary<string, SearchSymbol> Classify(HarnessGraphEnvelope graph, SymbolIndex symbols,
+        IEnumerable<ProjectVariantInfo> variants)
+    {
+        var testVariants = variants.Where(v => v.Kind == "test").Select(v => v.VariantKey).ToHashSet();
+        var typeById = symbols.Types.ToDictionary(t => t.Id);
+        var attributes = symbols.Types.ToDictionary(t => t.Id, t => new SearchSymbol(testVariants.Contains(t.ProjectVariantId),
+            t.Kind == "interface", t.Accessibility == "public", t.FullName));
+        foreach (var member in symbols.Members)
+            attributes[member.Id] = new(testVariants.Contains(member.ProjectVariantId),
+                typeById.TryGetValue(member.TypeId, out var parent) && parent.Kind == "interface", false, member.Signature);
+        return graph.LegacyReferences.Where(r => attributes.ContainsKey(r.LegacyId)).GroupBy(r => r.NodeId)
+            .ToDictionary(g => g.Key, g =>
+            {
+                if (g.Count() == 1) return attributes[g.First().LegacyId];
+                var group = g.Select(r => attributes[r.LegacyId]).ToArray();
+                return new SearchSymbol(group.All(s => s.Test), group.All(s => s.Contract), group.Any(s => s.Public),
+                    string.Join(" ", group.Select(s => s.Signature).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)));
+            });
     }
 }

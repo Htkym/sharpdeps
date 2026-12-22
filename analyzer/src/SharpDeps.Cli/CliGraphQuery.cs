@@ -208,30 +208,4 @@ public static partial class CliApplication
             })
         }, Json);
     }
-
-    private static (string Code, int ExitCode) GraphFailure(Exception error) => error switch
-    {
-        CliFailure failure => (failure.Code, failure.ExitCode),
-        IndexStoreException failure => (failure.Code, ExitFor(failure.Code)),
-        OperationCanceledException => ("CANCELLED", 130),
-        ArgumentException => ("ARGUMENT_INVALID", 2),
-        SqliteException { SqliteErrorCode: SQLitePCL.raw.SQLITE_CANTOPEN } => ("INDEX_OPEN_FAILED", 5),
-        IOException or UnauthorizedAccessException => ("ROOT_ACCESS_DENIED", 5),
-        _ => ("INTERNAL_ERROR", 7)
-    };
-
-    internal static int ExitFor(string code) => code switch
-    {
-        "CANCELLED" => 130,
-        "WORKSPACE_UNTRUSTED" or "INDEX_UNTRUSTED" or "ROOT_ACCESS_DENIED" or "INDEX_OPEN_FAILED" or "INVALID_SOURCE_ENCODING" => 5,
-        "UPDATE_REQUIRED" or "FRESHNESS_UNVERIFIED" or "FRESHNESS_REQUIREMENT_NOT_MET" or "SOURCE_CHANGED_SINCE_SNAPSHOT"
-            or "INDEX_NO_SNAPSHOT" or "INDEX_NOT_FOUND" => 3,
-        "SYMBOL_NOT_FOUND" or "SYMBOL_AMBIGUOUS" or "QUERY_ARGUMENT_INVALID" or "HTTP_GET_DECLARATION_NOT_FOUND" => 2,
-        "QUERY_TIMEOUT" or "PREPARATION_TIMEOUT" or "REQUEST_TIMEOUT" or "INDEX_PREPARATION_BUSY" or "INCOMPLETE_RESULT" or "OUTPUT_BUDGET_TOO_SMALL" => 4,
-        "COORDINATOR_SUPERSEDED" => 3,
-        _ when code.StartsWith("COORDINATOR_", StringComparison.Ordinal) => 6,
-        _ when code.Contains("CURSOR", StringComparison.Ordinal) || code.StartsWith("INDEX_", StringComparison.Ordinal) => 6,
-        _ => 4
-    };
-
 }

@@ -45,13 +45,27 @@ internal static class IncrementalSyncPlanner
         return valid;
     }
 
+    internal static bool Current(IndexWriter writer, CoordinatorResult previous, CancellationToken token)
+    {
+        using var reader = IndexReader.Open(writer.IndexPath, writer.WorkspaceUuid, token);
+        return reader.Generation == previous.Generation && reader.ReadSummary().Snapshot == previous.SnapshotId;
+    }
+
     internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token)
     {
         var options = update.Options;
         SyncInputs reader;
         try { reader = SyncInputs.Load(options.IndexPath, options.WorkspaceUuid, token); }
         catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { return update; }
-        var plan = Scan(options, reader.Files, reader.Generation, reader.OptionsHash, reader.ExternalInputs, token, reader.TrackedKey);
+        return Plan(update, reader, token);
+    }
+
+    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, SyncInputs reader, CancellationToken token,
+        Task<CliIndexer.Inventory>? discovery = null)
+    {
+        var options = update.Options;
+        var plan = Scan(options, reader.Files, reader.Generation, reader.OptionsHash, reader.ExternalInputs, token,
+            reader.TrackedKey, discovery);
         return update with
         {
             Options = options with { Plan = plan },
@@ -62,7 +76,8 @@ internal static class IncrementalSyncPlanner
     }
 
     internal static SyncPlan Scan(CliIndexOptions options, IReadOnlyList<IndexFile> files, long generation,
-        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token, string? trackedKey = null)
+        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token, string? trackedKey = null,
+        Task<CliIndexer.Inventory>? discovery = null)
     {
         var root = options.Root;
         var rebuild = OptionsHash(options, root, options.Target) != optionsHash;
@@ -75,7 +90,8 @@ internal static class IncrementalSyncPlanner
         var checkExternal = rebuild ? null : Task.Run(() => ExternalUnchanged(external), token);
         try
         {
-            inventory = CliIndexer.DiscoverInputs(root, options.IndexPath, token).GetAwaiter().GetResult().Confirm(root, trackedKey, token);
+            inventory = (discovery ?? CliIndexer.DiscoverInputs(root, options.IndexPath, token))
+                .GetAwaiter().GetResult().Confirm(root, trackedKey, token);
             if (!rebuild) Parallel.For(0, (previous.Length + batch - 1) / batch, settings, CheckBatch);
         }
         catch (AggregateException error)

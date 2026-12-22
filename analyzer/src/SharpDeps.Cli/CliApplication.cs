@@ -11,7 +11,6 @@ using SharpDeps.Index;
 
 public static partial class CliApplication
 {
-    private sealed record CliIssue(string Code, string Message);
     internal static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -80,36 +79,6 @@ public static partial class CliApplication
         return 0;
     }
 
-    private static async Task<int> ReportErrorAsync(Exception error, TextWriter stdout, string[] args,
-        CliArguments? options)
-    {
-        var (code, exit) = error is CliIndexException failure ? (failure.Code, failure.ExitCode) : GraphFailure(error);
-        var message = Message(code, error);
-        var diagnostic = options?.Command == "sync" ? CliIndexDiagnostics.Get(error) : null;
-        if (args.Contains("--json"))
-            await stdout.WriteLineAsync(JsonSerializer.Serialize(new { apiVersion = "1",
-                command = options?.Command, requestId = options?.RequestId ?? "cli",
-                indexDiagnostic = diagnostic, errors = new[] { new CliIssue(code, message) } }, Json));
-        else await stdout.WriteLineAsync(message);
-        return exit;
-    }
-
-    private static string Message(string code, Exception error) => code + (code switch
-    {
-        "INDEX_MISSING" => ": run sharpdeps sync --trusted in the workspace.",
-        "WORKSPACE_UNTRUSTED" => ": use --trusted only for a trusted workspace.",
-        "MCP_MUTATIONS_DISABLED" => ": authorized builds require sharpdeps mcp --trusted --allow-mutations.",
-        "WORKTREE_WATCH_REQUIRES_LOCAL_INDEX" => ": use sync --trusted here or watch --trusted --local-index.",
-        "WORKTREE_BASE_CHANGED" => ": run sharpdeps sync --trusted in this worktree.",
-        "INDEX_OPEN_FAILED" => ": check the saved index and directory permissions.",
-        "TIMEOUT" => ": run 'sharpdeps sync --check' before retrying.",
-        "SYMBOL_AMBIGUOUS" or "SYMBOL_NOT_FOUND" or "QUERY_ARGUMENT_INVALID" when error is IndexStoreException => ": " + error.Message,
-        "SOURCE_CHANGED_SINCE_STAGING" => ": source changed. Run sharpdeps sync --trusted to refresh.",
-        _ when error is McpArgumentException => ": " + error.Message,
-        _ when error is IndexStoreException && code.Contains("SCHEMA", StringComparison.Ordinal) => ": " + error.Message,
-        _ => ""
-    });
-
     private static async Task<int> IndexAsync(CliArguments options, string root, string indexPath,
         TextWriter stdout, TextWriter stderr, CancellationToken token)
     {
@@ -171,34 +140,6 @@ public static partial class CliApplication
         return await SyncReply(stdout, options, result);
     }
 
-    private static async Task<int> SyncReply(TextWriter output, CliArguments options, CoordinatorResult result)
-    {
-        await output.WriteLineAsync(options.Has("json") ? SyncJson(result, options.RequestId) : SyncText(result));
-        return 0;
-    }
-
-    private static string SyncText(CoordinatorResult result)
-        => $"{result.UpdateMode} (epoch: {result.Generation}) {result.Files} files, {result.Nodes} symbols, {result.Edges} edges";
-
-    private static string SyncJson(CoordinatorResult result, string requestId)
-    {
-        using var stream = new MemoryStream();
-        using (var json = new Utf8JsonWriter(stream))
-        {
-            json.WriteStartObject();
-            json.WriteString("requestId", requestId);
-            json.WriteString("syncMode", result.UpdateMode);
-            json.WriteString("workspaceId", result.WorkspaceId);
-            json.WriteString("snapshotId", result.SnapshotId);
-            json.WriteNumber("epoch", result.Generation);
-            json.WriteNumber("files", result.Files);
-            json.WriteNumber("nodes", result.Nodes);
-            json.WriteNumber("edges", result.Edges);
-            json.WriteEndObject();
-        }
-        return System.Text.Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
-    }
-
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task<int> IndexExclusiveAsync(CliArguments options, CoordinatorUpdate update,
         TextWriter stdout, TextWriter stderr, CancellationToken token)
@@ -239,9 +180,6 @@ public static partial class CliApplication
     }
 
     private static readonly TimeSpan WatchResync = TimeSpan.FromSeconds(30);
-
-    private static CoordinatorUpdate WithWorkspace(CoordinatorUpdate update, Guid uuid)
-        => update with { Options = update.Options with { WorkspaceUuid = uuid } };
 
     private static IndexWriter OpenWriter(CliIndexOptions target)
         => IndexWriter.Open(target.Root, target.IndexPath,

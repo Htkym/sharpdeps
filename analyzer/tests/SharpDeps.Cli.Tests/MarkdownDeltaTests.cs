@@ -278,6 +278,43 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task StandaloneSyncRechecksUnreportedSourceEditsBeforePublishingMarkdown()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var options = fixture.Options;
+        await fixture.Restore(token);
+        string[] args = ["sync", "--trusted", "--root", fixture.Root, "--json", "--quiet"];
+        using var output = new StringWriter();
+        Task<int> Sync() => CliApplication.TryStandaloneAsync(args, output, TextWriter.Null, token);
+        Assert.Equal(CliApplication.ManagedCommand, await Sync());
+        Assert.False(File.Exists(options.IndexPath));
+        using (var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true))
+        {
+            (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+            Assert.Equal(CliApplication.ManagedCommand, await Sync());
+        }
+        var guide = Path.Combine(fixture.Root, "Guide.md");
+        File.AppendAllText(guide, "\n## New section\n");
+        var code = Path.Combine(fixture.Root, "Library/Library.cs");
+        var original = File.ReadAllBytes(code);
+        var time = File.GetLastWriteTimeUtc(code);
+        fixture.WriteLibrary("1", 0);
+        File.SetLastWriteTimeUtc(code, time);
+        Assert.Equal(CliApplication.ManagedCommand, await Sync());
+        Assert.Equal("", output.ToString());
+        using (var before = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token))
+            Assert.Equal(1, before.Generation);
+        File.WriteAllBytes(code, original);
+        Assert.Equal(0, await Sync());
+        using var result = JsonDocument.Parse(output.ToString());
+        Assert.Equal("markdown-delta", result.RootElement.GetProperty("syncMode").GetString());
+        using var after = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        Assert.Equal(2, after.Generation);
+        Assert.Contains(after.Snapshot(token).Graph.Nodes, node => node.Anchor == "new-section");
+    }
+
+    [Fact]
     public async Task SyncDoesNotSendAnUpdateToAnEndpointWithoutTheWriterLease()
     {
         using var fixture = new Fixture();

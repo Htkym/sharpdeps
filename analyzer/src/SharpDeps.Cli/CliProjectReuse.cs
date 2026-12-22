@@ -10,10 +10,6 @@ using SharpDeps.Index;
 
 internal static class CliProjectReuse
 {
-    internal static bool IsExecutionDiagnostic(string code) => code is "cli.semanticVariantsLoaded" or "cli.semanticWorkspaceReused"
-        or "cli.projectCollectorsExtracted" or "cli.projectCollectorsReused"
-        || code.StartsWith("cli.projectExtracted.", StringComparison.Ordinal)
-        || code.StartsWith("cli.projectReused.", StringComparison.Ordinal);
     internal sealed record Symbols(IndexedNamespace[] Namespaces, IndexedType[] Types,
         IndexedMember[] Members);
     internal sealed record Extraction(Symbols Symbols, CollectedEvidence[] Evidence, OperationCollectionStats Stats,

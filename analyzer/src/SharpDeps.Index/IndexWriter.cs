@@ -30,7 +30,18 @@ public sealed partial class IndexWriter : IDisposable
     internal string LeaseStartUtc { get; private init; } = "";
     internal Action? BeforePublish { get; set; }
 
+    internal IndexReader ReadCurrent(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var transaction = connection.BeginTransaction(deferred: true);
+        try { return new IndexReader(connection, transaction, IndexPath, leaveOpen: true); }
+        catch { transaction.Dispose(); throw; }
+    }
+
     public static IndexWriter Open(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted)
+        => Open(canonicalRoot, indexPath, workspaceUuid, isTrusted, null);
+
+    internal static IndexWriter Open(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted, Action? acquired)
     {
         RequireTrust(isTrusted);
         var workspace=HarnessIdentity.WorkspaceId(workspaceUuid);
@@ -49,11 +60,11 @@ public sealed partial class IndexWriter : IDisposable
         catch (IOException error) { throw new IndexStoreException("INDEX_BUSY", "Another storage owner holds this index lease.",error); }
         try
         {
-            string started;
+            acquired?.Invoke();
             var existing=File.Exists(path);
             var schemaVersion=existing ? IndexDatabase.InspectHeader(path) : IndexDatabase.CurrentSchemaVersion;
             using var process = Process.GetCurrentProcess();
-            started = process.StartTime.ToUniversalTime().ToString("o");
+            var started = process.StartTime.ToUniversalTime().ToString("o");
             lease.SetLength(0);
             System.Text.Json.JsonSerializer.Serialize(lease, new IndexWriterOwner(process.Id, started, root, path, schemaVersion), LeaseJson.Default.IndexWriterOwner);
             lease.Flush();
@@ -71,7 +82,7 @@ public sealed partial class IndexWriter : IDisposable
             if (existing)
             {
                 using var probe=IndexDatabase.Open(path, SqliteOpenMode.ReadOnly);
-                schemaVersion=IndexDatabase.CheckMetadata(probe,null,workspace);
+                IndexDatabase.CheckIdentity(probe,null,workspace);
             }
             connection=IndexDatabase.Open(path, existing ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadWriteCreate);
             if (existing) schemaVersion=IndexDatabase.CheckMetadata(connection,null,workspace);

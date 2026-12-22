@@ -13,10 +13,12 @@ public sealed partial class IndexReader : IDisposable
     private IndexSnapshot? snapshot;
     private IReadOnlyList<IndexFile>? manifest;
     private bool disposed;
-    internal IndexReader(SqliteConnection connection, SqliteTransaction transaction, string path)
+    private readonly bool leaveOpen;
+    internal IndexReader(SqliteConnection connection, SqliteTransaction transaction, string path, bool leaveOpen = false)
     {
         this.connection = connection;
         this.transaction = transaction;
+        this.leaveOpen = leaveOpen;
         IndexPath = path;
         if (Meta("state_epoch") is not string epoch || !long.TryParse(epoch, System.Globalization.CultureInfo.InvariantCulture, out var generation)
             || generation < 0) throw Invalid();
@@ -219,6 +221,6 @@ public sealed partial class IndexReader : IDisposable
     {
         if (disposed) return;
         disposed = true;
-        try { transaction.Dispose(); } finally { connection.Dispose(); }
+        try { transaction.Dispose(); } finally { if (!leaveOpen) connection.Dispose(); }
     }
 }

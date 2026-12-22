@@ -10,6 +10,11 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
     internal static SyncInputs Load(string indexPath, Guid workspace, CancellationToken token = default)
     {
         using var reader = IndexReader.Open(indexPath, workspace, token);
+        return Read(reader, token);
+    }
+
+    internal static SyncInputs Read(IndexReader reader, CancellationToken token)
+    {
         var coverage = Count("coverage");
         var nodes = Count("node_count");
         var edges = Count("edge_count");

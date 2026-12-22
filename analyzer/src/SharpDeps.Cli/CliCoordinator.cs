@@ -156,12 +156,6 @@ internal sealed class CliCoordinator : IAsyncDisposable
         return await waiter.Completion.Task.WaitAsync(clientToken);
     }
 
-    private bool Current(CoordinatorResult previous, CancellationToken token)
-    {
-        using var reader = IndexReader.Open(writer.IndexPath, writer.WorkspaceUuid, token);
-        return reader.Generation == previous.Generation && reader.ReadSummary().Snapshot == previous.SnapshotId;
-    }
-
     private async Task RunBatchesAsync()
     {
         try
@@ -205,7 +199,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                             ?? IncrementalSyncPlanner.Plan(batch.Attempts == 0 ? batch.Update : batch.Update.RecheckInputs(), operation.Token);
                     }
                     var unchanged = executor != null && batch.Update.Noop is { } previous
-                        && Current(previous, operation.Token);
+                        && IncrementalSyncPlanner.Current(writer, previous, operation.Token);
                     if (!unchanged)
                     {
                         batch.VerifyWatchInputs?.Invoke(operation.Token);

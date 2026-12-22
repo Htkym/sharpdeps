@@ -1,20 +1,15 @@
 namespace SharpDeps.Cli;
 
 using SharpDeps.Analysis.Core.Diagnostics;
-
+using SharpDeps.Analysis.Core.Identity;
 using System.Security.Cryptography;
 using System.Text;
-using Microsoft.CodeAnalysis;
 using Syntamark;
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Analysis.Core.Paths;
 using SharpDeps.Analysis.Markdown;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
 using SharpDeps.Index;
 
 public sealed record CliIndexOptions(string Root, string Target, string IndexPath, Guid WorkspaceUuid,
@@ -78,20 +73,6 @@ public static partial class CliIndexer
         { ".git", ".sharpdeps", "bin", "obj", "node_modules" };
     private const int MaximumWalkEntries = 100_000;
 
-    public static async Task<IndexSnapshot> BuildAsync(CliIndexOptions options, IndexSnapshot? previous,
-        CancellationToken token = default)
-        => (await BuildForPublicationAsync(options, previous, token)).Snapshot;
-
-    public static Task<CliIndexBuild> BuildForPublicationAsync(CliIndexOptions options, IndexSnapshot? previous,
-        CancellationToken token = default)
-        => BuildForPublicationAsync(options, previous, token, null);
-
-    internal static Task<CliIndexBuild> BuildForPublicationAsync(CliIndexOptions options, IndexSnapshot? previous,
-        CancellationToken token, Action<int, int>? afterPartialExtraction, Func<Guid>? allocateIdentity = null,
-        MarkdownPreparedCache.Candidate? preparedCache = null, CliSemanticSession? session = null)
-        => BuildAsync(options, previous, token, allocateIdentity, preparedCache, null,
-            extraction => extraction.AnalyzeCodeAsync(afterPartialExtraction, session));
-
     internal static Task<CliIndexBuild> BuildDocumentsAsync(CliIndexOptions options, IndexReader reader,
         CancellationToken token, MarkdownPreparedCache.Candidate? preparedCache = null)
         => BuildAsync(options, null, token, null, preparedCache, reader, null);
@@ -101,7 +82,7 @@ public static partial class CliIndexer
 
     private static async Task<CliIndexBuild> BuildAsync(CliIndexOptions options, IndexSnapshot? previous,
         CancellationToken token, Func<Guid>? allocateIdentity, MarkdownPreparedCache.Candidate? preparedCache,
-        IndexReader? markdownReader, Func<Extraction, Task<Analysis>>? analyze)
+        IndexReader? markdownReader, Func<Extraction, HashSet<string>, Task<Analysis>>? analyze)
     {
         var stage = "selection";
         string? completed = null;
@@ -126,9 +107,9 @@ public static partial class CliIndexer
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             if (options.TimeoutSeconds != 0)
                 timeout.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
-            var extraction = new Extraction(options, root, target, workspaceId, selectedPaths, token, timeout.Token,
+            var extraction = new Extraction(options, root, target, workspaceId, token, timeout.Token,
                 allocateIdentity, preparedCache, next => { completed = stage; stage = next; });
-            return await extraction.RunAsync(previous, markdownReader, analyze);
+            return await extraction.RunAsync(previous, markdownReader, selectedPaths, analyze);
         }
         catch (Exception error)
         {
@@ -146,7 +127,7 @@ public static partial class CliIndexer
     }
 
     private sealed partial class Extraction(CliIndexOptions options, string root, string target, string workspaceId,
-        HashSet<string> selectedPaths, CancellationToken publicationToken, CancellationToken token,
+        CancellationToken publicationToken, CancellationToken token,
         Func<Guid>? allocateIdentity, MarkdownPreparedCache.Candidate? preparedCache, Action<string> enterStage)
     {
         private readonly string snapshotId = (allocateIdentity?.Invoke() ?? Guid.NewGuid()).ToString("N");
@@ -154,25 +135,25 @@ public static partial class CliIndexer
         private readonly Dictionary<string, (IndexFile File, Guid ModuleVersion)> referenceFiles = new(PathComparer);
         private readonly LithoSharpMarkdownAdapter adapter = new();
         private readonly Dictionary<string, MarkdownPreparedInput> coldDocuments = new(StringComparer.Ordinal);
-        private Dictionary<string, (IndexDocumentIdentity Identity, MarkdownGraphProjection Projection, MarkdownPreparedInput Prepared)>? projected;
-        private System.Runtime.ExceptionServices.ExceptionDispatchInfo? markdownFailure;
+        private Dictionary<string, (IndexDocumentIdentity Identity, MarkdownGraphProjection Projection, MarkdownPreparedInput Prepared)>? Projected { get; set; }
+        private System.Runtime.ExceptionServices.ExceptionDispatchInfo? MarkdownFailure { get; set; }
         private IndexSnapshot? previous;
         private long generation;
         private SyncPlan? plan;
-        private string? trackedKey;
         private string syncMode = "tier2-full";
         private HashSet<string> deltaPaths = [];
         private IReadOnlyList<IndexProject> recipes = [];
         private IReadOnlyDictionary<string, long> external = new Dictionary<string, long>();
-        private IndexSnapshot? contentUpdate;
-        private SourceEdits? editProofs;
+        private IndexSnapshot? ContentUpdate { get; set; }
+        private SourceEdits? EditProofs { get; set; }
+        private string? TrackedKey { get; set; }
         private long inputBytes;
         private int prepareCalls, preparedCacheHits;
-        private Action<CancellationToken>? verifyPackages;
-        private bool stagedPackages;
+        private Action<CancellationToken>? VerifyPackages { get; set; }
+        private bool PackagesVerified { get; set; }
 
         internal async Task<CliIndexBuild> RunAsync(IndexSnapshot? savedSnapshot, IndexReader? markdownReader,
-            Func<Extraction, Task<Analysis>>? analyze)
+            HashSet<string> selectedPaths, Func<Extraction, HashSet<string>, Task<Analysis>>? analyze)
         {
             previous = savedSnapshot;
             enterStage("input-scan");
@@ -221,6 +202,7 @@ public static partial class CliIndexer
             var markdownOnly = plan?.MarkdownOnly == true;
             if (markdownOnly && previous!.Documents.Count > 0 && previous.Graph.Markdown != MarkdownRuntimePin.Identity)
                 throw new CliIndexException("INDEX_REBUILD_REQUIRED", "Run sharpdeps sync to update the Markdown index.");
+            TrackedKey = plan?.TrackedKey;
             if (markdownOnly) syncMode = "markdown-delta";
             deltaPaths = (plan?.Changed ?? []).ToHashSet(StringComparer.Ordinal);
             var optionsHash = markdownOnly ? previous!.OptionsHash : IncrementalSyncPlanner.OptionsHash(options, root, target);
@@ -256,11 +238,11 @@ public static partial class CliIndexer
             else
             {
                 if (analyze == null) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
-                (classification, graph, catalogSymbols, diagnostics) = await analyze(this);
+                (classification, graph, catalogSymbols, diagnostics) = await analyze(this, selectedPaths);
             }
 
-            if (contentUpdate != null)
-                return PreparePublication(contentUpdate);
+            if (ContentUpdate != null)
+                return PreparePublication(ContentUpdate);
 
             var sourceNodes = manifest.Values.Where(input => input.File.Kind != "javascript" &&
                 (!markdownOnly || deltaPaths.Contains(input.File.RelativePath))).Select(input => new HarnessNode("cli-file:" + input.File.SourceId,
@@ -272,7 +254,7 @@ public static partial class CliIndexer
             if (!markdownOnly) graph = graph with { Edges = [] };
             var codeCatalog = graph;
             enterStage("markdown-extraction");
-            markdownFailure?.Throw();
+            MarkdownFailure?.Throw();
             MarkdownSymbolResolver.CatalogIndex? names = null;
             var reuseDocuments = syncMode == "tier1a-local" && previous?.DocumentGraph != null &&
                 CanKeepDocuments(previous, manifest, codeCatalog, catalogSymbols, token, ref names);
@@ -314,7 +296,7 @@ public static partial class CliIndexer
                 var match = matchesByPath[item.Input.File.RelativePath];
                 if (match.Reason == "duplicate-explicit-id")
                     throw new CliIndexException("CLI_MARKDOWN_ID_AMBIGUOUS");
-                if (projected == null || !projected.TryGetValue(item.Input.File.SourceId, out var document))
+                if (Projected == null || !Projected.TryGetValue(item.Input.File.SourceId, out var document))
                 {
                     var uuid = match.DocumentUuid ?? (allocateIdentity?.Invoke() ?? Guid.NewGuid());
                     document = ProjectDocument(item.Input, item.Prepared, uuid, previousByUuid.GetValueOrDefault(uuid));
@@ -395,9 +377,9 @@ public static partial class CliIndexer
             var snapshot = new IndexSnapshot(graph, indexedFiles,
                 identities.OrderBy(d => d.RelativePath, StringComparer.Ordinal).ToArray(), [], search, generatedBodies, packageBodies)
             {
-                EditProofs = editProofs,
+                EditProofs = EditProofs,
                 ProjectedRelations = semanticEdges,
-                TrackedKey = trackedKey,
+                TrackedKey = TrackedKey,
                 WatchGuard = markdownOnly ? plan!.VerifyChanges : null,
                 Partition = markdownOnly ? previous!.Partition : null,
                 OmittedCodeNodes = markdownOnly ? previous!.OmittedCodeNodes : 0,
@@ -413,9 +395,9 @@ public static partial class CliIndexer
 
             CliIndexBuild PreparePublication(IndexSnapshot snapshot)
             {
-                if (!stagedPackages && verifyPackages != null)
+                if (!PackagesVerified && VerifyPackages != null)
                     using (PhaseMetrics.Measure("package.verify-staging"))
-                        verifyPackages(token);
+                        VerifyPackages(token);
                 CountPublication(snapshot, inputBytes, prepareCalls, preparedCacheHits);
                 token.ThrowIfCancellationRequested();
                 if (!markdownOnly)
@@ -444,7 +426,7 @@ public static partial class CliIndexer
                         VerifyInventory(root, options.IndexPath, directories, snapshot.Documents, external, publicationToken);
                     }
                     using (PhaseMetrics.Measure("package.verify-publication"))
-                        verifyPackages?.Invoke(publicationToken);
+                        VerifyPackages?.Invoke(publicationToken);
                 })
                 {
                     SyncMode = syncMode,
@@ -580,7 +562,7 @@ public static partial class CliIndexer
             Markdown = saved.Nodes.Any(n => n.Kind == HarnessNodeKind.Document && !removed.Contains(n.Id)) ? saved.Markdown : null,
             Diagnostics = (saved.Diagnostics ?? []).Where(d => !d.Code.StartsWith("markdown.", StringComparison.Ordinal)
                 && !d.Code.StartsWith("cli.documentIdentity", StringComparison.Ordinal)
-                && d.Code != "cli.semanticGraphReused" && !CliProjectReuse.IsExecutionDiagnostic(d.Code)).ToArray()
+                && d.Code != "cli.semanticGraphReused" && !CliIndexDiagnostics.IsExecutionDiagnostic(d.Code)).ToArray()
         };
     }
 
@@ -856,81 +838,6 @@ public static partial class CliIndexer
     private static string InsideRoot(string root, string path) => CliPaths.InRoot(root, path);
     private static void RejectLinks(string path) => CliPaths.RejectLinks(path);
 
-    private static IReadOnlyList<MarkdownSymbolCandidate> MakeCatalog(HarnessGraphEnvelope graph, SymbolIndex index,
-        IReadOnlyList<CollectedEvidence> evidence, IReadOnlyDictionary<string, string> projectPaths)
-    {
-        var legacy = graph.LegacyReferences.ToLookup(l => l.LegacyId, StringComparer.Ordinal);
-        var occurrences = graph.SymbolOccurrences.ToDictionary(o => o.Id, StringComparer.Ordinal);
-        var projects = graph.Variants.ToDictionary(v => v.Id, v => projectPaths[v.ProjectId], StringComparer.Ordinal);
-        var types = index.Types.ToDictionary(t => t.Id, StringComparer.Ordinal);
-        var namespaces = index.Namespaces.ToDictionary(n => n.Id, n => n.Name, StringComparer.Ordinal);
-        var externalIds = graph.Nodes.Where(n => n.Kind == HarnessNodeKind.ExternalSymbol)
-            .Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
-        var workspaceUuid = Guid.ParseExact(graph.WorkspaceId[3..], "N");
-        var result = new List<MarkdownSymbolCandidate>();
-        foreach (var type in index.Types)
-            Add(type.Id, type.FullName, type.Name, type.DocumentationId, type.NamespaceId is { } ns ? namespaces.GetValueOrDefault(ns) : null);
-        foreach (var member in index.Members)
-        {
-            var type = types[member.TypeId];
-            Add(member.Id, type.FullName + "." + member.Name, member.Name, member.DocumentationId,
-                type.NamespaceId is { } ns ? namespaces.GetValueOrDefault(ns) : null);
-        }
-
-        (string Legacy, string Assembly, string Signature, string Name)? previous = null;
-        var external = evidence.Where(e => e.TargetIsExternal && e.TargetSymbol is not null)
-            .Select(e => e.TargetSymbol!)
-            .Distinct<HarnessTargetSymbol>(ReferenceEqualityComparer.Instance)
-            .Distinct();
-        foreach (var symbol in external.OrderBy(s => s.LegacyTypeId, StringComparer.Ordinal).ThenBy(s => s.LegacyMemberId, StringComparer.Ordinal))
-        {
-            var typeName = symbol.TypeName.StartsWith("global::", StringComparison.Ordinal) ? symbol.TypeName[8..] : symbol.TypeName;
-            var identity = (symbol.LegacyTypeId, symbol.AssemblyIdentity, symbol.TypeCanonicalSignature, typeName);
-            if (previous != identity)
-            {
-                previous = identity;
-                var shortName = typeName.Split('.').Last().Split('<')[0];
-                var docId = symbol.TypeCanonicalSignature.StartsWith("doc:", StringComparison.Ordinal)
-                    ? symbol.TypeCanonicalSignature[4..] : null;
-                if (legacy.Contains(symbol.LegacyTypeId))
-                    Add(symbol.LegacyTypeId, typeName, shortName, docId, null);
-                else
-                {
-                    var typeId = HarnessIdentity.ExternalSymbolId(workspaceUuid,
-                        symbol.AssemblyIdentity, "type", symbol.TypeCanonicalSignature);
-                    if (externalIds.Contains(typeId))
-                        result.Add(new(typeId, typeName, shortName, docId));
-                }
-            }
-            if (symbol.LegacyMemberId is { } member)
-            {
-                // HarnessSignatureOf keeps the real documentation ID as its first field.
-                var documentationId = symbol.CanonicalSignature.Split('|', 2)[0];
-                Add(member, typeName + "." + symbol.Name, symbol.Name,
-                    documentationId.Length > 2 && documentationId[1] == ':' ? documentationId : null, null);
-            }
-        }
-        return Array.AsReadOnly(result.Distinct().ToArray());
-
-        void Add(string oldId, string fullName, string shortName, string? documentationId, string? ns)
-        {
-            foreach (var reference in legacy[oldId])
-            {
-                if (reference.OccurrenceId is null)
-                    continue;
-                var occurrence = occurrences[reference.OccurrenceId];
-                var locations = occurrence.Declarations ?? (occurrence.Location is { } primary ? [primary] : []);
-                if (locations.Count == 0)
-                    result.Add(new(reference.NodeId, fullName, shortName, documentationId,
-                    projects[occurrence.VariantId], ns, occurrence.VariantId));
-                else
-                    foreach (var location in locations)
-                        result.Add(new(reference.NodeId, fullName, shortName, documentationId,
-                            projects[occurrence.VariantId], ns, occurrence.VariantId, location.SourceId));
-            }
-        }
-    }
-
     private static bool CanKeepDocuments(IndexSnapshot previous, Dictionary<string, InputText> manifest,
         HarnessGraphEnvelope graph, IReadOnlyList<MarkdownSymbolCandidate> catalog, CancellationToken token,
         ref MarkdownSymbolResolver.CatalogIndex? names)
@@ -1000,26 +907,6 @@ public static partial class CliIndexer
     }
 
     private readonly record struct SearchSymbol(bool Test, bool Contract, bool Public, string Signature);
-
-    private static Dictionary<string, SearchSymbol> Classify(HarnessGraphEnvelope graph, SymbolIndex symbols,
-        IEnumerable<ProjectVariantInfo> variants)
-    {
-        var testVariants = variants.Where(v => v.Kind == "test").Select(v => v.VariantKey).ToHashSet();
-        var typeById = symbols.Types.ToDictionary(t => t.Id);
-        var attributes = symbols.Types.ToDictionary(t => t.Id, t => new SearchSymbol(testVariants.Contains(t.ProjectVariantId),
-            t.Kind == "interface", t.Accessibility == "public", t.FullName));
-        foreach (var member in symbols.Members)
-            attributes[member.Id] = new(testVariants.Contains(member.ProjectVariantId),
-                typeById.TryGetValue(member.TypeId, out var parent) && parent.Kind == "interface", false, member.Signature);
-        return graph.LegacyReferences.Where(r => attributes.ContainsKey(r.LegacyId)).GroupBy(r => r.NodeId)
-            .ToDictionary(g => g.Key, g =>
-            {
-                if (g.Count() == 1) return attributes[g.First().LegacyId];
-                var group = g.Select(r => attributes[r.LegacyId]).ToArray();
-                return new SearchSymbol(group.All(s => s.Test), group.All(s => s.Contract), group.Any(s => s.Public),
-                    string.Join(" ", group.Select(s => s.Signature).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)));
-            });
-    }
 
     private static IReadOnlyList<IndexSearchText> MakeSearch(HarnessGraphEnvelope graph,
         IReadOnlyList<IndexFile> files, IEnumerable<MarkdownGraphProjection> markdown,
