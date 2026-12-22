@@ -3,7 +3,6 @@ namespace SharpDeps.Index;
 using System.Buffers.Binary;
 using System.IO.Compression;
 using Microsoft.Data.Sqlite;
-using System.Text.Json;
 
 internal static class IndexDatabase
 {
@@ -128,7 +127,7 @@ internal static class IndexDatabase
         string sql, IReadOnlySet<string>? keys = null)
     {
         using var command = Command(connection, transaction, sql);
-        if (keys != null) command.Parameters.AddWithValue("$keys", JsonSerializer.Serialize(keys));
+        if (keys != null) command.Parameters.AddWithValue("$keys", IndexJson.Text(keys));
         using var rows = command.ExecuteReader();
         var ids = new Dictionary<string,int>();
         while (rows.Read()) ids.Add(rows.GetString(0), rows.GetInt32(1));

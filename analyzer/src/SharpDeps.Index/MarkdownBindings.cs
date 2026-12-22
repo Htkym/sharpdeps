@@ -78,7 +78,7 @@ internal static class MarkdownBindings
             writer.Write(compressed);
         });
         var paths = ids.Where(p => !p.Key.StartsWith("hsym_", StringComparison.Ordinal)).ToDictionary();
-        var packed = IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(paths), quality: 4);
+        var packed = IndexDatabase.CompressCache(IndexJson.Bytes(paths), quality: 4);
         var data = stream.ToArray();
         var revision = Guid.NewGuid().ToByteArray();
         const string keys = "('symbol_ids','markdown_bindings','markdown_hash')";
@@ -102,7 +102,7 @@ internal static class MarkdownBindings
         var packed = (byte[])meta("symbol_ids");
         var data = (byte[])meta("markdown_bindings");
         if (!Digest(packed, data).AsSpan().SequenceEqual((byte[])meta("markdown_hash"))) throw new InvalidDataException();
-        var paths = JsonSerializer.Deserialize<Dictionary<string,int>>(IndexDatabase.Expand(packed))!;
+        var paths = IndexJson.Expand<Dictionary<string,int>>(packed)!;
         using var reader = new SnapshotDecoder(new MemoryStream(data), token);
         var workspace = reader.Required();
         long remaining = IndexSnapshotValidator.MaximumInputTotalBytes;

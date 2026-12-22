@@ -2,7 +2,6 @@ namespace SharpDeps.Index;
 
 using SharpDeps.Analysis.Contracts.Harness;
 using System.Text.Json.Serialization;
-using System.Text.Json;
 
 /// <summary>The owner supplies a complete, bounded input manifest, including analysis configuration files.</summary>
 public sealed record IndexFile(string SourceId, string RelativePath, string Kind, string ContentHash,
@@ -16,7 +15,7 @@ public sealed record IndexProject(string Name, string Path, string Tfm, byte[] C
     byte[] ApiHash, byte[] BuildCache)
 {
     public IndexReference[] References { get; init; } = [];
-    internal byte[] EncodeReferences() => IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(References), 1);
+    internal byte[] EncodeReferences() => IndexDatabase.CompressCache(IndexJson.Bytes(References), 1);
     private readonly byte[] bytes = BuildCache;
     private readonly int? expandedLength;
 

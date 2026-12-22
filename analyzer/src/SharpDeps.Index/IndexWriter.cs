@@ -3,7 +3,6 @@ namespace SharpDeps.Index;
 using SharpDeps.Analysis.Core.Diagnostics;
 
 using System.Diagnostics;
-using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using SharpDeps.Analysis.Contracts.Harness;
@@ -56,7 +55,7 @@ public sealed partial class IndexWriter : IDisposable
             using var process = Process.GetCurrentProcess();
             started = process.StartTime.ToUniversalTime().ToString("o");
             lease.SetLength(0);
-            JsonSerializer.Serialize(lease, new IndexWriterOwner(process.Id, started, root, path, schemaVersion), IndexStage.Json);
+            System.Text.Json.JsonSerializer.Serialize(lease, new IndexWriterOwner(process.Id, started, root, path, schemaVersion), LeaseJson.Default.IndexWriterOwner);
             lease.Flush();
             var connection = Connect(path, workspace, existing, schemaVersion);
             return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion) { Created = !existing, LeaseStartUtc = started };
@@ -189,7 +188,7 @@ public sealed partial class IndexWriter : IDisposable
                 void UpdateContent()
                 {
                     var rebound = Scalar("SELECT value FROM meta WHERE key='rebound_sources'") is byte[] data
-                        ? JsonSerializer.Deserialize<Dictionary<string,string>>(IndexDatabase.Expand(data))! : new Dictionary<string,string>();
+                        ? IndexJson.Expand<Dictionary<string,string>>(data)! : new Dictionary<string,string>();
                     foreach (var file in verified)
                     {
                         if (file.Kind != "source" || !previous!.SourceLayouts!.TryGetValue(file.SourceId, out var shape)
@@ -207,7 +206,7 @@ public sealed partial class IndexWriter : IDisposable
                             Execute("UPDATE files SET mtime_ns=$time WHERE path=$path AND sha256=$hash",
                                 ("$time",file.MtimeNs), ("$path",file.RelativePath), ("$hash",Convert.FromHexString(file.ContentHash)));
                     }
-                    Meta("rebound_sources", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(rebound)));
+                    Meta("rebound_sources", IndexDatabase.Compress(IndexJson.Bytes(rebound)));
                     if (snapshot.SourcePartition is { } delta)
                     {
                         if (verified.Count != 1 || verified[0].SourceId != delta.SourceId ||
@@ -223,8 +222,8 @@ public sealed partial class IndexWriter : IDisposable
                         {
                             var bindings = Scalar("SELECT value FROM meta WHERE key='source_bindings'") is byte[] priorBindings
                                 ? ReferenceChanges.Decode(priorBindings).Merge(delta.References) : delta.References;
-                            Meta("source_bindings", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(bindings)));
-                            Meta("body_names", IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(bindings.ReferenceNames().Distinct())));
+                            Meta("source_bindings", IndexDatabase.Compress(IndexJson.Bytes(bindings)));
+                            Meta("body_names", IndexDatabase.Compress(IndexJson.Bytes(bindings.ReferenceNames().Distinct())));
                         }
                         var path = verified[0].RelativePath;
                         var file = Convert.ToInt32(IndexDatabase.Scalar(connection, transaction,
@@ -249,7 +248,7 @@ public sealed partial class IndexWriter : IDisposable
                     }
                     if (snapshot.SourcePartition != null)
                     {
-                        Meta("source_layouts", IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(snapshot.SourceLayouts)));
+                        Meta("source_layouts", IndexDatabase.CompressCache(IndexJson.Bytes(snapshot.SourceLayouts)));
                     }
                     for (var i = 0; i < snapshot.Projects.Count; i++)
                     {
@@ -286,7 +285,7 @@ public sealed partial class IndexWriter : IDisposable
                 Meta("snapshot_id", graph.SnapshotId);
                 Meta("manifest", manifest.GetAwaiter().GetResult().Hash);
                 Meta("coverage", (int)graph.Coverage);
-                Meta("variant_ids", JsonSerializer.Serialize(variants));
+                Meta("variant_ids", IndexJson.Text(variants));
                 Meta("node_count", snapshot.TotalNodes);
                 Meta("edge_count", snapshot.TotalEdges);
                 Meta("options_hash", snapshot.OptionsHash ?? "");
@@ -307,7 +306,7 @@ public sealed partial class IndexWriter : IDisposable
                 if (parts.Code != null || snapshot.ContentOnly && previous!.EditProofs != snapshot.EditProofs)
                 {
                     if (snapshot.EditProofs is { } proofs && (proofs.Files.Count > 0 || proofs.Owners.Count > 0))
-                        Meta("edit_proofs", IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(proofs)));
+                        Meta("edit_proofs", IndexDatabase.CompressCache(IndexJson.Bytes(proofs)));
                     else Execute("DELETE FROM meta WHERE key='edit_proofs'");
                 }
                 if (parts.Code != null)

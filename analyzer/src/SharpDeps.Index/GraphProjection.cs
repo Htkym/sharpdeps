@@ -2,7 +2,6 @@ namespace SharpDeps.Index;
 
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Diagnostics;
@@ -312,7 +311,7 @@ internal static class GraphProjection
                     MarkdownBindings.Write(snapshot, codeIds, nodes, insert, token);
                 insert("INSERT OR REPLACE INTO meta VALUES('code_terms_recoverable',$recoverable)", ("$recoverable",recoverable ? 1 : 0));
                 insert("DELETE FROM generated_bodies WHERE content_hash NOT IN (SELECT sha256 FROM stored_files)");
-                insert("INSERT OR REPLACE INTO meta VALUES('public_types',$public)", ("$public",JsonSerializer.Serialize(publicTypes)));
+                insert("INSERT OR REPLACE INTO meta VALUES('public_types',$public)", ("$public",IndexJson.Text(publicTypes)));
             }
         }
         if (snapshot.Partition?.Retained.Count > 0)

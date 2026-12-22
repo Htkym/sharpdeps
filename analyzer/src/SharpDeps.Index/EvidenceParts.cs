@@ -3,7 +3,6 @@ namespace SharpDeps.Index;
 using SharpDeps.Analysis.Contracts.Harness;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Text.Json;
 
 internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Markdown, int CodeEdges, byte[]? Layouts = null,
     byte[]? MarkdownInputs = null, long CodeSearchLength = 0, bool Unscoped = false, RelationChunk[]? Chunks = null)
@@ -101,7 +100,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
             !custom.Contains(f.SourceId) && lines.ContainsKey(f.SourceId))
             .ToDictionary(f => f.SourceId, f => Layout(lines[f.SourceId]));
         return new(detailBytes, edges, markdown, relations.Graph.Edges.Count,
-            IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(layouts)),
+            IndexDatabase.CompressCache(IndexJson.Bytes(layouts)),
             lookupBytes, SearchLength(details.SearchText), unscoped, chunks) { DocumentParts = fragments };
     }
 
@@ -206,7 +205,7 @@ public sealed partial class IndexReader
 
     internal SourceEdits? EditProofs => field ??= IndexDatabase.Scalar(connection, transaction,
         "SELECT value FROM meta WHERE key='edit_proofs'") is byte[] data
-            ? JsonSerializer.Deserialize<SourceEdits>(IndexDatabase.Expand(data)) : null;
+            ? IndexJson.Expand<SourceEdits>(data) : null;
 
     internal IndexSnapshot ForSourceEdit(CancellationToken token)
         => ReadSnapshot(true, true, token, sourceOnly: true);
@@ -231,5 +230,5 @@ public sealed partial class IndexReader
 
     private Dictionary<string,string>? ReadMap(string key) =>
         IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key=$key", ("$key", key)) is byte[] data
-            ? JsonSerializer.Deserialize<Dictionary<string,string>>(IndexDatabase.Expand(data)) : null;
+            ? IndexJson.Expand<Dictionary<string,string>>(data) : null;
 }

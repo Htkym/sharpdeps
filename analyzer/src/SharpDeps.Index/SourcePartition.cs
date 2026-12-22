@@ -14,7 +14,7 @@ internal sealed record ExternalReference(HarnessNode Node, HarnessSymbolOccurren
 internal sealed record ReferenceChanges(ExternalReference[] Added, ExternalReference[] Removed)
 {
     internal static ReferenceChanges Decode(byte[] data) =>
-        JsonSerializer.Deserialize<ReferenceChanges>(IndexDatabase.Expand(data)) ?? throw Invalid();
+        IndexJson.Expand<ReferenceChanges>(data) ?? throw Invalid();
 
     internal ReferenceChanges Merge(ReferenceChanges next)
     {
@@ -73,7 +73,7 @@ internal sealed record SourcePartition(string SourceId, int Length, int Previous
 
     internal byte[] Encode()
     {
-        var bytes = IndexDatabase.Compress(JsonSerializer.SerializeToUtf8Bytes(this));
+        var bytes = IndexDatabase.Compress(IndexJson.Bytes(this));
         return [..SHA256.HashData(bytes), ..bytes];
     }
 
@@ -82,7 +82,7 @@ internal sealed record SourcePartition(string SourceId, int Length, int Previous
         try
         {
             if (data.Length <= 32 || !data.AsSpan(0,32).SequenceEqual(SHA256.HashData(data.AsSpan(32)))) throw Invalid();
-            var partition = JsonSerializer.Deserialize<SourcePartition>(IndexDatabase.Expand(data[32..]));
+            var partition = IndexJson.Expand<SourcePartition>(data[32..]);
             return partition is { Fits: true } ? partition : throw Invalid();
         }
         catch (Exception e) when (e is JsonException or InvalidDataException or InvalidOperationException) { throw Invalid(); }

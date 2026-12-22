@@ -43,7 +43,7 @@ public sealed partial class IndexReader : IDisposable
         ?? throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", $"Missing {key}.");
     public (string Workspace, string Snapshot, long Generation, HarnessCoverage Coverage, string[] Variants, int Count) ReadSummary()
     {
-        var variants = JsonSerializer.Deserialize<string[]>((string)Meta("variant_ids"))!;
+        var variants = JsonSerializer.Deserialize((string)Meta("variant_ids"), IndexJson.Default.StringArray)!;
         return ((string)Meta("workspace_id"), (string)Meta("snapshot_id"), Generation, (HarnessCoverage)Convert.ToInt32(Meta("coverage")), variants.Take(64).ToArray(), variants.Length);
     }
 
@@ -164,7 +164,7 @@ public sealed partial class IndexReader : IDisposable
             var references = IndexDatabase.Expand((byte[])rows[7], remaining);
             remaining -= references.Length;
             projects.Add(new(rows.GetString(0),rows.GetString(1),rows.GetString(2),(byte[])rows[3],(byte[])rows[4],
-                (byte[])rows[5],bytes) { References = JsonSerializer.Deserialize<IndexReference[]>(references) ?? throw Invalid() });
+                (byte[])rows[5],bytes) { References = IndexJson.Read<IndexReference[]>(references) ?? throw Invalid() });
         }
         return projects;
     }

@@ -20,21 +20,24 @@ internal sealed record CoordinatorReply(int Protocol, Guid Instance, string Requ
     public CliIndexDiagnostic? IndexDiagnostic { get; init; }
 }
 
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false, MaxDepth = 8)]
+[JsonSerializable(typeof(CoordinatorOwner))]
+[JsonSerializable(typeof(CoordinatorRequest))]
+[JsonSerializable(typeof(CoordinatorReply))]
+internal partial class CoordinatorJson : JsonSerializerContext;
+
 internal static class CoordinatorProtocol
 {
     internal const int Version = 1;
     internal const int MaximumFrameBytes = 64 * 1024;
-    private static readonly JsonSerializerOptions Json = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        AllowDuplicateProperties = false,
-        MaxDepth = 8
-    };
+
+    private static System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> Message<T>()
+        => (System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>)CoordinatorJson.Default.GetTypeInfo(typeof(T))!;
 
     internal static async Task WriteAsync<T>(Stream stream, T value, CancellationToken token)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, Json);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, Message<T>());
         if (bytes.Length > MaximumFrameBytes) throw new CliFailure("COORDINATOR_FRAME_INVALID", 6);
         var header = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(header, bytes.Length);
@@ -59,7 +62,7 @@ internal static class CoordinatorProtocol
         try
         {
             if (!System.Text.Unicode.Utf8.IsValid(bytes)) throw new CliFailure("COORDINATOR_FRAME_INVALID", 6);
-            return JsonSerializer.Deserialize<T>(bytes, Json)
+            return JsonSerializer.Deserialize(bytes, Message<T>())
                 ?? throw new CliFailure("COORDINATOR_FRAME_INVALID", 6);
         }
         catch (JsonException) { throw new CliFailure("COORDINATOR_FRAME_INVALID", 6); }
@@ -94,7 +97,7 @@ internal static class CoordinatorProtocol
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(stream, owner, Json);
+                JsonSerializer.Serialize(stream, owner, CoordinatorJson.Default.CoordinatorOwner);
             }
             if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             CliPaths.RejectLinks(path);
