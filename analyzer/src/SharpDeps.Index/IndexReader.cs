@@ -37,8 +37,6 @@ public sealed partial class IndexReader : IDisposable
     public int NodeCount => Count("node_count", "symbols");
     public int EdgeCount => Count("edge_count", "edges");
     public IReadOnlyDictionary<string,long> ExternalInputs => SyncInputs.External(this);
-    internal IReadOnlyList<HarnessGraphDiagnostic> Diagnostics => Snapshot().Graph.Diagnostics ?? [];
-    internal SQLitePCL.sqlite3 Handle => connection.Handle ?? throw new ObjectDisposedException(nameof(IndexReader));
     internal SqliteCommand Command(string sql, params (string Name, object? Value)[] args)
         => IndexDatabase.Command(connection, transaction, sql, args);
     internal object Meta(string key) => IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key=$key", ("$key",key))
@@ -91,8 +89,9 @@ public sealed partial class IndexReader : IDisposable
 
         var header = ReadSourceHeader(token);
         var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token);
+        var rebound = ReadMap("rebound_sources");
         if (docs.Graph.WorkspaceId != header.Graph.WorkspaceId || docs.Graph.SnapshotId != (string)Meta("markdown_snapshot_id")
-            || docs.Graph.Generation > Generation || docs.Graph.Generation != Generation && ReadMap("rebound_sources") == null)
+            || docs.Graph.Generation > Generation || docs.Graph.Generation != Generation && rebound == null)
             throw Invalid();
         var prior = header with
         {
@@ -101,7 +100,7 @@ public sealed partial class IndexReader : IDisposable
                 Nodes = header.Graph.Nodes.Concat(docs.Graph.Nodes).ToArray(), Markdown = docs.Graph.Markdown
             },
             DocumentGraph = docs.Graph, Documents = docs.Documents, SearchText = docs.SearchText,
-            ReboundSources = ReadMap("rebound_sources")
+            ReboundSources = rebound
         };
         return ReadSnapshot(true, false, token, selected: prior);
     }
@@ -128,7 +127,8 @@ public sealed partial class IndexReader : IDisposable
         }
         var graph = saved.Graph;
         saved = saved with { Files = files, Projects = projects, ExternalInputs = ExternalInputs,
-            GeneratedBodies = generated.Count == 0 ? null : generated, PackageBodies = packages.Count == 0 ? null : packages };
+            GeneratedBodies = generated.Count == 0 ? null : generated.AsReadOnly(),
+            PackageBodies = packages.Count == 0 ? null : packages.AsReadOnly() };
         if (saved.Partition == null) IndexSnapshotValidator.Validate(saved,token);
         if (graph.Generation != Generation || graph.WorkspaceId != (string)Meta("workspace_id") ||
             graph.SnapshotId != (string)Meta("snapshot_id") || IndexStage.ComputeManifestHash(files) != ManifestHash) throw Invalid();
@@ -137,16 +137,16 @@ public sealed partial class IndexReader : IDisposable
         {
             Graph = graph with
             {
-                Nodes = graph.Nodes.ToList().AsReadOnly(), Edges = graph.Edges.ToList().AsReadOnly(),
-                Variants = graph.Variants.ToList().AsReadOnly(), LegacyReferences = graph.LegacyReferences.ToList().AsReadOnly(),
-                SymbolOccurrences = graph.SymbolOccurrences.Select(o => o with { Declarations = o.Declarations?.ToList().AsReadOnly() }).ToList().AsReadOnly(),
+                Nodes = Freeze(graph.Nodes), Edges = Freeze(graph.Edges),
+                Variants = Freeze(graph.Variants), LegacyReferences = Freeze(graph.LegacyReferences),
+                SymbolOccurrences = Freeze(graph.SymbolOccurrences.Select(o => o with { Declarations = o.Declarations?.ToList().AsReadOnly() })),
                 Diagnostics = graph.Diagnostics?.ToList().AsReadOnly()
             },
-            Files = files.ToList().AsReadOnly(), Aliases = saved.Aliases.ToList().AsReadOnly(),
-            SearchText = saved.SearchText.ToList().AsReadOnly(),
-            Documents = saved.Documents.Select(d => d with { Sections = d.Sections.ToList().AsReadOnly() }).ToList().AsReadOnly(),
-            GeneratedBodies = saved.GeneratedBodies?.ToList().AsReadOnly(), PackageBodies = saved.PackageBodies?.ToList().AsReadOnly()
+            Aliases = Freeze(saved.Aliases), SearchText = Freeze(saved.SearchText),
+            Documents = Freeze(saved.Documents.Select(d => d with { Sections = Freeze(d.Sections) }))
         };
+
+        static IReadOnlyList<T> Freeze<T>(IEnumerable<T> items) => Array.AsReadOnly(items as T[] ?? items.ToArray());
     }
 
     internal List<IndexProject> ReadProjects(CancellationToken token, string? path = null)
@@ -184,25 +184,29 @@ public sealed partial class IndexReader : IDisposable
     {
         ObjectDisposedException.ThrowIf(disposed,this);
         token.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(term) || term.Length > 128 || term.Any(char.IsControl) || limit is < 1 or > 500)
+        if (string.IsNullOrWhiteSpace(term) || term.Length > 128 || IndexSnapshotValidator.ContainsControlCharacters(term) || limit is < 1 or > 500)
             throw new ArgumentException("Search requires a short literal term and 1..500 results.");
         var query = SearchTokenizer.Match(term);
         if (query.Length == 0) return [];
-        using var progress = new ReadCancellation(connection,token);
         var results = new List<IndexSearchHit>();
         using var command = Command("""
             SELECT c.node_id,bm25(search_fts,0,0,0,10,1) FROM search_fts
             JOIN exact_catalog c ON c.sid=search_fts.rowid WHERE search_fts MATCH $query
             ORDER BY 2,search_fts.rowid LIMIT $limit
             """, ("$query",query), ("$limit",limit));
+        var handle = token.CanBeCanceled ? connection.Handle : null;
+        if (handle != null)
+            SQLitePCL.raw.sqlite3_progress_handler(handle,1000,static state => ((CancellationToken)state).IsCancellationRequested ? 1 : 0, token);
         try
         {
+            token.ThrowIfCancellationRequested();
             using var rows = command.ExecuteReader();
             while (ReadRow(rows,token)) results.Add(new(rows.GetString(0),rows.GetDouble(1),"fts5-unicode61"));
             return results;
         }
         catch (SqliteException e) when (token.IsCancellationRequested && e.SqliteErrorCode == SQLitePCL.raw.SQLITE_INTERRUPT)
         { throw new OperationCanceledException("Saved index search was cancelled.",e,token); }
+        finally { if (handle != null) SQLitePCL.raw.sqlite3_progress_handler(handle,0,null!,null!); }
     }
     private static bool ReadRow(SqliteDataReader rows,CancellationToken token)
     {
@@ -210,21 +214,6 @@ public sealed partial class IndexReader : IDisposable
         var result=rows.Read();
         token.ThrowIfCancellationRequested();
         return result;
-    }
-    private sealed class ReadCancellation : IDisposable
-    {
-        private readonly SQLitePCL.sqlite3? handle;
-        public ReadCancellation(SqliteConnection connection,CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested();
-            if(!token.CanBeCanceled)return;
-            handle=connection.Handle!;
-            SQLitePCL.raw.sqlite3_progress_handler(handle,1000,static state=>((CancellationToken)state).IsCancellationRequested?1:0,token);
-        }
-        public void Dispose()
-        {
-            if(handle is not null)SQLitePCL.raw.sqlite3_progress_handler(handle,0,null!,null!);
-        }
     }
     public void Dispose()
     {
