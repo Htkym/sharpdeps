@@ -21,14 +21,18 @@ def summarize(samples):
 
 
 @contextmanager
-def client(root, cli, *flags):
+def client(root, cli, *flags, startup=None):
     sequence = itertools.count(1)
+    spawn = time.perf_counter_ns()
     with subprocess.Popen([*launch(cli), "mcp", "--root", root, "--trusted", *flags], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, encoding="utf-8") as process:
         def call(tool, arguments):
             start = time.perf_counter_ns()
             result = rpc(process, "tools/call", {"name": tool, "arguments": arguments}, next(sequence))
             elapsed = elapsed_ms(start)
+            if startup is not None and "total_ms" not in startup:
+                startup["total_ms"] = elapsed_ms(spawn)
+                startup["rss_bytes"] = resident_bytes(process)
             assert not result["isError"], result
             return result["content"][0]["text"], elapsed
 
@@ -37,6 +41,8 @@ def client(root, cli, *flags):
                        "clientInfo": {"name": "sharpdeps-query-verification", "version": "2"}}, next(sequence))
             rpc(process, "notifications/initialized", {})
             listed = rpc(process, "tools/list", {}, next(sequence))
+            if startup is not None:
+                startup["discovery_ms"] = elapsed_ms(spawn)
             size = len(json.dumps(listed, ensure_ascii=False, separators=(",", ":")).encode()) + len(init["instructions"].encode())
             assert size <= 5000
             yield call, size
@@ -48,6 +54,24 @@ def client(root, cli, *flags):
                 process.kill()
                 raise
         assert process.returncode == 0
+
+
+def resident_bytes(process):
+    if sys.platform == "linux":
+        with open(f"/proc/{process.pid}/status") as status:
+            return next(int(row.split()[1]) * 1024 for row in status if row.startswith("VmRSS:"))
+    if sys.platform == "win32":
+        import ctypes as c
+
+        class Counters(c.Structure):
+            _fields_ = [("cb", c.c_uint32), ("faults", c.c_uint32), ("peak", c.c_size_t),
+                        ("working_set", c.c_size_t), ("other", c.c_size_t * 6)]
+
+        counts = Counters()
+        counts.cb = c.sizeof(counts)
+        if not c.windll.psapi.GetProcessMemoryInfo(c.c_void_p(int(process._handle)), c.byref(counts), counts.cb):
+            raise c.WinError()
+        return counts.working_set
 
 
 def check_impact(first, epoch):
