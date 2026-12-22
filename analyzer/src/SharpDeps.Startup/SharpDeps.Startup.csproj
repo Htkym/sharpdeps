@@ -17,7 +17,7 @@
   <ItemGroup>
     <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler" ILCompilerPackVersion="$(RuntimeFrameworkVersion)" />
     <KnownILLinkPack Update="Microsoft.NET.ILLink.Tasks" ILLinkPackVersion="$(RuntimeFrameworkVersion)" />
-    <Compile Include="../SharpDeps.Cli/CliArguments.cs;../SharpDeps.Cli/CliPaths.cs;../SharpDeps.Cli/CliOutput.cs" />
+    <Compile Include="../SharpDeps.Cli/GlobalUsings.cs;../SharpDeps.Cli/CliArguments.cs;../SharpDeps.Cli/CliPaths.cs;../SharpDeps.Cli/CliOutput.cs" />
     <Compile Include="../SharpDeps.Cli/CliGraphAccumulator.cs;../SharpDeps.Cli/CliIndexer.cs;../SharpDeps.Cli/CliIndexDiagnostics.cs" />
     <Compile Include="../SharpDeps.Cli/CoordinatorProtocol.cs;../SharpDeps.Cli/SyncSelection.cs;../SharpDeps.Cli/StandaloneSync.cs" />
     <Compile Include="../SharpDeps.Cli/IncrementalSyncPlanner.cs;../SharpDeps.Cli/TrackedInputs.cs" />

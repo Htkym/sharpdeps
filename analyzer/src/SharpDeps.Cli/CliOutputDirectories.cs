@@ -3,7 +3,6 @@ namespace SharpDeps.Cli;
 using Microsoft.Build.Construction;
 using Microsoft.Build.Evaluation;
 using Microsoft.Build.Exceptions;
-using SharpDeps.Analysis.Roslyn;
 
 internal static class CliOutputDirectories
 {

@@ -1,9 +1,6 @@
 namespace SharpDeps.Index;
 
 using System.Buffers;
-using System.Security.Cryptography;
-using System.Text;
-using SharpDeps.Analysis.Core.Text;
 
 internal static class IndexPaths
 {

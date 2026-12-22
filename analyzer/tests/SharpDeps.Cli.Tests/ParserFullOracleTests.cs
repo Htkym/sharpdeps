@@ -1,12 +1,9 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Text.Json;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using SharpDeps.Analysis.Markdown;
 using Syntamark;
-using Xunit;
 
 public sealed class ParserFullOracleTests
 {

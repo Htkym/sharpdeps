@@ -1,7 +1,5 @@
 namespace SharpDeps.Cli;
 
-using SharpDeps.Index;
-
 public static partial class CliApplication
 {
     internal const int ManagedCommand = -1;

@@ -3,12 +3,8 @@ namespace SharpDeps.Index.Tests;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using Xunit;
 using CsCheck;
 
 public sealed class IndexStoreTests

@@ -1,8 +1,3 @@
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using Xunit;
-
 namespace SharpDeps.Analysis.Tests;
 
 public sealed class HarnessContractTests

@@ -1,10 +1,3 @@
-using System.Text.Json;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using Xunit;
-
 namespace SharpDeps.Analysis.Tests;
 
 [Collection("semantic")]

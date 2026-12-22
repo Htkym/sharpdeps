@@ -1,9 +1,5 @@
 namespace SharpDeps.Index;
 
-using System.Runtime.InteropServices;
-using System.Text;
-using SharpDeps.Analysis.Contracts.Harness;
-
 internal sealed class SnapshotEncoder(Stream output) : BinaryWriter(output, new UTF8Encoding(false, true), true)
 {
     private readonly Dictionary<string, int> strings = new(StringComparer.Ordinal);

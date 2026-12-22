@@ -1,8 +1,6 @@
 namespace SharpDeps.Cli;
 
 using System.Buffers.Binary;
-using System.Security.Cryptography;
-using System.Text;
 
 public static partial class CliIndexer
 {

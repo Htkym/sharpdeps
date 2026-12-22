@@ -2,7 +2,6 @@ namespace SharpDeps.Index;
 
 using System.Buffers.Binary;
 using System.IO.Compression;
-using Microsoft.Data.Sqlite;
 
 internal static class IndexDatabase
 {

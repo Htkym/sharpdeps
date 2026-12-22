@@ -2,8 +2,6 @@ namespace SharpDeps.Index;
 
 using System.Buffers;
 using System.IO.Compression;
-using System.Security.Cryptography;
-using SharpDeps.Analysis.Contracts.Harness;
 
 internal sealed record RelationChunk(string Key, byte[]? Data, int[] References)
 {

@@ -1,9 +1,6 @@
 namespace SharpDeps.Mcp.Tests;
 
 using System.IO.Pipelines;
-using System.Text;
-using System.Text.Json;
-using Xunit;
 
 public sealed class McpTests
 {

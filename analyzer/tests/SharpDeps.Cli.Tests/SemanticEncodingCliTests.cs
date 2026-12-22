@@ -1,13 +1,6 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Text;
-using SharpDeps.Index;
-using Xunit;
 
 [Collection("markdown-index")]
 public sealed class SemanticEncodingCliTests(ITestOutputHelper output)

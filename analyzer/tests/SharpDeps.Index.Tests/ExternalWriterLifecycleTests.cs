@@ -5,9 +5,7 @@ using System.Data;
 using System.Data.Common;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Text.Json;
-using Xunit;
 
 [Collection("SharpDeps lifecycle diagnostics")]
 public sealed class ExternalWriterLifecycleTests

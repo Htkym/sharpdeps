@@ -1,16 +1,7 @@
 namespace SharpDeps.Cli;
 
-using System.Runtime.InteropServices;
-using System.Text.Json;
-using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Index;
 using static CliProjectReuse;
 
 internal static class ProjectCache

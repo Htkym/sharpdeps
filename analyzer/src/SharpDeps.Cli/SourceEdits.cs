@@ -1,14 +1,7 @@
 namespace SharpDeps.Cli;
 
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text.Json;
-using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using SharpDeps.Analysis.Core.Diagnostics;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Index;
 
 public static partial class CliIndexer
 {

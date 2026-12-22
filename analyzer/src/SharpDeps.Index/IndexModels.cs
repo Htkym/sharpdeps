@@ -1,6 +1,5 @@
 namespace SharpDeps.Index;
 
-using SharpDeps.Analysis.Contracts.Harness;
 using System.Text.Json.Serialization;
 
 /// <summary>The owner supplies a complete, bounded input manifest, including analysis configuration files.</summary>

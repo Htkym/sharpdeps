@@ -5,8 +5,6 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
-using Syntamark;
-using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 
 /// <summary>The trusted owner supplies aliases from actual nodes/occurrences in Graph; no files are opened.</summary>

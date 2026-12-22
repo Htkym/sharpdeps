@@ -1,16 +1,8 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Security.Cryptography;
-using System.Diagnostics;
 using System.IO.Pipes;
-using System.Text;
-using System.Text.Json;
-using Microsoft.Data.Sqlite;
-using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Markdown;
-using SharpDeps.Index;
-using Xunit;
 
 public sealed partial class CliTests
 {

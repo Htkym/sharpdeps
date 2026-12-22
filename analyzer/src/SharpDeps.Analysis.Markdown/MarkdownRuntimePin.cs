@@ -1,8 +1,5 @@
 namespace SharpDeps.Analysis.Markdown;
 
-using SharpDeps.Analysis.Contracts.Harness;
-using Syntamark;
-
 public static class MarkdownRuntimePin
 {
     public const string ParserVersion = SyntamarkInfo.ParserVersion;

@@ -1,9 +1,4 @@
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using Xunit;
 
 namespace SharpDeps.Analysis.Tests;
 

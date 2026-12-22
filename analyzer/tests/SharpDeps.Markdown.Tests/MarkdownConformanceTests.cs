@@ -1,9 +1,6 @@
 namespace SharpDeps.Markdown.Tests;
 
 using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Markdown;
-using Syntamark;
-using Xunit;
 
 public sealed class MarkdownConformanceTests
 {

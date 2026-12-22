@@ -1,11 +1,5 @@
 namespace SharpDeps.Index;
 
-using System.Runtime.InteropServices;
-using System.Text;
-using Microsoft.Data.Sqlite;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Diagnostics;
-
 internal static class GraphProjection
 {
     internal delegate void Insert(string sql, params ReadOnlySpan<(string Name, object? Value)> values);

@@ -1,8 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using SharpDeps.Index;
-using Xunit;
-
 public sealed partial class CliTests
 {
     [Fact]

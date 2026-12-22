@@ -1,8 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using SharpDeps.Analysis.Contracts.Harness;
-using Xunit;
-
 public sealed class CliGraphAccumulatorTests
 {
     [Fact]

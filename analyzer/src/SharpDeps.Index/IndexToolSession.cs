@@ -1,10 +1,5 @@
 namespace SharpDeps.Index;
 
-using System.Runtime.InteropServices;
-using System.Text.Json;
-using Microsoft.Data.Sqlite;
-using SharpDeps.Analysis.Core.Identity;
-
 public sealed class IndexToolSession(string indexPath) : IDisposable
 {
     private readonly Lock gate = new();

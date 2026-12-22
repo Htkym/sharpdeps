@@ -1,7 +1,6 @@
 namespace SharpDeps.Analysis.Markdown;
 
 using SharpDeps.Analysis.Core.Diagnostics;
-using Syntamark;
 
 internal sealed class MarkdownPreparedCache
 {

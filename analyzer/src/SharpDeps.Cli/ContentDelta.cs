@@ -1,13 +1,5 @@
 namespace SharpDeps.Cli;
 
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Core.Diagnostics;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Index;
-
 public static partial class CliIndexer
 {
     internal static async Task<CliIndexBuild?> TryRefreshBody(CliIndexOptions options, IndexReader reader,

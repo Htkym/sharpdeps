@@ -1,8 +1,5 @@
 namespace SharpDeps.Cli;
 
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Index;
-
 internal sealed class CliSemanticSession : IDisposable
 {
     private readonly Lock gate = new();

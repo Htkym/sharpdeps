@@ -1,8 +1,6 @@
 namespace SharpDeps.Index;
 
 using System.Collections;
-using System.Runtime.InteropServices;
-using SharpDeps.Analysis.Core.Diagnostics;
 
 internal sealed class CsrGraphCache
 {

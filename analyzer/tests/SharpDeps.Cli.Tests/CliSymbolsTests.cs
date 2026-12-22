@@ -1,8 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Text.Json;
-using Xunit;
-
 public sealed partial class CliTests
 {
     [Fact(DisplayName = "Compact CLI results use the same symbol IDs as JSON and enforce source trust")]

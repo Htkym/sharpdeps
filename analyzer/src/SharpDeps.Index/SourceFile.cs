@@ -1,11 +1,9 @@
 namespace SharpDeps.Index;
 
-using System.Security.Cryptography;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
-using SharpDeps.Analysis.Core.Text;
 
 internal sealed class SourceFile(string text, bool changed)
 {

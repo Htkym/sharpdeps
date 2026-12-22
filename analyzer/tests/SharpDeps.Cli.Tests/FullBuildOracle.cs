@@ -1,9 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Index;
-
 internal static class FullBuildOracle
 {
     internal static bool IsExecutionDiagnostic(string code) => code is "cli.semanticGraphReused" or "cli.semanticWorkspaceReused"

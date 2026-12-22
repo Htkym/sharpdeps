@@ -1,8 +1,5 @@
 namespace SharpDeps.Cli;
 
-using SharpDeps.Analysis.Core.Diagnostics;
-using SharpDeps.Index;
-
 /// <summary>Input hints and periodic reconciliation owned by the existing OS writer lease.</summary>
 internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate selection, TimeSpan resyncPeriod) : IAsyncDisposable
 {

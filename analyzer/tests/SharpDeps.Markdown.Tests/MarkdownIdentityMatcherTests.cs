@@ -1,9 +1,5 @@
 namespace SharpDeps.Markdown.Tests;
 
-using Syntamark;
-using SharpDeps.Analysis.Markdown;
-using Xunit;
-
 public sealed class MarkdownIdentityMatcherTests
 {
     private static readonly Guid Workspace = Guid.Parse("11111111-2222-4333-8444-555555555555");

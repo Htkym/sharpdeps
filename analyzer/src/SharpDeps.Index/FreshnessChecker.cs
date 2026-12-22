@@ -1,8 +1,5 @@
 namespace SharpDeps.Index;
 
-using System.Security.Cryptography;
-using SharpDeps.Analysis.Core.Text;
-
 internal sealed class FreshnessChecker
 {
     private sealed record Input(string Path, FileInfo File, string Directory, long Size, long Time, byte[] Hash);

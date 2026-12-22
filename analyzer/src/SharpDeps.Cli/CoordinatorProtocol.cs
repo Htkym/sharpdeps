@@ -3,7 +3,6 @@ namespace SharpDeps.Cli;
 using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Globalization;
-using System.Text.Json;
 using System.Text.Json.Serialization;
 
 // Dedicated local IPC. No stdio, shell command, source text, or cursor key crosses this boundary.

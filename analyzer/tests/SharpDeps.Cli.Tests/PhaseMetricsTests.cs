@@ -1,14 +1,7 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Diagnostics;
-using System.Security.Cryptography;
 using Microsoft.CodeAnalysis.MSBuild;
-using SharpDeps.Analysis.Roslyn;
-using System.Text.Json;
-using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Index;
-using Xunit;
 
 public sealed class PhaseMetricsTests(ITestOutputHelper output)
 {

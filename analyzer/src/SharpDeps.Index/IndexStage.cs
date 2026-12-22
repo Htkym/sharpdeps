@@ -1,10 +1,5 @@
 namespace SharpDeps.Index;
 
-using SharpDeps.Analysis.Core.Diagnostics;
-
-using System.Security.Cryptography;
-using System.Text.Json;
-
 /// <summary>Serialized outside the write transaction so caller mutations cannot change staged facts.</summary>
 public sealed class IndexStage
 {

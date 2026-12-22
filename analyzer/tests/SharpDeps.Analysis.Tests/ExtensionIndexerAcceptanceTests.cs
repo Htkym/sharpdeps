@@ -1,10 +1,7 @@
 namespace SharpDeps.Analysis.Tests;
 
 using System.Runtime.CompilerServices;
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Index;
-using Xunit;
 
 public sealed class ExtensionIndexerAcceptanceTests(ExtensionIndexerAcceptanceTests.SavedIndex index)
     : IClassFixture<ExtensionIndexerAcceptanceTests.SavedIndex>

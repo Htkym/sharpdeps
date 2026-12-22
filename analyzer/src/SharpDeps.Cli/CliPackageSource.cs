@@ -1,15 +1,10 @@
 namespace SharpDeps.Cli;
 
 using System.IO.Compression;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using NuGet.Packaging;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Index;
 
 /// <summary>Checks only actual compilation candidates, never adopts or reads other assets-listed files.</summary>
 internal static class CliPackageSource

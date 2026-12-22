@@ -1,13 +1,5 @@
-using System.Text.Json;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
 using SharpDeps.Index;
-using Xunit;
 
 namespace SharpDeps.Analysis.Tests;
 

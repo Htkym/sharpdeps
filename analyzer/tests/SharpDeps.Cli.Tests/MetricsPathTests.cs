@@ -1,10 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Runtime.InteropServices;
-using System.Text;
-using SharpDeps.Analysis.Core.Diagnostics;
-using Xunit;
-
 public sealed class MetricsPathTests(ITestOutputHelper output)
 {
     [Fact]

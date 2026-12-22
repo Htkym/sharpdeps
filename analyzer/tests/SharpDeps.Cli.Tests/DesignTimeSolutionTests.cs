@@ -1,7 +1,5 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
-using SharpDeps.Analysis.Roslyn;
-using Xunit;
 
 namespace SharpDeps.Cli.Tests;
 

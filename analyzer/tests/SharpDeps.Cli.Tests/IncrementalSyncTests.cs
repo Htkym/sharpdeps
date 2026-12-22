@@ -1,10 +1,6 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Text.Json;
 using CsCheck;
-using Microsoft.Data.Sqlite;
-using SharpDeps.Index;
-using Xunit;
 
 [Collection("markdown-index")]
 public sealed partial class IncrementalSyncTests

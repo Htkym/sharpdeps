@@ -1,9 +1,6 @@
 namespace SharpDeps.Markdown.Tests;
 
 using System.Text.Json;
-using SharpDeps.Analysis.Markdown;
-using Syntamark;
-using Xunit;
 
 public sealed class MarkdownPreparedCacheTests
 {

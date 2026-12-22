@@ -1,10 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using SharpDeps.Index;
 using Xunit.Runner.InProc.SystemConsole;
 
 internal sealed record OracleFileMutation(string RelativePath, string Text)

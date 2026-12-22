@@ -3,8 +3,6 @@ namespace SharpDeps.Analysis.Markdown;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using Syntamark;
-using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 
 /// <summary>Supplied text -> shared immutable facts -> harness graph. No link traversal, rendering or code execution.</summary>

@@ -1,10 +1,8 @@
 namespace SharpDeps.Mcp.Tests;
 
-using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SharpDeps.Cli;
 using SharpDeps.Index;
-using Xunit;
 
 public sealed class McpAdmissionTransportTests
 {

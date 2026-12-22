@@ -1,19 +1,10 @@
 namespace SharpDeps.Cli.Tests;
 
 using System.IO.Compression;
-using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
-using Microsoft.CodeAnalysis.CSharp;
-using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Index;
-using Xunit;
 
 public sealed class PackageSourceTests
 {

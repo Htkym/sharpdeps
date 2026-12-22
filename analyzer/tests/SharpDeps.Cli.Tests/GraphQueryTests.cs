@@ -1,9 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Text.Json;
-using SharpDeps.Index;
-using Xunit;
-
 public sealed partial class IncrementalSyncTests
 {
     [Fact]

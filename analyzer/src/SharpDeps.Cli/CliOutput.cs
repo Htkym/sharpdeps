@@ -1,9 +1,7 @@
 namespace SharpDeps.Cli;
 
-using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
-using SharpDeps.Index;
 using SharpDeps.Mcp;
 
 public static partial class CliApplication

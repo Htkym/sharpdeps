@@ -1,7 +1,5 @@
 namespace SharpDeps.Index;
 
-using SharpDeps.Analysis.Contracts.Harness;
-
 internal sealed record WorktreeDelta(string Snapshot, Dictionary<string,int> Ids, string[] Masked);
 
 public sealed partial class IndexReader

@@ -1,13 +1,8 @@
 namespace SharpDeps.Cli;
 
-using SharpDeps.Analysis.Core.Diagnostics;
-
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Text.Json.Serialization;
 using SharpDeps.Mcp;
-using SharpDeps.Index;
 
 public static partial class CliApplication
 {

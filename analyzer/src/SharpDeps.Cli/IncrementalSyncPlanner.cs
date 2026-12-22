@@ -1,10 +1,5 @@
 namespace SharpDeps.Cli;
 
-using System.Security.Cryptography;
-using SharpDeps.Analysis.Core.Text;
-using SharpDeps.Index;
-using SharpDeps.Analysis.Markdown;
-
 internal sealed record SyncPlan(long Generation, string[] Inputs, string[] Changed, bool Rebuild, string? TrackedKey = null)
 {
     internal Action? VerifyChanges { get; init; }

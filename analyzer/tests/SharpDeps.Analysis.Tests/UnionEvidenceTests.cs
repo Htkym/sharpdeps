@@ -1,7 +1,3 @@
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using Xunit;
-
 namespace SharpDeps.Analysis.Tests;
 
 public sealed class UnionEvidenceTests

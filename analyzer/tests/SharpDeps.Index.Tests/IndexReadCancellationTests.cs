@@ -2,10 +2,6 @@ namespace SharpDeps.Index.Tests;
 
 using System.Collections;
 using System.Security.Cryptography;
-using System.Text;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using Xunit;
 
 public sealed class IndexReadCancellationTests
 {

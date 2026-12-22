@@ -1,6 +1,5 @@
 using SharpDeps.Analysis.Core.Xml;
 using System.Xml.Linq;
-using Xunit;
 
 namespace SharpDeps.Analysis.Tests;
 

@@ -1,6 +1,3 @@
-using SharpDeps.Analysis.Core.Identity;
-using Xunit;
-
 namespace SharpDeps.Analysis.Tests;
 
 public sealed class IdentityTests

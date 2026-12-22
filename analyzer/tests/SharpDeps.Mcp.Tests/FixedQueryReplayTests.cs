@@ -1,9 +1,6 @@
 namespace SharpDeps.Mcp.Tests;
 
-using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
-using Xunit;
 
 public sealed class FixedQueryReplayTests(ITestOutputHelper output)
 {

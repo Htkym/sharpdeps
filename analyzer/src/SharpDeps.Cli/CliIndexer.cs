@@ -1,16 +1,7 @@
 namespace SharpDeps.Cli;
 
-using SharpDeps.Analysis.Core.Diagnostics;
-using SharpDeps.Analysis.Core.Identity;
-using System.Security.Cryptography;
-using System.Text;
 using Syntamark;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Analysis.Core.Paths;
-using SharpDeps.Analysis.Markdown;
-using SharpDeps.Index;
 
 public sealed record CliIndexOptions(string Root, string Target, string IndexPath, Guid WorkspaceUuid,
     string Configuration = "Debug", string? Platform = null, IReadOnlyList<string>? ProjectPaths = null,

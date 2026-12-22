@@ -3,7 +3,6 @@ namespace SharpDeps.Analysis.Markdown;
 using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Text;
-using Syntamark;
 using SharpDeps.Analysis.Core.Identity;
 
 public sealed record MarkdownDocumentIdentity(Guid DocumentUuid, string RelativePath, string? ExplicitId, string TextHash);

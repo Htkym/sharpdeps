@@ -3,8 +3,6 @@ namespace SharpDeps.Mcp.Tests;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Text;

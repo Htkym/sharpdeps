@@ -1,9 +1,6 @@
 namespace SharpDeps.Cli;
 
-using SharpDeps.Analysis.Core.Diagnostics;
-
 using System.IO.Pipes;
-using SharpDeps.Index;
 
 /// <summary>One OS writer lease from before analysis until all admitted work drains.</summary>
 internal sealed class CliCoordinator : IAsyncDisposable

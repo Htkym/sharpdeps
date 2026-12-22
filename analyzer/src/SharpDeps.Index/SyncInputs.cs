@@ -1,7 +1,6 @@
 namespace SharpDeps.Index;
 
 using System.Globalization;
-using SharpDeps.Analysis.Contracts.Harness;
 
 internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Generation, HarnessCoverage Coverage,
     int NodeCount, int EdgeCount, string OptionsHash, IReadOnlyList<IndexFile> Files,

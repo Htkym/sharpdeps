@@ -1,11 +1,7 @@
 namespace SharpDeps.Index;
 
 using System.Diagnostics.CodeAnalysis;
-using System.Text;
-using System.Text.Json;
 using System.Text.Unicode;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
 using NodeKind = SharpDeps.Analysis.Contracts.Harness.HarnessNodeKind;
 
 /// <summary>Pure storage-boundary validation. It proves manifest/graph consistency, not filesystem freshness or trust.</summary>

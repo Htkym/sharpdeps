@@ -1,7 +1,5 @@
 namespace SharpDeps.Cli;
 
-using SharpDeps.Analysis.Contracts.Harness;
-
 internal sealed class CliGraphAccumulator(HarnessGraphEnvelope header)
 {
     private readonly Dictionary<string, HarnessNode> nodes = header.Nodes.ToDictionary(n => n.Id);

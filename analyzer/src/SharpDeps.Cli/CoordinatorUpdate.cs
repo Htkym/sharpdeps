@@ -1,12 +1,6 @@
 namespace SharpDeps.Cli;
 
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
-using System.Text;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Markdown;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Index;
 
 internal sealed partial record CoordinatorUpdate
 {

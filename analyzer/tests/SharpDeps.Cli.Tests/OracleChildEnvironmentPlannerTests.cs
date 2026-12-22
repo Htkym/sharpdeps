@@ -1,7 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using Xunit;
-
 public sealed class OracleChildEnvironmentPlannerTests
 {
     private const string RunRoot = @"D:\gitroot\sharpdeps-fact2-owner-synthetic";

@@ -1,12 +1,7 @@
 namespace SharpDeps.Index;
 
-using SharpDeps.Analysis.Core.Diagnostics;
-
 using System.Diagnostics;
-using Microsoft.Data.Sqlite;
 using SQLitePCL;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
 
 /// <summary>Acquire before extraction. One lease covers analysis, staging and commit; never delete its lock file.</summary>
 public sealed partial class IndexWriter : IDisposable

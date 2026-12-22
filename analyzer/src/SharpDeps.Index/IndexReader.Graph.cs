@@ -1,11 +1,7 @@
 namespace SharpDeps.Index;
 
 using System.Buffers;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Text.Json.Serialization;
-using SharpDeps.Analysis.Core.Text;
 using Edge = SharpDeps.Index.CsrGraphCache.Edge;
 
 internal readonly record struct QueryRequest(Guid Workspace, JsonElement Arguments, bool Trusted, bool WorktreeReadonly)

@@ -1,7 +1,3 @@
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Core.Identity;
-using Xunit;
-
 namespace SharpDeps.Analysis.Tests;
 
 [Collection("semantic")]

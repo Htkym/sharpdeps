@@ -1,8 +1,5 @@
 namespace SharpDeps.Cli;
 
-using System.Security.Cryptography;
-using System.Text.Json;
-
 internal sealed class CliFailure(string code, int exitCode) : Exception(code)
 {
     public string Code { get; } = code;

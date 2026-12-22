@@ -1,9 +1,5 @@
 namespace SharpDeps.Cli;
 
-using System.Text.Json;
-using SharpDeps.Index;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Mcp;
 using Microsoft.Data.Sqlite;
 

@@ -1,7 +1,6 @@
 namespace SharpDeps.Mcp.Tests;
 
 using System.Diagnostics;
-using System.Text;
 
 internal sealed record ReplayCapture(byte[] Stdout, byte[] Stderr, int ExitCode, double WallMilliseconds,
     double? CpuMilliseconds, int ProcessId);

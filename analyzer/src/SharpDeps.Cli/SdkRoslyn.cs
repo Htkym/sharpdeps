@@ -1,7 +1,6 @@
 namespace SharpDeps.Cli;
 
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 
 internal static class SdkRoslyn

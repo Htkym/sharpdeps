@@ -1,8 +1,6 @@
 namespace SharpDeps.Index;
 
 using System.Buffers.Binary;
-using System.Security.Cryptography;
-using SharpDeps.Analysis.Contracts.Harness;
 
 internal sealed record DocumentPartition(Dictionary<Guid, byte[]> Retained, int Nodes, int Edges, long Search)
 {

@@ -1,12 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Runtime.InteropServices;
-using System.Text;
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Index;
-using Xunit;
-
 [Collection("markdown-index")]
 public sealed class FullBuildOracleTests(ITestOutputHelper output)
 {

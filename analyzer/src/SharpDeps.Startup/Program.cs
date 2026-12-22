@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Runtime.InteropServices;
 using SharpDeps.Cli;
 
 var executable = Environment.ProcessPath!;

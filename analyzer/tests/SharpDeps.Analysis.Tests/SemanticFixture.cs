@@ -1,8 +1,3 @@
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using Xunit;
-
 namespace SharpDeps.Analysis.Tests;
 
 internal sealed record SemanticFixture(SymbolIndexInput[] Inputs, SourceDocumentRegistry Documents, SymbolIndex Index,

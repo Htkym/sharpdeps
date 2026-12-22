@@ -1,13 +1,5 @@
 namespace SharpDeps.Cli;
 
-using System.Security.Cryptography;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Core.Text;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Index;
-
 internal static class CliProjectReuse
 {
     internal sealed record Symbols(IndexedNamespace[] Namespaces, IndexedType[] Types,

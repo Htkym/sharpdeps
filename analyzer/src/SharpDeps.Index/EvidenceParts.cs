@@ -1,9 +1,5 @@
 namespace SharpDeps.Index;
 
-using SharpDeps.Analysis.Contracts.Harness;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-
 internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Markdown, int CodeEdges, byte[]? Layouts = null,
     byte[]? MarkdownInputs = null, long CodeSearchLength = 0, bool Unscoped = false, RelationChunk[]? Chunks = null)
 {

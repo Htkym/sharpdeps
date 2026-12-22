@@ -1,7 +1,6 @@
 namespace SharpDeps.Cli.Tests;
 
 using System.ComponentModel;
-using System.Runtime.InteropServices;
 
 internal static class OracleFixtureRoot
 {

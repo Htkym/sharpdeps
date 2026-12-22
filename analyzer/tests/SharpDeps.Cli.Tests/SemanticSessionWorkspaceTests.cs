@@ -1,13 +1,8 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Security.Cryptography;
-using System.Text;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.MSBuild;
 using Microsoft.CodeAnalysis.Text;
 using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Analysis.Roslyn;
-using Xunit;
 
 public sealed class SemanticSessionWorkspaceTests
 {

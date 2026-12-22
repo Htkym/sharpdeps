@@ -1,7 +1,5 @@
 namespace SharpDeps.Analysis.Markdown;
 
-using Syntamark;
-
 public sealed class MarkdownPreparedInput
 {
     internal MarkdownPreparedInput(MarkdownGraphRequest request, MarkdownParseOptions options, MarkdownDocument facts,

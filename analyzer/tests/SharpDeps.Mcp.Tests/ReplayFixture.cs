@@ -1,7 +1,5 @@
 namespace SharpDeps.Mcp.Tests;
 
-using System.Text;
-using System.Text.Json;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Core.Text;

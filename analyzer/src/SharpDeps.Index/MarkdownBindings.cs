@@ -1,10 +1,5 @@
 namespace SharpDeps.Index;
 
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using System.Security.Cryptography;
-using System.Text.Json;
-
 internal static class MarkdownBindings
 {
     private sealed record Binding(IndexReuseSymbol Symbol, HarnessNodeKind Kind, int Sid);

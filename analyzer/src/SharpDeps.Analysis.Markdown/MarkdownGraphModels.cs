@@ -1,8 +1,5 @@
 namespace SharpDeps.Analysis.Markdown;
 
-using Syntamark;
-using SharpDeps.Analysis.Contracts.Harness;
-
 /// <summary>IDs/section tokens are supplied by the trusted owner; this adapter never allocates persistent storage.</summary>
 public sealed record MarkdownGraphRequest(
     string RawText, Guid WorkspaceUuid, Guid DocumentUuid, string ScopeId, string SourceId,

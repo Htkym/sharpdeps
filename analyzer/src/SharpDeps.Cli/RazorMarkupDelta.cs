@@ -1,12 +1,5 @@
 namespace SharpDeps.Cli;
 
-using System.Security.Cryptography;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Index;
-
 public static partial class CliIndexer
 {
     private static bool TryReuseRazorMarkup(IndexSnapshot previous, InputText input,

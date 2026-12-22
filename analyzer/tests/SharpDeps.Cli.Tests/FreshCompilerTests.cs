@@ -1,8 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using SharpDeps.Analysis.Core.Diagnostics;
-using Xunit;
-
 public sealed partial class IncrementalSyncTests
 {
     [Fact]

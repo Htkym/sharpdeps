@@ -1,15 +1,6 @@
 namespace SharpDeps.Cli;
 
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using Microsoft.CodeAnalysis;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Core.Text;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Index;
 
 public static partial class CliIndexer
 {

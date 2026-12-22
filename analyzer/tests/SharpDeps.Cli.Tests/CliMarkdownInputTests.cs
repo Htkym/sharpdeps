@@ -1,17 +1,9 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Analysis.Markdown;
 using SharpDeps.Cli;
-using SharpDeps.Index;
 using Syntamark;
-using Xunit;
 
 [CollectionDefinition("markdown-index", DisableParallelization = true)]
 public sealed class MarkdownIndexCollection { }

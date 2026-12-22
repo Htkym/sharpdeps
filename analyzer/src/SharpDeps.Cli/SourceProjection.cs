@@ -1,11 +1,5 @@
 namespace SharpDeps.Cli;
 
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Index;
-
 public static partial class CliIndexer
 {
     private static SourcePartition? ProjectSource(IndexSnapshot previous, InputText input, int offset,

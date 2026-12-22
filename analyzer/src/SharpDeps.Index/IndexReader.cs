@@ -1,11 +1,5 @@
 namespace SharpDeps.Index;
 
-using System.Text;
-using System.Text.Json;
-using Microsoft.Data.Sqlite;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-
 public sealed partial class IndexReader : IDisposable
 {
     private readonly SqliteConnection connection;

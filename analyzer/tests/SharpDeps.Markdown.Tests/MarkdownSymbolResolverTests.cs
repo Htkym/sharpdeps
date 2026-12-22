@@ -1,10 +1,7 @@
 namespace SharpDeps.Markdown.Tests;
 
-using Syntamark;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Markdown;
-using Xunit;
 
 public sealed class MarkdownSymbolResolverTests
 {

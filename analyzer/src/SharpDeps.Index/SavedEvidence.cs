@@ -1,8 +1,5 @@
 namespace SharpDeps.Index;
 
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-
 internal static class SavedEvidence
 {
     internal static byte[] Encode(IndexSnapshot snapshot, CancellationToken token,

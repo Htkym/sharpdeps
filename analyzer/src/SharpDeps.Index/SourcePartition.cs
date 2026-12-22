@@ -1,9 +1,5 @@
 namespace SharpDeps.Index;
 
-using System.Security.Cryptography;
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts.Harness;
-
 internal sealed record ExternalReference(HarnessNode Node, HarnessSymbolOccurrence Occurrence, HarnessLegacyReference Legacy,
     IndexReuseSymbol Binding, bool Unique)
 {

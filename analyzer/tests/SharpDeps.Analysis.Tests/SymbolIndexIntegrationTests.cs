@@ -1,5 +1,3 @@
-using Xunit;
-
 namespace SharpDeps.Analysis.Tests;
 
 /// <summary>

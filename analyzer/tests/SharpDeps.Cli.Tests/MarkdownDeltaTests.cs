@@ -1,11 +1,6 @@
 namespace SharpDeps.Cli.Tests;
 
 using System.IO.Pipes;
-using System.Text.Json;
-using Microsoft.Data.Sqlite;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Index;
-using Xunit;
 
 public sealed partial class IncrementalSyncTests
 {

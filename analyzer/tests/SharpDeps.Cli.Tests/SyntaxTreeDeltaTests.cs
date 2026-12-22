@@ -1,11 +1,6 @@
 namespace SharpDeps.Cli.Tests;
 
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using SharpDeps.Analysis.Core.Diagnostics;
-using SharpDeps.Index;
-using System.Text.Json;
-using Xunit;
 
 public sealed partial class IncrementalSyncTests
 {

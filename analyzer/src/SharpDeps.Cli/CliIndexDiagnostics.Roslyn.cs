@@ -1,7 +1,6 @@
 namespace SharpDeps.Cli;
 
 using System.Text.RegularExpressions;
-using SharpDeps.Analysis.Roslyn;
 
 internal static partial class CliIndexDiagnostics
 {
