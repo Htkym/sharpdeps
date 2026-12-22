@@ -22,14 +22,9 @@ public static class SemanticEnvironment
     /// no usable instance exists; the caller must then report a diagnosable
     /// failure instead of attempting a load.
     /// </summary>
-    public static bool TryRegister(string workingDirectory, out string? failureReason)
-    {
-        return RegisterCore(workingDirectory, out failureReason);
-    }
-
     [System.Runtime.CompilerServices.MethodImpl(
         System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static bool RegisterCore(string workingDirectory, out string? failureReason)
+    public static bool TryRegister(string workingDirectory, out string? failureReason)
     {
         failureReason = null;
         try
