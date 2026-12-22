@@ -1449,11 +1449,13 @@ public static partial class CliIndexer
     private static Inventory LocalInventory(string root, string indexPath, CancellationToken token)
     {
         var times = new Dictionary<string, long>(PathComparer);
-        return new(WalkDirectories(root, indexPath, token, null, times).ToArray(), false, DirectoryTimes: times);
+        var files = new Dictionary<string, FileInfo>(StringComparer.Ordinal);
+        var paths = WalkDirectories(root, indexPath, token, null, times, files).ToArray();
+        return new(paths, false, Entries: files, DirectoryTimes: times);
     }
 
     private static IEnumerable<string> WalkDirectories(string root, string indexPath, CancellationToken token,
-        IReadOnlySet<string>? outputs, Dictionary<string, long>? times = null)
+        IReadOnlySet<string>? outputs, Dictionary<string, long>? times = null, Dictionary<string, FileInfo>? files = null)
     {
         var directories = new Stack<string>();
         directories.Push(root);
@@ -1477,8 +1479,11 @@ public static partial class CliIndexer
                     throw new CliIndexException("CLI_LINK_INPUT_REJECTED");
                 if ((attributes & FileAttributes.Directory) != 0)
                     directories.Push(path);
-                else if (IsInput(path))
+                else if (entry is FileInfo file && IsInput(path))
+                {
+                    files?.Add(Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/'), file);
                     yield return path;
+                }
             }
         }
     }

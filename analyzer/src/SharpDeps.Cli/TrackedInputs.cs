@@ -10,7 +10,7 @@ public static partial class CliIndexer
         Dictionary<string, FileInfo>? Entries = null, Dictionary<string, long>? DirectoryTimes = null)
     {
         internal Inventory Confirm(string root, string? expected, CancellationToken token)
-            => Entries == null || TrackedKey == expected ? this : GitInventory(root, token);
+            => !Git || Entries == null || TrackedKey == expected ? this : GitInventory(root, token);
 
         internal string[] MarkdownPaths(string root, string indexPath, string? expected, CancellationToken token)
         {
