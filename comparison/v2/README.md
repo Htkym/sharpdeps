@@ -1,6 +1,6 @@
 # SharpDeps 2.0 measurements
 
-For the current Syntamark 4.0.1 build, see the [upgrade results and reproduction steps](syntamark-v4.md) and [sample data](syntamark-v4-measurements.json). The measurements below describe the earlier Syntamark 3.0.0 build.
+The [impact and startup comparison](impact-followup.md) covers the selected Syntamark 4.0.1 build at `616ac70`. Its [samples](impact-followup.json) include both Windows prototypes and the final package checks. The [migration report](syntamark-v4.md) and [original samples](syntamark-v4-measurements.json) cover `4263be2`. The measurements below describe the earlier Syntamark 3.0.0 build.
 
 This report covers the packaged product from commit `b68b6dfedc78d629b4c202b72436f243d1cb12f0` on one Intel Core Ultra 7 258V machine. The [sample data](measurements.json) includes startup, warmup, individual edits and verification results. The repository was clean at build time. Only this report and its recorded data postdate the build.
 
