@@ -61,7 +61,7 @@ public static class IndexSnapshotValidator
         var occurrences = Unique(graph.SymbolOccurrences, o => o.Id, "Occurrence", token);
         Count(graph.Edges, "Edge");
         var files = Unique(snapshot.Files, f => f.SourceId, "Source file", token);
-        var filesByPath = new Dictionary<string, IndexFile>(StringComparer.OrdinalIgnoreCase);
+        var filesByPath = new Dictionary<string, IndexFile>(files.Count, StringComparer.OrdinalIgnoreCase);
         long inputBytes = 0;
         foreach (var file in files.Values)
         {
@@ -468,7 +468,7 @@ public static class IndexSnapshotValidator
         if (bodyIntegrityError is not null)
             throw bodyIntegrityError;
 
-        return new(nodes, files, search);
+        return new(nodes, files, filesByPath, search);
 
         void Location(HarnessLocation? location)
         {
@@ -585,4 +585,4 @@ public static class IndexSnapshotValidator
 }
 
 internal sealed record IndexValidationLookups(Dictionary<string, HarnessNode> Nodes,
-    Dictionary<string, IndexFile> Files, Dictionary<string, IndexSearchText> Search);
+    Dictionary<string, IndexFile> Files, Dictionary<string, IndexFile> FilesByPath, Dictionary<string, IndexSearchText> Search);

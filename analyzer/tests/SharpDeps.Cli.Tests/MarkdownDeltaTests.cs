@@ -615,6 +615,11 @@ public sealed partial class IncrementalSyncTests
         Assert.Contains(bindings, e => names[e.SourceNodeId] == method.DocumentationId && e.TargetOccurrenceId == occurrence.Id);
         Assert.Contains(bindings, e => names[e.SourceNodeId] == "Control" && e.TargetNodeId == control.NodeId);
         Assert.DoesNotContain(bindings, e => names[e.SourceNodeId] == control.NodeId);
+        command.CommandText = """
+            SELECT f.path FROM doc_links d JOIN files f ON f.file_id=d.resolved_file_id
+            WHERE d.raw_target='../Library/Library.cs' AND d.status=1
+            """;
+        Assert.Equal("Library/Library.cs", command.ExecuteScalar());
         Assert.Contains(bindings, e => names[e.SourceNodeId] == "../Library/Library.cs" && e.TargetNodeId == method.NodeId);
         Assert.DoesNotContain(bindings, e => names[e.SourceNodeId] == "../Library/Library.cs" && e.TargetNodeId == control.NodeId);
         Assert.Contains(actual.Graph.Edges, e => e.Kind == "mentions_symbol" && names[e.SourceNodeId] == control.NodeId && e.TargetNodeId == control.NodeId);

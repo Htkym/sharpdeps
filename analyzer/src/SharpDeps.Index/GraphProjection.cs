@@ -106,18 +106,21 @@ internal static class GraphProjection
             .OrderByDescending(p => p.Directory.Length).ToArray();
         var graph = snapshot.Graph;
         var files = lookups.Files;
-        var fileIds = new Dictionary<string,int>(files.Count);
-        var fileProjects = new Dictionary<int,int?>(files.Count);
-        var ids = new Dictionary<string,int>(files.Count + graph.Nodes.Count);
+        var fileCount = markdownOnly ? snapshot.Documents.Count : files.Count;
+        var fileIds = new Dictionary<string,int>(fileCount);
+        var fileProjects = new Dictionary<int,int?>(fileCount);
+        var ids = new Dictionary<string,int>(fileCount + graph.Nodes.Count);
         var documentIds = new HashSet<string>();
         var next = Math.Max(maxSid, previous?.Values.DefaultIfEmpty().Max() ?? 0);
         int Id(string key) => previous?.GetValueOrDefault(key) is > 0 and var existing ? existing : ++next;
-        foreach (var file in files.Values.Where(f => !f.Deleted))
+        foreach (var file in files.Values)
         {
+            if (file.Deleted || markdownOnly && file.Kind != "markdown") continue;
             var path = file.RelativePath;
-            var id = Id(":" + path);
-            ids.Add(":" + path, id);
-            if (file.Kind == "markdown") documentIds.Add(":" + path);
+            var key = ":" + path;
+            var id = Id(key);
+            ids.Add(key, id);
+            if (file.Kind == "markdown") documentIds.Add(key);
             fileIds.Add(file.SourceId, id);
             var stored = file.Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource;
             var kind = stored ? 4 : Path.GetExtension(path).ToLowerInvariant() switch
@@ -126,7 +129,7 @@ internal static class GraphProjection
             };
             var project = kind == 3 ? null : folders.FirstOrDefault(p => path.StartsWith(p.Directory, StringComparison.Ordinal)).Path;
             var projectId = fileProjects[id] = project == null ? null : projectIds[project];
-            if (changed != null && !changed.Contains(path) && (!stored || markdownOnly) && previous!.ContainsKey(":" + path)) continue;
+            if (changed != null && !changed.Contains(path) && (!stored || markdownOnly) && previous!.ContainsKey(key)) continue;
             var stamp = stored ? 0 : file.MtimeNs != 0 ? file.MtimeNs :
                 (File.GetLastWriteTimeUtc(Path.Combine(root,path)).Ticks - DateTime.UnixEpoch.Ticks) * 100;
             insert($"INSERT OR REPLACE INTO {(stored ? "stored_files" : "files")} VALUES($id,$project,$path,$kind,$size,$time,$hash,$test)",
@@ -150,7 +153,6 @@ internal static class GraphProjection
             .ToDictionary(n => n.Id, n => n.Name.EndsWith("Tests", StringComparison.OrdinalIgnoreCase)
                 || n.Name.EndsWith(".Test", StringComparison.OrdinalIgnoreCase));
         var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        var filesByPath = snapshot.Files.Where(f => !f.Deleted).ToDictionary(f => f.RelativePath,f => fileIds[f.SourceId],pathComparer);
         var headings = new Dictionary<string, HashSet<string>>(pathComparer);
         var targets = graph.Edges.Where(e => e.Kind is "documents_symbol" or "mentions_symbol")
             .ToLookup(e => e.SourceNodeId);
@@ -490,14 +492,16 @@ internal static class GraphProjection
             catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
             { return "invalid-path"; }
             if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith("../",StringComparison.Ordinal)) return "outside-workspace";
-            if (!filesByPath.TryGetValue(relative,out var fileId))
+            if (!lookups.FilesByPath.TryGetValue(relative, out var file) || file.Deleted || !pathComparer.Equals(relative, file.RelativePath))
             {
                 var absolute = Path.Combine(root,relative);
                 try { IndexPaths.RejectLinks(absolute); }
                 catch (IndexStoreException) { return "link-target-unverified"; }
                 if (!File.Exists(absolute) && !Directory.Exists(absolute)) return "missing-file";
             }
-            else resolved = fileId;
+            else if (fileIds.TryGetValue(file.SourceId, out var id) || previous?.TryGetValue(":" + file.RelativePath, out id) == true)
+                resolved = id;
+            else throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Missing target file ID.");
             if (hash >= 0 && hash < target.Length - 1 && resolved != null && IsMarkdown(relative)
                 && !headings.ContainsKey(relative) && snapshot.Partition != null && !changed!.Contains(relative))
             {

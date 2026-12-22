@@ -75,6 +75,11 @@ def edits(root, cli, rebuild):
                             JOIN files f ON d.doc_file_id=f.file_id JOIN symbols s ON s.sid=d.resolved_sid
                             WHERE f.path='Guide0.md' AND d.link_kind=2
                         """).fetchall()
+                        targets = db.execute("""
+                            SELECT t.path FROM doc_links d JOIN files t ON d.resolved_file_id=t.file_id
+                            JOIN files f ON d.doc_file_id=f.file_id WHERE f.path='Guide0.md' AND d.status=1
+                        """).fetchall()
+                        assert targets == ([("Area25/Device25.cs",)] if prefix else [])
                         if prefix:
                             assert ("M:Area25.Device25.Run(System.Int32)", "Area25.Device25.Run") in links, links
                             assert len(links) == 2
