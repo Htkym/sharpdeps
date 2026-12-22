@@ -59,6 +59,9 @@ internal static class IndexPaths
         throw new IOException("Cannot open source input.", new System.ComponentModel.Win32Exception(error));
     }
 
+    [DllImport("kernel32", ExactSpelling = true, SetLastError = true)]
+    private static extern bool ReadFile(SafeFileHandle file, ref byte buffer, int count, out int read, nint overlapped);
+
     public static void VerifyInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
         IReadOnlyDictionary<string, string>? storedBodies = null, Action<string,string>? recordText = null)
     {
@@ -130,7 +133,11 @@ internal static class IndexPaths
                     var count = 0;
                     while (count <= size)
                     {
-                        var read = RandomAccess.Read(handle, buffer.AsSpan(count, size + 1 - count), count);
+                        int read;
+                        if (!OperatingSystem.IsWindows())
+                            read = RandomAccess.Read(handle, buffer.AsSpan(count, size + 1 - count), count);
+                        else if (!ReadFile(handle, ref buffer[count], size + 1 - count, out read, 0))
+                            throw new IOException("Cannot read source input.", new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()));
                         if (read == 0) break;
                         count += read;
                     }
