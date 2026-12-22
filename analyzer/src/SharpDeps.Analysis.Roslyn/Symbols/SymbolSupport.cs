@@ -1,5 +1,9 @@
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
+using System.Security.Cryptography;
+using System.Text;
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Core.Text;
@@ -11,7 +15,7 @@ using SharpDeps.Analysis.Core.Text;
 /// bare failure. It stays an <see cref="InvalidOperationException"/> so existing
 /// callers keep treating it as an unsupported generated input.
 /// </summary>
-public sealed class GeneratedDocumentRegistrationException : InvalidOperationException
+public sealed class GeneratedDocumentRegistrationException(string code, string message) : InvalidOperationException(message)
 {
     /// <summary>The generator identity was empty, so the document cannot be keyed.</summary>
     public const string GeneratorUnidentified = "semantic.generatedDocumentGeneratorUnidentified";
@@ -25,40 +29,22 @@ public sealed class GeneratedDocumentRegistrationException : InvalidOperationExc
     /// <summary>Two distinct identities produced the same virtual path.</summary>
     public const string PathCollision = "semantic.generatedDocumentPathCollision";
 
-    public GeneratedDocumentRegistrationException(string code, string message)
-        : base(message)
-        => Code = code;
-
     /// <summary>The diagnostic code naming the cause.</summary>
-    public string Code { get; }
+    public string Code { get; } = code;
 }
 
-/// <summary>
-/// Registers the source documents a symbol index refers to. Document ids match the
-/// Quick analyzer's rule (workspace root + relative path + origin), so a file has one
-/// id whichever analyzer produced it.
-/// </summary>
-public sealed partial class SourceDocumentRegistry
+public sealed partial class SourceDocumentRegistry(string rootId, string rootDirectory, string? packageRootId = null)
 {
-    private readonly string _rootId;
-    private readonly string _rootDirectory;
-    private readonly string _packageRootId;
+    private readonly string _rootId = rootId;
+    private readonly string _rootDirectory = rootDirectory;
+    private readonly string _packageRootId = packageRootId ?? rootId;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SourceDocument> _byPath = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _generatedPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SourceDocument> _generatedByIdentity = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SourceDocument> _generatedByTree = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<SourceDocument> _generated = [];
-
-    public SourceDocumentRegistry(string rootId, string rootDirectory, string? packageRootId = null)
-    {
-        _rootId = rootId;
-        _rootDirectory = rootDirectory;
-        // CLI package IDs use the persisted workspace identity without changing historical source/SG IDs.
-        _packageRootId = packageRootId ?? rootId;
-    }
 
     public IReadOnlyList<SourceDocument> Documents => _byPath.Values
-        .Concat(_generated)
+        .Concat(_generatedByIdentity.Values)
         .Concat(_packageByIdentity.Values)
         .OrderBy(document => document.RelativePath, StringComparer.Ordinal)
         .ToArray();
@@ -66,10 +52,7 @@ public sealed partial class SourceDocumentRegistry
     public SourceDocument Register(string fullPath)
     {
         var normalized = Path.GetFullPath(fullPath);
-        if (_byPath.TryGetValue(normalized, out var existing))
-        {
-            return existing;
-        }
+        if (_byPath.TryGetValue(normalized, out var existing)) return existing;
 
         byte[] bytes;
         try
@@ -82,12 +65,9 @@ public sealed partial class SourceDocumentRegistry
             bytes = [];
         }
 
-        var hash = bytes.Length == 0
-            ? "unavailable"
-            : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
-
+        var hash = bytes.Length == 0 ? "unavailable" : Convert.ToHexStringLower(SHA256.HashData(bytes));
         if (normalized.EndsWith(".razor", StringComparison.OrdinalIgnoreCase))
-            _razor[normalized] = Microsoft.CodeAnalysis.Text.SourceText.From(new MemoryStream(bytes));
+            _razor[normalized] = SourceText.From(new MemoryStream(bytes));
         return RegisterCaptured(normalized, hash, bytes.LongLength);
     }
 
@@ -102,10 +82,10 @@ public sealed partial class SourceDocumentRegistry
     }
 
     /// <summary>Retains #line coordinates without replacing physical evidence positions.</summary>
-    public MappedLocation? MappedLocationFor(Microsoft.CodeAnalysis.SyntaxNode syntax)
+    public MappedLocation? MappedLocationFor(SyntaxNode syntax)
         => MappedLocationFor(syntax, syntax.SyntaxTree.GetLineSpan(syntax.Span));
 
-    internal MappedLocation? MappedLocationFor(Microsoft.CodeAnalysis.SyntaxNode syntax, Microsoft.CodeAnalysis.FileLinePositionSpan physical)
+    internal MappedLocation? MappedLocationFor(SyntaxNode syntax, FileLinePositionSpan physical)
     {
         var mapped = syntax.SyntaxTree.GetMappedLineSpan(syntax.Span);
         if (!mapped.IsValid || (!mapped.HasMappedPath && mapped.StartLinePosition == physical.StartLinePosition)) return null;
@@ -173,21 +153,14 @@ public sealed partial class SourceDocumentRegistry
                 $"The generated tree '{fullPath}' was reported for two different generated identities "
                 + $"('{priorTree.RelativePath}' and '{projectName}/{generatorIdentity}/{hintName}'); refusing to merge them.");
 
-        var relativePath = UniqueGeneratedPath(projectName, variantKey, generatorIdentity, hintName, identityKey);
-        var document = new SourceDocument(
-            Identity.DocumentId(_rootId, relativePath, "generatedSource"),
-            relativePath,
-            "generatedSource",
-            contentHash,
-            byteLength,
-            null);
+        var path = GeneratedPath(projectName, variantKey, generatorIdentity, hintName, identityKey);
+        if (!_generatedPaths.Add(path))
+            throw new GeneratedDocumentRegistrationException(GeneratedDocumentRegistrationException.PathCollision,
+                $"Generated document path '{path}' collides for distinct identities.");
+        var document = new SourceDocument(Identity.DocumentId(_rootId, path, "generatedSource"),
+            path, "generatedSource", contentHash, byteLength, null);
         _generatedByIdentity.Add(identityKey, document);
-        _generated.Add(document);
-        if (treeKey is not null)
-        {
-            _generatedByTree[treeKey] = document;
-        }
-
+        if (treeKey != null) _generatedByTree.Add(treeKey, document);
         return document;
     }
 
@@ -196,12 +169,9 @@ public sealed partial class SourceDocumentRegistry
     /// generated document of this variant when the tree is one of its generated
     /// trees, otherwise the physical file. Null when the tree has no path.
     /// </summary>
-    public SourceDocument? ResolveTreeDocument(string variantKey, Microsoft.CodeAnalysis.SyntaxTree tree)
+    public SourceDocument? ResolveTreeDocument(string variantKey, SyntaxTree tree)
     {
-        if (string.IsNullOrEmpty(tree.FilePath))
-        {
-            return null;
-        }
+        if (string.IsNullOrEmpty(tree.FilePath)) return null;
 
         var key = TreeKey(variantKey, tree.FilePath);
         return _generatedByTree.TryGetValue(key, out var generated) ? generated
@@ -209,60 +179,24 @@ public sealed partial class SourceDocumentRegistry
     }
 
     /// <summary>True when the tree is a pre-registered generated tree of this variant.</summary>
-    public bool IsGeneratedTree(string variantKey, Microsoft.CodeAnalysis.SyntaxTree tree)
+    public bool IsGeneratedTree(string variantKey, SyntaxTree tree)
         => !string.IsNullOrEmpty(tree.FilePath)
             && _generatedByTree.ContainsKey(TreeKey(variantKey, tree.FilePath));
 
     private static string TreeKey(string variantKey, string fullPath)
         => variantKey + "\u001f" + Path.GetFullPath(fullPath);
 
-    /// <summary>
-    /// A virtual path under <c>generated/</c> built from the identity itself:
-    /// project, variant, generator and hint, plus a discriminator hashed from the
-    /// identity. The discriminator is unconditional, so the path (and the id derived
-    /// from it) is a pure function of the identity: it never depends on registration
-    /// order or on which other documents were registered.
-    /// </summary>
-    private string UniqueGeneratedPath(
-        string projectName,
-        string variantKey,
-        string generatorIdentity,
-        string hintName,
-        string identityKey)
+    private static string GeneratedPath(string project, string variant, string generator, string hint, string identity)
     {
-        var segments = new List<string>
-        {
-            "generated",
-            SanitizeSegment(projectName),
-            SanitizeVariant(variantKey),
-        };
-        segments.AddRange(generatorIdentity.Split('/').Select(SanitizeSegment));
-
-        var basePath = string.Join('/', segments) + "/" + SanitizeHint(hintName);
-        var extension = Path.GetExtension(basePath);
-        var stem = extension.Length > 0 ? basePath[..^extension.Length] : basePath;
-        var discriminator = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes(identityKey)))[..8].ToLowerInvariant();
-        var path = $"{stem}-{discriminator}{extension}";
-        if (!_generatedPaths.Add(path))
-        {
-            throw new GeneratedDocumentRegistrationException(
-                GeneratedDocumentRegistrationException.PathCollision,
-                $"Generated document path '{path}' collides for distinct identities.");
-        }
-
-        return path;
+        var suffix = SafeSegment(variant[(variant.IndexOf('|') + 1)..]).Trim('_');
+        var path = string.Join('/', new[] { "generated", SanitizeSegment(project), suffix.Length == 0 ? "variant" : suffix }
+            .Concat(generator.Split('/').Select(SanitizeSegment)).Append(SanitizeHint(hint)));
+        var discriminator = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)).AsSpan(0, 4));
+        return path.Insert(path.Length - Path.GetExtension(path).Length, "-" + discriminator);
     }
 
-    /// <summary>The variant part of a variant key ("path|tfm|configuration|platform"), path-safe.</summary>
-    private static string SanitizeVariant(string variantKey)
-    {
-        var parts = variantKey.Split('|');
-        var suffix = parts.Length > 1 ? string.Join('_', parts[1..]) : variantKey;
-        var cleaned = new string(suffix.Select(character =>
-            char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_' ? character : '_').ToArray()).Trim('_');
-        return cleaned.Length == 0 ? "variant" : cleaned;
-    }
+    private static string SafeSegment(string text) => new(text.Select(c =>
+        char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' ? c : '_').ToArray());
 
     private static string SanitizeSegment(string value)
     {

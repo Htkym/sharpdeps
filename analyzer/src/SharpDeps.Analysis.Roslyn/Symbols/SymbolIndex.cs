@@ -1,7 +1,9 @@
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Core.Identity;
 
@@ -110,121 +112,63 @@ public static class SymbolIndexBuilder
         foreach (var input in inputs)
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            foreach (var typeSymbol in selected is null ? EnumerateTypes(input.Compilation.Assembly.GlobalNamespace) : [selected])
+            var variant = input.VariantId;
+            foreach (var type in selected is null ? EnumerateTypes(input.Compilation.Assembly.GlobalNamespace) : [selected])
             {
-                if (selectedPaths != null && !typeSymbol.DeclaringSyntaxReferences.Any(r => selectedPaths.Contains(r.SyntaxTree.FilePath)))
+                if (selectedPaths != null && !type.DeclaringSyntaxReferences.Any(r => selectedPaths.Contains(r.SyntaxTree.FilePath)))
                     continue;
+                if ((type.IsImplicitlyDeclared || IsCompilerGenerated(type) &&
+                    !type.DeclaringSyntaxReferences.Any(r => documents.IsGeneratedTree(variant, r.SyntaxTree))) &&
+                    !IsTopLevelEntryPoint(type)) continue;
 
-                // Implicit types stay out of the model, except the synthesized entry
-                // point that owns top-level statements: those statements are real code
-                // and must not disappear from the graph.
-                if (typeSymbol.IsImplicitlyDeclared && !IsTopLevelEntryPoint(typeSymbol))
+                var ns = NamespaceOf(type);
+                var namespaceId = ns.Length == 0 ? null : Identity.NamespaceId(variant, ns);
+                if (namespaceId != null) namespaces.TryAdd(namespaceId, new(namespaceId, variant, ns));
+
+                var key = TypeKeyOf(type, out var documentation);
+                var id = Identity.TypeId(variant, key);
+                var parent = type.ContainingType is { } outer ? Identity.TypeId(variant, TypeKeyOf(outer)) : null;
+                var (declarations, _) = Declarations(type, documents, variant, cancellationToken);
+                types.Add(new(id, variant, namespaceId, parent, type.Name, FullNameOf(type), documentation,
+                    KindOf(type), AccessibilityOf(type), IsPartial(type), type.Arity, declarations,
+                    type.ContainingAssembly?.Identity.ToString(), key, SymbolOutlineExtractor.Extract(type, declarations, cancellationToken)));
+
+                var extensions = type.GetTypeMembers().Where(t => t.IsExtension).SelectMany(t => t.GetMembers());
+                foreach (var member in type.GetMembers().Concat(extensions))
                 {
-                    continue;
-                }
-
-                // Generator output carries CompilerGenerated/GeneratedCode markers yet
-                // declares real types inside the generated tree: those stay searchable.
-                // Compiler-synthesized types outside generated trees remain excluded.
-                if (IsCompilerGenerated(typeSymbol) && !IsDeclaredInGeneratedTree(typeSymbol, documents, input.VariantId)
-                    && !IsTopLevelEntryPoint(typeSymbol))
-                {
-                    continue;
-                }
-
-                var namespaceName = NamespaceOf(typeSymbol);
-                var namespaceId = namespaceName.Length == 0
-                    ? null
-                    : Identity.NamespaceId(input.VariantId, namespaceName);
-                var containingType = typeSymbol.ContainingType;
-                var containingTypeId = containingType is null
-                    ? null
-                    : Identity.TypeId(input.VariantId, TypeKeyOf(containingType));
-                var declarations = CollectDeclarations(typeSymbol, documents, input.VariantId, cancellationToken);
-                var typeKey = TypeKeyOf(typeSymbol);
-                var type = new IndexedType(
-                    Id: Identity.TypeId(input.VariantId, typeKey),
-                    ProjectVariantId: input.VariantId,
-                    NamespaceId: namespaceId,
-                    ContainingTypeId: containingTypeId,
-                    Name: typeSymbol.Name,
-                    FullName: FullNameOf(typeSymbol),
-                    DocumentationId: typeSymbol.GetDocumentationCommentId(),
-                    Kind: KindOf(typeSymbol),
-                    Accessibility: AccessibilityOf(typeSymbol),
-                    IsPartial: IsPartial(typeSymbol),
-                    Arity: typeSymbol.Arity,
-                    Declarations: declarations,
-                    AssemblyIdentity: typeSymbol.ContainingAssembly?.Identity.ToString(),
-                    SymbolKey: typeKey,
-                    Outline: SymbolOutlineExtractor.Extract(typeSymbol, declarations, cancellationToken));
-
-                types.Add(type);
-
-                if (namespaceId != null)
-                    namespaces.TryAdd(namespaceId, new(namespaceId, input.VariantId, namespaceName));
-
-                foreach (var member in typeSymbol.GetMembers().Concat(
-                    typeSymbol.GetTypeMembers().Where(nested => nested.IsExtension).SelectMany(block => block.GetMembers())))
-                {
-                    if (member.IsImplicitlyDeclared || member is INamedTypeSymbol || member is IMethodSymbol { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove })
-                    {
+                    if (member.IsImplicitlyDeclared || member is INamedTypeSymbol or IMethodSymbol
+                        { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove })
                         continue;
-                    }
 
-                    var memberDeclarations = CollectDeclarations(member, documents, input.VariantId, cancellationToken);
-                    if (memberDeclarations.Count == 0)
-                    {
-                        continue;
-                    }
-
-                    var harnessDeclarations = member is IFieldSymbol or IEventSymbol
-                        ? CollectDeclarations(member, documents, input.VariantId, cancellationToken, includeFieldDeclaration: true)
-                        : memberDeclarations;
-
-                    var key = MemberKey(member, typeSymbol, out var documentationId);
-                    members.Add(new IndexedMember(
-                        Id: Identity.MemberId(input.VariantId, key),
-                        ProjectVariantId: input.VariantId,
-                        TypeId: type.Id,
-                        Kind: MemberKindOf(member),
-                        Name: member.Name,
-                        Accessibility: AccessibilityOf(member),
-                        DocumentationId: documentationId,
-                        Arity: member is IMethodSymbol named ? named.Arity : 0,
-                        Signature: MemberSignatureOf(member),
-                        Declarations: memberDeclarations,
-                        HarnessSignature: SymbolResolver.HarnessSignatureOf(SymbolResolver.NormalizeHarnessMember(member)!),
-                        HarnessDeclarations: member is IMethodSymbol { PartialImplementationPart: not null } partial
-                            ? harnessDeclarations.Concat(CollectDeclarations(partial.PartialImplementationPart, documents, input.VariantId, cancellationToken))
-                                .Distinct().OrderBy(location => location.DocumentId, StringComparer.Ordinal).ThenBy(location => location.Start).ToArray()
-                            : harnessDeclarations));
+                    var (sites, projected) = Declarations(member, documents, variant, cancellationToken);
+                    if (sites.Length == 0) continue;
+                    var memberKey = MemberKey(member, type, out var documentationId);
+                    members.Add(new(Identity.MemberId(variant, memberKey), variant, id, MemberKindOf(member),
+                        member.Name, AccessibilityOf(member), documentationId, (member as IMethodSymbol)?.Arity ?? 0,
+                        MemberSignatureOf(member), sites, SymbolResolver.HarnessSignatureOf(SymbolResolver.NormalizeHarnessMember(member)!),
+                        projected));
                 }
             }
         }
 
-        return new SymbolIndex(
-            namespaces.Values.OrderBy(node => node.ProjectVariantId, StringComparer.Ordinal)
-                .ThenBy(node => node.Name, StringComparer.Ordinal)
-                .ToArray(),
-            types.OrderBy(type => type.Id, StringComparer.Ordinal).ToArray(),
-            members.OrderBy(member => member.Id, StringComparer.Ordinal).ToArray(),
-            documents.Documents);
+        return new(namespaces.Values.OrderBy(n => n.ProjectVariantId, StringComparer.Ordinal)
+                .ThenBy(n => n.Name, StringComparer.Ordinal).ToArray(),
+            types.OrderBy(t => t.Id, StringComparer.Ordinal).ToArray(),
+            members.OrderBy(m => m.Id, StringComparer.Ordinal).ToArray(), documents.Documents);
     }
 
     /// <summary>Stable declaration key: documentation id first, structural key second.</summary>
-    public static string TypeKeyOf(INamedTypeSymbol type)
+    public static string TypeKeyOf(INamedTypeSymbol type) => TypeKeyOf(type, out _);
+
+    private static string TypeKeyOf(INamedTypeSymbol type, out string? documentationId)
     {
-        type = SymbolResolver.OwningReportType(type);
-        var documentationId = type.GetDocumentationCommentId();
-        var fallback = string.IsNullOrWhiteSpace(documentationId);
-        var key = Identity.TypeKey(
-            documentationId,
-            fallback ? NamespaceOf(type) : null,
-            fallback ? ContainingTypeNames(type) : null,
-            type.Name,
-            type.Arity);
+        var ownerType = SymbolResolver.OwningReportType(type);
+        documentationId = type.GetDocumentationCommentId();
+        var keyDocumentation = ReferenceEquals(type, ownerType) ? documentationId : ownerType.GetDocumentationCommentId();
+        type = ownerType;
+        var fallback = string.IsNullOrWhiteSpace(keyDocumentation);
+        var key = Identity.TypeKey(keyDocumentation, fallback ? NamespaceOf(type) : null,
+            fallback ? ContainingTypeNames(type) : null, type.Name, type.Arity);
         for (var owner = type; owner is not null; owner = owner.ContainingType)
         {
             if (owner.IsFileLocal)
@@ -247,79 +191,56 @@ public static class SymbolIndexBuilder
         return names;
     }
 
-    internal static IEnumerable<INamedTypeSymbol> EnumerateTypes(INamespaceSymbol root)
+    internal static IEnumerable<INamedTypeSymbol> EnumerateTypes(INamespaceOrTypeSymbol root)
     {
-        foreach (var namespaceSymbol in root.GetNamespaceMembers().OrderBy(node => node.Name, StringComparer.Ordinal))
-        {
-            foreach (var nested in EnumerateTypes(namespaceSymbol))
-            {
-                yield return nested;
-            }
-        }
+        if (root is INamespaceSymbol ns)
+            foreach (var child in ns.GetNamespaceMembers().OrderBy(n => n.Name, StringComparer.Ordinal))
+                foreach (var nested in EnumerateTypes(child)) yield return nested;
 
-        foreach (var type in root.GetTypeMembers().OrderBy(node => node.Name, StringComparer.Ordinal))
+        foreach (var type in root.GetTypeMembers().OrderBy(t => t.Name, StringComparer.Ordinal))
         {
+            if (root is INamedTypeSymbol && type.IsExtension) continue;
             yield return type;
-            foreach (var nested in EnumerateNestedTypes(type))
-            {
-                yield return nested;
-            }
+            foreach (var nested in EnumerateTypes(type)) yield return nested;
         }
     }
 
-    private static IEnumerable<INamedTypeSymbol> EnumerateNestedTypes(INamedTypeSymbol type)
-    {
-        foreach (var nested in type.GetTypeMembers().Where(node => !node.IsExtension)
-                     .OrderBy(node => node.Name, StringComparer.Ordinal))
-        {
-            yield return nested;
-            foreach (var deeper in EnumerateNestedTypes(nested))
-            {
-                yield return deeper;
-            }
-        }
-    }
-
-    private static IReadOnlyList<SymbolDeclarationLocation> CollectDeclarations(
-        ISymbol symbol,
-        SourceDocumentRegistry documents,
-        string variantId,
-        CancellationToken cancellationToken,
-        bool includeFieldDeclaration = false)
+    private static (SymbolDeclarationLocation[] Declared, SymbolDeclarationLocation[] Projected) Declarations(
+        ISymbol symbol, SourceDocumentRegistry documents, string variant, CancellationToken token)
     {
         var locations = new List<SymbolDeclarationLocation>();
-        foreach (var reference in symbol.DeclaringSyntaxReferences)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var tree = reference.SyntaxTree;
-            var document = documents.ResolveTreeDocument(variantId, tree);
-            if (document is null)
-            {
-                continue;
-            }
+        List<SymbolDeclarationLocation>? fields = symbol is IFieldSymbol or IEventSymbol ? [] : null;
+        foreach (var syntax in symbol.DeclaringSyntaxReferences) Collect(syntax);
+        var declared = Ordered(locations);
+        if (fields != null) return (declared, Ordered(fields));
+        if (symbol is not IMethodSymbol { PartialImplementationPart: { } part }) return (declared, declared);
 
-            var span = reference.Span;
-            if (includeFieldDeclaration && reference.GetSyntax(cancellationToken) is VariableDeclaratorSyntax
-                { Parent: VariableDeclarationSyntax { Parent: BaseFieldDeclarationSyntax field } })
-                span = field.Span;
-            if (documents.RazorLocation(tree, span, symbol is INamedTypeSymbol ? null : symbol.Name) is { } razor)
-                locations.Add(razor);
-            var lineSpan = tree.GetLineSpan(span);
-            locations.Add(new SymbolDeclarationLocation(
-                document.Id,
-                document.RelativePath,
-                span.Start,
-                span.Length,
-                lineSpan.StartLinePosition.Line,
-                lineSpan.StartLinePosition.Character,
-                lineSpan.EndLinePosition.Line,
-                lineSpan.EndLinePosition.Character));
+        foreach (var syntax in part.DeclaringSyntaxReferences) Collect(syntax);
+        return (declared, Ordered(locations.Distinct()));
+
+        void Collect(SyntaxReference syntax)
+        {
+            token.ThrowIfCancellationRequested();
+            var tree = syntax.SyntaxTree;
+            if (documents.ResolveTreeDocument(variant, tree) is not { } document) return;
+            Add(locations, syntax.Span);
+            if (fields != null)
+                Add(fields, syntax.GetSyntax(token) is VariableDeclaratorSyntax
+                    { Parent: VariableDeclarationSyntax { Parent: BaseFieldDeclarationSyntax field } } ? field.Span : syntax.Span);
+
+            void Add(List<SymbolDeclarationLocation> target, TextSpan span)
+            {
+                if (documents.RazorLocation(tree, span, symbol is INamedTypeSymbol ? null : symbol.Name) is { } razor)
+                    target.Add(razor);
+                var lines = tree.GetLineSpan(span, token);
+                target.Add(new(document.Id, document.RelativePath, span.Start, span.Length,
+                    lines.StartLinePosition.Line, lines.StartLinePosition.Character,
+                    lines.EndLinePosition.Line, lines.EndLinePosition.Character));
+            }
         }
 
-        return locations
-            .OrderBy(location => location.DocumentId, StringComparer.Ordinal)
-            .ThenBy(location => location.Start)
-            .ToArray();
+        static SymbolDeclarationLocation[] Ordered(IEnumerable<SymbolDeclarationLocation> sites) =>
+            sites.OrderBy(s => s.DocumentId, StringComparer.Ordinal).ThenBy(s => s.Start).ToArray();
     }
 
     /// <summary>The compiler-generated type that owns top-level statements.</summary>
@@ -333,20 +254,13 @@ public static class SymbolIndexBuilder
             || type.GetAttributes().Any(attribute =>
                 attribute.AttributeClass?.Name is "CompilerGeneratedAttribute" or "GeneratedCodeAttribute");
 
-    private static bool IsDeclaredInGeneratedTree(ISymbol symbol, SourceDocumentRegistry documents, string variantId)
-        => symbol.DeclaringSyntaxReferences.Any(reference => documents.IsGeneratedTree(variantId, reference.SyntaxTree));
-
     /// <summary>Partial declarations merge into one type with several locations.</summary>
     private static bool IsPartial(INamedTypeSymbol type)
-        => type.DeclaringSyntaxReferences.Any(reference =>
-            reference.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax declaration
-            && declaration.Modifiers.Any(modifier => modifier.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.PartialKeyword)));
+        => type.DeclaringSyntaxReferences.Any(r =>
+            r.GetSyntax() is TypeDeclarationSyntax declaration && declaration.Modifiers.Any(SyntaxKind.PartialKeyword));
 
     private static string NamespaceOf(INamedTypeSymbol type)
-    {
-        var name = type.ContainingNamespace?.ToDisplayString() ?? string.Empty;
-        return name == "<global namespace>" ? string.Empty : name;
-    }
+        => type.ContainingNamespace is { IsGlobalNamespace: false } ns ? ns.ToDisplayString() : string.Empty;
 
     private static string FullNameOf(INamedTypeSymbol type)
         => type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat

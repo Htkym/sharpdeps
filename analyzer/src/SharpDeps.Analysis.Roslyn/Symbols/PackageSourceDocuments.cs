@@ -47,11 +47,10 @@ public sealed partial class SourceDocumentRegistry
         }
         static string Segment(string text)
         {
-            var value = new string(text.Select(c => char.IsAsciiLetterOrDigit(c)
-                || c is '.' or '_' or '-' ? c : '_').ToArray());
+            var value = SafeSegment(text);
             return value is "" or "." or ".." ? "document" : value;
         }
-        var discriminator = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identityKey))).ToLowerInvariant();
+        var discriminator = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identityKey)));
         var path = string.Join('/', new[] { "package", Segment(projectName), Segment(stableVariantIdentity),
             Segment(packageId.ToLowerInvariant()), Segment(version), discriminator }
             .Concat(packageRelativePath.Split('/').Select(Segment)));
