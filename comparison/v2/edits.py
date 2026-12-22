@@ -6,7 +6,7 @@ import sqlite3
 import sys
 
 from queries import check_impact, client, summarize
-from verify import check_call, corpus, inputs, reference
+from verify import check_call, corpus, inputs, reference, sync
 
 
 BINDING = """---
@@ -109,8 +109,38 @@ def edits(root, cli, rebuild):
             "samples_ms": samples}
 
 
+def standalone_markdown(root, cli):
+    guide = root / "Guide0.md"
+    original = guide.read_bytes()
+    assert original.count(b"Device22") == 1
+    paths = inputs(root)
+    with closing(sqlite3.connect((root / ".sharpdeps/index.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        epoch = int(db.execute("SELECT value FROM meta WHERE key='state_epoch'").fetchone()[0])
+
+        def publish(content, target):
+            nonlocal epoch
+            guide.write_bytes(content)
+            result = sync(root, cli)
+            assert result["syncMode"] == "markdown-delta" and result["files"] == 2029
+            epoch += 1
+            assert result["epoch"] == epoch and inputs(root) == paths
+            assert db.execute("SELECT sha256 FROM files WHERE path='Guide0.md'").fetchone() == (sha256(content).digest(),)
+            names = db.execute("""
+                SELECT c.name FROM files f JOIN symbols s USING(file_id) JOIN edges e ON e.src_sid=s.sid
+                JOIN symbols c ON c.sid=e.dst_sid WHERE f.path='Guide0.md' AND e.kind_id=17
+            """).fetchall()
+            assert sorted(name for name, in names) == sorted(f"Device{i if i != 22 else target}" for i in range(30))
+
+        try:
+            for target in (44, 45, 46):
+                publish(original.replace(b"Device22", f"Device{target}".encode()), target)
+        finally:
+            publish(original, 22)
+
+
 if __name__ == "__main__":
     root, cli = (Path(arg).resolve() for arg in sys.argv[1:])
     corpus(root, reference(cli))
     for rebuild in (True, False):
         print(json.dumps(edits(root, cli, rebuild)), flush=True)
+    standalone_markdown(root, cli)
