@@ -81,7 +81,7 @@ public static partial class CliApplication
                 var id = CliWorkspaceState.Open(workspace.Root, false).WorkspaceUuid;
                 try
                 {
-                    var saved = SyncInputs.Load(workspace.IndexPath, id);
+                    using var saved = IndexReader.Open(workspace.IndexPath, id);
                     if (saved.OptionsHash != IncrementalSyncPlanner.OptionsHash(update.Options with { WorkspaceUuid = id },
                         workspace.Root, update.Options.Target)) return null;
                 }
