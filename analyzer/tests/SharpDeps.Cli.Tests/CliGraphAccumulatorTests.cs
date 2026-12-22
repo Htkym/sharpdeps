@@ -67,6 +67,6 @@ public sealed class CliGraphAccumulatorTests
         [new("z", HarnessNodeKind.Type, "Service", null, null)],
         [new("occurrence", "z", "variant", null)],
         [new("edge", "z", "z", "occurrence", "occurrence", "variant", "calls", HarnessCertainty.Candidate, "roslyn", null)],
-        [new(1, "old-z", "z", "occurrence")], new("component", "source-hash", "parser", "contract", "profile", "options"),
+        [new(1, "old-z", "z", "occurrence")], new("parser", "contract", "profile", "options"),
         [new("semantic-diagnostic", 1)]);
 }

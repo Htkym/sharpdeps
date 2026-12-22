@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
+const pin = require('../docs/contracts/markdown-runtime-pin.json');
 const root = path.resolve(__dirname, '..');
 const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const os = require('node:os');
@@ -22,6 +23,25 @@ function analyzerTargetFramework() {
   return framework;
 }
 
+const packageKey = `Syntamark/${pin.componentVersion}`;
+const exactVersion = `[${pin.componentVersion}, ${pin.componentVersion}]`;
+const assemblyPath = `lib/${pin.targetFramework}/Syntamark.dll`;
+
+function syntamark(entries, key = packageKey) {
+  const ids = Object.keys(entries).filter((name) => /^Syntamark(?:[./]|$)/i.test(name));
+  assert.deepEqual(ids, [key], 'Expected only ' + key);
+  return entries[key];
+}
+
+function checkSyntamarkLock(lock) {
+  const dependency = syntamark(lock.dependencies[pin.targetFramework], 'Syntamark');
+  assert.equal(dependency.type, 'Direct', 'Syntamark lock type');
+  assert.equal(dependency.requested, exactVersion, 'Syntamark lock constraint');
+  assert.equal(dependency.resolved, pin.componentVersion, 'Syntamark lock version');
+  assert.equal(dependency.contentHash, pin.contentHash, 'Syntamark lock hash');
+  assert.deepEqual(dependency.dependencies ?? {}, {}, 'Syntamark lock dependencies');
+}
+
 function checkDefinitions(tag) {
   const manifest = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
@@ -33,29 +53,20 @@ function checkDefinitions(tag) {
   assert.equal(xmlValue(cli, 'Version'), manifest.version, 'CLI/VSIX candidate base');
   assert.equal(xmlValue(cli, 'ToolCommandName'), 'sharpdeps');
   assert.equal(xmlValue(cli, 'PackAsTool'), 'true');
-  const pin = JSON.parse(read('docs/contracts/markdown-runtime-pin.json'));
-  const markdown = read(
-    'analyzer/src/SharpDeps.Analysis.Markdown/SharpDeps.Analysis.Markdown.csproj'
-  );
+  const directory = 'analyzer/src/SharpDeps.Analysis.Markdown';
+  const markdown = read(directory + '/SharpDeps.Analysis.Markdown.csproj');
   assert.ok(markdown.includes(`Include="Syntamark" VersionOverride="[${pin.componentVersion}]"`));
-  for (const [kind, id] of [
-    ['runtime', 'Syntamark'],
-    ['source', 'Syntamark.Source']
-  ]) {
-    const artifact = pin.artifacts[kind];
-    assert.equal(artifact.packageId, id);
-    assert.equal(artifact.componentVersion, pin.componentVersion, 'Selected pair versions');
-    assert.equal(artifact.fileName, `${id}.${pin.componentVersion}.nupkg`);
-    const bytes = fs.readFileSync(path.join(root, 'eng/markdown/feed', artifact.fileName));
-    assert.equal(bytes.length, artifact.byteLength, `${kind} bytes`);
-    assert.equal(hash(bytes), artifact.sha256, `${kind} SHA256`);
-  }
+  assert.doesNotMatch(markdown, /Syntamark\.Source/i);
+  assert.equal(pin.packageId, 'Syntamark');
+  assert.equal(pin.targetFramework, analyzerTargetFramework());
+  assert.equal(pin.source, 'https://api.nuget.org/v3/index.json');
+  checkSyntamarkLock(JSON.parse(read(directory + '/packages.lock.json')));
   if (tag !== undefined) {
     assert.equal(tag, `v${manifest.version}`, 'Tag must match the candidate base');
     assert.match(
       pin.componentVersion,
       stable,
-      'Stable publication requires a stable Syntamark runtime/source pair'
+      'Stable publication requires a stable Syntamark version'
     );
   }
   return {
@@ -64,10 +75,9 @@ function checkDefinitions(tag) {
     releaseTag: `v${manifest.version}`,
     vsixFileName: `${manifest.name}-${manifest.version}.vsix`,
     cliPackageId: 'SharpDeps',
-    pairVersion: pin.componentVersion,
+    syntamarkVersion: pin.componentVersion,
     stablePublicationAllowed: stable.test(pin.componentVersion),
-    manifest,
-    pin
+    manifest
   };
 }
 
@@ -153,25 +163,57 @@ function checkCommonToolMetadata(entries, file, expectedPackageId, version, defi
   return spec;
 }
 
-const isSyntamarkAssembly = (name) => /(^|\/)Syntamark\.dll$/i.test(name);
+const isSyntamarkPayload = (name) =>
+  /(^|\/)Syntamark\.(?:dll$|Source(?:[./]|$)|.*\.nupkg$)/i.test(name);
 
-function checkSyntamarkPayload(entries, managedPrefix, packageId, definition, framework) {
-  const deps = JSON.parse(entries[managedPrefix + `${packageId}.deps.json`].toString('utf8'));
-  assert.ok(
-    deps.libraries[`Syntamark/${definition.pairVersion}`],
-    `${packageId} selected runtime dependency`
+function checkSyntamarkPayload(entries, prefix) {
+  const files = Object.keys(entries).filter(isSyntamarkPayload);
+  assert.deepEqual(files, [prefix + 'Syntamark.dll'], 'Syntamark payload');
+  const assemblySha256 = hash(entries[files[0]]);
+  assert.equal(assemblySha256, pin.assemblySha256, 'Syntamark assembly SHA256');
+  const deps = JSON.parse(entries[prefix + 'SharpDeps.Cli.deps.json']);
+  const library = syntamark(deps.libraries);
+  assert.equal(library.type, 'package', 'Syntamark dependency type');
+  assert.equal(library.sha512, 'sha512-' + pin.contentHash, 'Syntamark dependency hash');
+  const targets = deps.targets[deps.runtimeTarget.name];
+  const target = syntamark(targets);
+  const markdown = Object.keys(targets).filter((key) =>
+    key.startsWith('SharpDeps.Analysis.Markdown/')
   );
-  const assemblySha256 = definition.pin.artifacts.runtime.assemblySha256;
-  const expected = typeof assemblySha256 === 'string' ? assemblySha256 : assemblySha256[framework];
-  for (const name of Object.keys(entries).filter(isSyntamarkAssembly)) {
-    assert.equal(hash(entries[name]), expected, `${packageId} fixed runtime bytes for ${name}`);
-  }
+  assert.equal(markdown.length, 1, 'Markdown analyzer dependency');
+  assert.ok(
+    entries[prefix + 'SharpDeps.Analysis.Markdown.dll']?.length,
+    'Markdown analyzer assembly'
+  );
+  assert.equal(
+    syntamark(targets[markdown[0]].dependencies, 'Syntamark'),
+    pin.componentVersion,
+    'Markdown runtime binding'
+  );
+  assert.deepEqual(Object.keys(target.runtime), [assemblyPath], 'Syntamark runtime');
+  assert.deepEqual(target.dependencies ?? {}, {}, 'Syntamark dependencies');
+  return { package: packageKey, assemblySha256 };
+}
+
+function checkNotices(entries, prefix = '') {
+  const name = 'THIRD-PARTY-NOTICES.md';
+  assert.deepEqual(entries[prefix + name], fs.readFileSync(path.join(root, name)), name);
 }
 
 async function checkVsix(file, definition = checkDefinitions()) {
-  const entries = await readArchive(file, (name) =>
-    ['extension/package.json', 'extension.vsixmanifest'].includes(name)
+  const prefix = 'extension/analyzer/bin/cli/';
+  const entries = await readArchive(
+    file,
+    (name) =>
+      [
+        'extension/package.json',
+        'extension.vsixmanifest',
+        'extension/THIRD-PARTY-NOTICES.md',
+        prefix + 'SharpDeps.Analysis.Markdown.dll',
+        prefix + 'SharpDeps.Cli.deps.json'
+      ].includes(name) || isSyntamarkPayload(name)
   );
+  checkNotices(entries, 'extension/');
   const manifest = JSON.parse(entries['extension/package.json'].toString('utf8'));
   for (const key of ['name', 'publisher', 'version'])
     assert.equal(manifest[key], definition.manifest[key], `VSIX ${key}`);
@@ -184,7 +226,11 @@ async function checkVsix(file, definition = checkDefinitions()) {
   })) {
     assert.ok(identity[0].includes(`${key}="${value}"`), `VSIX Identity ${key}`);
   }
-  return { ...artifactIdentity(file), version: manifest.version };
+  return {
+    ...artifactIdentity(file),
+    version: manifest.version,
+    syntamark: checkSyntamarkPayload(entries, prefix)
+  };
 }
 
 async function checkCli(file, version, definition = checkDefinitions()) {
@@ -197,6 +243,7 @@ async function checkCli(file, version, definition = checkDefinitions()) {
     'SharpDeps.Cli.runtimeconfig.json',
     'SharpDeps.Cli.deps.json',
     'SharpDeps.Mcp.dll',
+    'SharpDeps.Analysis.Markdown.dll',
     'SharpDeps.Index.dll',
     'Syntamark.dll',
     ...['x64', 'arm64'].flatMap((arch) => [
@@ -209,9 +256,9 @@ async function checkCli(file, version, definition = checkDefinitions()) {
   const entries = await readArchive(
     file,
     (name) =>
-      ['icon.png', 'README.md', '.mcp/server.json'].includes(name) ||
+      ['icon.png', 'README.md', 'THIRD-PARTY-NOTICES.md', '.mcp/server.json'].includes(name) ||
       /^[^/]+\.nuspec$/.test(name) ||
-      isSyntamarkAssembly(name) ||
+      isSyntamarkPayload(name) ||
       required.some((item) => name === prefix + item)
   );
   const spec = checkCommonToolMetadata(entries, file, definition.cliPackageId, version, definition);
@@ -235,8 +282,8 @@ async function checkCli(file, version, definition = checkDefinitions()) {
     entries[prefix + 'DotnetToolSettings.xml'].toString('utf8'),
     /<Command Name="sharpdeps" EntryPoint="SharpDeps\.Cli\.dll" Runner="dotnet"\s*\/>/
   );
-  checkSyntamarkPayload(entries, prefix, 'SharpDeps.Cli', definition, framework);
-  return { ...artifactIdentity(file), version };
+  checkNotices(entries);
+  return { ...artifactIdentity(file), version, syntamark: checkSyntamarkPayload(entries, prefix) };
 }
 
 async function withTool(file, version, verify) {
@@ -247,7 +294,16 @@ async function withTool(file, version, verify) {
     const feed = path.join(scratch, 'feed');
     fs.mkdirSync(feed);
     if (file) fs.copyFileSync(file, path.join(feed, path.basename(file)));
-    else run(['pack', 'analyzer/src/SharpDeps.Cli', '-c', 'Release', '-o', feed]);
+    else
+      run([
+        'pack',
+        'analyzer/src/SharpDeps.Cli',
+        '-c',
+        'Release',
+        '-p:RestoreLockedMode=true',
+        '-o',
+        feed
+      ]);
     const packages = fs.readdirSync(feed).filter((name) => name.endsWith('.nupkg'));
     assert.equal(packages.length, 1);
     const identity = await checkCli(path.join(feed, packages[0]), version);
@@ -314,9 +370,8 @@ async function main() {
   assert.ok(!options['--cli-version'] || options['--cli-package']);
   const definition = checkDefinitions(options['--tag']);
   assert.equal(Boolean(options['--sealed-package']), Boolean(options['--published-package']));
-  const { manifest, pin, ...report } = definition;
+  const { manifest, ...report } = definition;
   void manifest;
-  void pin;
   if (options['--vsix']) report.vsix = await checkVsix(options['--vsix'], definition);
   if (options['--cli-package'])
     report.cli = await checkCli(options['--cli-package'], options['--cli-version'], definition);
@@ -339,6 +394,13 @@ async function main() {
 }
 
 module.exports = {
+  pin,
+  hash,
+  exactVersion,
+  assemblyPath,
+  syntamark,
+  checkSyntamarkLock,
+  checkSyntamarkPayload,
   readArchive,
   analyzerTargetFramework,
   checkDefinitions,

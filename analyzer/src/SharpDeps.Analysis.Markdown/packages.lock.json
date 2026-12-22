@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net11.0": {
+      "Syntamark": {
+        "type": "Direct",
+        "requested": "[4.0.1, 4.0.1]",
+        "resolved": "4.0.1",
+        "contentHash": "dMashh+TX6fspQI9FBIGQmYiu+HYHzqXgPn/pLynqMpLaLAFvba3LOMSWRg+1JuhnzKOEMRp7cyfBkCH6EXDpA=="
+      },
+      "sharpdeps.analysis.contracts": {
+        "type": "Project"
+      },
+      "sharpdeps.analysis.core": {
+        "type": "Project",
+        "dependencies": {
+          "SharpDeps.Analysis.Contracts": "[1.0.0, )"
+        }
+      }
+    }
+  }
+}

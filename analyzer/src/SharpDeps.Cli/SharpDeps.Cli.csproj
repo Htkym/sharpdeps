@@ -29,6 +29,7 @@
     <PackageReference Include="NuGet.Frameworks" ExcludeAssets="runtime" PrivateAssets="all" Publish="true" />
     <PackageReference Include="NuGet.Packaging" ExcludeAssets="runtime" PrivateAssets="all" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" />
+    <None Include="..\..\..\THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
     <None Include="..\..\..\resources\icon.png" Pack="true" PackagePath="/" />
     <None Update="README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="..\SharpDeps.Index\SharpDeps.Index.csproj" />

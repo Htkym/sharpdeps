@@ -65,7 +65,7 @@ public sealed class MarkdownSymbolResolution
 /// <summary>Pure mention binding over shared parser facts. A code example never becomes a calls/conforms edge.</summary>
 public static partial class MarkdownSymbolResolver
 {
-    internal const string BodyReferenceReason = "inline-code-kind-unavailable: shared DTO merges inline code into body text; body bindings remain heuristic";
+    private const string BodyReferenceReason = "body-symbol-heuristic: a name in prose does not establish a symbol binding";
     private const string CatalogIncomplete = "catalog-incomplete";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     // Lexes names in already decoded shared projections; it does not parse Markdown or C#.
@@ -75,7 +75,7 @@ public static partial class MarkdownSymbolResolver
 
     public static MarkdownSymbolResolution Resolve(MarkdownGraphProjection projection, string rawText,
         MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope = null, CancellationToken cancellationToken = default)
-        => ResolveCore(projection, rawText, catalog, scope, null, cancellationToken);
+        => ResolveCore(projection, rawText, catalog, scope, cancellationToken);
 
     public static MarkdownSymbolResolution ResolvePrepared(MarkdownGraphProjection projection, MarkdownPreparedInput prepared,
         MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope = null, CancellationToken cancellationToken = default)
@@ -86,7 +86,8 @@ public static partial class MarkdownSymbolResolver
         var facts = input.Facts;
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var text in facts.TextRegions.Select(r => r.Content.Text)
-            .Concat(facts.Headings.Select(h => h.Text.Text)).Concat(facts.Fences.Select(f => f.Content.Text)))
+            .Concat(facts.Headings.Select(h => h.Text.Text)).Concat(facts.Fences.Select(f => f.Content.Text))
+            .Concat(facts.CodeSpans.Select(c => c.Code)))
         {
             if (text == null) continue;
             foreach (Match match in Names.Matches(text))
@@ -99,7 +100,7 @@ public static partial class MarkdownSymbolResolver
             Collect(attribute.Source);
         return keys;
 
-        void Collect(MarkdownYamlNode node)
+        void Collect(YamlNode node)
         {
             token.ThrowIfCancellationRequested();
             if (node.Kind == MarkdownYamlKind.Sequence)
@@ -113,17 +114,17 @@ public static partial class MarkdownSymbolResolver
                 if (selector == null) return;
                 node = values[selector];
             }
-            if (node.Scalar.Text is { Length: > 0 } key) keys.Add(Unqualify(key));
+            if (node.Value is { Length: > 0 } key) keys.Add(Unqualify(key));
         }
     }
 
     internal static string Unqualify(string key) => key.StartsWith("global::", StringComparison.Ordinal) ? key[8..] : key;
 
-    private static (Dictionary<string, MarkdownYamlNode> Values, string? Selector) Selection(MarkdownYamlNode node)
+    private static (Dictionary<string, YamlNode> Values, string? Selector) Selection(YamlNode node)
     {
-        var values = new Dictionary<string, MarkdownYamlNode>(StringComparer.Ordinal);
-        for (var i = 0; i + 1 < node.Children.Count; i += 2)
-            if (node.Children[i].Scalar.Text is { } key && !values.TryAdd(key, node.Children[i + 1]))
+        var values = new Dictionary<string, YamlNode>(StringComparer.Ordinal);
+        foreach (var entry in node.Entries)
+            if (entry.Key.Value is { } key && !values.TryAdd(key, entry.Value))
                 throw new ArgumentException("Shared YAML facts must not contain duplicate mapping keys.");
         return (values, new[] { "symbolId", "documentationId", "fullName", "name" }.FirstOrDefault(values.ContainsKey));
     }
@@ -152,11 +153,11 @@ public static partial class MarkdownSymbolResolver
         if (!ReferenceEquals(projection.Facts, prepared.Facts)
             || projection.Graph?.WorkspaceId != HarnessIdentity.WorkspaceId(prepared.WorkspaceUuid))
             throw new ArgumentException("Projection facts and workspace must belong to this prepared input.");
-        return ResolveCore(projection, prepared.RawText, catalog, scope, prepared.SyntaxRoot, cancellationToken, names);
+        return ResolveCore(projection, prepared.RawText, catalog, scope, cancellationToken, names);
     }
 
     private static MarkdownSymbolResolution ResolveCore(MarkdownGraphProjection projection, string rawText,
-        MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope, MarkdownSyntaxNode? syntaxRoot,
+        MarkdownSymbolCatalog catalog, MarkdownSymbolScope? scope,
         CancellationToken cancellationToken, CatalogIndex? index = null)
     {
         ArgumentNullException.ThrowIfNull(projection);
@@ -177,26 +178,13 @@ public static partial class MarkdownSymbolResolver
             throw new ArgumentException("Raw source and graph binding must match the parser source/version/TextHash.");
         if (index == null) ValidateCatalog(catalog, projection.Graph.WorkspaceId, cancellationToken);
         else index.Check(catalog, projection.Graph.WorkspaceId, cancellationToken);
-        List<(int Start, int MaxEnd)>? inlineCode = null;
-        if (syntaxRoot is not null)
-        {
-            inlineCode = [];
-            foreach (var node in syntaxRoot.DescendantsAndSelf(cancellationToken))
-                if (node.Kind == MarkdownSyntaxKind.CodeSpan && node.RawSpan is { Length: > 0 } span
-                    && span.End <= rawText.Length)
-                    inlineCode.Add((span.Start, span.End));
-            inlineCode.Sort();
-            for (var i = 1; i < inlineCode.Count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var (start, end) = inlineCode[i];
-                inlineCode[i] = (start, Math.Max(end, inlineCode[i - 1].MaxEnd));
-            }
-        }
+        var sections = projection.Sections.ToDictionary(s => s.Source.LocalKey, s => s.NodeId, StringComparer.Ordinal);
+        string Owner(string key) => sections.GetValueOrDefault(key, document.Id);
         var names = index?.Names ?? IndexNames(catalog.Symbols, cancellationToken);
         scope ??= new MarkdownSymbolScope();
         var mentions = new List<MarkdownSymbolMention>();
         var reasons = new List<string>();
+        var codeIndex = 0;
         foreach (var attribute in projection.Attributes.Where(a => a.Key == "sharpdeps.symbols"))
             AddMetadata(attribute.Source);
         // Definitions provide targets for ReferenceUse facts; they are not a second document mention.
@@ -211,16 +199,19 @@ public static partial class MarkdownSymbolResolver
         }
         foreach (var fence in projection.Fences)
             if (fence.Source.Info?.Split(' ', 2)[0].ToLowerInvariant() is "csharp" or "cs" or "c#")
-                AddText(fence.Source.Content, fence.Source.ContentSpan, fence.NodeId, MarkdownMentionOrigin.CodeFence);
-        foreach (var region in facts.TextRegions.Where(r => r.Kind is "paragraph" or "tableCell"))
-            AddText(region.Content, region.RawSpan, null, MarkdownMentionOrigin.BodyText);
-        foreach (var heading in facts.Headings)
-            AddText(heading.Text, heading.RawSpan, null, MarkdownMentionOrigin.BodyText);
+                AddText(fence.Source.Content, fence.NodeId, MarkdownMentionOrigin.CodeFence);
+        var prose = facts.TextRegions.Where(r => r.Kind is "paragraph" or "tableCell")
+            .Select(r => (r.Content, r.SectionLocalKey, Start: r.RawSpan?.Start ?? int.MaxValue))
+            .Concat(facts.Headings.Select(h => (Content: h.Text, h.SectionLocalKey, Start: h.RawSpan.Start)));
+        foreach (var region in prose.OrderBy(r => r.Start))
+            AddText(region.Content, Owner(region.SectionLocalKey), MarkdownMentionOrigin.BodyText);
+        while (codeIndex < facts.CodeSpans.Count)
+            AddCode(facts.CodeSpans[codeIndex++]);
         cancellationToken.ThrowIfCancellationRequested();
         if (mentions.Any(m => m.Origin == MarkdownMentionOrigin.BodyText))
             reasons.Add(BodyReferenceReason);
         if (mentions.Any(m => m.Origin == MarkdownMentionOrigin.InlineCode))
-            reasons.Add("inline-code-symbol-heuristic: shared syntax identifies code spans; symbol bindings remain heuristic");
+            reasons.Add("inline-code-symbol-heuristic: a code span does not establish a symbol binding");
         if (facts.FrontMatter.State is MarkdownFrontMatterState.Invalid or MarkdownFrontMatterState.Unterminated or MarkdownFrontMatterState.Unknown)
             reasons.Add("front-matter-not-usable: no explicit symbol mapping was inferred from invalid/unknown YAML");
         if (catalog.Graph.Coverage != HarnessCoverage.CompleteWithinScope) reasons.Add(CatalogIncomplete);
@@ -231,7 +222,7 @@ public static partial class MarkdownSymbolResolver
         cancellationToken.ThrowIfCancellationRequested();
         return result;
 
-        void AddMetadata(MarkdownYamlNode node)
+        void AddMetadata(YamlNode node)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (node.Kind == MarkdownYamlKind.Sequence)
@@ -241,32 +232,32 @@ public static partial class MarkdownSymbolResolver
             }
             if (node.Kind == MarkdownYamlKind.Scalar)
             {
-                if (!string.IsNullOrWhiteSpace(node.Scalar.Text))
-                    Add(node.Scalar.Text!, "auto", node.Scalar, new RawSpan(0, node.Scalar.Text!.Length),
-                        node.RawSpan, document.Id, MarkdownMentionOrigin.ExplicitMetadata, scope);
+                if (!string.IsNullOrWhiteSpace(node.Value))
+                    Add(node.Value!, "auto", node.Projection, new SourceSpan(0, node.Value!.Length),
+                        document.Id, MarkdownMentionOrigin.ExplicitMetadata, scope);
                 return;
             }
             var (values, selector) = Selection(node);
-            if (selector is null || values[selector].Scalar.Text is not { Length: > 0 } token)
+            if (selector is null || values[selector].Value is not { Length: > 0 } token)
             {
                 reasons.Add("unsupported-symbol-mapping: a scalar symbolId/documentationId/fullName/name selector is required");
                 return;
             }
             var source = values[selector];
             if (new[] { "project", "namespace", "variant" }.Any(key => values.TryGetValue(key, out var value)
-                && (value.Kind != MarkdownYamlKind.Scalar || string.IsNullOrWhiteSpace(value.Scalar.Text))))
+                && (value.Kind != MarkdownYamlKind.Scalar || string.IsNullOrWhiteSpace(value.Value))))
             {
                 reasons.Add("unsupported-symbol-scope: scope filters must be non-empty scalars");
                 return;
             }
             var selectedScope = new MarkdownSymbolScope(Value("project") ?? scope.Project,
                 Value("namespace") ?? scope.Namespace, Value("variant") ?? scope.VariantId);
-            Add(token, selector, source.Scalar, new RawSpan(0, token.Length), source.RawSpan,
+            Add(token, selector, source.Projection, new SourceSpan(0, token.Length),
                 document.Id, MarkdownMentionOrigin.ExplicitMetadata, selectedScope);
-            string? Value(string key) => values.TryGetValue(key, out var value) ? value.Scalar.Text : null;
+            string? Value(string key) => values.TryGetValue(key, out var value) ? value.Value : null;
         }
 
-        void AddText(MarkdownTextProjection text, RawSpan? region, string? owner, MarkdownMentionOrigin origin)
+        void AddText(MarkdownTextProjection text, string owner, MarkdownMentionOrigin origin)
         {
             if (text.Text is not { } decoded) return;
             foreach (Match match in Names.Matches(decoded))
@@ -274,31 +265,33 @@ public static partial class MarkdownSymbolResolver
                 cancellationToken.ThrowIfCancellationRequested();
                 var key = Unqualify(match.Value);
                 if (!names.Contains(key)) continue;
-                Add(match.Value, "auto", text, new RawSpan(match.Index, match.Length), region, owner, origin, scope);
+                Add(match.Value, "auto", text, new SourceSpan(match.Index, match.Length), owner, origin, scope);
             }
         }
 
-        void Add(string token, string selector, MarkdownTextProjection text, RawSpan decodedSpan,
-            RawSpan? region, string? owner, MarkdownMentionOrigin origin, MarkdownSymbolScope selectedScope)
+        void Add(string token, string selector, MarkdownTextProjection text, SourceSpan decodedSpan,
+            string owner, MarkdownMentionOrigin origin, MarkdownSymbolScope selectedScope)
         {
             var mapped = text.Map(decodedSpan);
             var fragments = mapped.RawFragments.Select(s => new HarnessRawSpan(s.Start, s.Length)).ToArray();
-            AddEvidence(token, selector, owner, origin, selectedScope, fragments, mapped.Precision, region);
+            if (origin == MarkdownMentionOrigin.BodyText && fragments.Length > 0)
+            {
+                var start = fragments[0].Start;
+                var end = fragments[^1].End;
+                while (codeIndex < facts.CodeSpans.Count && facts.CodeSpans[codeIndex].RawSpan.End <= start)
+                    AddCode(facts.CodeSpans[codeIndex++]);
+                if (codeIndex < facts.CodeSpans.Count && facts.CodeSpans[codeIndex].RawSpan.Start < end)
+                    return;
+            }
+            AddEvidence(token, selector, owner, origin, selectedScope, fragments, mapped.Precision);
         }
 
-        void AddEvidence(string token, string selector, string? owner, MarkdownMentionOrigin origin,
-            MarkdownSymbolScope selectedScope, HarnessRawSpan[] fragments, MarkdownMappingPrecision precision, RawSpan? region = null)
+        void AddEvidence(string token, string selector, string owner, MarkdownMentionOrigin origin,
+            MarkdownSymbolScope selectedScope, HarnessRawSpan[] fragments, MarkdownMappingPrecision precision)
         {
             if (fragments.Any(s => s.End > rawText.Length)) throw new ArgumentException("Parser mapping is outside raw source.");
             HarnessRawSpan? covering = fragments.Length == 0 ? null : new(fragments.Min(s => s.Start),
                 fragments.Max(s => s.End) - fragments.Min(s => s.Start));
-            owner ??= projection.Sections.Where(s => s.Source.SubtreeSpan is { } span
-                    && (covering?.Start ?? region?.Start) is { } start && start >= span.Start && start < span.End)
-                .MinBy(s => s.Source.SubtreeSpan!.Value.Length)?.NodeId ?? document.Id;
-            if (origin == MarkdownMentionOrigin.BodyText && covering is { } span
-                && precision is MarkdownMappingPrecision.Exact or MarkdownMappingPrecision.CoveringTokens
-                && fragments.All(fragment => fragment.Length > 0) && IsInlineCode(span))
-                origin = MarkdownMentionOrigin.InlineCode;
             var snippet = fragments.Length == 0 ? null : string.Concat(fragments.Select(s => rawText.Substring(s.Start, s.Length)));
             var mention = new MarkdownSymbolMention(MarkdownIdentity.ResolverId(document.Id, hash, "mention", mentions.Count.ToString(CultureInfo.InvariantCulture)),
                 owner, token, selector, origin is MarkdownMentionOrigin.ExplicitMetadata or MarkdownMentionOrigin.CodeFileLink
@@ -308,14 +301,19 @@ public static partial class MarkdownSymbolResolver
             mentions.Add(Bind(mention, catalog, names));
         }
 
-        bool IsInlineCode(HarnessRawSpan span)
+        void AddCode(MarkdownCodeSpanFact code)
         {
-            if (inlineCode == null) return false;
-            cancellationToken.ThrowIfCancellationRequested();
-            var index = inlineCode.BinarySearch((span.Start, int.MaxValue));
-            if (index < 0) index = ~index - 1;
-            // A prefix maximum proves one containing span without joining adjacent spans.
-            return index >= 0 && inlineCode[index].MaxEnd >= span.End;
+            var offset = code.ContentSpan.Start;
+            foreach (Match match in Names.Matches(code.Code))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var found = rawText.IndexOf(match.Value, offset, code.ContentSpan.End - offset, StringComparison.Ordinal);
+                if (found < 0) return;
+                offset = found + match.Length;
+                if (names.Contains(Unqualify(match.Value)))
+                    AddEvidence(match.Value, "auto", Owner(code.SectionLocalKey), MarkdownMentionOrigin.InlineCode,
+                        scope, [new(found, match.Length)], MarkdownMappingPrecision.Exact);
+            }
         }
     }
 

@@ -87,14 +87,17 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         {
             if (cache.Freshness?.Root != root) cache.Freshness = new FreshnessChecker(reader, root, token);
             var dirty = cache.Freshness.Dirty(mode != "local", token);
-            var freshness = dirty.Length == 0 ? "fresh" : "stale";
+            var upgrade = reader.RequiresMarkdownUpgrade;
+            var freshness = dirty.Length == 0 && !upgrade ? "fresh" : "stale";
             var dbBytes = new FileInfo(reader.IndexPath).Length;
             if (json) return JsonSerializer.Serialize(new { workspaceId = reader.Meta("workspace_id"),
                 snapshotId = reader.Meta("snapshot_id"), epoch,mode,freshness,dirty,dbBytes,
                 files = IndexFileKinds.TrackedCount(reader.Files(token)), nodes = reader.NodeCount, edges = reader.EdgeCount });
-            var detail = dirty.Length == 0 ? "" : $" ({dirty.Length} files: {string.Join(", ",dirty.Take(10))})";
+            var detail = upgrade ? " (Markdown format changed, run sync)" : dirty.Length == 0 ? "" : $" ({dirty.Length} files: {string.Join(", ",dirty.Take(10))})";
             return $"{output}{freshness}{detail} (epoch: {epoch}) db: {dbBytes} B";
         }
+        if (reader.RequiresMarkdownUpgrade)
+            throw new IndexStoreException("INDEX_REBUILD_REQUIRED", "Run sharpdeps sync to update the Markdown index.");
         switch (tool)
         {
             case "locate":

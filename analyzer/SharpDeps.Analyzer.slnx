@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/SharpDeps.Analysis.Contracts/SharpDeps.Analysis.Contracts.csproj" />
     <Project Path="src/SharpDeps.Analysis.Core/SharpDeps.Analysis.Core.csproj" />
+    <Project Path="src/SharpDeps.Analysis.Markdown/SharpDeps.Analysis.Markdown.csproj" />
     <Project Path="src/SharpDeps.Analysis.Roslyn/SharpDeps.Analysis.Roslyn.csproj" />
     <Project Path="src/SharpDeps.Index/SharpDeps.Index.csproj" />
     <Project Path="src/SharpDeps.Cli/SharpDeps.Cli.csproj" />

@@ -4,6 +4,8 @@
 
 SharpDeps 2.0 の拡張機能は、[CLI と MCP サーバー](mcp.ja.md) が保存した C# や Markdown の依存関係を表示します。同じ索引を使うには、各クライアントで同じワークスペースフォルダーを開いてください。拡張機能には CLI が付属します。
 
+Syntamark 3 で作成した Schema 6 の索引を使っている場合は、更新後に `sharpdeps sync --trusted` を一度実行してください。[移行手順](mcp.ja.md#旧版からの移行)をご覧ください。
+
 ## 保存済み索引を使う
 
 VS Code 1.149 以降で、[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) から SharpDeps をインストールするか、コマンドパレットの **Extensions: Install from VSIX…** で VSIX ファイルを指定します。.NET 11 ランタイムも必要です。`dotnet --list-runtimes` を実行し、`Microsoft.NETCore.App 11.0.x` が表示されることを確認します。必要に応じて `sharpdeps.dotnetPath` に実行ファイルの絶対パスを設定します。

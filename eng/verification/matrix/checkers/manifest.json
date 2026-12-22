@@ -11,7 +11,7 @@
     "Check-Release060.ps1": "5596b646394100891d8221d2b88bf989e4326b5683068743de16903279e49a51",
     "Check-ReportV3.ps1": "787d114fc9afe304b2cd25f6d25f329c4e773da9b9928104b093b4f002e92dfb",
     "Check-Slnf.ps1": "30b484b2b6e9ba48e2b06119514a81d4c679e08159883f011ce1e75c543e2fbe",
-    "Check-Syntamark.ps1": "d845e7222cd2d4b84e1e217aac95951988cba2db32e1c16a88ad5faf0ce1f27c",
+    "Check-Syntamark060.ps1": "d845e7222cd2d4b84e1e217aac95951988cba2db32e1c16a88ad5faf0ce1f27c",
     "Check-Unit.ps1": "10622bcf011f4ddd756d4d172956cafb2e32fe0f03252f77c7f085a055b0819f",
     "Feature-CheckCommon.ps1": "ac05f4fc93977a58a2e1714171b521621f39bf047c66b84f952a0be365abdcb4",
     "Invoke-RtkDotNet.ps1": "65cf73c1da688ab7c54fa3902578587f500ffe2d984b611410438dcfa1edd9f8"

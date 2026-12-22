@@ -15,6 +15,7 @@ tests/fixtures/**/expected
 node_modules
 *.vsix
 package-lock.json
+analyzer/**/packages.lock.json
 *.md
 .local
 .yomiyasu

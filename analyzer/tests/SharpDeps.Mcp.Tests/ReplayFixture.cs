@@ -5,6 +5,7 @@ using System.Text.Json;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Core.Text;
+using SharpDeps.Analysis.Markdown;
 using SharpDeps.Index;
 
 internal sealed class ReplayFixture : IDisposable
@@ -19,9 +20,7 @@ internal sealed class ReplayFixture : IDisposable
     internal string Member { get; }
     internal string Huge { get; }
     private static readonly Guid DocumentUuid = Guid.Parse("8c737ea2-472d-45a1-b78e-8cdb887d2f24");
-    internal string Document => HarnessIdentity.DocumentId(Workspace, DocumentUuid);
-    internal string Section => HarnessIdentity.SectionId(Workspace, Document, "usage");
-    internal const string Markdown = "# Usage\r\n\r\nRun accepts one value.\r\n";
+    private const string Markdown = "\uFEFF# 設置 &amp; 😀\r\n\r\n[valid](#setup) [empty]()\r\n\r\n`Run\r\nService`\r\n\r\n## Setup\r\n[missing](#Setup)\r\n";
     internal IndexSnapshot Snapshot { get; private set; }
     internal const string RunInt = "public int Run(int value) { return value + 7; }";
     internal const string RunString = "public int Run(string value) { return value.Length; }";
@@ -97,16 +96,24 @@ internal sealed class ReplayFixture : IDisposable
         {
             const string documentPath = "docs/usage.md";
             AddFile(documentPath, Markdown, new UTF8Encoding(false), "markdown");
-            var documentLocation = Location(documentPath, new(0, Markdown.Length));
-            nodes.Add(new(Document, HarnessNodeKind.Document, documentPath, workspace, documentLocation));
-            nodes.Add(new(Section, HarnessNodeKind.Section, "Usage", Document, documentLocation));
-            var memberNode = occurrences.Single(value => value.Id == Member).LogicalSymbolId;
-            edges.Add(new("replay-document-link", Section, memberNode, null, Member, Variant,
-                "documents_symbol", HarnessCertainty.Candidate, "markdown-explicit", documentLocation));
-            var optionsHash = FixedQueryReplay.Hash(Encoding.UTF8.GetBytes("options"));
-            markdownIdentity = new("1.0.0", sources[documentPath].File.ContentHash, "parser-1", "contract-1", "profile-1", optionsHash);
-            documentIdentities.Add(new(DocumentUuid, documentPath, null, sources[documentPath].File.ContentHash, "scope", "parser-1", "contract-1", "profile-1",
-                optionsHash, [new("usage", "usage", "1:Usage", sources[documentPath].File.ContentHash)]));
+            var source = sources[documentPath].File;
+            var adapter = new LithoSharpMarkdownAdapter();
+            var request = new MarkdownGraphRequest(Markdown, Workspace, DocumentUuid, workspace, documentPath,
+                source.ContentHash, "fixed-query-fixture-1", 1);
+            var input = adapter.Prepare(request, true);
+            var matched = MarkdownIdentityMatcher.MatchSections(Workspace, DocumentUuid, Markdown, input.Facts,
+                null, () => Guid.NewGuid().ToString("N"));
+            var projection = adapter.Project(request with
+            {
+                SectionTokens = matched.SectionTokens, SectionIdentityTextHash = matched.TextHash
+            }, input, true);
+            nodes.AddRange(projection.Graph.Nodes.Where(n => n.Kind != HarnessNodeKind.Workspace));
+            edges.AddRange(projection.Graph.Edges);
+            markdownIdentity = projection.Graph.Markdown!;
+            documentIdentities.Add(new(DocumentUuid, documentPath, null, source.ContentHash, workspace,
+                markdownIdentity.ParserVersion, markdownIdentity.ContractVersion, markdownIdentity.ProfileId,
+                markdownIdentity.OptionsHash, matched.Snapshot.Sections.Select(s =>
+                    new IndexSectionIdentity(s.LocalKey, s.Token, s.HeadingKey, s.BodyHash)).ToArray()));
         }
         var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
             HarnessGraphContract.IdentityVersion, workspace, "fixed-query-fixture-1", 1, HarnessCoverage.Partial,

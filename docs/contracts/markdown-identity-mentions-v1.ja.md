@@ -1,37 +1,38 @@
-# Markdownの文書・節IDとsymbol mention
+# Markdown の文書 ID・節 ID とシンボルへの言及
 
-Syntamark 3.0.0の公開factsを使う純粋な照合・解決APIを記述する。parser、renderer、ファイル探索、ユーザーコード実行、永続ストアは持たない。現行CLIの索引作成がUUIDとtokenを供給し、[保存層](index-storage-v2.ja.md)へ結果を渡す。旧report v2のidentityとは分け、固定runtime/source pairは[pin](markdown-runtime-pin.json)に従う。
+[文書の解析](markdown-graph-v1.ja.md)で取得した Syntamark 4.0.1 の情報を使って、変更の前後で同じ文書と節を探します。CLI がワークスペースと文書の UUID を管理し、照合で確定した節のトークンを[索引](index-storage-v2.ja.md)に保存します。
 
-## 文書と節のID
+## 文書の照合
 
-`MarkdownIdentityMatcher.MatchDocuments`には、ownerが管理する同一workspace内の前後の文書一覧を渡す。workspace相対path、原文SHA256、UUID、任意の`sharpdeps.id`はownerが検証する。明示IDの一意な一致、ownerが実際に検証したrename、同じpath、原文内容の一意な移動の順でUUIDを保持する。原文内容による移動は、旧pathがなくなり、両方の一覧全体でそのhashが一意の場合だけ確定する。
+`MarkdownIdentityMatcher.MatchDocuments` には同じワークスペース内の変更前後の文書一覧を渡します。明示 ID、確認済みの名前変更、同じ相対パス、原文のハッシュによる移動の順で照合します。
 
-重複する明示IDは`duplicate-explicit-id`として拒否する。同じ内容の複数文書、copyと移動を区別できない場合は候補UUIDと理由を返し、自動で統合しない。未確定の文書にはUUIDを割り当てず、ownerが新しいUUIDを採番して後続transactionで保存する。renameの引数にはMarkdown内の移動申告をそのまま渡さない。pathの変更履歴を保持しても、実際の壊れたlinkを修復したことにはならない。
+- `sharpdeps.id` が重複すると `duplicate-explicit-id` として拒否します。
+- 原文のハッシュで移動を確定するのは、旧パスが消え、変更前後の一覧でそのハッシュがそれぞれ一意な場合だけです。
+- コピーと移動を区別できない場合は候補の UUID と理由を返します。CLI が未確定の文書に新しい UUID を割り当てます。
+- 文書内の記述だけを根拠に名前の変更を認めません。過去のパスを保持しても、リンク先の検査では現在のパスを使います。
 
-`MatchSections`は、固定facts契約によるexactな原文hashと、完全な原文の節構造を要求する。Complete factsと、対応済みのmapping／opaque Partial（LMD006のdecodedMapping／rawHtmlOrMdx理由）を受理し、Failed、打切り、不正、未対応の構造factsを拒否する。Partial状態と未知のdecoded領域はPartial／unknownのまま保つ。空でない見出しをdecoded identity keyへ使うのは、その見出し全体の投影がExact／CoveringTokensのときだけとし、既知の空見出しは既存keyを保つ。本文hashには元のDirectBodySpanを使う。保存snapshotは文書・scopeと、一致するparser、contract、profile、optionsへ結び付ける。
+## 節の照合
 
-原文hashと上記の版がすべて同じ再解析では、LocalKeyと見出し・本文のdescriptor一致を検証し、重複節を含めて保存済みtokenを再bindする。原文が変わったときは、見出しと直接本文hashの組、一意な見出し、一意な直接本文hashの順で照合する。弱い見出し・本文の一意性は照合済みの節を除く前の一覧全体で確認する。見出しと本文が両方変わった場合や、重複して識別できない場合は新しいtokenと候補・理由を返す。
+`MatchSections` は原文の SHA-256 と `TextHash` の一致を検査します。解析が完了し、原文の位置をすべて取得できた場合にだけ節を照合します。表示テキストへの対応が一部不明でも原文の構造を使えます。ただし、不明な範囲と重なる見出しは照合のキーに使いません。
 
-編集時のLocalKey、行番号、自動anchorを永続IDの根拠にしない。見出しはdecoded textとlevel、本文は共有factsの`DirectBodySpan`で指された原文bytesのUTF-8 SHA256を使う。節の順序に基づく推測はしないため、複数の親の下に同じ節がある場合も不確かな照合は確定しない。
+見出しのキーにはレベルと復号後の文字列、本文のハッシュには `DirectBodySpan` が指す原文を使います。見出しが空の場合も、空であると確認できた場合に限りキーを作ります。
 
-tokenは空値・前後空白・過去tokenとの重複を拒否する。採番関数はまだ保存していないtokenを提案する。取消や例外でtransactionを確定せず、成功時にownerがsnapshotとtokenを保存する。結果の`SectionTokens`と`TextHash`を既存adapter requestの`SectionTokens`・`SectionIdentityTextHash`へ渡すと、その原文に対するdurable `hsec_`へ投影できる。adapterの既存hash検査を省略しない。
+原文、パーサー、契約、プロファイル、設定が同じ場合は、前回の節の内容を確認して保存済みトークンを引き継ぎます。原文が変わった場合は、見出しと本文ハッシュの組、一意な見出し、一意な本文ハッシュの順で照合します。一意性は照合済みの節も含めて判断します。区別できない重複や、見出しと本文がともに変わった節には新しいトークンを付けます。
 
-## mentionと再解決
+`LocalKey` は解析結果の中でのみ有効です。行番号や見出しの URL を永続 ID に使いません。現在の原文に結び付いた確定済みのトークンで `hsec` を生成します。それ以外の `hmdf` はその時点の解析結果を参照するための ID です。
 
-`MarkdownSymbolResolver.Resolve`は、adapterの投影、正確な原文、ownerが実際のHarness graphから用意したsymbol catalog、任意のproject・namespace・variant scopeを受け取る。catalogは同一workspaceの実在symbol nodeを要求し、variantを指定した別名には実在occurrenceを要求する。短縮名だけからprojectやassemblyを推測しない。Roslynからの投影ではmember graphの`HarnessEvidence ?? Evidence`を使い、旧`Evidence`を重ねて連結しない。
+## シンボルの解決
 
-明示metadataではsymbol ID、documentation ID、FQN、短縮名を扱い、project等のscopeを適用する。explicit IDが削除された場合は、同じ名前の別symbolへfallbackしない。コード例や本文の名前から`calls`・`conforms`を作らない。明示metadataの根拠は`documents_symbol`、名前への言及は`mentions_symbol`として区別する。
+`MarkdownSymbolResolver` は、Roslyn が解析した宣言の一覧と文書内の根拠を照合します。プロジェクト、名前空間、ビルド構成による絞り込みを尊重し、同名の候補を恣意的に選びません。
 
-コードファイルの明示linkは、共有factsの`Target`とownerが検証済みの`CodeFileAliases`を完全一致で照合する。catalogの`SourceId`には実際のnode/occurrenceの宣言位置を要求する。URLや相対pathを別parserで解釈せず、alias未登録のlinkは未解決のまま保持する。共有factsに`TargetRawSpan`がないlinkは未知位置の候補として扱う。aliasの追加・変更・削除も再解決を要し、対象linkのTargetを変更tokenとして通知するか、全件再解決を選ぶ。
+| 根拠 | グラフでの扱い |
+| --- | --- |
+| `sharpdeps.symbols` | シンボル ID、ドキュメント ID、完全修飾名、短縮名を照合して `documents_symbol` を作ります。指定された ID がなくなっても同名の別シンボルに切り替えません。 |
+| コードファイルへのリンク | 実際にリンクを使った位置から対象ファイルの宣言を調べます。参照定義だけでは言及を作りません。 |
+| C# のコードフェンス | コード例での言及を `mentions_symbol` とします。呼び出しや実装の関係は推測しません。 |
+| インラインコード | `CodeSpans` の `Code` から名前を読み、`ContentSpan` の中で原文位置を調べます。区切り記号を含む `RawSpan` と重なる本文の言及は重ねて登録しません。 |
+| 本文、見出し、表のセル | 名前の一致だけでは確定せず、候補として保持します。原文の断片を特定できない場合は引用を生成しません。 |
 
-variantを絞ってから同じlogical symbol IDをまとめる。候補が一つでも本文・inline codeの推測や未知・部分的な位置は`Candidate`にする。複数候補はすべて保持し、`TargetNodeId`を確定しない。候補がない場合は`Unresolved`を保持する。準備済み入力を使う経路で、固定Syntamark 3.0.0の構文木に既知の範囲を持つ一つの`CodeSpan`があり、既存の`Map`が`Exact`または`CoveringTokens`で返したraw fragmentが空でなく、すべてその`CodeSpan`の範囲に収まる場合だけ、`InlineCode`に分類する。構文木がない場合、`CodeSpan`の範囲が未知の場合、または`Map`の位置が未知・部分的な場合は本文として扱い、本文が推測である制約を結果にも記録する。`InlineCode`という分類もsymbolの束縛を確定する証拠ではなく、Candidateを維持する。
+インラインコードは、範囲が正確でも名前だけでは宣言先を確定できません。`InlineCode` と `BodyText` を区別し、候補と理由を返します。宣言の一覧が不完全な場合は `catalog-incomplete` を保持し、文書の網羅性にも反映します。文書の一部で表示位置が不明でも、別に確認できた宣言と明示 ID の対応は使えます。
 
-symbol catalogのcoverageはMarkdownのcoverageと別に検査し、結果の`CatalogCoverage`へ保持する。catalogが`Partial`または`Failed`の場合は、明示metadataやFQNでも一候補の一意性を確定せず、`Candidate`と`catalog-incomplete`を残す。mentionが0件でも不足理由を保持し、完全なMarkdown graphへ投影した際に`Partial`を伝播する。catalogのcoverageが変わった場合は、変更token一覧が空でも全mentionを再解決する。`CompleteWithinScope`へ戻った際は不足理由を除去し、完全なcatalogと原文根拠から再確定する。
-
-CLIは文書の投影をmergeする前のcode catalog coverageを渡す。文書のmappingがPartialでも、code catalogの完全性は変わらない。個別に既知のmappingを持つexact metadataは完全なscope内catalogに対して解決できるが、未知のmappingと推測された本文mentionはCandidateを保つ。Roslyn catalog自体がPartialの場合は、既存の保守的なCandidate方針と実occurrence／variantの境界を維持する。
-
-根拠は共有projectionの`Map`が返すraw fragments、位置精度、原文sliceから作るsnippet、source/version/hashを保持する。entityやescapeの位置をdecoded文字数から逆算しない。raw mappingがない場合はsnippetを捏造せず、未確定の根拠として扱う。
-
-`ReResolve`は保存した抽出根拠からsymbol候補を再計算し、Markdownを再parseしない。確定済みmention、候補mention、未解決mentionをすべて再解決の対象にできる。token・旧target・scopeの逆索引を持ち、ownerが変更前後のselector、target、影響scopeを完全に提示できる場合だけ対象を絞る。情報が不足する場合は全mentionを再解決する。同名候補の追加で旧確定を候補へ戻し、削除やrenameで旧targetを残さない。
-
-`ProjectGraph`は同じ原文・snapshot・generationのgraphへ結果を投影する。ownerが候補symbol nodeを先にmergeし、dangling edgeを作らない。sourceが変わった新generationへ古い根拠を流用しない。現行CLIは同じ準備済みfactsを節照合・投影・mention解決へ渡す。ownerのtoken採番・alias・metadata取得・変更通知・永続化は、このpure APIの外側で行う。
+`ReResolve` は保存した抽出結果から候補を再計算します。変更前後の名前、対象 ID、範囲を特定できる場合だけ対象を絞ります。宣言の網羅性が変わった場合や情報が足りない場合はすべて照合し直します。`ProjectGraph` は文書、原文、スナップショット、世代が一致することを確認してから関係を追加します。

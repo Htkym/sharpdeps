@@ -80,6 +80,10 @@ sharpdeps relations LayoutEditor --to DisplayHub --root "$PWD"
 
 対象のワークスペースで動いている旧版の監視と MCP サーバーを停止し、CLI と拡張機能を合わせて更新してください。Schema 6 では旧版の索引を開くと `INDEX_SCHEMA_UPGRADE_REQUIRED` を返します。`--full` を指定しても旧版の索引は変換しません。旧版に戻せるようにデータベースと付随ファイルを残してください。
 
+SharpDeps 2.0 の開発版で Syntamark 3 と Schema 6 を使っていた場合は、以前と同じ対象と設定で `sharpdeps sync --trusted` を実行してください。初回の同期で Syntamark 4.0.1 用に索引を作り直します。Markdown を含む旧形式の索引は、ファイルに変更がなくても再構築前の `sync --check` で `stale` と表示されます。
+
+再構築後に `sharpdeps check-docs` でリンク先を確認してください。見出し ID は大文字と小文字を区別します。見出しが `# Setup` の場合、`[開始](#setup)` は一致し、`[開始](#Setup)` はリンク切れになります。同名の見出しを区別する番号も索引に保存します。パーセント符号化した日本語のリンク先にも対応しています。
+
 ```sh
 dotnet tool update --global SharpDeps --version 2.0.0
 dotnet restore Shop.slnx

@@ -1,7 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Collections;
-using System.Reflection;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -88,26 +86,18 @@ public sealed class ParserFullOracleTests
     [InlineData("# Heading\n\n- one\n- two\n- three\n", 2)]
     public void PreparedMarkdownFactsMatchIndependentCanonicalFullParse(string text, int maxItems)
     {
-        var options = new MarkdownParseOptions(maxOutputItems: maxItems);
+        var options = new MarkdownParseOptions(maxOutputItems: maxItems, profileId: MarkdownProfile.Documentation);
         var request = new MarkdownGraphRequest(text, Guid.Parse("11111111-2222-4333-8444-555555555555"),
             Guid.Parse("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"), "scope", "guide.md", "v1", "snapshot", 1, Options: options);
         var candidate = new LithoSharpMarkdownAdapter().Prepare(request, true);
         var full = MarkdownParser.Parse(text, request.ScopeId, request.SourceId, request.SourceVersion, options);
-        Assert.Equal(JsonSerializer.Serialize(Canonical(full)), JsonSerializer.Serialize(Canonical(candidate.Facts)));
-    }
-
-    // Include nonpublic source-map state as well as public facts; no diagnostics, coverage or TextHash exclusions.
-    private static object? Canonical(object? value)
-    {
-        if (value is null || value is string || value.GetType().IsPrimitive || value is decimal)
-            return value;
-        if (value.GetType().IsEnum)
-            return value.ToString();
-        if (value is IEnumerable sequence)
-            return sequence.Cast<object?>().Select(Canonical).ToArray();
-        var properties = value.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-            .Where(p => p.GetMethod is not null && p.GetIndexParameters().Length == 0)
-            .OrderBy(p => p.Name, StringComparer.Ordinal);
-        return properties.ToDictionary(p => p.Name, p => Canonical(p.GetValue(value)), StringComparer.Ordinal);
+        Assert.Equal(JsonSerializer.Serialize(full), JsonSerializer.Serialize(candidate.Facts));
+        var texts = full.TextRegions.Select(r => r.Content).Concat(full.Headings.Select(h => h.Text));
+        var prepared = candidate.Facts.TextRegions.Select(r => r.Content).Concat(candidate.Facts.Headings.Select(h => h.Text));
+        foreach (var (expected, actual) in texts.Zip(prepared))
+        {
+            var range = new Syntamark.SourceSpan(0, expected.Text?.Length ?? 0);
+            Assert.Equal(expected.Map(range).RawFragments, actual.Map(range).RawFragments);
+        }
     }
 }

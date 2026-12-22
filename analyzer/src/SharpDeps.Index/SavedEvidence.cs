@@ -28,7 +28,8 @@ internal static class SavedEvidence
                 if (variants.TryGetValue(occurrence.VariantId, out var number)) owners.TryAdd(occurrence.LogicalSymbolId, number);
             }
         }
-        w.Write((byte)(owners != null ? 12 : lookupNodes is null ? 2 : 3));
+        var format = owners != null ? 12 : lookupNodes is null ? 2 : 3;
+        w.Write((byte)(format | 16));
         w.Text(g.WorkspaceId); w.Text(g.SnapshotId); w.Write(g.Generation); w.Write((int)g.Coverage);
         w.Items(g.Variants, v =>
         {
@@ -40,6 +41,7 @@ internal static class SavedEvidence
             if (owners == null) w.Text(n.Id);
             w.Write7BitEncodedInt((int)n.Kind); w.Text(n.Name); w.Text(n.ParentId);
             Location(n.Location); w.Text(n.Signature); w.Text(n.SymbolKind); w.Text(n.Outline);
+            if (n.Kind == HarnessNodeKind.Section) w.Text(n.Anchor);
             if (owners == null) return;
             if (owners.TryGetValue(n.Id, out var ordinal) &&
                 n.Id == DerivedSymbol(workspace, g.Variants[ordinal - 1], n.Kind, n.SymbolKind, n.Signature) && w.TryIntern(n.Id))
@@ -83,7 +85,7 @@ internal static class SavedEvidence
         });
         if (w.Present(g.Markdown) && g.Markdown is { } m)
         {
-            w.Text(m.ComponentVersion); w.Text(m.CanonicalSourceHash); w.Text(m.ParserVersion);
+            w.Text(m.ParserVersion);
             w.Text(m.ContractVersion); w.Text(m.ProfileId); w.Text(m.OptionsHash);
         }
         w.Items(g.Diagnostics, d => { w.Text(d.Code); w.Write7BitEncodedInt(d.Count); });
@@ -174,7 +176,9 @@ internal static class SavedEvidence
             if (partitionKey != null && RelationChunk.KeyFor(data) != partitionKey) throw new InvalidDataException();
             using var input = new MemoryStream(data);
             using var r = new SnapshotDecoder(input, token);
-            var format = r.ReadByte();
+            var version = r.ReadByte();
+            var anchors = (version & 16) != 0;
+            var format = version & ~16;
             if (lookupNodes is null ? format is not (2 or 12) : format != 3)
                 throw new InvalidDataException();
             var id = r.Required();
@@ -194,6 +198,7 @@ internal static class SavedEvidence
                 var signature = r.Text();
                 var symbolKind = r.Text();
                 var outline = r.Text();
+                var anchor = anchors && kind == HarnessNodeKind.Section ? r.Text() : null;
                 if (node == null)
                 {
                     var ordinal = r.Read7BitEncodedInt();
@@ -205,7 +210,7 @@ internal static class SavedEvidence
                         r.Intern(node);
                     }
                 }
-                return new HarnessNode(node, kind, name, parent, location, signature, symbolKind, outline);
+                return new HarnessNode(node, kind, name, parent, location, signature, symbolKind, outline, anchor);
             });
             var occurrences = r.RequiredItems(() =>
             {
@@ -230,8 +235,16 @@ internal static class SavedEvidence
                 var occurrence = Endpoint(out var node);
                 return new HarnessLegacyReference(2, key, node, occurrence?.Id);
             });
-            var markdown = r.ReadBoolean() ? new HarnessMarkdownIdentity(r.Required(), r.Required(), r.Required(),
-                r.Required(), r.Required(), r.Required()) : null;
+            HarnessMarkdownIdentity? markdown = null;
+            if (r.ReadBoolean())
+            {
+                if (!anchors)
+                {
+                    r.Required();
+                    r.Required();
+                }
+                markdown = new(r.Required(), r.Required(), r.Required(), r.Required());
+            }
             var diagnostics = r.Items(() => new HarnessGraphDiagnostic(r.Required(), r.Read7BitEncodedInt()));
             var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
                 HarnessGraphContract.IdentityVersion, id, snapshot, generation, coverage, variants, nodes, occurrences,

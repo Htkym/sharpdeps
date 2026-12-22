@@ -1,88 +1,82 @@
 namespace SharpDeps.Markdown.Tests;
 
-using System.Collections;
-using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using Syntamark;
+using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Markdown;
+using Syntamark;
 using Xunit;
 
 public sealed class MarkdownConformanceTests
 {
+    private static MarkdownGraphRequest Input(string raw) =>
+        new(raw, Guid.NewGuid(), Guid.NewGuid(), "docs", "guide.md", "7", "snapshot", 1);
+
     [Fact]
-    public void FormalSelectionBindsBothPackagesAndTheLoadedRuntimeToTheReleasePin()
+    public void DocumentationFactsKeepRawTextAndSectionOwnership()
     {
-        using var pinFile = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "markdown-runtime-pin.json")));
-        var pin = pinFile.RootElement;
-        Assert.False(pin.TryGetProperty("developmentOnly", out _));
-        Assert.Equal("3.0.0", MarkdownRuntimePin.ComponentVersion);
-        Assert.Equal(MarkdownRuntimePin.ComponentVersion, pin.GetProperty("componentVersion").GetString());
-        Assert.Equal("41d47084b7bf20dccafce107601fecc272a04ca6", pin.GetProperty("sourceCommit").GetString());
-        Assert.Equal(MarkdownRuntimePin.CanonicalSourceHash, pin.GetProperty("canonicalSourceHash").GetString());
-        Assert.Equal(MarkdownRuntimePin.ParserVersion, pin.GetProperty("parserVersion").GetString());
-        Assert.Equal(MarkdownRuntimePin.ContractVersion, pin.GetProperty("contractVersion").GetString());
-        Assert.Empty(pin.GetProperty("dependencies").EnumerateArray());
-        Assert.DoesNotContain(typeof(MarkdownParser).Assembly.GetReferencedAssemblies(), assembly => assembly.Name == "YamlDotNet");
-        Assert.Equal(MarkdownRuntimePin.YamlProfileId, MarkdownParser.Parse("# Native YAML", "scope", "readme.md").YamlProfileId);
-        var artifacts = pin.GetProperty("artifacts");
-        Assert.Equal(MarkdownRuntimePin.ComponentVersion, artifacts.GetProperty("runtime").GetProperty("componentVersion").GetString());
-        Assert.Equal(MarkdownRuntimePin.ComponentVersion, artifacts.GetProperty("source").GetProperty("componentVersion").GetString());
-        Assert.Equal(MarkdownRuntimePin.RuntimeAssemblySha256, artifacts.GetProperty("runtime").GetProperty("assemblySha256").GetProperty("net11.0").GetString());
-        MarkdownRuntimePin.RequireLoaded(MarkdownRuntimePin.ParserVersion);
+        const string raw = "\uFEFF---\r\ntitle: Guide\r\n---\r\n[before](other.md)\r\n\r\n# A &amp; 😀\r\n\r\n`Panel.Start` [self](#a--)\r\n\r\n~~~cs\r\nx\r\n~~~\r\n";
+        var adapter = new LithoSharpMarkdownAdapter();
+        var request = Input(raw);
+        var prepared = adapter.Prepare(request, true);
+        var projection = adapter.Project(request, prepared, true);
+        var facts = projection.Facts;
+        Assert.Same(prepared.Facts, facts);
+        Assert.Equal(new HarnessMarkdownIdentity(SyntamarkInfo.ParserVersion, "4.0", "syntamark/4",
+            new MarkdownParseOptions(profileId: MarkdownProfile.Documentation).Hash), projection.Graph.Markdown);
+        Assert.Equal("Guide", Assert.Single(projection.Attributes).Source.Value);
+        var heading = Assert.Single(facts.Headings);
+        Assert.Equal("A & 😀", heading.Text.Text);
+        Assert.Equal("a--", heading.Slug);
+        Assert.Same(heading, facts.ResolveAnchor("#a--"));
+        var entity = Assert.Single(heading.Text.Map(new SourceSpan(2, 1)).RawFragments);
+        Assert.Equal("&amp;", raw[entity.Start..entity.End]);
+        var preamble = Assert.Single(projection.Sections, s => s.Source.LocalKey == "preamble");
+        var section = Assert.Single(projection.Sections, s => s.Heading == heading);
+        Assert.Equal(preamble.NodeId, projection.Links[0].OwnerNodeId);
+        Assert.Equal(section.NodeId, projection.Links[1].OwnerNodeId);
+        Assert.Equal(section.NodeId, Assert.Single(projection.Fences).OwnerNodeId);
+        var code = Assert.Single(facts.CodeSpans);
+        Assert.Equal(section.Source.LocalKey, code.SectionLocalKey);
+        Assert.Equal("`Panel.Start`", raw[code.RawSpan.Start..code.RawSpan.End]);
+        Assert.Equal(code.Code, raw[code.ContentSpan.Start..code.ContentSpan.End]);
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(2)]
-    public void ActualRuntimeFactsMatchTheLithoRuntimeAndSourceConsumerGolden(int index)
+    [Fact]
+    public void IncompleteRevisionCannotReplaceTheLastCommittedInput()
     {
-        using var fixtureFile = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "markdown-consumer-conformance-v1.json")));
-        var fixture = fixtureFile.RootElement.GetProperty("fixtures")[index];
-        var raw = fixture.GetProperty("rawText").GetString()!;
-        var request = new MarkdownGraphRequest(raw, Guid.Parse("11111111-2222-4333-8444-555555555555"),
-            Guid.Parse("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"), "pair-scope", "same.md", null, "snapshot-1", 1);
-        var projection = new LithoSharpMarkdownAdapter().Analyze(request, true);
-        Assert.Equal(fixture.GetProperty("utf16Length").GetInt32(), raw.Length);
-        Assert.Equal(MarkdownRuntimePin.ParserVersion, projection.Facts.ParserVersion);
-        Assert.Equal(MarkdownRuntimePin.ContractVersion, projection.Facts.ContractVersion);
-        Assert.Equal(MarkdownRuntimePin.ProfileId, projection.Facts.ProfileId);
-        Assert.Equal(MarkdownRuntimePin.YamlProfileId, projection.Facts.YamlProfileId);
-        Assert.Null(projection.Facts.FrontMatter.FailureSpan);
-        Assert.Null(projection.Facts.FrontMatter.FailureLine);
-        var golden = (Dictionary<string, object?>)Normalize(projection.Facts)!;
-        Assert.Equal(MarkdownFeatureState.Unsupported,
-            Assert.Single(projection.Facts.Capabilities, capability => capability.Feature == "footnotes").State);
-        golden[nameof(projection.Facts.Capabilities)] = Normalize(
-            projection.Facts.Capabilities.Where(capability => capability.Feature != "footnotes").ToArray());
-        // The old immutable oracle includes its stamp; only this root field changes with the selected parser.
-        golden[nameof(projection.Facts.ParserVersion)] = fixtureFile.RootElement.GetProperty("parserVersion").GetString();
-        var json = JsonSerializer.Serialize(golden);
-        var actual = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
-        Assert.Equal(fixture.GetProperty("lithoRuntimeSourceFactsSha256").GetString(), actual);
-        Assert.Equal(MarkdownRuntimePin.ParserVersion, projection.Graph.Markdown!.ParserVersion);
-        using var pinFile = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "markdown-runtime-pin.json")));
-        Assert.Equal(MarkdownRuntimePin.CanonicalSourceHash, pinFile.RootElement.GetProperty("canonicalSourceHash").GetString());
-        Assert.Equal(MarkdownRuntimePin.RuntimeAssemblySha256,
-            pinFile.RootElement.GetProperty("artifacts").GetProperty("runtime").GetProperty("assemblySha256").GetProperty("net11.0").GetString());
+        var request = Input("# Start\n\n[link](target.md)\n");
+        var cache = new MarkdownPreparedCache();
+        using var first = cache.BeginUpdate();
+        var complete = first.Prepare(request, true, out _);
+        Assert.True(first.Adopt());
+        using var candidate = cache.BeginUpdate();
+        var limited = request with { SourceVersion = "8", Generation = 2,
+            Options = new MarkdownParseOptions(maxOutputItems: 1, profileId: MarkdownProfile.Documentation) };
+        var input = candidate.Prepare(limited, true, out var hit);
+        Assert.False(hit);
+        var result = new LithoSharpMarkdownAdapter().Project(limited, input, true);
+        Assert.NotEqual(HarnessCoverage.CompleteWithinScope, result.Graph.Coverage);
+        Assert.NotEqual(MarkdownParseStatus.Complete, result.Facts.Status);
+        Assert.Contains(result.Facts.Diagnostics, d => d.Id == "LMD003" && d.Origin == "resource");
+        Assert.Contains("parser-diagnostic.LMD003", result.ProjectionReasons);
+        Assert.False(MarkdownIdentityMatcher.HasCompleteSectionStructure(result.Facts));
+        Assert.True(candidate.Adopt());
+        using var next = cache.BeginUpdate();
+        Assert.Same(complete, next.Prepare(request, true, out hit));
+        Assert.True(hit);
+        Assert.Throws<OperationCanceledException>(() => next.Prepare(limited, true, out _, new(true)));
+        Assert.Throws<ArgumentException>(() => new LithoSharpMarkdownAdapter().Project(limited, complete, true));
     }
 
-    // The same normalized property selection/order as the accepted MD-05 artifact comparison,
-    // including every original nested span, source segment, diagnostic and coverage fact.
-    // Additive failure fields, the v2 YAML profile and its disabled footnote capability are checked separately.
-    private static object? Normalize(object? value)
+    [Fact]
+    public void DuplicatesAndSuffixCollisionsUseThePublishedHeadingIds()
     {
-        if (value is null || value is string || value.GetType().IsPrimitive || value is decimal) return value;
-        if (value.GetType().IsEnum) return value.ToString();
-        if (value is IEnumerable sequence) return sequence.Cast<object?>().Select(Normalize).ToArray();
-        var properties = value.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-            .Where(p => p.GetMethod is not null && p.GetIndexParameters().Length == 0
-                && p.Name is not ("RawText" or "ContractVersion" or "ProfileId" or "YamlProfileId")
-                && (value is not MarkdownFrontMatter || p.Name is not ("FailureSpan" or "FailureLine")))
-            .OrderBy(p => p.Name, StringComparer.Ordinal).ToArray();
-        Assert.NotEmpty(properties);
-        return properties.ToDictionary(p => p.Name, p => Normalize(p.GetValue(value)), StringComparer.Ordinal);
+        var graph = new LithoSharpMarkdownAdapter().Analyze(Input("# Same\n# Same\n# Same-1\n# Same\n# 確認\n\n[ref][id]\n\n[id]: target.md\n\n[empty]()"), true);
+        Assert.Equal(["same", "same-1", "same-1-1", "same-2", "確認"],
+            graph.Graph.Nodes.Where(n => n.Anchor != null).Select(n => n.Anchor));
+        var targets = graph.Links.Where(l => l.Source.Kind != MarkdownLinkKind.ReferenceDefinition).Select(l => l.Source).ToArray();
+        Assert.Equal(["target.md", ""], targets.Select(t => t.Target));
+        Assert.Equal(0, targets[1].TargetRawSpan!.Value.Length);
+        Assert.Null(graph.Facts.ResolveAnchor("#Same"));
+        Assert.Same(graph.Facts.Headings[^1], graph.Facts.ResolveAnchor("#%E7%A2%BA%E8%AA%8D"));
     }
 }

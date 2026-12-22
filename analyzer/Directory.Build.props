@@ -7,20 +7,8 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <IsPackable>false</IsPackable>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <AnalysisLevel>latest</AnalysisLevel>
   </PropertyGroup>
-
-  <PropertyGroup Condition="'$(SharpDepsUseMarkdownSessions)' == 'true'">
-    <UseArtifactsOutput>true</UseArtifactsOutput>
-    <ArtifactsPath Condition="'$(ArtifactsPath)' == ''">$(MSBuildThisFileDirectory)../.local/markdown-runtime-verification</ArtifactsPath>
-    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <NuGetLockFilePath>$(ArtifactsPath)/locks/$(MSBuildProjectName).packages.lock.json</NuGetLockFilePath>
-  </PropertyGroup>
-
-  <PropertyGroup>
-    <SharpDepsUseMarkdownSessions Condition="'$(SharpDepsUseMarkdownSessions)' == ''">true</SharpDepsUseMarkdownSessions>
-    <DefineConstants Condition="'$(SharpDepsUseMarkdownSessions)' == 'true'">$(DefineConstants);SHARPDEPS_MARKDOWN_SESSIONS</DefineConstants>
-  </PropertyGroup>
-
 </Project>

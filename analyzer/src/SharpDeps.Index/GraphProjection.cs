@@ -247,7 +247,7 @@ internal static class GraphProjection
                     INSERT INTO symbols VALUES($sid,$project,$file,$kind,$name,$full,$signature,$route,$start,$end,0,$test,$generated,$outline)
                     """, ("$sid",sid), ("$project",fileProjects[file]), ("$file",file), ("$kind",kind),
                     ("$name",name), ("$full",fullName), ("$signature",metadata?.Signature ?? node.Signature),
-                    ("$route",kind == 12 ? name : null), ("$start",primary.First), ("$end",primary.Last), ("$test",isTest),
+                    ("$route",kind == 12 ? name : node.Anchor), ("$start",primary.First), ("$end",primary.Last), ("$test",isTest),
                     ("$generated",Role(primary) == 4), ("$outline",outline));
                 var key = name.ToLowerInvariant();
                 var qualified = fullName.ToLowerInvariant();
@@ -279,9 +279,9 @@ internal static class GraphProjection
         int Role(Position pos) => pos.Path.EndsWith(".razor",StringComparison.OrdinalIgnoreCase) ? 1 :
             pos.Path.EndsWith(".razor.cs",StringComparison.OrdinalIgnoreCase) ? 2 :
             files[pos.Source].Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource ? 4 : 3;
-        foreach (var group in graph.Nodes.Where(n => n.Kind == HarnessNodeKind.Section && n.Location?.RawSpan != null)
+        foreach (var group in graph.Nodes.Where(n => n.Anchor != null && n.Location?.RawSpan != null)
                      .GroupBy(n => files[n.Location!.SourceId].RelativePath))
-            headings[group.Key] = Anchors(group);
+            headings[group.Key] = group.Select(n => n.Anchor!).ToHashSet(StringComparer.Ordinal);
         var edges = new Dictionary<(int Source,int Target,int Kind),(int File,int Line,int Hits,int Certainty)>(
             Math.Min(graph.Edges.Count, ids.Count * 4));
         var links = new List<(int Site, int Line, string Target, int Kind, int? File, int? Symbol, int Status)>();
@@ -506,12 +506,11 @@ internal static class GraphProjection
             if (hash >= 0 && hash < target.Length - 1 && resolved != null && IsMarkdown(relative)
                 && !headings.ContainsKey(relative) && snapshot.Partition != null && !changed!.Contains(relative))
             {
-                using var command = query("SELECT name FROM symbols WHERE file_id=$file AND kind=11 ORDER BY start_line,sid");
+                using var command = query("SELECT route FROM symbols WHERE file_id=$file AND kind=11 AND route IS NOT NULL");
                 command.Parameters.AddWithValue("$file", resolved);
                 using var rows = command.ExecuteReader();
-                var names = new List<string>();
-                while (rows.Read()) names.Add(rows.GetString(0));
-                headings[relative] = Anchors(names);
+                var slugs = headings[relative] = new(StringComparer.Ordinal);
+                while (rows.Read()) slugs.Add(rows.GetString(0));
             }
             if (hash >= 0 && hash < target.Length - 1 && IsMarkdown(relative)
                 && (!headings.TryGetValue(relative,out var anchors) || !anchors.Contains(Uri.UnescapeDataString(target[(hash+1)..]))))
@@ -591,29 +590,5 @@ internal static class GraphProjection
     {
         var i = Array.BinarySearch(lines, offset);
         return i < 0 ? ~i : i + 1;
-    }
-
-    internal static HashSet<string> Anchors(IEnumerable<HarnessNode> sections)
-        => Anchors(sections.OrderBy(n => n.Location!.RawSpan!.Value.Start).Select(n => n.Name));
-
-    private static HashSet<string> Anchors(IEnumerable<string> sections)
-    {
-        var anchors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var section in sections)
-        {
-            var slug = Slug(section);
-            if (slug.Length != 0 && !anchors.Add(slug))
-                for (var suffix = 1; !anchors.Add(slug + "-" + suffix); suffix++) { }
-        }
-        return anchors;
-    }
-
-    private static string Slug(string heading)
-    {
-        var result = new StringBuilder();
-        foreach (var rune in heading.Trim().ToLowerInvariant().EnumerateRunes())
-            if (Rune.IsLetterOrDigit(rune) || rune.Value is '-' or '_') result.Append(rune);
-            else if (Rune.IsWhiteSpace(rune)) result.Append('-');
-        return result.ToString();
     }
 }

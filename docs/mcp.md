@@ -76,6 +76,10 @@ sharpdeps relations LayoutEditor --to DisplayHub --root "$PWD"
 
 Update the CLI and extension together. Stop older watchers and MCP processes for the workspace before switching. Schema 6 rejects older indexes with `INDEX_SCHEMA_UPGRADE_REQUIRED`. A full sync cannot convert them in place. Preserve the old index and sidecars for rollback.
 
+If you used a SharpDeps 2.0 preview with schema 6 and Syntamark 3, run `sharpdeps sync --trusted` with the original target and settings. The first sync rebuilds the index for Syntamark 4.0.1. Until then, `sync --check` reports `stale` for indexes with Markdown, even when no files have changed.
+
+Run `sharpdeps check-docs` after the rebuild. Heading links are case-sensitive. For a heading such as `# Setup`, `[start](#setup)` resolves and `[start](#Setup)` is reported as broken. The stored heading ID includes any suffix needed to distinguish duplicate headings. Percent-encoded Japanese fragments are supported.
+
 ```sh
 dotnet tool update --global SharpDeps --version 2.0.0
 dotnet restore Shop.slnx

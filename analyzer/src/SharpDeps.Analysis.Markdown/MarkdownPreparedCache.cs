@@ -1,7 +1,5 @@
 namespace SharpDeps.Analysis.Markdown;
 
-using System.Security.Cryptography;
-using System.Text;
 using SharpDeps.Analysis.Core.Diagnostics;
 using Syntamark;
 
@@ -40,26 +38,11 @@ internal sealed class MarkdownPreparedCache
         }
     }
 
-    private readonly record struct CacheKey(Guid Workspace, string Scope, string Source, string? Version,
-        string TextHash, int TextLength, string Parser, string RuntimePin, MarkdownOptionKey Options)
+    private readonly record struct CacheKey(Guid Workspace, string Scope, string Source);
+    private sealed record Entry(MarkdownPreparedInput Prepared, long Items, long Stamp)
     {
-        internal static CacheKey Create(MarkdownGraphRequest request, MarkdownParseOptions options)
-            => new(request.WorkspaceUuid, request.ScopeId, request.SourceId, request.SourceVersion,
-                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(request.RawText))), request.RawText.Length,
-                request.ExpectedParserVersion,
-                MarkdownRuntimePin.ComponentVersion + "/" + MarkdownRuntimePin.CanonicalSourceHash + "/"
-                    + MarkdownRuntimePin.RuntimeAssemblySha256 + "/" + MarkdownRuntimePin.ContractVersion,
-                new MarkdownOptionKey(options));
-
-        internal bool SameLineage(CacheKey other) => Workspace == other.Workspace && Scope == other.Scope
-            && Source == other.Source && Parser == other.Parser && RuntimePin == other.RuntimePin && Options == other.Options;
+        internal long SourceUtf16 => Math.Max(1, Prepared.RawText.Length);
     }
-
-    private sealed record Entry(MarkdownPreparedInput Prepared,
-#if SHARPDEPS_MARKDOWN_SESSIONS
-        MarkdownParseSession? Session,
-#endif
-        long SourceUtf16, long Items, long Stamp);
 
     internal sealed class Candidate : IDisposable
     {
@@ -70,9 +53,6 @@ internal sealed class MarkdownPreparedCache
         private long sourceUtf16;
         private long items;
         private bool finished;
-
-        internal int SessionUpdates { get; private set; }
-        internal int FullPreparations { get; private set; }
 
         internal static Candidate Create(MarkdownPreparedCache owner)
             => new(owner, new(owner.committed), owner.revision, owner.stamp);
@@ -87,17 +67,15 @@ internal sealed class MarkdownPreparedCache
             items = entries.Values.Sum(entry => entry.Items);
         }
 
-        internal MarkdownPreparedInput Prepare(LithoSharpMarkdownAdapter adapter, MarkdownGraphRequest request,
+        internal MarkdownPreparedInput Prepare(MarkdownGraphRequest request,
             bool isTrusted, out bool hit, CancellationToken token = default)
         {
             if (finished)
                 throw new InvalidOperationException("The prepared cache candidate is already closed.");
             var options = LithoSharpMarkdownAdapter.ValidateRequest(request, isTrusted, token);
-            var key = CacheKey.Create(request, options);
-            if (entries.TryGetValue(key, out var entry))
+            var key = new CacheKey(request.WorkspaceUuid, request.ScopeId, request.SourceId);
+            if (entries.TryGetValue(key, out var entry) && entry.Prepared.Matches(request, options))
             {
-                MarkdownRuntimePin.RequireLoaded(request.ExpectedParserVersion);
-                entry.Prepared.RequireMatches(request, options);
                 token.ThrowIfCancellationRequested();
                 entries[key] = entry with { Stamp = ++stamp };
                 hit = true;
@@ -105,74 +83,15 @@ internal sealed class MarkdownPreparedCache
                 return entry.Prepared;
             }
             hit = false;
-            MarkdownPreparedInput prepared;
-#if SHARPDEPS_MARKDOWN_SESSIONS
-            MarkdownParseSession? session = null;
-            if ((long)request.RawText.Length * 2 <= owner.maximumSourceUtf16)
-            {
-                var previous = entries.FirstOrDefault(pair => pair.Key.SameLineage(key) && pair.Value.Session is not null);
-                if (previous.Value is { } old)
-                {
-                    var oldRequest = request with { RawText = old.Prepared.RawText, SourceVersion = previous.Key.Version };
-                    old.Prepared.RequireMatches(oldRequest, options);
-                    if (CacheKey.Create(oldRequest, options) != previous.Key
-                        || !previous.Key.TextHash.Equals(old.Prepared.Facts.TextHash, StringComparison.OrdinalIgnoreCase)
-                        || old.Session!.Document.TextHash != old.Prepared.Facts.TextHash
-                        || old.Session.Document.SourceVersion != previous.Key.Version
-                        || old.Session.Document.ScopeId != previous.Key.Scope || old.Session.Document.SourceId != previous.Key.Source
-                        || old.Session.Document.OptionsHash != old.Prepared.Facts.OptionsHash)
-                        throw new InvalidOperationException("The previous Markdown session lineage cannot be verified.");
-                    MarkdownRuntimePin.RequireFacts(old.Session.Document);
-                }
-                prepared = adapter.PrepareSession(request, options, previous.Value?.Prepared, previous.Value?.Session, out session, token);
-            }
-            else
-                prepared = adapter.Prepare(request, isTrusted, token);
-            if (session?.Mode == MarkdownSessionMode.Delta)
-            {
-                SessionUpdates++;
-                PhaseMetrics.Decision("markdown.prepare.mode", "session-delta");
-                PhaseMetrics.Count("markdown.session.reused-blocks", session.ReusedBlocks);
-                PhaseMetrics.Count("markdown.session.rebased-blocks", session.RebasedBlocks);
-                PhaseMetrics.Count("markdown.session.parsed-blocks", session.ParsedBlocks);
-            }
-            else
-            {
-                FullPreparations++;
-                PhaseMetrics.Decision("markdown.prepare.mode", "full");
-            }
-#else
-            prepared = adapter.Prepare(request, isTrusted, token);
-            FullPreparations++;
             PhaseMetrics.Decision("markdown.prepare.mode", "full");
-#endif
-            prepared.RequireMatches(request, options);
-            if (prepared.Facts.TextHash is { } parsedHash && !parsedHash.Equals(key.TextHash, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("The Markdown session does not describe the captured raw input.");
+            var prepared = LithoSharpMarkdownAdapter.PrepareCore(request, options, token);
+            if (!MarkdownIdentityMatcher.HasCompleteSectionStructure(prepared.Facts))
+                return prepared;
             var weight = CountItems(prepared, owner.maximumItems, token);
-            var length = Math.Max(1, request.RawText.Length);
-            long retainedLength = length;
-#if SHARPDEPS_MARKDOWN_SESSIONS
-            if (session is not null)
-            {
-                var sessionWeight = weight + session.OutputItems + 2L * (session.ParsedBlocks + session.ReusedBlocks);
-                if (session.Document.Status == MarkdownParseStatus.Complete && session.ParsedBlocks + session.ReusedBlocks > 0
-                    && sessionWeight <= owner.maximumItems && 2L * length <= owner.maximumSourceUtf16)
-                {
-                    // Charge both the portable core and public projection; these are logical bounds, not a heap cap.
-                    weight = sessionWeight;
-                    retainedLength = 2L * length;
-                }
-                else
-                    session = null;
-            }
-#endif
+            var retainedLength = Math.Max(1, request.RawText.Length);
             token.ThrowIfCancellationRequested();
-            foreach (var stale in entries.Keys.Where(existing => existing.Workspace == key.Workspace
-                && existing.Scope == key.Scope && existing.Source == key.Source).ToArray())
+            if (entries.Remove(key, out var removed))
             {
-                var removed = entries[stale];
-                entries.Remove(stale);
                 sourceUtf16 -= removed.SourceUtf16;
                 items -= removed.Items;
             }
@@ -186,11 +105,7 @@ internal sealed class MarkdownPreparedCache
                 sourceUtf16 -= oldest.Value.SourceUtf16;
                 items -= oldest.Value.Items;
             }
-            entries.Add(key, new(prepared,
-#if SHARPDEPS_MARKDOWN_SESSIONS
-                session,
-#endif
-                retainedLength, weight, ++stamp));
+            entries.Add(key, new(prepared, weight, ++stamp));
             sourceUtf16 += retainedLength;
             items += weight;
             return prepared;
@@ -224,15 +139,9 @@ internal sealed class MarkdownPreparedCache
         {
             var facts = prepared.Facts;
             long count = facts.Headings.Count + (long)facts.Sections.Count + facts.Links.Count
-                + facts.Fences.Count + facts.TextRegions.Count + facts.Diagnostics.Count
+                + facts.Fences.Count + facts.CodeSpans.Count + facts.TextRegions.Count + facts.Directives.Count + facts.Diagnostics.Count
                 + prepared.Attributes.Count + prepared.IgnoredMetadataKeys.Count;
-            if (prepared.SyntaxRoot is { } root)
-                foreach (var _ in root.DescendantsAndSelf(token))
-                {
-                    if (++count > maximum)
-                        return count;
-                }
-            var pending = new Stack<MarkdownYamlNode>();
+            var pending = new Stack<YamlNode>();
             if (facts.FrontMatter.Root is { } metadata)
                 pending.Push(metadata);
             while (pending.TryPop(out var node))
@@ -242,6 +151,11 @@ internal sealed class MarkdownPreparedCache
                     return count;
                 foreach (var child in node.Children)
                     pending.Push(child);
+                foreach (var entry in node.Entries)
+                {
+                    pending.Push(entry.Key);
+                    pending.Push(entry.Value);
+                }
             }
             return count;
         }

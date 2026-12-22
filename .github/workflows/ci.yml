@@ -35,6 +35,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify the locked Markdown runtime
+        run: |
+          dotnet restore analyzer/src/SharpDeps.Analysis.Markdown/SharpDeps.Analysis.Markdown.csproj --locked-mode --configfile NuGet.Config
+          node eng/markdown/Verify-ConsumerArtifacts.mjs analyzer/src/SharpDeps.Analysis.Markdown/obj/project.assets.json
+          node --test eng/markdown/Verify-ConsumerArtifacts.Tests.mjs
+
       - name: Check candidate definitions
         run: npm run check:release
 
@@ -49,12 +55,6 @@ jobs:
 
       - name: Build the shared CLI for VS Code
         run: npm run build:analyzer
-
-      - name: Verify the formal Markdown runtime and source pair
-        run: |
-          dotnet restore analyzer/src/SharpDeps.Analysis.Markdown/SharpDeps.Analysis.Markdown.csproj
-          node --test eng/markdown/Verify-ConsumerArtifacts.Tests.mjs
-          node eng/markdown/Verify-ConsumerArtifacts.mjs eng/markdown/feed/pair-manifest-3.0.0.json eng/markdown/feed analyzer/src/SharpDeps.Analysis.Markdown/obj/project.assets.json
 
       - name: Evaluation harness contract and F4 source checks (no model calls)
         run: |
@@ -120,7 +120,7 @@ jobs:
         env:
           TEST_TARGET: ${{ matrix.target }}
           TEST_FILTER: ${{ matrix.filter }}
-        run: dotnet test "$TEST_TARGET" -c Release --filter "ControlledSdkOracle!=true&($TEST_FILTER)" --logger trx --results-directory "$RUNNER_TEMP/dotnet-trx"
+        run: dotnet test "$TEST_TARGET" -c Release -p:RestoreLockedMode=true --filter "ControlledSdkOracle!=true&($TEST_FILTER)" --logger trx --results-directory "$RUNNER_TEMP/dotnet-trx"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -151,8 +151,8 @@ jobs:
       - name: Pack and check CLI candidate
         run: |
           version="$(node -p "require('./package.json').version")"
-          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/cli
-          node scripts/check-release.js --vsix sharpdeps-check.vsix --cli-package "artifacts/cli/SharpDeps.$version.nupkg" > artifacts/cli/candidate-identity.json
+          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/cli
+          pwsh -NoProfile -File eng/verification/matrix/checkers/Check-Syntamark.ps1 -Vsix sharpdeps-check.vsix -CliPackage "artifacts/cli/SharpDeps.$version.nupkg" > artifacts/cli/candidate-identity.json
           node scripts/check-mcp-mutation.js "artifacts/cli/SharpDeps.$version.nupkg" "$version" > artifacts/cli/mutation-helper.json
 
       - name: Verify incremental indexing with the installed tool
@@ -244,7 +244,7 @@ jobs:
           name: sharpdeps-vsix
       - name: Prepare the CLI for saved-source queries
         if: matrix.scenario == 'saved-source'
-        run: dotnet build analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release
+        run: dotnet build analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true
       - name: Run VS Code verification
         env:
           SHARPDEPTS_E2E_MODE: ${{ matrix.scenario != 'workspace' && 'vsix' || '' }}

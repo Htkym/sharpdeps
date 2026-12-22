@@ -3,6 +3,7 @@ namespace SharpDeps.Cli;
 using System.Security.Cryptography;
 using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Index;
+using SharpDeps.Analysis.Markdown;
 
 internal sealed record SyncPlan(long Generation, string[] Inputs, string[] Changed, bool Rebuild, string? TrackedKey = null)
 {
@@ -17,7 +18,8 @@ internal static class IncrementalSyncPlanner
     internal static string OptionsHash(CliIndexOptions options, string root, string target)
     {
         var projects = (options.ProjectPaths ?? []).Select(path => CliPaths.InRoot(root, path)).Order(StringComparer.Ordinal);
-        string[] values = ["sharpdeps.sync/2", root, target, options.WorkspaceUuid.ToString("N"), Environment.GetEnvironmentVariable("NUGET_PACKAGES") ?? "",
+        string[] values = ["sharpdeps.sync/2", MarkdownRuntimePin.ParserVersion, MarkdownRuntimePin.ContractVersion,
+            MarkdownRuntimePin.ProfileId, MarkdownRuntimePin.Options.Hash, root, target, options.WorkspaceUuid.ToString("N"), Environment.GetEnvironmentVariable("NUGET_PACKAGES") ?? "",
             options.Configuration, options.Platform ?? "", options.TargetFramework ?? "", .. projects];
         return Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('\0', values))));
     }

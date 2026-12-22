@@ -59,6 +59,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify locked NuGet artifacts
+        run: |
+          dotnet restore analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj --locked-mode --configfile NuGet.Config
+          node eng/markdown/Verify-ConsumerArtifacts.mjs analyzer/src/SharpDeps.Analysis.Markdown/obj/project.assets.json
+
       - name: Check source
         run: |
           npm run lint
@@ -77,7 +82,7 @@ jobs:
           INCLUDE_VSIX: ${{ steps.targets.outputs.include_vsix }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:Version="$version" --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/release-tools
+          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true -p:Version="$version" --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/release-tools
           vsix_args=()
           if [ "$INCLUDE_VSIX" = true ]; then vsix_args=(--vsix "$VSIX_PATH"); fi
           node scripts/check-release.js \

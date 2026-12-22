@@ -129,6 +129,11 @@ public static class IndexSnapshotValidator
             token.ThrowIfCancellationRequested();
             Require(Enum.IsDefined(node.Kind), "Unknown node kind.");
             Text(node.Name, "Node name", MaximumSearchFieldUtf16);
+            if (node.Anchor is not null)
+            {
+                Require(node.Kind == HarnessNodeKind.Section, "Only sections can declare anchors.");
+                Text(node.Anchor, "Section anchor", MaximumSearchFieldUtf16);
+            }
             if (node.Signature is not null) Text(node.Signature, "Node signature", MaximumSearchFieldUtf16);
             if (node.ParentId is not null) Require(nodes.ContainsKey(node.ParentId), "Node parent does not exist.");
             switch (node.Kind)
@@ -374,7 +379,6 @@ public static class IndexSnapshotValidator
         }
         if (graph.Markdown is { } markdown)
         {
-            Identifier(markdown.ComponentVersion, "Markdown component version", 256); ValidateHash(markdown.CanonicalSourceHash);
             Identifier(markdown.ParserVersion, "Markdown parser version", 256);
             Identifier(markdown.ContractVersion, "Markdown contract version", 128);
             Identifier(markdown.ProfileId, "Markdown profile", 256); ValidateHash(markdown.OptionsHash);
@@ -407,15 +411,15 @@ public static class IndexSnapshotValidator
             Require(documentIds.Add(id) && documentPaths.Add(document.RelativePath), "Document UUIDs and paths must be unique.");
             Require(filesByPath.TryGetValue(document.RelativePath, out var file) && !file.Deleted
                 && file.ContentHash == document.ContentHash, "Document does not match a live manifest file.");
+            Require(graph.Markdown is { } stamp && stamp.ParserVersion == document.ParserVersion
+                && stamp.ContractVersion == document.ContractVersion && stamp.ProfileId == document.ProfileId
+                && stamp.OptionsHash == document.OptionsHash, "Document parser/profile/options stamps do not match the graph.");
             if (snapshot.Partition?.Retained.ContainsKey(document.DocumentUuid) == true) continue;
             Require(nodes.TryGetValue(id, out var node) && node.Kind == HarnessNodeKind.Document
                 && node.Location?.SourceId == file.SourceId && node.Location.ContentHash == document.ContentHash,
                 "Document identity does not match its graph node/source.");
             if (file.Utf16Length is { } length)
                 Require(node.Location.RawSpan == new HarnessRawSpan(0, length), "Document graph span must cover its complete raw source.");
-            Require(graph.Markdown is { } stamp && stamp.ParserVersion == document.ParserVersion
-                && stamp.ContractVersion == document.ContractVersion && stamp.ProfileId == document.ProfileId
-                && stamp.OptionsHash == document.OptionsHash, "Document parser/profile/options stamps do not match the graph.");
             Count(document.Sections, "Document sections");
             var localKeys = new HashSet<string>(StringComparer.Ordinal);
             var tokens = new HashSet<string>(StringComparer.Ordinal);

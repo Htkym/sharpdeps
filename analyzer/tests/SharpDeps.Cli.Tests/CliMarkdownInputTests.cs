@@ -413,13 +413,13 @@ public sealed class CliMarkdownInputTests
     }
 
     [Fact]
-    public void OriginalBareGenericFactsAreAdmittedWithoutChangingTheirPartialStatus()
+    public void BareGenericFactsKeepPartialMappingAndCompleteRawPositions()
     {
         using var fixture = new Fixture();
         File.WriteAllText(fixture.MarkdownPath, "IReadOnlyState<T>");
         var partial = fixture.Facts();
         CliIndexer.RequireIndexableMarkdownFacts(partial, "README.md");
-        Assert.Equal(MarkdownParseStatus.Partial, partial.Status);
+        Assert.Equal(MarkdownParseStatus.Complete, partial.Status);
         Assert.Equal(MarkdownCoverageState.Complete, partial.Coverage.RawPositions);
         Assert.Equal(MarkdownCoverageState.Partial, partial.Coverage.DecodedMapping);
         Assert.Contains(partial.Diagnostics, diagnostic => diagnostic.Id == "LMD006");
@@ -465,10 +465,9 @@ public sealed class CliMarkdownInputTests
         Assert.Equal(HarnessCoverage.CompleteWithinScope, current.ReadSummary().Coverage);
     }
 
-#if SHARPDEPS_MARKDOWN_SESSIONS
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task OwnerSessionsCacheCatalogRefreshAndPublicationRejectionMatchTheSavedColdOracle()
+    public async Task OwnerCacheCatalogRefreshAndPublicationRejectionMatchTheSavedColdOracle()
     {
         using var fixture = new Fixture();
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
@@ -488,7 +487,7 @@ public sealed class CliMarkdownInputTests
 
         var editedRaw = raw.Replace("Beta", "Beta longer");
         File.WriteAllText(fixture.MarkdownPath, editedRaw);
-        var edited = await Build("session-delta");
+        var edited = await Build("full");
         Assert.Equal(documentId, Assert.Single(edited.Snapshot.Documents).DocumentUuid);
         Assert.Equal(sectionToken, Assert.Single(Assert.Single(edited.Snapshot.Documents).Sections).Token);
         var mention = Assert.Single(edited.Snapshot.Graph.Nodes, node => node.Kind == HarnessNodeKind.SymbolMention && node.Name == "Example");
@@ -518,7 +517,7 @@ public sealed class CliMarkdownInputTests
         await AssertColdEquivalent(unsupported.Snapshot, undo.Snapshot);
 
         File.WriteAllText(fixture.MarkdownPath, editedRaw.Replace("longer", "rejected publication"));
-        var rejected = await Build("session-delta");
+        var rejected = await Build("full");
         Assert.Throws<CliFailure>(() => writer.Commit(IndexStage.Create(rejected.Snapshot), deadline.Token,
             () => throw new CliFailure("TEST_PUBLICATION_REJECTED", 4)));
         rejected.DiscardPreparedState!();
@@ -563,11 +562,6 @@ public sealed class CliMarkdownInputTests
                 .Select(line => JsonSerializer.Deserialize<JsonElement>(line).GetProperty("payload")).ToArray();
             Assert.Contains(events, item => item.GetProperty("type").GetString() == "decision"
                 && item.GetProperty("stage").GetString() == "markdown.prepare.mode" && item.GetProperty("reason").GetString() == mode);
-            if (mode == "cache")
-                Assert.DoesNotContain(events, item => item.GetProperty("type").GetString() == "count"
-                    && item.GetProperty("name").GetString()!.StartsWith("markdown.session.", StringComparison.Ordinal));
-            Assert.DoesNotContain(build.Snapshot.Graph.Diagnostics!, diagnostic => diagnostic.Code.StartsWith("markdown.session.", StringComparison.Ordinal)
-                || diagnostic.Code == "markdown.prepare.mode");
             return build;
         }
 
@@ -597,7 +591,6 @@ public sealed class CliMarkdownInputTests
             => new(reader.Snapshot(), new[] { "Example", "longer", "suffix", "Alpha", "Renamed" }
                 .ToDictionary(term => term, term => reader.Search(term, 500).ToArray(), StringComparer.Ordinal), [], Environment.ProcessId);
     }
-#endif
 
     private sealed class Fixture : IDisposable
     {

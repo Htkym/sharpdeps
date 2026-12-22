@@ -31,6 +31,7 @@ const REQUIRED = [
   'analyzer/bin/cli/SharpDeps.Cli.runtimeconfig.json',
   'analyzer/bin/cli/SharpDeps.Cli.deps.json',
   'analyzer/bin/cli/SharpDeps.Mcp.dll',
+  'analyzer/bin/cli/SharpDeps.Analysis.Markdown.dll',
   'analyzer/bin/cli/SharpDeps.Index.dll',
   'analyzer/bin/cli/Microsoft.Data.Sqlite.dll',
   'analyzer/bin/cli/SQLitePCLRaw.core.dll',
@@ -123,6 +124,7 @@ async function main() {
   const identity = await checkVsix(vsixPath);
   const report = {
     version: identity.version,
+    syntamark: identity.syntamark,
     checkedAt: new Date().toISOString(),
     vsix: path.basename(vsixPath),
     bytes: fs.statSync(vsixPath).size,

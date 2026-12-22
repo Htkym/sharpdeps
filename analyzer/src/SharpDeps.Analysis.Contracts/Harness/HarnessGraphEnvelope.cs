@@ -91,7 +91,8 @@ public sealed record HarnessVariant(string Id, string ProjectId, string TargetFr
 public sealed record HarnessNode(string Id, HarnessNodeKind Kind, string Name, string? ParentId, HarnessLocation? Location,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Signature = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SymbolKind = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Outline = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Outline = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Anchor = null);
 public sealed record HarnessSymbolOccurrence(string Id, string LogicalSymbolId, string VariantId, HarnessLocation? Location,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<HarnessLocation>? Declarations = null);
 public sealed record HarnessEdge(string Id, string SourceNodeId, string TargetNodeId,
@@ -101,8 +102,7 @@ public sealed record HarnessEdge(string Id, string SourceNodeId, string TargetNo
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HarnessExtensionBinding? ExtensionBinding = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HarnessHttpGetDeclaration? HttpGetDeclaration = null);
 public sealed record HarnessLegacyReference(int SchemaVersion, string LegacyId, string NodeId, string? OccurrenceId);
-public sealed record HarnessMarkdownIdentity(string ComponentVersion, string CanonicalSourceHash,
-    string ParserVersion, string ContractVersion, string ProfileId, string OptionsHash);
+public sealed record HarnessMarkdownIdentity(string ParserVersion, string ContractVersion, string ProfileId, string OptionsHash);
 
 // Producers retain separate occurrences/variant edges. Candidate evidence is never promoted to Resolved.
 public sealed record HarnessGraphDiagnostic(string Code, int Count);

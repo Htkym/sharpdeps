@@ -1083,7 +1083,7 @@ public sealed class IndexStoreTests
                 [new("hmdf_" + Hash("edge"), mentionId, MemberId, null, occurrence, variant,
                     "mentions_symbol", HarnessCertainty.Candidate, "sharpdeps-markdown/1", evidence, "explicit-metadata")],
                 [new(2, "legacy-member", MemberId, occurrence)],
-                new("2.0.0-preview.3", Hash("fixed-source"), "2.0.0-preview.3", "1.0.0", "lithosharp-markdown/1", Hash("options")),
+                new("2.0.0-preview.3", "1.0.0", "lithosharp-markdown/1", Hash("options")),
                 [new("fixture-candidate", 1)]);
             return new(graph,
                 [Manifest("src/App.cs", "code", _code), Manifest("readme.md", "markdown", Markdown)],

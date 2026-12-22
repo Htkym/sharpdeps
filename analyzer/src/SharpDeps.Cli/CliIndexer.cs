@@ -199,6 +199,8 @@ public static partial class CliIndexer
         if (plan is { Rebuild: false, Changed.Length: 0 })
             return new(previous!, () => { }) { SyncMode = "noop" };
         var markdownOnly = plan?.MarkdownOnly == true;
+        if (markdownOnly && previous!.Documents.Count > 0 && previous.Graph.Markdown != MarkdownRuntimePin.Identity)
+            throw new CliIndexException("INDEX_REBUILD_REQUIRED", "Run sharpdeps sync to update the Markdown index.");
         var syncMode = markdownOnly ? "markdown-delta" : "tier2-full";
         var deltaPaths = (plan?.Changed ?? []).ToHashSet(StringComparer.Ordinal);
         var optionsHash = markdownOnly ? previous!.OptionsHash : IncrementalSyncPlanner.OptionsHash(options, root, target);
@@ -944,9 +946,9 @@ public static partial class CliIndexer
             var prepared = coldDocuments.GetValueOrDefault(input.File.SourceId) ?? PrepareInput(input, generation);
             RequireIndexableMarkdownFacts(prepared.Facts, input.File.RelativePath);
             var ids = prepared.Attributes.Where(a => a.Key == "sharpdeps.id").ToArray();
-            if (ids.Length > 1 || (ids.Length == 1 && string.IsNullOrWhiteSpace(ids[0].Source.Scalar.Text)))
+            if (ids.Length > 1 || (ids.Length == 1 && string.IsNullOrWhiteSpace(ids[0].Source.Value)))
                 throw new CliIndexException("CLI_MARKDOWN_ID_INVALID");
-            markdown.Add((input, prepared, ids.FirstOrDefault()?.Source.Scalar.Text));
+            markdown.Add((input, prepared, ids.FirstOrDefault()?.Source.Value));
         }
         var oldDocuments = (previous?.Documents ?? []).Select(d => new MarkdownDocumentIdentity(d.DocumentUuid,
             d.RelativePath, d.ExplicitId, d.ContentHash)).ToArray();
@@ -1148,7 +1150,7 @@ public static partial class CliIndexer
                 prepareCalls++;
                 return adapter.Prepare(request, true, token);
             }
-            var prepared = preparedCache.Prepare(adapter, request, true, out var hit, token);
+            var prepared = preparedCache.Prepare(request, true, out var hit, token);
             if (hit)
                 preparedCacheHits++;
             else
@@ -1539,7 +1541,9 @@ public static partial class CliIndexer
     {
         if (!MarkdownIdentityMatcher.HasCompleteSectionStructure(facts))
             throw new CliIndexException("CLI_MARKDOWN_FACTS_INCOMPLETE",
-                $"Markdown input '{relativePath}' has {facts.Status} facts, {facts.Coverage.RawPositions} raw positions and {facts.Coverage.DecodedMapping} decoded mapping.");
+                $"Markdown input '{relativePath}' has {facts.Status} facts, {facts.Coverage.RawPositions} raw positions and {facts.Coverage.DecodedMapping} decoded mapping. " +
+                string.Join(", ", facts.Diagnostics.Select(d => $"{d.Id} {d.Reason} {d.RawSpan}").Concat(
+                    facts.Coverage.UnprojectedRegions.Select(r => $"missing {r.RawSpan}"))));
     }
 
     private static string InsideRoot(string root, string path) => CliPaths.InRoot(root, path);
@@ -1624,10 +1628,7 @@ public static partial class CliIndexer
         HarnessGraphEnvelope graph, IReadOnlyList<MarkdownSymbolCandidate> catalog, CancellationToken token,
         ref MarkdownSymbolResolver.CatalogIndex? names)
     {
-        if (previous.Documents.Count == 0 || previous.DocumentGraph?.Markdown is not
-            { ComponentVersion: MarkdownRuntimePin.ComponentVersion, CanonicalSourceHash: MarkdownRuntimePin.CanonicalSourceHash,
-                ParserVersion: MarkdownRuntimePin.ParserVersion, ProfileId: MarkdownRuntimePin.ProfileId,
-                ContractVersion: MarkdownRuntimePin.ContractVersion } ||
+        if (previous.Documents.Count == 0 || previous.DocumentGraph?.Markdown != MarkdownRuntimePin.Identity ||
             previous.Graph.WorkspaceId != graph.WorkspaceId ||
             previous.Documents.Count != manifest.Values.Count(input => input.File.Kind == "markdown") ||
             previous.Files.Count(f => !f.Deleted && f.Kind == "source") != manifest.Values.Count(input => input.File.Kind == "source") ||
@@ -1642,7 +1643,6 @@ public static partial class CliIndexer
             names ??= new MarkdownSymbolResolver.CatalogIndex(graph, catalog, token);
             if (BindingHash(names, doc.BindingNames, graph.Coverage, token) != doc.BindingHash) return false;
         }
-        MarkdownRuntimePin.RequireLoaded(MarkdownRuntimePin.ParserVersion);
         return true;
     }
 

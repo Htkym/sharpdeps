@@ -80,6 +80,23 @@ public sealed class FixedQueryReplayTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task MarkdownLocationsAndLinkTargetsAgreeAcrossCliAndMcp()
+    {
+        using var fixture = new ReplayFixture(documents: true);
+        var results = await RunAsync(fixture, "markdown-v4", [
+            Case("heading", "locate", new { queries = new[] { "設置" } }),
+            Case("read", "read", new { targets = new[] { "Setup" } }),
+            Case("check", "check_docs", new { })]);
+        Assert.All(results, result => Assert.Equal(0, result.ExitCode));
+        Assert.Contains("設置 & 😀", results[0].Payload);
+        Assert.Contains("docs/usage.md:1-", results[0].Payload);
+        Assert.Contains("docs/usage.md:8-", results[1].Payload);
+        Assert.Contains("[missing](#Setup)", results[1].Payload);
+        Assert.Contains("broken_link docs/usage.md:9 #Setup", results[2].Payload);
+        Assert.Contains("issues: 1", results[2].Payload);
+    }
+
+    [Fact]
     public async Task GraphOperationsMatchAcrossProcessesAndReadWholeVerifiedDeclarations()
     {
         using var fixture = new ReplayFixture();

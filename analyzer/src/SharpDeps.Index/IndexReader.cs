@@ -29,6 +29,10 @@ public sealed partial class IndexReader : IDisposable
     public long Generation { get; private set; }
     public string ManifestHash => (string)Meta("manifest");
     public string? OptionsHash => (string)Meta("options_hash") is { Length: > 0 } hash ? hash : null;
+    internal bool RequiresMarkdownUpgrade => IndexDatabase.Scalar(connection, transaction, """
+        SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key='markdown_contract')
+        AND EXISTS (SELECT 1 FROM files WHERE kind=3)
+        """) != null;
     internal string? TrackedKey => IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='tracked_inputs'") as string;
     public int NodeCount => Count("node_count", "symbols");
     public int EdgeCount => Count("edge_count", "edges");

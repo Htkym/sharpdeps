@@ -14,11 +14,15 @@ const output = path.join(bin, 'cli');
 async function main() {
   const definition = checkDefinitions();
   const prefix = 'tools/' + analyzerTargetFramework() + '/any/';
-  execFileSync('dotnet', ['pack', 'analyzer/src/SharpDeps.Cli', '-c', 'Release', '-o', bin], {
-    cwd: root,
-    stdio: 'inherit',
-    windowsHide: true
-  });
+  execFileSync(
+    'dotnet',
+    ['pack', 'analyzer/src/SharpDeps.Cli', '-c', 'Release', '-p:RestoreLockedMode=true', '-o', bin],
+    {
+      cwd: root,
+      stdio: 'inherit',
+      windowsHide: true
+    }
+  );
   const file = path.join(bin, 'SharpDeps.' + definition.version + '.nupkg');
   await checkCli(file, definition.version, definition);
   const entries = await readArchive(file, (name) => name.startsWith(prefix) && !name.endsWith('/'));

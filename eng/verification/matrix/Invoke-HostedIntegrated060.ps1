@@ -8,7 +8,7 @@ $manifestBytes = [IO.File]::ReadAllBytes((Join-Path $source 'manifest.json'))
 function Get-BytesDigest([byte[]]$Bytes) {
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
 }
-if ((Get-BytesDigest $manifestBytes) -cne '25c6f44ee3326c514d87e061bd51d581cc086e936d9b0a29c41552e797170da5') {
+if ((Get-BytesDigest $manifestBytes) -cne '1b12ccb22984a9b0d077b0933e9a2cb3e312bfed92688a2869d2466cbc79fd1d') {
     throw 'Checker manifest differs from the pinned input.'
 }
 $manifest = [Text.Encoding]::UTF8.GetString($manifestBytes) | ConvertFrom-Json -AsHashtable
@@ -16,7 +16,7 @@ $inputs = [ordered]@{
     'Check-Integrated060.ps1' = 'Check-Integrated060.ps1'
     'Check-Release060.ps1' = 'check-release060.ps1'
     'check-mcpv24.ps1' = 'check-mcpv24.ps1'
-    'Check-Syntamark.ps1' = 'Check-Syntamark.ps1'
+    'Check-Syntamark060.ps1' = 'Check-Syntamark.ps1'
     'Feature-CheckCommon.ps1' = 'Feature-CheckCommon.ps1'
     'Invoke-RtkDotNet.ps1' = 'Invoke-RtkDotNet.ps1'
 }

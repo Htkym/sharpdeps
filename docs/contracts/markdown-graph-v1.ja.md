@@ -1,37 +1,32 @@
-# 固定Markdown packageから文書graphを作る契約
+# Markdown の解析とグラフへの反映
 
-この契約は固定Markdown runtimeのfactsからHarness graphを作る現行adapterを記述します。CLIの索引作成は準備済みfactsを文書・節の照合、投影、mention解決へ渡します。利用手順は[CLI契約](cli-skill-v1.ja.md)、永続IDは[Markdown identity契約](markdown-identity-mentions-v1.ja.md)を参照してください。
+`SharpDeps.Analysis.Markdown` は、信頼済みワークスペースの原文を受け取り、見出し、リンク、コード、シンボルへの言及をグラフに反映します。[CLI の操作](cli-skill-v1.ja.md)と[文書・節の識別子](markdown-identity-mentions-v1.ja.md)も参照してください。
 
-`SharpDeps.Analysis.Markdown` は .NET 11 のライブラリです。Contracts と Core、固定した Syntamark を使って、文書から見出し、リンク、シンボルへの言及を取り出します。
+## 依存関係の復元
 
-## 固定artifactと起動
+CLI、MCP サーバー、VS Code 拡張機能は Syntamark 4.0.1 を使います。`NuGet.Config` は nuget.org を指定し、`packages.lock.json` にはバージョンとハッシュを記録します。
 
-`Syntamark` と `Syntamark.Source` はどちらも 3.0.0 に固定します。ソースパッケージは照合用に復元し、コンパイルには含めません。YAML の解析には Syntamark の機能を使います。固定値は [markdown-runtime-pin.json](markdown-runtime-pin.json) にあります。
+ソリューションを `dotnet restore --locked-mode` で復元します。[復元検査](../../eng/markdown/Verify-ConsumerArtifacts.mjs)がパッケージの取得元、依存関係、ハッシュ、DLL を[配布時の固定値](markdown-runtime-pin.json)と照合します。配布前に CLI と VSIX に入った DLL も検査します。
 
-復元後に `Verify-ConsumerArtifacts.mjs` でランタイム、ソース、DLL と依存関係を照合します。実行時は `MarkdownRuntimePin` がロード済み DLL のハッシュを初回だけ検査し、結果をプロセス内で共有します。呼び出し側のパーサーバージョンは毎回検査し、不一致の場合は処理を中止します。
+## 文書ごとの解析
 
-`eng/markdown/feed` の原本を `NuGet.Config` のパッケージソースの対応付けで選択します。CLI、MCP、VS Code の同梱 CLI は同じランタイムを使います。
+`LithoSharpMarkdownAdapter` は `MarkdownProfile.Documentation`（`syntamark/4`）を使い、YAML フロントマターを有効にします。通常の索引作成では `MarkdownParser.Analyze` を `MarkdownAnalysisParts.AllFacts` で 1 回呼びます。`Prepare` が取得した `Document` を節の照合、グラフへの投影、シンボル解決で共有します。
 
-## 元factsを保持する投影
+- `ParserVersion` は `SyntamarkInfo.ParserVersion` と一致し、`ContractVersion` は `4.0` です。`ProfileId` と `OptionsHash` も確認します。オプションには入力と出力の上限、構文の深さ、走査量、機能の選択、フロントマターの復旧方法が含まれます。
+- キャッシュを再利用するには、ワークスペース、スコープ、ソース ID、版、原文、オプションがすべて一致する必要があります。原文が変わるとその文書の全文を解析します。更新中にキャンセルや保存の失敗が起きた場合、直前の確定済みデータを引き続き使います。
+- `LMD003` はリソース上限に達したことを示します。同じ入力を再解析せず、状態、診断、対象外の範囲を返します。原文の構造が不完全な場合、索引を更新しません。
+- 原文の構造をすべて取得できても、HTML などの表示テキストを原文に対応付けられないことがあります。この場合は `LMD006` と不明範囲を保持し、グラフの網羅性を `Partial` とします。
 
-`LithoSharpMarkdownAdapter.Analyze` は供給本文とopaque scope/source/versionを公開facadeへ渡します。`MarkdownGraphProjection.Facts` とtyped bindingはfrontmatter、heading、section、link、fence、text region、diagnostics、coverageを元の不変DTOとして保持します。raw UTF-16 span、decoded source segments、Atomic/Unknown、`Map` のRawFragmentsを独自の1:1位置へ変換しません。
+## 原文と位置の対応
 
-現行pinはSyntamark 3.0.0、ContractVersion 2.0、legacy profileの`lithosharp-markdown/1`です。`Prepare`はfactsと補助構文木を一度取得し、`Project`と`ResolvePrepared`が同じ入力へ再利用します。補助構文木が不足しても、完全なfactsを不足したfactsへ置き換えません。準備済み入力はworkspace、scope/source/version、原文、parser stampに加え、`MaxInputUtf16`、`MaxOutputItems`、`MaxNestingDepth`、`MaxScanUnits`、`ProfileId`、`OptionsSchemaVersion`、`FrontMatterRecovery`、`InputKind`の8項目へ結び付けます。差異がある入力への流用を拒否します。
+`SourceSpan` は、元の UTF-16 コード単位で先頭を 0 とする半開区間です。絵文字、改行、BOM を含む元の座標を使います。未知の位置は `null`、既知の空範囲は長さ 0 です。実体参照やエスケープでは `Map` が返す断片と精度を保持します。
 
-document、section、frontmatter、code fence、link target nodeとcontains/markdown-link edgeを新harness envelopeへ投影します。heading本文/level/anchor、section direct/subtree span、link label/target/reference/image、fence info/content/closing stateはtyped bindingから読めます。原文全体のTextHashとfenceの原文ContentSpanのhashを区別します。検索fieldは元のtext projectionを保持します。
+`SectionLocalKey` を同じ解析結果の `MarkdownSection.LocalKey` と照合し、リンク、フェンス、本文、インラインコードが属する節を決めます。先頭の見出しより前は `preamble` です。文書の `TextHash` とフェンスの `ContentSpan` のハッシュは別々に保持します。
 
-frontmatterの意味付けは `title`、`tags`、`sharpdeps.id`、`sharpdeps.symbols` のwhitelistです。これらもsource YAML nodeとして保持し、任意の型生成・include・実行やsymbolの確定に使いません。非採用keyは一覧に記録します。frontmatter AbsentのREADMEをmissing metadata errorにしません。full source factsの保持と検索/graphの属性whitelistは別の責務です。
+フロントマターでは `title`、`tags`、`sharpdeps.id`、`sharpdeps.symbols` を読みます。解析に失敗した YAML は属性に使いません。その他のキーは採用しなかったキーの一覧に残します。フロントマターは省略できます。
 
-## identity、位置、未解決
+## リンクの照合
 
-workspace/document UUIDは永続ownerが供給します。parser SourceIdやheading LocalKeyからdurable document/section IDを割り当てません。section tokenは現在のraw TextHashに結び付いたcallerの確定済み対応だけを `hsec` へ写します。未知keyや重複identity、不一致hashを拒否します。対応がないsectionとlink/fence等のfactには `hmdf` のsnapshot-local IDを使い、durable IDとは扱いません。snapshot-local framingはdocument、scope/source/version、snapshot/generation、raw hash、parser/options、fact kind/local keyを含みます。
+見出しの `Slug` をそのまま保存します。同じ文書内では `ResolveAnchor` で照合します。別文書へのリンクはワークスペース内の相対パスを解決し、対象文書の見出し ID と照合します。パーセント符号化は 1 回だけ復号し、大文字と小文字を区別します。見出し `# Setup` に対して `#setup` は一致し、`#Setup` は `check-docs` がリンク切れとして報告します。
 
-section所有は開始位置のbinary lookupと親階層で選び、各factでsection全件を走査しません。未知の位置はnull、既知空spanはlength 0のままです。source/version/hashを位置と一緒に保持します。
-
-MarkdownのResolvedReferenceは同一文書のdefinition解決だけです。file/anchor/member targetの確定とは扱わず、graph edgeはCandidateまたはUnresolvedです。relative path/root外判定、broken file/anchor、symbol候補とmove/section matchingは文書・節IDと差分更新のownerが扱います。外部URLをcrawlせず、HTML/MDX/fenceを実行・描画しません。
-
-parse Failedはgraph Failed、Partial/unknown mappingと未完了identity/target解決はgraph Partialです。parser statusとprojection reasonsを別に保持し、空配列で未完了を隠しません。coordinatorのpublish世代、cache、保存/完全graph検証は索引保存、Query、coordinatorの各処理で扱います。
-
-## trust
-
-索引の更新にはワークスペースの信頼が必要です。信頼の指定が外部サービスへの送信を許可することはありません。取り消した処理の結果は返しません。
+参照定義の解決は、リンク先のファイルが存在することを保証しません。外部 URL をたどったり、HTML、MDX、コード例を実行したりすることはありません。

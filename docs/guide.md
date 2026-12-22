@@ -4,6 +4,8 @@ English · [日本語](guide.ja.md) · [README](../README.md)
 
 SharpDeps 2.0 shows the C# and Markdown relationships saved by the [CLI and MCP server](mcp.md). Open the same workspace folder in each client to use the same index. The extension includes the CLI.
 
+If you already use schema 6 with Syntamark 3, run `sharpdeps sync --trusted` once after updating. See [how to upgrade](mcp.md#upgrade-to-sharpdeps-20).
+
 ## Read a saved index
 
 Install SharpDeps from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) or use **Extensions: Install from VSIX…**. Use VS Code 1.149 or later and install the .NET 11 runtime. Run `dotnet --list-runtimes` to check for `Microsoft.NETCore.App 11.0.x`. If needed, set `sharpdeps.dotnetPath` to the absolute path of the executable.

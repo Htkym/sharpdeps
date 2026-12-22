@@ -489,6 +489,51 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task StoredAnchorsMatchFreshAndRetainedSectionsAfterDocumentChanges()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        var path = Path.Combine(fixture.Root, "Guide.md");
+        var links = Path.Combine(fixture.Root, "Index.md");
+        const string body = "# Same\r\n# Same\r\n# Same-1\r\n# Same\r\n# 確認\r\n\r\n[yes](#same-2) [no](#Same) [empty]()\r\n";
+        const string references = "[a](Guide.md#same-1-1) [b](Guide.md#%E7%A2%BA%E8%AA%8D) [c](Guide.md#Same) [d](Guide.md#missing)";
+        File.WriteAllText(path, body, new System.Text.UTF8Encoding(true));
+        File.WriteAllText(links, references);
+        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        Check(3);
+        await Change(links, "\r\n" + references, 3);
+        await Change(path, body.Replace("# 確認", "# 更新", StringComparison.Ordinal), 4);
+        await Change(path, body, 3);
+
+        async Task Change(string file, string text, int count)
+        {
+            File.WriteAllText(file, text);
+            var build = await executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+            Assert.Equal("markdown-delta", build.SyncMode);
+            Assert.Equal(1, build.MarkdownPrepareCalls);
+            build.Publish(writer, token);
+            build.AdoptCommittedState!();
+            Check(count);
+        }
+
+        void Check(int count)
+        {
+            var result = IndexTools.Query(fixture.Root, options.IndexPath, "check_docs",
+                JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid }), cancellationToken: token);
+            Assert.Contains($"issues: {count}", result);
+            Assert.Contains("Guide.md:7 #Same", result);
+            Assert.Contains("Guide.md#Same", result);
+            Assert.Contains("Guide.md#missing", result);
+            Assert.DoesNotContain("#same-1-1", result);
+            Assert.Equal(count == 4, result.Contains("#%E7%A2%BA%E8%AA%8D", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
     public async Task TwoDocumentChangesRecheckIncomingAnchorsWithoutRewritingTheThirdFile()
     {
         using var fixture = new Fixture();
