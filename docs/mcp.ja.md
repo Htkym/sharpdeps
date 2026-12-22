@@ -110,7 +110,7 @@ sharpdeps mcp --index .sharpdeps/v6.sqlite
 
 ## 索引の同期
 
-最初と同じ解析対象と設定で `sync --trusted` を実行してください。鮮度の確認だけなら `sync --check --json` で十分です。
+最初と同じ解析対象と設定で `sync --trusted` を実行してください。`sync --check --json` はビルドや索引の更新をせずに、追跡中のファイルを読み、保存済みのハッシュと照合します。サイズと更新時刻が同じでも、内容の変更を検出できます。
 
 対象を自動で選べない場合や構成を指定したい場合は、`watch --trusted --target Shop.slnx` で監視できます。監視中のプロセスがあれば、CLI はローカル IPC で同期を依頼します。`--timeout-seconds 0` の場合は書き込み権限を単独で取得する必要があります。
 

@@ -75,7 +75,6 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             return impactTargets = result;
         }
 
-        internal FreshnessChecker? Freshness;
         internal (string Path, SourceFile? File) LastEdit;
     }
 
@@ -105,8 +104,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         var max = Number("maxChars",tool == "inspect" ? 5000 : tool == "read" ? 8000 : 20000);
         if (tool == "status")
         {
-            if (cache.Freshness?.Root != root) cache.Freshness = new FreshnessChecker(reader, root, token);
-            var dirty = cache.Freshness.Dirty(mode != "local", token);
+            var dirty = IndexPaths.DirtyInputs(root, reader.Files(token), token);
             var upgrade = reader.RequiresMarkdownUpgrade;
             var freshness = dirty.Length == 0 && !upgrade ? "fresh" : "stale";
             var dbBytes = new FileInfo(reader.IndexPath).Length;

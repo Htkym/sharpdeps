@@ -104,7 +104,7 @@ public sealed class CliMarkdownInputTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task MarkdownAppendDoesNotHideAMethodEditWithUnchangedFileStats(bool tracked)
+    public async Task SyncFindsEditsWithPreservedSizeAndTimeAloneAndAlongsideAnAppend(bool tracked)
     {
         using var fixture = new Fixture();
         var token = TestContext.Current.CancellationToken;
@@ -124,27 +124,35 @@ public sealed class CliMarkdownInputTests
         File.AppendAllText(fixture.MarkdownPath, "\n## Reading\n");
         Assert.Equal("markdown-delta", await Sync());
 
-        var timestamp = File.GetLastWriteTimeUtc(code);
+        var timestamp = File.GetLastWriteTimeUtc(fixture.MarkdownPath);
+        File.WriteAllText(fixture.MarkdownPath, File.ReadAllText(fixture.MarkdownPath).Replace("Guide", "Notes"));
+        File.SetLastWriteTimeUtc(fixture.MarkdownPath, timestamp);
+        Assert.Equal("stale", await Sync(check: true));
+        Assert.Equal("markdown-delta", await Sync());
+        Assert.Equal("fresh", await Sync(check: true));
+        Assert.Equal("noop", await Sync());
+
+        timestamp = File.GetLastWriteTimeUtc(code);
         File.WriteAllText(code, "public class Example { public int Read() => 2; }");
         File.SetLastWriteTimeUtc(code, timestamp);
         File.AppendAllText(fixture.MarkdownPath, "\n## Writing\n");
         await Sync();
         using var saved = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, token);
         var snapshot = saved.Snapshot(token);
-        Assert.Equal(3, saved.Generation);
+        Assert.Equal(4, saved.Generation);
         foreach (var path in new[] { code, fixture.MarkdownPath })
             Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))),
                 snapshot.Files.Single(f => f.RelativePath == Path.GetFileName(path)).ContentHash);
 
-        async Task<string?> Sync()
+        async Task<string?> Sync(bool check = false)
         {
             var output = new StringWriter();
             var error = new StringWriter();
-            var exit = await CliApplication.RunAsync(["sync", "--root", fixture.Root, "--target",
-                fixture.Options.Target, "--trusted", "--json"], output, error, token);
+            string[] options = check ? ["--check"] : ["--target", fixture.Options.Target, "--trusted"];
+            var exit = await CliApplication.RunAsync(["sync", "--root", fixture.Root, "--json", .. options], output, error, token);
             Assert.True(exit == 0, output.ToString() + error);
             using var result = JsonDocument.Parse(output.ToString());
-            return result.RootElement.GetProperty("syncMode").GetString();
+            return result.RootElement.GetProperty(check ? "freshness" : "syncMode").GetString();
         }
     }
 

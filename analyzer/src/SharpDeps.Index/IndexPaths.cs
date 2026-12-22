@@ -62,8 +62,20 @@ internal static class IndexPaths
     [DllImport("kernel32", ExactSpelling = true, SetLastError = true)]
     private static extern bool ReadFile(SafeFileHandle file, ref byte buffer, int count, out int read, nint overlapped);
 
+    internal static string[] DirtyInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token)
+    {
+        var dirty = new List<string>();
+        CheckInputs(root, files, token, null, null, dirty);
+        dirty.Sort(StringComparer.Ordinal);
+        return dirty.ToArray();
+    }
+
     public static void VerifyInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
         IReadOnlyDictionary<string, string>? storedBodies = null, Action<string,string>? recordText = null)
+        => CheckInputs(root, files, token, storedBodies, recordText, null);
+
+    private static void CheckInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
+        IReadOnlyDictionary<string, string>? storedBodies, Action<string,string>? recordText, List<string>? dirty)
     {
         var rootPrefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
         if (files.Count < 128)
@@ -92,6 +104,21 @@ internal static class IndexPaths
         void Verify(IndexFile input, HashSet<string>? directories)
         {
             token.ThrowIfCancellationRequested();
+            if (dirty is null) VerifyFile(input, directories);
+            else if (!input.IsStored && !input.Deleted)
+            {
+                try { VerifyFile(input, directories); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                    IndexStoreException { Code: "SOURCE_CHANGED_SINCE_STAGING" or "INDEX_INVALID_PATH" })
+                {
+                    directories?.Clear();
+                    lock (dirty) dirty.Add(input.RelativePath);
+                }
+            }
+        }
+
+        void VerifyFile(IndexFile input, HashSet<string>? directories)
+        {
             if (input.IsStored)
             {
                 // A retained input has a virtual path: only its stored body can be

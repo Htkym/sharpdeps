@@ -106,7 +106,9 @@ The coordinator status command and the internal prompt and mutation helpers are 
 
 ## Keep the index current
 
-Repeat `sync --trusted` with the original target and settings. `sync --check --json` reports freshness without updating. Use `watch --trusted --target Shop.slnx` for a dedicated owner, especially when SharpDeps cannot infer the target or you need a specific configuration. A running owner handles CLI sync requests through local IPC. An explicit `--timeout-seconds 0` requires exclusive access.
+Repeat `sync --trusted` with the original target and settings. `sync --check --json` reads tracked files and compares their contents with the saved hashes without building or writing to the index. It detects edits even when the size and modification time stay the same.
+
+Use `watch --trusted --target Shop.slnx` for a dedicated owner, especially when SharpDeps cannot infer the target or you need a specific configuration. A running owner handles CLI sync requests through local IPC. An explicit `--timeout-seconds 0` requires exclusive access.
 
 A sync can return `noop`, `markdown-delta`, `tier1a-local` for a local edit, `tier1b-cascade` when dependent projects need work, or `tier2-full` after a build input changes or a cache becomes unusable. The `files` count covers tracked workspace inputs. External assembly references belong to projects. [Reproduce the measurements](https://github.com/Htkym/sharpdeps/tree/main/comparison/v2)
 

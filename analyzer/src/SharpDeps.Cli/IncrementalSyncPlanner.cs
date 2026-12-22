@@ -98,6 +98,8 @@ internal static class IncrementalSyncPlanner
         {
             if (checkExternal != null) rebuild = !checkExternal.GetAwaiter().GetResult();
         }
+        if (!rebuild && !options.RecheckContentHashes && changed.Count == 0)
+            changed.AddRange(IndexPaths.DirtyInputs(root, previous, token));
         var prior = new Dictionary<string, (IndexFile File, FileInfo Info)>(previous.Length, StringComparer.Ordinal);
         for (var i = 0; i < previous.Length; i++) prior.Add(previous[i].RelativePath, (previous[i], stats[i]));
         var pathsFound = inventory.Paths;
@@ -147,7 +149,7 @@ internal static class IncrementalSyncPlanner
                 var file = previous[i];
                 var info = stats[i] = inventory.Entries?.GetValueOrDefault(file.RelativePath) ??
                     CliPaths.Input(root, file.RelativePath, directories);
-                if (!Matches(file, info, options.RecheckContentHashes))
+                if ((options.RecheckContentHashes || !HasSameStamp(file, info)) && !Matches(file, info))
                     lock (changed) changed.Add(file.RelativePath);
             }
         }
@@ -156,9 +158,8 @@ internal static class IncrementalSyncPlanner
     internal static bool HasSameStamp(IndexFile file, FileInfo info) =>
         info.Exists && file.ByteLength == info.Length && file.MtimeNs == (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100;
 
-    private static bool Matches(IndexFile file, FileInfo info, bool recheckContent = false)
+    private static bool Matches(IndexFile file, FileInfo info)
     {
-        if (!recheckContent && HasSameStamp(file, info)) return true;
         if (!info.Exists || file.ByteLength != info.Length) return false;
         CliPaths.RejectLinks(info.FullName);
         using var stream = WorkspaceFile.OpenRead(info.FullName);
