@@ -242,16 +242,13 @@ public static partial class CliIndexer
         SourceEdits? editProofs = null;
         var savedSearch = new Dictionary<string, IndexSearchText>();
         var retainedDocuments = new List<IndexDocumentIdentity>();
+        IndexFile[] retainedFiles = [];
         var directories = new Dictionary<string, long>(PathComparer);
         if (markdownOnly)
         {
             var saved = previous!;
-            foreach (var file in saved.Files.Where(f => !f.Deleted && !deltaPaths.Contains(f.RelativePath)))
-            {
-                var path = file.IsStored ? file.RelativePath : Path.Combine(root, file.RelativePath);
-                manifest.Add(file.RelativePath, new(path, file, "", false));
-                ReserveBytes(file.ByteLength);
-            }
+            retainedFiles = saved.Files.Where(f => !f.Deleted && !deltaPaths.Contains(f.RelativePath)).ToArray();
+            ReserveBytes(retainedFiles.Sum(f => f.ByteLength));
             foreach (var path in plan!.Inputs.Where(CliIndexer.IsMarkdown))
                 if (deltaPaths.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
                     await Capture(path, "markdown");
@@ -983,11 +980,13 @@ public static partial class CliIndexer
         using (PhaseMetrics.Measure("markdown.graph-freeze"))
             graph = accumulator?.Freeze() ?? graph;
         var lookup = projections.Select(p => Lookup(p.Prepared)).ToArray();
-        var sources = linked.Count == 0 ? Array.Empty<InputText>()
-            : manifest.Values.Where(i => i.File.Kind == "source" && linked.Contains(Path.GetFileName(i.AbsolutePath))).ToArray();
+        var indexedFiles = retainedFiles.Concat(manifest.Values.Select(i => i.File))
+            .OrderBy(f => f.RelativePath, StringComparer.Ordinal).ToArray();
+        var sources = linked.Count == 0 ? Array.Empty<IndexFile>()
+            : indexedFiles.Where(f => f.Kind == "source" && linked.Contains(Path.GetFileName(f.RelativePath))).ToArray();
         if (projections.Count != 0 && names == null)
         {
-            var needed = lookup.SelectMany(keys => keys).Concat(sources.Select(source => source.File.SourceId)).ToHashSet(StringComparer.Ordinal);
+            var needed = lookup.SelectMany(keys => keys).Concat(sources.Select(source => source.SourceId)).ToHashSet(StringComparer.Ordinal);
             names = new MarkdownSymbolResolver.CatalogIndex(codeCatalog, catalogSymbols, token, needed);
         }
         var resolutions = new MarkdownSymbolResolution[projections.Count];
@@ -1000,7 +999,7 @@ public static partial class CliIndexer
             var directory = Path.GetDirectoryName(input.AbsolutePath)!;
             if (!aliasesByDirectory.TryGetValue(directory, out var aliases))
             {
-                aliases = CodeAliases(directory, sources);
+                aliases = CodeAliases(root, directory, sources);
                 aliasesByDirectory.Add(directory, aliases);
             }
             var resolution = MarkdownSymbolResolver.ResolvePrepared(projection, prepared, new(codeCatalog, catalogSymbols, aliases),
@@ -1034,7 +1033,7 @@ public static partial class CliIndexer
         IReadOnlyList<IndexSearchText> search;
         enterStage("snapshot-build");
         using (PhaseMetrics.Measure("search-text.build"))
-            search = MakeSearch(graph, manifest, projections.Select(p => p.Projection), classification, savedSearch,
+            search = MakeSearch(graph, indexedFiles, projections.Select(p => p.Projection), classification, savedSearch,
                 markdownOnly ? previous!.DeferredSearchLength : null);
         var generatedBodies = markdownOnly ? previous!.StoredGeneratedBodies
             : manifest.Values.Where(i => i.File.Kind == IndexFileKinds.GeneratedSource)
@@ -1044,8 +1043,7 @@ public static partial class CliIndexer
             : manifest.Values.Where(i => i.File.Kind == IndexFileKinds.PackageSource)
                 .Select(i => new IndexPackageBody(i.File.SourceId, i.Text))
                 .OrderBy(b => b.SourceId, StringComparer.Ordinal).ToArray();
-        var snapshot = new IndexSnapshot(graph, manifest.Values.Select(i => i.File)
-            .OrderBy(f => f.RelativePath, StringComparer.Ordinal).ToArray(),
+        var snapshot = new IndexSnapshot(graph, indexedFiles,
             identities.OrderBy(d => d.RelativePath, StringComparer.Ordinal).ToArray(), [], search, generatedBodies, packageBodies)
         {
             EditProofs = editProofs,
@@ -1422,11 +1420,10 @@ public static partial class CliIndexer
         }
     }
 
-    internal static Task<Inventory> DiscoverInputs(string root, string indexPath, CancellationToken token, bool dedicated = false)
-        => Task.Factory.StartNew(() => IsGitWorkspace(root)
+    internal static Task<Inventory> DiscoverInputs(string root, string indexPath, CancellationToken token)
+        => Task.Run(() => IsGitWorkspace(root)
             ? TrackedInventory(root, token) ?? GitInventory(root, token)
-            : LocalInventory(root, indexPath, token),
-            token, dedicated ? TaskCreationOptions.LongRunning : TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
+            : LocalInventory(root, indexPath, token), token);
 
     private static string[] GitInputs(string root, CancellationToken token)
         => GitPaths(root, token).Where(Included).ToArray();
@@ -1670,21 +1667,21 @@ public static partial class CliIndexer
         return Convert.ToHexStringLower(SHA256.HashData(stream.GetBuffer().AsSpan(0, (int)stream.Length)));
     }
 
-    private static IReadOnlyDictionary<string, string> CodeAliases(string documentDirectory, IEnumerable<InputText> sources)
+    private static IReadOnlyDictionary<string, string> CodeAliases(string root, string documentDirectory, IEnumerable<IndexFile> sources)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var input in sources)
         {
             // The shared link target is relative to this document, not implicitly to workspace root.
-            var local = Path.GetRelativePath(documentDirectory, input.AbsolutePath).Replace('\\', '/');
+            var local = Path.GetRelativePath(documentDirectory, Path.Combine(root, input.RelativePath)).Replace('\\', '/');
             Add(local);
             if (!local.StartsWith("../", StringComparison.Ordinal))
                 Add("./" + local);
             void Add(string alias)
             {
-                if (result.TryGetValue(alias, out var old) && old != input.File.SourceId)
+                if (result.TryGetValue(alias, out var old) && old != input.SourceId)
                     throw new CliIndexException("CLI_CODE_ALIAS_AMBIGUOUS");
-                result[alias] = input.File.SourceId;
+                result[alias] = input.SourceId;
             }
         }
         return result;
@@ -1713,18 +1710,18 @@ public static partial class CliIndexer
     }
 
     private static IReadOnlyList<IndexSearchText> MakeSearch(HarnessGraphEnvelope graph,
-        IReadOnlyDictionary<string, InputText> manifest, IEnumerable<MarkdownGraphProjection> markdown,
+        IReadOnlyList<IndexFile> files, IEnumerable<MarkdownGraphProjection> markdown,
         IReadOnlyDictionary<string, SearchSymbol> classification, IReadOnlyDictionary<string, IndexSearchText> saved,
         long? deferredLength)
     {
-        var filePaths = manifest.Values.ToDictionary(i => i.File.SourceId, i => i.File.RelativePath, StringComparer.Ordinal);
+        var bySource = files.ToDictionary(f => f.SourceId);
         var locations = new Dictionary<string,string>(StringComparer.Ordinal);
         if (!deferredLength.HasValue)
         {
             foreach (var occurrence in graph.SymbolOccurrences)
                 foreach (var site in occurrence.Declarations ?? (occurrence.Location is { } location ? [location] : []))
                 {
-                    var path = filePaths[site.SourceId];
+                    var path = bySource[site.SourceId].RelativePath;
                     if (!locations.TryGetValue(occurrence.LogicalSymbolId, out var first) || string.CompareOrdinal(path, first) < 0)
                         locations[occurrence.LogicalSymbolId] = path;
                 }
@@ -1734,7 +1731,7 @@ public static partial class CliIndexer
         var result = new List<IndexSearchText>(graph.Nodes.Count);
         foreach (var node in graph.Nodes)
         {
-            if (deferredLength.HasValue && (node.Location == null || manifest[filePaths[node.Location.SourceId]].File.Kind != "markdown"))
+            if (deferredLength.HasValue && (node.Location == null || bySource[node.Location.SourceId].Kind != "markdown"))
                 continue;
             var heading = "";
             var body = "";
@@ -1748,7 +1745,7 @@ public static partial class CliIndexer
                 result.Add(old);
                 continue;
             }
-            var path = node.Location is { } location ? filePaths[location.SourceId] : locations.GetValueOrDefault(node.Id) ?? "";
+            var path = node.Location is { } location ? bySource[location.SourceId].RelativePath : locations.GetValueOrDefault(node.Id) ?? "";
             var flags = classification.GetValueOrDefault(node.Id);
             result.Add(new(node.Id, node.Name, flags.Signature ?? node.Signature ?? "", heading, body, path)
             { IsTest = flags.Test, IsInterface = flags.Contract, IsPublic = flags.Public });

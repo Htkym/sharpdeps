@@ -6,7 +6,6 @@ using SharpDeps.Index;
 internal sealed record SyncPlan(long Generation, string[] Inputs, string[] Changed, bool Rebuild, string? TrackedKey = null)
 {
     internal Action? VerifyChanges { get; init; }
-    internal SyncInputs? Previous { get; init; }
     internal IReadOnlyDictionary<string, long>? DirectoryTimes { get; init; }
     internal bool DocumentsOnly { get; init; }
     internal bool MarkdownOnly => !Rebuild && Changed.Length != 0 && Changed.All(CliIndexer.IsMarkdown);
@@ -43,46 +42,24 @@ internal static class IncrementalSyncPlanner
         return valid;
     }
 
-    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token, Task<Guid>? identity = null)
+    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        var discovery = CliIndexer.DiscoverInputs(update.Options.Root, update.Options.IndexPath, token, dedicated: identity != null);
-        var workspace = identity ?? Task.FromResult(update.Options.WorkspaceUuid);
-        try
+        var options = update.Options;
+        SyncInputs reader;
+        try { reader = SyncInputs.Load(options.IndexPath, options.WorkspaceUuid, token); }
+        catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { return update; }
+        var plan = Scan(options, reader.Files, reader.Generation, reader.OptionsHash, reader.ExternalInputs, token, reader.TrackedKey);
+        return update with
         {
-            SyncInputs reader;
-            try { reader = SyncInputs.Load(update.Options.IndexPath, workspace, token); }
-            catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT")
-            {
-                return update with { Options = ResolveWorkspace() };
-            }
-            var options = ResolveWorkspace();
-            var plan = Scan(options, reader.Files, reader.Generation, reader.OptionsHash, reader.ExternalInputs, token,
-                discovery, reader.TrackedKey);
-            return update with
-            {
-                Options = options with { Plan = plan with { Previous = reader } },
-                Noop = !plan.Rebuild && plan.Changed.Length == 0
-                    ? new(reader.WorkspaceId, reader.SnapshotId, reader.Generation, reader.Coverage.ToString(),
-                        "noop", IndexFileKinds.TrackedCount(reader.Files), reader.NodeCount, reader.EdgeCount) : null
-            };
-        }
-        finally { discovery.GetAwaiter().GetResult(); }
-
-        CliIndexOptions ResolveWorkspace() => identity == null ? update.Options
-            : update.Options with { WorkspaceUuid = identity.GetAwaiter().GetResult() };
+            Options = options with { Plan = plan },
+            Noop = !plan.Rebuild && plan.Changed.Length == 0
+                ? new(reader.WorkspaceId, reader.SnapshotId, reader.Generation, reader.Coverage.ToString(),
+                    "noop", IndexFileKinds.TrackedCount(reader.Files), reader.NodeCount, reader.EdgeCount) : null
+        };
     }
 
     internal static SyncPlan Scan(CliIndexOptions options, IReadOnlyList<IndexFile> files, long generation,
-        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token)
-    {
-        var discovery = CliIndexer.DiscoverInputs(options.Root, options.IndexPath, token);
-        try { return Scan(options, files, generation, optionsHash, external, token, discovery); }
-        finally { discovery.GetAwaiter().GetResult(); }
-    }
-
-    private static SyncPlan Scan(CliIndexOptions options, IReadOnlyList<IndexFile> files, long generation,
-        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token, Task<CliIndexer.Inventory> discovery, string? trackedKey = null)
+        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token, string? trackedKey = null)
     {
         var root = options.Root;
         var rebuild = OptionsHash(options, root, options.Target) != optionsHash;
@@ -95,7 +72,7 @@ internal static class IncrementalSyncPlanner
         var checkExternal = rebuild ? null : Task.Run(() => ExternalUnchanged(external), token);
         try
         {
-            inventory = discovery.GetAwaiter().GetResult().Confirm(root, trackedKey, token);
+            inventory = CliIndexer.DiscoverInputs(root, options.IndexPath, token).GetAwaiter().GetResult().Confirm(root, trackedKey, token);
             if (!rebuild) Parallel.For(0, (previous.Length + batch - 1) / batch, settings, CheckBatch);
         }
         catch (AggregateException error)
@@ -178,7 +155,7 @@ internal static class IncrementalSyncPlanner
     {
         var state = CliWorkspaceState.Open(root, create: false);
         token.ThrowIfCancellationRequested();
-        var previous = SyncInputs.Load(indexPath, state.WorkspaceUuid);
+        var previous = SyncInputs.Load(indexPath, state.WorkspaceUuid, token);
         var files = previous.Files;
         var inventory = await CliIndexer.DiscoverInputs(root, indexPath, token);
         var paths = inventory.MarkdownPaths(root, indexPath, previous.TrackedKey, token);
@@ -201,7 +178,7 @@ internal static class IncrementalSyncPlanner
         {
             Plan = new(previous.Generation, paths, changed.ToArray(), false, inventory.TrackedKey)
             {
-                Previous = previous, DocumentsOnly = true,
+                DocumentsOnly = true,
                 DirectoryTimes = inventory.TrackedKey == previous.TrackedKey ? inventory.DirectoryTimes : null
             }
         };

@@ -18,7 +18,9 @@ public sealed partial class IndexReader : IDisposable
         this.connection = connection;
         this.transaction = transaction;
         IndexPath = path;
-        Generation = Convert.ToInt64(Meta("state_epoch"));
+        if (Meta("state_epoch") is not string epoch || !long.TryParse(epoch, System.Globalization.CultureInfo.InvariantCulture, out var generation)
+            || generation < 0) throw Invalid();
+        Generation = generation;
         if (Generation == 0) throw new IndexStoreException("INDEX_NO_SNAPSHOT", "No committed snapshot. Run 'sharpdeps sync'.");
     }
 
@@ -27,6 +29,7 @@ public sealed partial class IndexReader : IDisposable
     public long Generation { get; private set; }
     public string ManifestHash => (string)Meta("manifest");
     public string? OptionsHash => (string)Meta("options_hash") is { Length: > 0 } hash ? hash : null;
+    internal string? TrackedKey => IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='tracked_inputs'") as string;
     public int NodeCount => Count("node_count", "symbols");
     public int EdgeCount => Count("edge_count", "edges");
     public IReadOnlyDictionary<string,long> ExternalInputs => SyncInputs.External((byte[])Meta("inputs"));

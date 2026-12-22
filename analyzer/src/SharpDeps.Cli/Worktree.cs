@@ -234,7 +234,7 @@ public static partial class CliIndexer
             changed.Values.Where(i => i.HasBom).Select(i => i.File.SourceId).ToHashSet());
         var files = changed.Values.Select(i => i.File).ToArray();
         var snapshot = Slice(new(graph,files,[],[],[]),files);
-        return snapshot with { SearchText = MakeSearch(snapshot.Graph,changed,[],Classify(graph,symbols,variants),
+        return snapshot with { SearchText = MakeSearch(snapshot.Graph,files,[],Classify(graph,symbols,variants),
             new Dictionary<string,IndexSearchText>(),null) };
     }
 

@@ -52,6 +52,50 @@ public sealed partial class IncrementalSyncTests
         Assert.True(Inspect(80).GetProperty("truncated").GetBoolean());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WatchKeepsSavesThatArriveAsTheFirstGenerationIsAdopted(bool added)
+    {
+        using var fixture = new Fixture();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(60));
+        var token = deadline.Token;
+        await fixture.Restore(token);
+        var options = fixture.Options;
+        var path = Path.Combine(fixture.Root, added ? "New.md" : "Guide.md");
+        var recorded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var published = new TaskCompletionSource<SyncPlan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var writer = IndexWriter.Open(fixture.Root,options.IndexPath,options.WorkspaceUuid,true);
+        using var executor = new CoordinatorExecutor(writer);
+        CliCoordinator? active = null;
+        await using var owner = new CliCoordinator(writer,async (update,ct) =>
+        {
+            var build = await executor.BuildAsync(update,ct);
+            return build with { AdoptCommittedState = () =>
+            {
+                build.AdoptCommittedState?.Invoke();
+                if (recorded.Task.IsCompleted)
+                {
+                    published.TrySetResult(update.Options.Plan!);
+                    return;
+                }
+                var watcher = active!.Watch!;
+                var revision = watcher.Revision;
+                File.WriteAllText(path,"# CommittedDuringAdoption");
+                recorded.TrySetResult(SpinWait.SpinUntil(() => watcher.Revision != revision,TimeSpan.FromSeconds(5)));
+            }};
+        });
+        active = owner;
+        owner.StartWatch(new(options,false),TimeSpan.FromHours(1));
+        Assert.True(await recorded.Task.WaitAsync(token));
+        var plan = await published.Task.WaitAsync(token);
+        using var reader = IndexReader.Open(options.IndexPath,options.WorkspaceUuid,token);
+        Assert.NotEmpty(reader.Search("CommittedDuringAdoption",token:token));
+        if (added) Assert.Contains(options.Target,plan.Inputs);
+        else Assert.Equal([path],plan.Inputs);
+    }
+
     [Fact]
     public async Task SupersededWatchStartupStillChecksBytesWithPreservedTimestamps()
     {

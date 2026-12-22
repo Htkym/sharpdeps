@@ -2,77 +2,29 @@ namespace SharpDeps.Index;
 
 using System.Globalization;
 using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using SQLitePCL;
 
 internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Generation, HarnessCoverage Coverage,
     int NodeCount, int EdgeCount, string OptionsHash, IReadOnlyList<IndexFile> Files,
     IReadOnlyDictionary<string,long> ExternalInputs, string? TrackedKey)
 {
-    static SyncInputs() => Batteries_V2.Init();
-
-    internal static SyncInputs Load(string indexPath, Guid workspace) => Load(indexPath, Task.FromResult(workspace));
-
-    internal static SyncInputs Load(string indexPath, Task<Guid> workspace, CancellationToken token = default)
+    internal static SyncInputs Load(string indexPath, Guid workspace, CancellationToken token = default)
     {
-        var path = IndexPaths.Absolute(indexPath);
-        IndexDatabase.InspectHeader(path);
-        IndexPaths.RejectLinks(path + "-wal");
-        IndexPaths.RejectLinks(path + "-shm");
-        var result = raw.sqlite3_open_v2(path, out var db, raw.SQLITE_OPEN_READONLY, null);
-        using (db)
-        {
-            if (result != raw.SQLITE_OK) throw new IndexStoreException("INDEX_OPEN_FAILED","Cannot open the saved index.");
-            token.ThrowIfCancellationRequested();
-            return ReadInputs(db, workspace);
-        }
-    }
+        using var reader = IndexReader.Open(indexPath, workspace, token);
+        var coverage = Count("coverage");
+        var nodes = Count("node_count");
+        var edges = Count("edge_count");
+        if (!Enum.IsDefined((HarnessCoverage)coverage) ||
+            nodes is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
+            edges is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
+            reader.Meta("snapshot_id") is not string snapshot || string.IsNullOrWhiteSpace(snapshot) ||
+            reader.Meta("options_hash") is not string options)
+            throw Invalid();
+        return new((string)reader.Meta("workspace_id"), snapshot, reader.Generation, (HarnessCoverage)coverage,
+            nodes, edges, options, reader.Files(token), reader.ExternalInputs, reader.TrackedKey);
 
-    private static SyncInputs ReadInputs(sqlite3 db, Task<Guid> workspace)
-    {
-        if (raw.sqlite3_busy_timeout(db, 5000) != raw.SQLITE_OK ||
-            raw.sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;") != raw.SQLITE_OK)
-            throw new IndexStoreException("INDEX_OPEN_FAILED", "Cannot configure the saved index.");
-        const string query = $"""
-            SELECT (SELECT user_version FROM pragma_user_version),
-                (SELECT application_id FROM pragma_application_id),
-                (SELECT value FROM meta WHERE key='schema_version'),
-                (SELECT value FROM meta WHERE key='workspace_id'),
-                (SELECT value FROM meta WHERE key='state_epoch'),
-                (SELECT value FROM meta WHERE key='snapshot_id'),
-                (SELECT value FROM meta WHERE key='coverage'),
-                (SELECT value FROM meta WHERE key='node_count'),
-                (SELECT value FROM meta WHERE key='edge_count'),
-                (SELECT value FROM meta WHERE key='options_hash'),
-                (SELECT value FROM meta WHERE key='manifest_files'),
-                (SELECT value FROM meta WHERE key='inputs'),
-                ({IndexDatabase.DocumentCatalogValid}),
-                (SELECT value FROM meta WHERE key='tracked_inputs'),
-                (SELECT value FROM meta WHERE key='manifest_documents')
-            """;
-        var result = raw.sqlite3_prepare_v2(db,query,out var statement);
-        using var command = statement;
-        if (result != raw.SQLITE_OK || raw.sqlite3_step(statement) != raw.SQLITE_ROW)
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Cannot read sync inputs.");
-        int Number(int column) => raw.sqlite3_column_int(statement,column);
-        string Text(int column) => raw.sqlite3_column_type(statement, column) == raw.SQLITE_TEXT
-            ? raw.sqlite3_column_text(statement,column).utf8_to_string()
-            : throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Missing sync metadata.");
-        if (Number(0) != IndexDatabase.CurrentSchemaVersion || Number(1) != IndexDatabase.ApplicationId || Text(2) != "6")
-            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED","Unsupported index schema.");
-        var uuid = HarnessIdentity.WorkspaceId(workspace.GetAwaiter().GetResult());
-        if (Text(3) != uuid) throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH","The persisted workspace UUID differs.");
-        if (!long.TryParse(Text(4), CultureInfo.InvariantCulture, out var generation) || generation < 0)
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Invalid generation.");
-        if (generation == 0) throw new IndexStoreException("INDEX_NO_SNAPSHOT","No committed snapshot.");
-        if (Number(12) != 1 || !int.TryParse(Text(6), CultureInfo.InvariantCulture, out var coverage) || !Enum.IsDefined((HarnessCoverage)coverage) ||
-            !int.TryParse(Text(7), CultureInfo.InvariantCulture, out var nodes) || nodes is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
-            !int.TryParse(Text(8), CultureInfo.InvariantCulture, out var edges) || edges is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
-            string.IsNullOrWhiteSpace(Text(5)))
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Invalid sync metadata.");
-        return new SyncInputs(uuid,Text(5),generation,(HarnessCoverage)coverage,nodes,edges,Text(9),
-            Manifest(raw.sqlite3_column_blob(statement,10).ToArray(), () => raw.sqlite3_column_blob(statement,14).ToArray()),External(raw.sqlite3_column_blob(statement,11).ToArray()),
-            raw.sqlite3_column_type(statement, 13) == raw.SQLITE_TEXT ? Text(13) : null);
+        int Count(string key) => reader.Meta(key) is string value && int.TryParse(value, CultureInfo.InvariantCulture, out var number)
+            ? number : throw Invalid();
+        static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid sync metadata.");
     }
 
     internal static byte[] DocumentManifest(IReadOnlyList<IndexFile> files)

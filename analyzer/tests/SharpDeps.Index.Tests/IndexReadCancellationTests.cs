@@ -18,7 +18,7 @@ public sealed class IndexReadCancellationTests
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() =>
-            SyncInputs.Load(fixture.IndexPath, Task.FromResult(fixture.Workspace), cancellation.Token));
+            SyncInputs.Load(fixture.IndexPath, fixture.Workspace, cancellation.Token));
         using var exclusive = File.Open(fixture.IndexPath, FileMode.Open, FileAccess.Read, FileShare.None);
     }
 

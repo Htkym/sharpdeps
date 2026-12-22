@@ -14,7 +14,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     private long revision;
     private long reconciled = -1;
     private readonly HashSet<string> modified = new(StringComparer.Ordinal);
-    private bool rescan = true;
+    private long? rescanRevision = 0;
     private int sourceChanged;
     private int nativeAvailable;
     private int ending;
@@ -54,7 +54,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
             Interlocked.Increment(ref revision);
             if (change is { ChangeType: WatcherChangeTypes.Changed } && modified.Count < 256)
                 modified.Add(Path.GetRelativePath(selection.Options.Root, change.FullPath).Replace('\\', '/'));
-            else rescan = true;
+            else rescanRevision = revision;
         }
         owner.WatchDirty(this);
         lock (nativeGate)
@@ -64,7 +64,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     }
 
     internal long Revision => Volatile.Read(ref revision);
-    internal bool NeedsReconciliation { get { lock (modified) return rescan || !NativeAvailable; } }
+    internal bool NeedsReconciliation { get { lock (modified) return rescanRevision.HasValue || !NativeAvailable; } }
 
     internal CoordinatorUpdate? Plan(CoordinatorUpdate update, long captured, CancellationToken token)
     {
@@ -72,18 +72,22 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         string[] paths;
         lock (modified)
         {
-            if (rescan || !NativeAvailable || captured != revision || modified.Count == 0 ||
+            if (rescanRevision.HasValue || !NativeAvailable || captured != revision || modified.Count == 0 ||
                 update.Options.RecheckContentHashes || !modified.All(CliIndexer.IsMarkdown)) return null;
             paths = modified.Order(StringComparer.Ordinal).ToArray();
         }
         var options = update.Options;
-        var saved = SyncInputs.Load(options.IndexPath, options.WorkspaceUuid);
-        if (saved.OptionsHash != IncrementalSyncPlanner.OptionsHash(options, options.Root, options.Target) ||
-            paths.Any(p => !saved.Files.Any(f => f.Kind == "markdown" && f.RelativePath == p && !f.Deleted))) return null;
+        using var saved = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        if (saved.OptionsHash != IncrementalSyncPlanner.OptionsHash(options, options.Root, options.Target)) return null;
+        foreach (var path in paths)
+        {
+            using var query = saved.Command("SELECT 1 FROM files WHERE path=$path AND kind=3", ("$path",path));
+            if (query.ExecuteScalar() == null) return null;
+        }
         var inputs = paths.Select(p => CliPaths.InRoot(options.Root, p)).ToArray();
         if (inputs.Any(path => !File.Exists(path))) return null;
         var plan = new SyncPlan(saved.Generation, inputs, paths, false, saved.TrackedKey)
-            { VerifyChanges = () => VerifyRevision(captured), Previous = saved };
+            { VerifyChanges = () => VerifyRevision(captured) };
         return update with { Options = options with { Plan = plan } };
     }
 
@@ -91,9 +95,10 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     {
         lock (modified)
         {
-            if (revision != captured || rescan && !checkedInputs) return;
+            if (checkedInputs && rescanRevision <= captured) rescanRevision = null;
+            if (revision != captured || rescanRevision.HasValue) return;
             modified.Clear();
-            rescan = !NativeAvailable;
+            if (!NativeAvailable) rescanRevision = captured;
             reconciled = captured;
         }
     }

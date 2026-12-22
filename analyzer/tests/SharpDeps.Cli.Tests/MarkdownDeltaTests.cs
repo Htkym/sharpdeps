@@ -176,7 +176,7 @@ public sealed partial class IncrementalSyncTests
         async Task Publish()
         {
             var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
-                new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
+                new(options, false), token), token);
             Assert.Equal("markdown-delta", delta.SyncMode);
             delta.Publish(writer, token);
             delta.AdoptCommittedState!();
@@ -400,12 +400,12 @@ public sealed partial class IncrementalSyncTests
         var prefix = originalText[..^previous.Length];
         File.AppendAllText(path, "\nRetain 12Library.Read references\n");
         var symbolEdit = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
-            new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
+            new(options, false), token), token);
         Assert.Equal(1, symbolEdit.MarkdownPrepareCalls);
         symbolEdit.DiscardPreparedState!();
         File.WriteAllText(path, prefix + edit);
         var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
-            new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
+            new(options, false), token), token);
         Assert.Equal("markdown-delta", delta.SyncMode);
         Assert.Equal(1, delta.MarkdownPrepareCalls);
         if (anchor == "app")
@@ -663,7 +663,7 @@ public sealed partial class IncrementalSyncTests
         {
             File.AppendAllText(file, $"\n{text}\n");
             var delta = await executor.BuildAsync(IncrementalSyncPlanner.Plan(
-                new(options, false), token, Task.FromResult(options.WorkspaceUuid)), token);
+                new(options, false), token), token);
             try
             {
                 Assert.Equal("markdown-delta", delta.SyncMode);
@@ -714,7 +714,7 @@ public sealed partial class IncrementalSyncTests
         writer.WriteFull(snapshot, token, full.VerifySelection);
         using var executor = new CoordinatorExecutor(writer);
         File.AppendAllText(path, "\n## DurableGardenNotes\n");
-        var request = IncrementalSyncPlanner.Plan(new(options, false), token, Task.FromResult(options.WorkspaceUuid));
+        var request = IncrementalSyncPlanner.Plan(new(options, false), token);
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = options.IndexPath, Pooling = false, DefaultTimeout = 1
