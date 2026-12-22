@@ -411,60 +411,26 @@ public sealed class OperationDependencyCollector
             switch (node)
             {
                 case BaseMethodDeclarationSyntax method:
-                    if (method.Body is not null)
-                    {
-                        yield return method.Body;
-                    }
-
-                    if (method.ExpressionBody is not null)
-                    {
-                        yield return method.ExpressionBody;
-                    }
-
-                    if (method is ConstructorDeclarationSyntax { Initializer: not null } constructor)
-                    {
-                        yield return constructor.Initializer;
-                    }
-
+                    if (method.Body != null) yield return method.Body;
+                    if (method.ExpressionBody != null) yield return method.ExpressionBody;
+                    if (method is ConstructorDeclarationSyntax { Initializer: { } initializer }) yield return initializer;
                     break;
-
                 case AccessorDeclarationSyntax accessor:
-                    if (accessor.Body is not null)
-                    {
-                        yield return accessor.Body;
-                    }
-
-                    if (accessor.ExpressionBody is not null)
-                    {
-                        yield return accessor.ExpressionBody;
-                    }
-
+                    if (accessor.Body != null) yield return accessor.Body;
+                    if (accessor.ExpressionBody != null) yield return accessor.ExpressionBody;
                     break;
-
-                case ArrowExpressionClauseSyntax arrow:
-                    // Property/indexer expression bodies; method arrows are covered above.
-                    if (arrow.Parent is PropertyDeclarationSyntax or IndexerDeclarationSyntax or EventDeclarationSyntax)
-                    {
-                        yield return arrow;
-                    }
-
+                case ArrowExpressionClauseSyntax { Parent: PropertyDeclarationSyntax or IndexerDeclarationSyntax or EventDeclarationSyntax } arrow:
+                    yield return arrow;
                     break;
-
-                case VariableDeclaratorSyntax { Initializer.Value: not null } declarator
-                    when declarator.Parent?.Parent is FieldDeclarationSyntax or EventFieldDeclarationSyntax:
-                    yield return declarator.Initializer.Value;
+                case VariableDeclaratorSyntax { Initializer.Value: { } value, Parent.Parent: FieldDeclarationSyntax or EventFieldDeclarationSyntax }:
+                    yield return value;
                     break;
-
-                case PropertyDeclarationSyntax { Initializer.Value: not null } property:
-                    yield return property.Initializer.Value;
+                case PropertyDeclarationSyntax { Initializer.Value: { } initial }:
+                    yield return initial;
                     break;
-
                 case GlobalStatementSyntax global:
-                    // The statement is the operation root; the global statement node
-                    // itself has no operation.
                     yield return global.Statement;
                     break;
-
                 case AttributeArgumentSyntax argument:
                     yield return argument.Expression;
                     break;

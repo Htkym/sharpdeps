@@ -35,6 +35,9 @@ def verify(root, cli):
                  "calls_js wwwroot/modules/player.js.play", "calls_js wwwroot/global.js.dashboard.refresh"):
         assert edge in summary, (edge, summary)
     assert "registers_scoped Smoke.Repository<T>" in query("inspect", "Smoke.IRepository<T>")
+    assert "implements Smoke.Display" not in query("relations", "Smoke.Mapping", "--edge-kind", "implements")
+    mapping = query("relations", "Smoke.Mapping", "--edge-kind", "signature")
+    assert any("signature Smoke.Display" in line and "at Model.cs:18" in line for line in mapping.splitlines()), mapping
     print("Verified UI, DI, options, HTTP, SignalR, JS, DTOs, EF and impact")
     module = root / "wwwroot/modules/player.js"
     original = module.read_bytes()

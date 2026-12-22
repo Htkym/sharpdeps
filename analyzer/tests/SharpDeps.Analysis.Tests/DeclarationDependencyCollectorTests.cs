@@ -214,36 +214,28 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
             """
             namespace Sample;
 
-            public class Base
-            {
-            }
-
-            public interface IContract
-            {
-            }
-
-            public sealed class Derived : Base, IContract
-            {
-            }
+            public class Base<T> { }
+            public interface IContract<T> { }
+            public interface IView { }
+            public sealed class Derived : Base<IView>, IContract<Plain> { }
 
             public sealed class Plain
             {
             }
             """));
 
-        var inherits = Assert.Single(collected.For("Sample.Derived", "Sample.Base"));
+        var inherits = Assert.Single(collected.For("Sample.Derived", "Base"));
         Assert.Equal("inherits", inherits.Evidence.Kind);
         Assert.Matches("^rel_[0-9a-f]{16}$", inherits.Evidence.RelationId);
         Assert.False(inherits.TargetIsExternal);
 
-        var implements = Assert.Single(collected.For("Sample.Derived", "Sample.IContract"));
+        var implements = Assert.Single(collected.For("Sample.Derived", "IContract"));
         Assert.Equal("implements", implements.Evidence.Kind);
+        Assert.Equal("signature", Assert.Single(collected.For("Sample.Derived", "Sample.IView")).Evidence.Kind);
+        Assert.Equal("signature", Assert.Single(collected.For("Sample.Derived", "Sample.Plain")).Evidence.Kind);
 
-        // Implicit System.Object inheritance must not be emitted.
-        Assert.DoesNotContain(
-            collected.Evidence,
-            entry => entry.Evidence.TargetEntityId.Contains("Object", StringComparison.OrdinalIgnoreCase));
-        Assert.Empty(collected.For("Sample.Plain", "Sample.Base"));
+        Assert.Single(collected.Evidence, entry => entry.Evidence.Kind == "inherits");
+        Assert.Single(collected.Evidence, entry => entry.Evidence.Kind == "implements");
     }
 
     [Fact]

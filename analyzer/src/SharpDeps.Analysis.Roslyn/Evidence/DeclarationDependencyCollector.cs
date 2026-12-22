@@ -1,13 +1,3 @@
-// Collects the relations that a declaration states about itself: inheritance,
-// interface implementation, member signatures, generic constraints, and attributes.
-// Only what the source writes is collected: implicit bases (System.Object), compiler
-// generated interfaces (records), and enum underlying types are not emitted, so the
-// graph is not filled with implicit dependencies.
-//
-// Type references are normalized so type arguments, tuple elements, and array
-// elements each become their own reference with their own span (see
-// docs/analysis-semantics.md). typeof/casts/patterns belong to operation `typeUse`.
-
 namespace SharpDeps.Analysis.Roslyn.Evidence;
 
 using Microsoft.CodeAnalysis;
@@ -78,8 +68,33 @@ public sealed class DeclarationDependencyCollector
             && context.ContainingNamespace.ToDisplayString() == "Microsoft.AspNetCore.SignalR"
             && hub.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } containingType)
             _tree.Endpoints.Add(input, model.GetDeclaredSymbol(containingType), hub, _memberFacts, "uses_hub_context", context.TypeArguments[0]);
-        if (node is BaseTypeDeclarationSyntax type) CollectTypeDeclaration(model, input, type, _results);
-        if (node is DelegateDeclarationSyntax declaration) CollectDelegate(model, input, declaration, _results);
+        if (node is not (BaseTypeDeclarationSyntax or DelegateDeclarationSyntax) ||
+            model.GetDeclaredSymbol(node, _metadataCancellationToken) is not INamedTypeSymbol symbol) return;
+        if (node is TypeDeclarationSyntax syntax) CollectTypeFacts(input, symbol, syntax);
+        var id = Identity.TypeId(input.VariantId, SymbolIndexBuilder.TypeKeyOf(symbol));
+        if (!_tree.Index.Types.ContainsKey(id)) return;
+        var owner = new EvidenceTree.Owner(id, null, null, PublicSurface.IsExternallyVisible(symbol));
+        if (node is DelegateDeclarationSyntax callback)
+        {
+            Signature(model, input, owner, callback.ReturnType, callback.ParameterList.Parameters, callback.ConstraintClauses);
+            Attributes(model, input, owner, callback.AttributeLists);
+            return;
+        }
+
+        var type = (BaseTypeDeclarationSyntax)node;
+        if (type.BaseList is { } bases)
+            foreach (var parent in bases.Types) CollectType(model, input, owner, parent.Type, null);
+        Attributes(model, input, owner, type.AttributeLists);
+        if (type is not TypeDeclarationSyntax named) return;
+        Constraints(model, input, owner, named.ConstraintClauses);
+        if (named is RecordDeclarationSyntax { ParameterList.Parameters: [var first, ..] } record)
+        {
+            var constructor = _tree.Resolver.ResolveMemberId(model.GetDeclaredSymbol(first, _metadataCancellationToken), input.VariantId);
+            Signature(model, input, new(id, constructor, constructor, owner.PublicSurface), null, record.ParameterList.Parameters);
+        }
+        else if (named is UnionDeclarationSyntax { ParameterList: { } cases })
+            Signature(model, input, owner, null, cases.Parameters);
+        foreach (var member in named.Members) CollectMember(model, input, member, id);
     }
 
     internal CollectedEvidence[] Finish()
@@ -91,8 +106,7 @@ public sealed class DeclarationDependencyCollector
                     .OrderBy(owner => owner.SourceMemberId, StringComparer.Ordinal).ToArray())
         }).Concat(_memberFacts).ToArray();
 
-    private void CollectTypeFacts(SymbolIndexInput input, INamedTypeSymbol namedType, TypeDeclarationSyntax syntax,
-        List<CollectedEvidence> results)
+    private void CollectTypeFacts(SymbolIndexInput input, INamedTypeSymbol namedType, TypeDeclarationSyntax syntax)
     {
         foreach (var contract in namedType.AllInterfaces)
         {
@@ -108,38 +122,37 @@ public sealed class DeclarationDependencyCollector
                     || source.DeclaringSyntaxReferences.FirstOrDefault() is not { } reference) continue;
                 var site = reference.GetSyntax(_metadataCancellationToken);
                 var span = source.Locations.FirstOrDefault(l => l.SourceTree == site.SyntaxTree)?.SourceSpan ?? site.Span;
-                AddMemberFact(input, source, target, site, span, "implements", results);
+                AddMemberFact(input, source, target, site, span, "implements");
             }
         }
-        _tree.Endpoints.CollectDeclaration(input, namedType, syntax, results);
+        _tree.Endpoints.CollectDeclaration(input, namedType, syntax, _memberFacts);
     }
 
-    private void CollectMemberFacts(SymbolIndexInput input, ISymbol symbol, SyntaxNode declaration, TextSpan span,
-        List<CollectedEvidence> results)
+    private void CollectMemberFacts(SymbolIndexInput input, ISymbol symbol, SyntaxNode declaration, TextSpan span)
     {
-        _tree.Endpoints.CollectDeclaration(input, symbol, declaration, results);
+        _tree.Endpoints.CollectDeclaration(input, symbol, declaration, _memberFacts);
         switch (symbol)
         {
             case IMethodSymbol method:
-                AddMemberFact(input, method, method.OverriddenMethod, declaration, span, "overrides", results);
+                AddMemberFact(input, method, method.OverriddenMethod, declaration, span, "overrides");
                 foreach (var target in method.ExplicitInterfaceImplementations)
-                    AddMemberFact(input, method, target, declaration, span, "implements_explicitly", results);
+                    AddMemberFact(input, method, target, declaration, span, "implements_explicitly");
                 break;
             case IPropertySymbol property:
-                AddMemberFact(input, property, property.OverriddenProperty, declaration, span, "overrides", results);
+                AddMemberFact(input, property, property.OverriddenProperty, declaration, span, "overrides");
                 foreach (var target in property.ExplicitInterfaceImplementations)
-                    AddMemberFact(input, property, target, declaration, span, "implements_explicitly", results);
+                    AddMemberFact(input, property, target, declaration, span, "implements_explicitly");
                 break;
             case IEventSymbol @event:
-                AddMemberFact(input, @event, @event.OverriddenEvent, declaration, span, "overrides", results);
+                AddMemberFact(input, @event, @event.OverriddenEvent, declaration, span, "overrides");
                 foreach (var target in @event.ExplicitInterfaceImplementations)
-                    AddMemberFact(input, @event, target, declaration, span, "implements_explicitly", results);
+                    AddMemberFact(input, @event, target, declaration, span, "implements_explicitly");
                 break;
         }
     }
 
     private void AddMemberFact(SymbolIndexInput input, ISymbol source, ISymbol? target,
-        SyntaxNode declaration, TextSpan writtenSpan, string kind, List<CollectedEvidence> results)
+        SyntaxNode declaration, TextSpan writtenSpan, string kind)
     {
         if (target?.ContainingType is not { } targetType
             || _tree.Resolver.ResolveTypeId(source.ContainingType, input.VariantId) is not { } sourceTypeId
@@ -160,7 +173,7 @@ public sealed class DeclarationDependencyCollector
         var external = _tree.Resolver.IsExternal(targetType, input.VariantId);
         var indexedTarget = _tree.Index.Types.GetValueOrDefault(targetTypeId);
         var contentHash = _tree.Index.Hashes.GetValueOrDefault(document.Id, document.ContentHash);
-        results.Add(new CollectedEvidence(
+        _memberFacts.Add(new CollectedEvidence(
             new(evidenceId, relationId, sourceTypeId, targetTypeId, sourceMemberId, targetMemberId, kind,
                 document.Origin, document.Id, physicalSpan, null, contentHash, "resolved", PublicSurface.IsExternallyVisible(source)),
             ownerVariant, indexedTarget?.ProjectVariantId, external,
@@ -170,122 +183,7 @@ public sealed class DeclarationDependencyCollector
             Producer: "roslyn-declaration"));
     }
 
-    private void CollectTypeDeclaration(
-        SemanticModel model,
-        SymbolIndexInput input,
-        BaseTypeDeclarationSyntax declaration,
-        List<CollectedEvidence> results)
-    {
-        if (model.GetDeclaredSymbol(declaration) is not INamedTypeSymbol type)
-        {
-            return;
-        }
-
-        if (declaration is TypeDeclarationSyntax named)
-            CollectTypeFacts(input, type, named, _memberFacts);
-        var sourceTypeId = Identity.TypeId(input.VariantId, SymbolIndexBuilder.TypeKeyOf(type));
-        if (!_tree.Index.Types.ContainsKey(sourceTypeId))
-        {
-            // Not part of the index (implicit or generated): declarations about it are
-            // not part of the model either.
-            return;
-        }
-
-        var publicSurface = PublicSurface.IsExternallyVisible(type);
-
-        if (declaration.BaseList is not null)
-        {
-            foreach (var baseType in declaration.BaseList.Types)
-            {
-                // Interfaces are implemented, everything else is inherited. Only the
-                // written base list is considered, so implicit object bases stay out.
-                var target = model.GetTypeInfo(baseType.Type).Type;
-                var kind = target?.TypeKind == TypeKind.Interface ? "implements" : "inherits";
-                CollectTypeSyntax(model, input, baseType.Type, sourceTypeId, null, publicSurface, kind, results);
-            }
-        }
-
-        CollectAttributes(model, input, declaration.AttributeLists, sourceTypeId, null, publicSurface, results);
-
-        if (declaration is not TypeDeclarationSyntax typeDeclaration)
-        {
-            return;
-        }
-
-        CollectConstraints(model, input, typeDeclaration.ConstraintClauses, sourceTypeId, null, publicSurface, results);
-
-        if (declaration is UnionDeclarationSyntax { ParameterList: { } cases })
-        {
-            foreach (var entry in cases.Parameters)
-            {
-                if (entry.Type is { } caseType)
-                    CollectTypeSyntax(model, input, caseType, sourceTypeId, null, publicSurface, "signature", results);
-            }
-        }
-
-        if (declaration is RecordDeclarationSyntax record && record.ParameterList is not null)
-        {
-            // Positional record parameters become properties; their types are part of
-            // the type's surface, attributed to the primary constructor.
-            var constructorId = record.ParameterList.Parameters.Count > 0
-                ? _tree.Resolver.ResolveMemberId(model.GetDeclaredSymbol(record.ParameterList.Parameters[0]), input.VariantId)
-                : null;
-            foreach (var parameter in record.ParameterList.Parameters)
-            {
-                if (parameter.Type is not null)
-                {
-                    CollectTypeSyntax(
-                        model,
-                        input,
-                        parameter.Type,
-                        sourceTypeId,
-                        constructorId,
-                        publicSurface,
-                        "signature",
-                        results);
-                }
-            }
-        }
-
-        foreach (var member in typeDeclaration.Members)
-        {
-            CollectMember(model, input, member, sourceTypeId, results);
-        }
-    }
-
-    private void CollectDelegate(
-        SemanticModel model,
-        SymbolIndexInput input,
-        DelegateDeclarationSyntax declaration,
-        List<CollectedEvidence> results)
-    {
-        if (model.GetDeclaredSymbol(declaration) is not INamedTypeSymbol type)
-        {
-            return;
-        }
-
-        var sourceTypeId = Identity.TypeId(input.VariantId, SymbolIndexBuilder.TypeKeyOf(type));
-        if (!_tree.Index.Types.ContainsKey(sourceTypeId))
-        {
-            return;
-        }
-
-        var publicSurface = PublicSurface.IsExternallyVisible(type);
-        CollectTypeSyntax(model, input, declaration.ReturnType, sourceTypeId, null, publicSurface, "signature", results);
-        foreach (var parameter in declaration.ParameterList.Parameters)
-        {
-            if (parameter.Type is not null)
-            {
-                CollectTypeSyntax(model, input, parameter.Type, sourceTypeId, null, publicSurface, "signature", results);
-            }
-        }
-
-        CollectConstraints(model, input, declaration.ConstraintClauses, sourceTypeId, null, publicSurface, results);
-        CollectAttributes(model, input, declaration.AttributeLists, sourceTypeId, null, publicSurface, results);
-    }
-
-    private void CollectMember(SemanticModel model, SymbolIndexInput input, MemberDeclarationSyntax member,
-        string sourceTypeId, List<CollectedEvidence> results)
+    private void CollectMember(SemanticModel model, SymbolIndexInput input, MemberDeclarationSyntax member, string sourceTypeId)
     {
         switch (member)
         {
@@ -323,77 +221,44 @@ public sealed class DeclarationDependencyCollector
         {
             var symbol = model.GetDeclaredSymbol(declaration, _metadataCancellationToken);
             if (!memberSpan.IsEmpty && symbol is { IsImplicitlyDeclared: false })
-                CollectMemberFacts(input, symbol, declaration, memberSpan, _memberFacts);
-            var visible = PublicSurface.IsExternallyVisible(symbol);
+                CollectMemberFacts(input, symbol, declaration, memberSpan);
             var id = _tree.Resolver.ResolveMemberId(symbol, input.VariantId);
-            if (type is not null)
-                CollectTypeSyntax(model, input, type, sourceTypeId, id, visible, "signature", results);
-            foreach (var parameter in parameters)
-                if (parameter.Type is { } value)
-                    CollectTypeSyntax(model, input, value, sourceTypeId, id, visible, "signature", results);
-            CollectConstraints(model, input, constraints, sourceTypeId, id, visible, results);
-            CollectAttributes(model, input, member.AttributeLists, sourceTypeId, id, visible, results,
-                symbol is IMethodSymbol { MethodKind: MethodKind.Ordinary });
+            var owner = new EvidenceTree.Owner(sourceTypeId, id, id, PublicSurface.IsExternallyVisible(symbol));
+            Signature(model, input, owner, type, parameters, constraints);
+            Attributes(model, input, owner, member.AttributeLists, symbol is IMethodSymbol { MethodKind: MethodKind.Ordinary });
         }
     }
 
-    private void CollectConstraints(
-        SemanticModel model,
-        SymbolIndexInput input,
-        SyntaxList<TypeParameterConstraintClauseSyntax> constraintClauses,
-        string sourceTypeId,
-        string? sourceMemberId,
-        bool publicSurface,
-        List<CollectedEvidence> results)
+    private void Signature(SemanticModel model, SymbolIndexInput input, EvidenceTree.Owner owner,
+        TypeSyntax? type, SeparatedSyntaxList<ParameterSyntax> parameters, SyntaxList<TypeParameterConstraintClauseSyntax> constraints = default)
     {
-        foreach (var constraint in constraintClauses
-                     .SelectMany(clause => clause.Constraints)
-                     .OfType<TypeConstraintSyntax>())
-        {
-            CollectTypeSyntax(
-                model,
-                input,
-                constraint.Type,
-                sourceTypeId,
-                sourceMemberId,
-                publicSurface,
-                "constraint",
-                results);
-        }
+        if (type != null) CollectType(model, input, owner, type, "signature");
+        foreach (var parameter in parameters)
+            if (parameter.Type is { } value) CollectType(model, input, owner, value, "signature");
+        Constraints(model, input, owner, constraints);
     }
 
-    private void CollectAttributes(
-        SemanticModel model,
-        SymbolIndexInput input,
-        SyntaxList<AttributeListSyntax> attributeLists,
-        string sourceTypeId,
-        string? sourceMemberId,
-        bool publicSurface,
-        List<CollectedEvidence> results,
-        bool ordinaryMethod = false)
+    private void Constraints(SemanticModel model, SymbolIndexInput input, EvidenceTree.Owner owner,
+        SyntaxList<TypeParameterConstraintClauseSyntax> clauses)
     {
-        foreach (var attribute in attributeLists.SelectMany(list => list.Attributes))
+        foreach (var clause in clauses)
+        foreach (var constraint in clause.Constraints)
+            if (constraint is TypeConstraintSyntax value) CollectType(model, input, owner, value.Type, "constraint");
+    }
+
+    private void Attributes(SemanticModel model, SymbolIndexInput input, EvidenceTree.Owner owner,
+        SyntaxList<AttributeListSyntax> lists, bool ordinaryMethod = false)
+    {
+        foreach (var list in lists)
+        foreach (var attribute in list.Attributes)
         {
             var info = model.GetSymbolInfo(attribute, _metadataCancellationToken);
-            if (info.Symbol is not IMethodSymbol constructor)
-            {
-                continue;
-            }
-
-            var attributeType = constructor.ContainingType;
-            var previousCount = results.Count;
-            AddEvidence(
-                input,
-                attributeType,
-                attribute.Name,
-                sourceTypeId,
-                sourceMemberId,
-                publicSurface,
-                "attribute",
-                results);
-            if (ordinaryMethod && sourceMemberId is not null && _tree.Index.Methods.Contains(sourceMemberId)
-                && results.Count > previousCount && HttpGetDeclaration(model, attribute, constructor, info) is { } declaration)
-                results[^1] = results[^1] with { HttpGetDeclaration = declaration };
+            if (info.Symbol is not IMethodSymbol constructor) continue;
+            var count = _results.Count;
+            AddEvidence(input, owner, constructor.ContainingType, attribute.Name, "attribute");
+            if (ordinaryMethod && owner.MemberId != null && _tree.Index.Methods.Contains(owner.MemberId)
+                && _results.Count > count && HttpGetDeclaration(model, attribute, constructor, info) is { } declaration)
+                _results[^1] = _results[^1] with { HttpGetDeclaration = declaration };
         }
     }
 
@@ -436,105 +301,46 @@ public sealed class DeclarationDependencyCollector
     private static HarnessHttpGetDeclaration OmittedHttpGet(string reason)
         => new(HarnessHttpGetDeclarationState.Omitted, OmissionReason: reason);
 
-    /// <summary>
-    /// Adds a reference for the written type and, recursively, for its type arguments,
-    /// tuple elements, array/nullable/pointer element types. Each nested type keeps its
-    /// own span so the evidence points at what was written.
-    /// </summary>
-    private void CollectTypeSyntax(
-        SemanticModel model,
-        SymbolIndexInput input,
-        TypeSyntax syntax,
-        string sourceTypeId,
-        string? sourceMemberId,
-        bool publicSurface,
-        string kind,
-        List<CollectedEvidence> results)
+    private void CollectType(SemanticModel model, SymbolIndexInput input, EvidenceTree.Owner owner, TypeSyntax syntax, string? kind)
     {
-        var type = model.GetTypeInfo(syntax).Type;
-
-        // Arrays/pointers/nullable wrappers are normalized away: their element type is
-        // collected from its own syntax below.
-        var primary = NormalizeDefinition(type);
-        if (primary is not null)
+        var type = model.GetTypeInfo(syntax, _metadataCancellationToken).Type;
+        kind ??= type?.TypeKind == TypeKind.Interface ? "implements" : "inherits";
+        if (type is INamedTypeSymbol { IsAnonymousType: false } named)
         {
-            AddEvidence(input, primary, syntax, sourceTypeId, sourceMemberId, publicSurface, kind, results);
+            AddEvidence(input, owner, named.OriginalDefinition, syntax, kind);
         }
-
-        foreach (var nested in NestedTypeSyntaxes(syntax))
-        {
-            CollectTypeSyntax(model, input, nested, sourceTypeId, sourceMemberId, publicSurface, kind, results);
-        }
-    }
-
-    private static INamedTypeSymbol? NormalizeDefinition(ITypeSymbol? type) => type switch
-    {
-        null => null,
-        INamedTypeSymbol { IsAnonymousType: true } => null,
-        INamedTypeSymbol named => named.OriginalDefinition,
-        _ => null
-    };
-
-    private static IEnumerable<TypeSyntax> NestedTypeSyntaxes(TypeSyntax syntax)
-    {
         switch (syntax)
         {
-            case GenericNameSyntax generic:
-                foreach (var argument in generic.TypeArgumentList.Arguments)
-                {
-                    yield return argument;
-                }
-
-                break;
-            case QualifiedNameSyntax qualified when qualified.Right is GenericNameSyntax generic:
-                foreach (var argument in generic.TypeArgumentList.Arguments)
-                {
-                    yield return argument;
-                }
-                break;
-            case AliasQualifiedNameSyntax alias when alias.Name is GenericNameSyntax generic:
-                foreach (var argument in generic.TypeArgumentList.Arguments)
-                {
-                    yield return argument;
-                }
-                break;
-            case ArrayTypeSyntax array:
-                yield return array.ElementType;
-                break;
-            case NullableTypeSyntax nullable:
-                yield return nullable.ElementType;
-                break;
-            case PointerTypeSyntax pointer:
-                yield return pointer.ElementType;
-                break;
+            case ArrayTypeSyntax array: Nested(array.ElementType); break;
+            case NullableTypeSyntax nullable: Nested(nullable.ElementType); break;
+            case PointerTypeSyntax pointer: Nested(pointer.ElementType); break;
             case TupleTypeSyntax tuple:
-                foreach (var element in tuple.Elements)
+                foreach (var element in tuple.Elements) Nested(element.Type);
+                break;
+            default:
+                var name = syntax switch
                 {
-                    yield return element.Type;
-                }
-
+                    QualifiedNameSyntax qualified => qualified.Right,
+                    AliasQualifiedNameSyntax alias => alias.Name,
+                    _ => syntax
+                };
+                if (name is GenericNameSyntax generic)
+                    foreach (var argument in generic.TypeArgumentList.Arguments) Nested(argument);
                 break;
         }
+
+        void Nested(TypeSyntax value) => CollectType(model, input, owner, value,
+            kind is "inherits" or "implements" ? "signature" : kind);
     }
 
-    private void AddEvidence(
-        SymbolIndexInput input,
-        ITypeSymbol target,
-        SyntaxNode syntax,
-        string sourceTypeId,
-        string? sourceMemberId,
-        bool publicSurface,
-        string kind,
-        List<CollectedEvidence> results)
+    private void AddEvidence(SymbolIndexInput input, EvidenceTree.Owner owner, ITypeSymbol target, SyntaxNode syntax, string kind)
     {
-        var source = new EvidenceTree.Owner(sourceTypeId, sourceMemberId, sourceMemberId, publicSurface);
-        if (_tree.TypeReference(input.VariantId, source, target, syntax, kind, declaration: true) is not { } row) return;
-        if (_harnessOwners.TryGetValue(row.Evidence.Id, out var owners))
+        if (_tree.TypeReference(input.VariantId, owner, target, syntax, kind, declaration: true) is not { } row) return;
+        if (!_harnessOwners.TryGetValue(row.Evidence.Id, out var owners))
         {
-            owners.Add(new(sourceMemberId, publicSurface));
-            return;
+            _harnessOwners.Add(row.Evidence.Id, owners = []);
+            _results.Add(row);
         }
-        _harnessOwners.Add(row.Evidence.Id, [new(sourceMemberId, publicSurface)]);
-        results.Add(row);
+        owners.Add(new(owner.MemberId, owner.PublicSurface));
     }
 }
