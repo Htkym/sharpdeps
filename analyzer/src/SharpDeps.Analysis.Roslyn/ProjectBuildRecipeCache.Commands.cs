@@ -26,12 +26,12 @@ internal sealed partial class ProjectBuildRecipeCache
                     new ReferenceRecipe(inputs[index].Recipe.Key, [], false)).ToArray();
                 recipes[i] = inputs[i].Recipe with { ProjectReferences = links };
             }
-            invocations = inputs.ToDictionary(input => input.Recipe.Key, StringComparer.Ordinal);
+            invocations = inputs.ToDictionary(input => input.Recipe.Key);
             await FinishPreparation();
             compilationReady.TrySetResult();
             var batch = await CompileAsync(recipes, options, token);
             var captured = recipes.ToDictionary(r => r.Key, r =>
-                r with { SupportsLiteralReuse = states[r.Key].SupportsLiteralReuse }, StringComparer.Ordinal);
+                r with { SupportsLiteralReuse = states[r.Key].SupportsLiteralReuse });
             PhaseMetrics.Decision("semantic.design-time", "compiler");
             loaded = true;
             return new(null, null, batch.Loaded) { Recipes = captured };

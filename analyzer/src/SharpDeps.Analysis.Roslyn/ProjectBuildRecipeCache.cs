@@ -64,7 +64,7 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
             generated.Count != Variant.GeneratedDocumentCount ||
             generated.Any(d => d.GeneratorIdentity is not (interop or RegexIdentity))) return null;
 
-        var names = new HashSet<string>(StringComparer.Ordinal);
+        var names = new HashSet<string>();
         var imports = false;
         var prior = edited is not null ? BindingFilter : null;
         foreach (var tree in prior is null ? compilation.SyntaxTrees : [edited!])
@@ -193,8 +193,8 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
 {
     private readonly ConcurrentDictionary<string, Lazy<GeneratorLoader>> loaders = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, PortableExecutableReference> metadata = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, ProjectState> states = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Compilation> references = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ProjectState> states = new();
+    private readonly ConcurrentDictionary<string, Compilation> references = new();
 
     internal sealed record BodyEdit(string PreviousHash, SyntaxNode Previous, SyntaxNode Body, GeneratedSourceDocumentInfo[] Generated)
     {
@@ -212,15 +212,15 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         ProjectBuildRecipe[] recipes, SemanticLoadOptions options, CancellationToken token, Changes? changes = null)
     {
         var paths = changes?.Paths ?? new HashSet<string>();
-        var graph = recipes.ToDictionary(recipe => recipe.Key, StringComparer.Ordinal);
+        var graph = recipes.ToDictionary(recipe => recipe.Key);
         var direct = recipes.Where(r => changes is null || r.Sources.Concat(r.Additional).Any(paths.Contains))
-            .Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
+            .Select(r => r.Key).ToHashSet();
         if (paths.Any(path => !recipes.Any(r => r.Sources.Contains(path) || r.Additional.Contains(path))))
             throw new InvalidDataException("A changed source is outside the compiler recipe.");
 
         var dependencies = graph.ToDictionary(pair => pair.Key, pair => Closure(pair.Value, graph));
         var affected = graph.Keys.Where(id => direct.Contains(id) || dependencies[id].Overlaps(direct))
-            .ToHashSet(StringComparer.Ordinal);
+            .ToHashSet();
         foreach (var id in affected) references.TryRemove(id, out _);
         var assemblies = graph.ToDictionary(pair => pair.Key, pair =>
         {
@@ -228,17 +228,17 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             foreach (var id in dependencies[pair.Key]) map[graph[id].AssemblyName] = id;
             return (IReadOnlyDictionary<string, string>)map;
         });
-        var built = new ConcurrentDictionary<string, Compilation>(StringComparer.Ordinal);
-        var variants = new ConcurrentDictionary<string, ProjectVariantInfo>(StringComparer.Ordinal);
+        var built = new ConcurrentDictionary<string, Compilation>();
+        var variants = new ConcurrentDictionary<string, ProjectVariantInfo>();
         var generated = new ConcurrentBag<GeneratedSourceDocumentInfo>();
         var limitations = new ConcurrentBag<ProbeLimitation>();
         Action<ProbeLimitation> reportIssue = limitations.Add;
         var projectErrors = new ConcurrentBag<(string Project, string? Framework, Diagnostic[] Errors)>();
-        var verifyGenerated = new HashSet<string>(StringComparer.Ordinal);
+        var verifyGenerated = new HashSet<string>();
         var local = direct.Count == 1 && changes?.PreviousSource != null && paths.Count == 1 ? direct.Single() : null;
         var bodyOnly = false;
         await Compile(direct);
-        Dictionary<string, byte[]> hashes = new(StringComparer.Ordinal);
+        Dictionary<string, byte[]> hashes = new();
         var cascadeRequired = false;
         if (changes is not null)
         {
@@ -253,9 +253,9 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                 else hashes[key] = PublicApiHashBuilder.Compute(built[key], token);
             }
             var changed = direct.Where(key => !hashes[key].AsSpan()
-                .SequenceEqual(changes.PreviousApi[key])).ToHashSet(StringComparer.Ordinal);
+                .SequenceEqual(changes.PreviousApi[key])).ToHashSet();
             cascadeRequired = changed.Count != 0;
-            var cascade = graph.Keys.Where(id => dependencies[id].Overlaps(changed)).ToHashSet(StringComparer.Ordinal);
+            var cascade = graph.Keys.Where(id => dependencies[id].Overlaps(changed)).ToHashSet();
             HashSet<string>? skipped = null;
             if (changed.Count == 1 && direct.Count == 1 && cascade.Count > 0)
             {
@@ -269,14 +269,14 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                 {
                     var impacts = cascade.AsParallel().WithCancellation(token)
                         .ToDictionary(id => id, id => Impact(graph[id], names, changes.SavedGenerated(id), token));
-                    var required = impacts.Where(p => p.Value != ApiImpact.None).Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
-                    skipped = cascade.Except(required).ToHashSet(StringComparer.Ordinal);
+                    var required = impacts.Where(p => p.Value != ApiImpact.None).Select(p => p.Key).ToHashSet();
+                    skipped = cascade.Except(required).ToHashSet();
                     cascade.IntersectWith(required);
                     verifyGenerated.UnionWith(cascade.Where(id => impacts[id] != ApiImpact.Binding));
                     verifyGenerated.ExceptWith(await changes.EvidenceOwners(direct));
                 }
             }
-            var refreshed = direct.Concat(cascade).ToHashSet(StringComparer.Ordinal);
+            var refreshed = direct.Concat(cascade).ToHashSet();
             var owners = await changes.EvidenceOwners(refreshed);
             if (owners.Any(id => !affected.Contains(id))) throw new InvalidDataException("Evidence outside the dependency graph.");
             cascade.UnionWith(owners);
@@ -301,7 +301,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             .Select(r => new SemanticVariantInfo(r.Variant.ProjectName, r.Variant.ProjectPath, r.Variant.TargetFramework)).ToArray(), options);
         var report = new SemanticProbeReport(profile,
             variants.Values.OrderBy(v => v.ProjectName, StringComparer.Ordinal).ToArray(), [], [], limitations.ToArray(), 0);
-        var extracted = variants.Keys.ToDictionary(id => id, id => built[id], StringComparer.Ordinal);
+        var extracted = variants.Keys.ToDictionary(id => id, id => built[id]);
         var documents = generated.OrderBy(document => document.FilePath, StringComparer.Ordinal).ToArray();
         return (new(report, extracted, assemblies, documents), cascadeRequired, hashes);
 
@@ -441,7 +441,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
     {
         var dependencies = Closure(graph[owner], graph);
         var pending = new HashSet<string>(dependencies) { owner };
-        var built = new ConcurrentDictionary<string, Compilation>(StringComparer.Ordinal);
+        var built = new ConcurrentDictionary<string, Compilation>();
         foreach (var wave in BuildOrder(graph, pending))
             Parallel.ForEach(wave, new ParallelOptions { CancellationToken = token }, key =>
                 built[key] = FromSaved(graph[key], DirectReferences(graph[key], built), savedGenerated, token));
@@ -480,7 +480,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             compilation.SyntaxTrees.SingleOrDefault(t => changes.Paths.Contains(t.FilePath)) is not { } tree) return null;
         var edit = OptionalParameterEdit.Find(tree, prior.Length, prior.Hash, token);
         return edit?.Verify(compilation.GetSemanticModel(tree), previousApi, token) is { } method
-            ? new(new(StringComparer.Ordinal) { method.Name }, new(StringComparer.Ordinal)) : null;
+            ? new(new() { method.Name }, new()) : null;
     }
 
     private enum ApiImpact { None, Generation, Binding }

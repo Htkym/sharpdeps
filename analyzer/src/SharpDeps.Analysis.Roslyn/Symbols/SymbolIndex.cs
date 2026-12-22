@@ -99,7 +99,7 @@ public static class SymbolIndexBuilder
     internal static SymbolIndex Build(SourceDocumentRegistry documents, IReadOnlyList<SymbolIndexInput> inputs,
         INamedTypeSymbol? selected, CancellationToken cancellationToken, IReadOnlySet<string>? selectedPaths = null)
     {
-        var namespaces = new Dictionary<string, IndexedNamespace>(StringComparer.Ordinal);
+        var namespaces = new Dictionary<string, IndexedNamespace>();
         var types = new List<IndexedType>();
         var members = new List<IndexedMember>();
         foreach (var input in inputs)
@@ -307,8 +307,11 @@ public static class SymbolIndexBuilder
             .Select(parameter => parameter.Type.ToDisplayString(DisplayFormat))
             .ToArray();
 
-    private static readonly SymbolDisplayFormat ParameterFormat = DisplayFormat.WithParameterOptions(
-        SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeParamsRefOut);
+    internal const SymbolDisplayMemberOptions SignatureMembers = SymbolDisplayMemberOptions.IncludeContainingType
+        | SymbolDisplayMemberOptions.IncludeType | SymbolDisplayMemberOptions.IncludeParameters | SymbolDisplayMemberOptions.IncludeRef;
+    internal const SymbolDisplayParameterOptions SignatureParameters = SymbolDisplayParameterOptions.IncludeType
+        | SymbolDisplayParameterOptions.IncludeParamsRefOut;
+    private static readonly SymbolDisplayFormat ParameterFormat = DisplayFormat.WithParameterOptions(SignatureParameters);
 
     private static string MemberSignatureOf(ISymbol member) => member switch
     {

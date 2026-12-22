@@ -6,8 +6,8 @@ using static SharpDeps.Analysis.Roslyn.Evidence.EvidenceMetadata;
 public sealed class DeclarationDependencyCollector
 {
     private readonly EvidenceTree _tree;
-    private readonly HashSet<string> _harnessSeen = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<HarnessDeclarationOwner>> _harnessOwners = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _harnessSeen = new();
+    private readonly Dictionary<string, List<HarnessDeclarationOwner>> _harnessOwners = new();
     private readonly List<CollectedEvidence> _results = [];
     private readonly List<CollectedEvidence> _memberFacts = [];
     private int _httpGetTemplateChars;

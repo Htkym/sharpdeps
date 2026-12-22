@@ -58,7 +58,7 @@ public sealed class OperationDependencyCollector
             return CollectCore([input], trees, token, collectDeclarations: true);
 
         var documents = new SourceDocument[trees.Length];
-        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var ids = new HashSet<string>();
         var retainedSourcesMatch = true;
         for (var i = 0; i < trees.Length; i++)
         {
@@ -502,9 +502,8 @@ public sealed class OperationDependencyCollector
             | SymbolDisplayMiscellaneousOptions.UseSpecialTypes
             | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
     private static readonly SymbolDisplayFormat MethodFormat = ReceiverFormat
-        .WithMemberOptions(SymbolDisplayMemberOptions.IncludeContainingType | SymbolDisplayMemberOptions.IncludeType
-            | SymbolDisplayMemberOptions.IncludeParameters | SymbolDisplayMemberOptions.IncludeRef | SymbolDisplayMemberOptions.IncludeModifiers)
-        .WithParameterOptions(SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeParamsRefOut
+        .WithMemberOptions(SymbolIndexBuilder.SignatureMembers | SymbolDisplayMemberOptions.IncludeModifiers)
+        .WithParameterOptions(SymbolIndexBuilder.SignatureParameters
             | SymbolDisplayParameterOptions.IncludeName | SymbolDisplayParameterOptions.IncludeExtensionThis)
         .WithGenericsOptions(SymbolDisplayGenericsOptions.IncludeTypeParameters);
 

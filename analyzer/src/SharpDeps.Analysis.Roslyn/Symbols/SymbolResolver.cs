@@ -16,15 +16,15 @@ public sealed class SymbolResolver
     private readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> _definingVariantByAssembly;
     internal IReadOnlySet<string>? IndexedVariants { get; init; }
     internal IReadOnlySet<string>? ErrorFreeVariants { get; init; }
-    private readonly ConcurrentDictionary<string, VariantCache> _variants = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, VariantCache> _variants = new();
 
     private readonly ConditionalWeakTable<SymbolIndex, Lazy<EvidenceIndex>> _indices = new();
 
     internal sealed class EvidenceIndex(SymbolIndex index)
     {
-        internal readonly Dictionary<string, IndexedType> Types = index.Types.ToDictionary(t => t.Id, StringComparer.Ordinal);
-        internal readonly HashSet<string> Methods = index.Members.Where(m => m.Kind == "method").Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
-        internal readonly Dictionary<string, string> Hashes = index.Documents.ToDictionary(d => d.Id, d => d.ContentHash, StringComparer.Ordinal);
+        internal readonly Dictionary<string, IndexedType> Types = index.Types.ToDictionary(t => t.Id);
+        internal readonly HashSet<string> Methods = index.Members.Where(m => m.Kind == "method").Select(m => m.Id).ToHashSet();
+        internal readonly Dictionary<string, string> Hashes = index.Documents.ToDictionary(d => d.Id, d => d.ContentHash);
     }
 
     internal EvidenceIndex Lookup(SymbolIndex index)
@@ -103,10 +103,8 @@ public sealed class SymbolResolver
             : ResolveCanonicalMemberId(member, ownerVariantKey);
 
     private static readonly SymbolDisplayFormat SignatureFormat = SymbolIndexBuilder.DisplayFormat
-        .WithMemberOptions(SymbolDisplayMemberOptions.IncludeContainingType | SymbolDisplayMemberOptions.IncludeType
-            | SymbolDisplayMemberOptions.IncludeParameters | SymbolDisplayMemberOptions.IncludeExplicitInterface
-            | SymbolDisplayMemberOptions.IncludeRef)
-        .WithParameterOptions(SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeParamsRefOut)
+        .WithMemberOptions(SymbolIndexBuilder.SignatureMembers | SymbolDisplayMemberOptions.IncludeExplicitInterface)
+        .WithParameterOptions(SymbolIndexBuilder.SignatureParameters)
         .WithGenericsOptions(SymbolDisplayGenericsOptions.IncludeTypeParameters);
 
     public static string HarnessSignatureOf(ISymbol symbol)
