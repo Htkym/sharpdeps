@@ -93,7 +93,7 @@ public static partial class CliIndexer
                 continue;
             }
             if (fact.DocumentId != file.SourceId) continue;
-            if (fact.PhysicalSpan is not { } span || fact.Snippet != null || fact.SourceContentHash != file.ContentHash)
+            if (fact.PhysicalSpan is not { } span || fact.SourceContentHash != file.ContentHash)
                 return false;
             var shifted = Move(span);
             string Id(PhysicalSpan position) => Identity.EvidenceId(fact.RelationId, fact.Kind, fact.DocumentId,

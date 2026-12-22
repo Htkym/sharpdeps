@@ -156,7 +156,7 @@ public sealed partial class IncrementalSyncTests
                 Producer = "custom",
                 HarnessDeclarationOwners = null,
                 CanonicalTargetMemberId = value % 2 == 0 ? null : "overload",
-                SourceNamespaceId = value < 8 ? null : "nested",
+                SourceVariantId = value < 8 ? template.SourceVariantId : "other",
                 Evidence = template.Evidence with
                 {
                     Id = $"fact-{index}",

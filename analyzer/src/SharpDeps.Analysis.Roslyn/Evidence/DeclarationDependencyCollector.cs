@@ -161,15 +161,9 @@ public sealed class DeclarationDependencyCollector
         var indexedTarget = _tree.Index.Types.GetValueOrDefault(targetTypeId);
         var contentHash = _tree.Index.Hashes.GetValueOrDefault(document.Id, document.ContentHash);
         results.Add(new CollectedEvidence(
-            new EvidenceRecord(evidenceId, relationId, sourceTypeId, targetTypeId,
-                sourceTypeId, sourceMemberId, targetTypeId, targetMemberId, kind, document.Origin,
-                document.Id, physicalSpan, null, contentHash, "resolved",
-                PublicSurface.IsExternallyVisible(source), null),
-            SourceVariantId: ownerVariant,
-            SourceNamespaceId: owner.NamespaceId,
-            TargetVariantId: indexedTarget?.ProjectVariantId,
-            TargetNamespaceId: indexedTarget?.NamespaceId,
-            TargetIsExternal: external,
+            new(evidenceId, relationId, sourceTypeId, targetTypeId, sourceMemberId, targetMemberId, kind,
+                document.Origin, document.Id, physicalSpan, null, contentHash, "resolved", PublicSurface.IsExternallyVisible(source)),
+            ownerVariant, indexedTarget?.ProjectVariantId, external,
             CanonicalSourceMemberId: sourceMemberId,
             CanonicalTargetMemberId: targetMemberId,
             TargetSymbol: external ? _tree.Resolver.DescribeHarnessTarget(targetType, target, input.VariantId) : null,
@@ -533,8 +527,7 @@ public sealed class DeclarationDependencyCollector
         string kind,
         List<CollectedEvidence> results)
     {
-        var source = new EvidenceTree.Owner(sourceTypeId, _tree.Index.Types.GetValueOrDefault(sourceTypeId)?.NamespaceId,
-            sourceMemberId, sourceMemberId, publicSurface);
+        var source = new EvidenceTree.Owner(sourceTypeId, sourceMemberId, sourceMemberId, publicSurface);
         if (_tree.TypeReference(input.VariantId, source, target, syntax, kind, declaration: true) is not { } row) return;
         if (_harnessOwners.TryGetValue(row.Evidence.Id, out var owners))
         {

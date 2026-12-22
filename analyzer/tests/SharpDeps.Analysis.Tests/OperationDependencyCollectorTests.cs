@@ -36,8 +36,7 @@ public sealed class OperationDependencyCollectorTests : IDisposable
     private sealed record Collected(
         SymbolIndex Index,
         IReadOnlyList<CollectedEvidence> Evidence,
-        OperationCollectionStats Stats,
-        IReadOnlyList<CollectedEvidence>? HarnessEvidence = null)
+        OperationCollectionStats Stats)
     {
         public IndexedType Type(string name)
             => Index.Types.First(type => type.Name == name);
@@ -116,18 +115,16 @@ public sealed class OperationDependencyCollectorTests : IDisposable
         {
             var repeated = collector.Collect([input], TestContext.Current.CancellationToken);
             Assert.Equal(result.Evidence, repeated.Evidence);
-            Assert.Equal(result.HarnessEvidence, repeated.HarnessEvidence);
             var parallel = new OperationDependencyCollector(resolver, documents, index, ProfileHash)
                 .CollectProject(input, TestContext.Current.CancellationToken);
             Assert.Equal(result.Stats, parallel.Stats);
             Assert.Equal(result.Evidence, parallel.Evidence);
-            Assert.Equal(result.HarnessEvidence, parallel.HarnessEvidence);
             var expected = new DeclarationDependencyCollector(resolver, documents, index, ProfileHash)
                 .Collect([input], TestContext.Current.CancellationToken);
             Assert.Equal(expected.Select(e => e.Evidence).OrderBy(e => e.Id),
                 parallel.Declarations.Select(e => e.Evidence).OrderBy(e => e.Id));
         }
-        return new Collected(index, result.Evidence, result.Stats, result.HarnessEvidence);
+        return new Collected(index, result.Evidence, result.Stats);
     }
 
     [Fact]
@@ -149,7 +146,7 @@ public sealed class OperationDependencyCollectorTests : IDisposable
         OperationDependencyCollector Collector() => new(resolver, registry, symbols, ProfileHash);
 
         var original = Collector().CollectProject(input, token);
-        var saved = original.Declarations.Concat(original.HarnessEvidence ?? original.Evidence).ToArray();
+        var saved = original.Declarations.Concat(original.Evidence).ToArray();
         Assert.Contains(saved, item => item.Evidence.Kind == "calls");
         var other = input with { Compilation = compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(first, second) };
         var hashes = symbols.Documents.ToDictionary(doc => doc.Id, doc => doc.ContentHash);
@@ -193,8 +190,8 @@ public sealed class OperationDependencyCollectorTests : IDisposable
             }
             """)).ToArray();
         var result = CollectCore(false, files, compareProject: true);
-        Assert.Contains(result.HarnessEvidence!, e => e.ExtensionBinding is { State: HarnessExtensionBindingState.Saved });
-        Assert.Contains(result.HarnessEvidence!, e => e.TargetSymbol?.Name == "WriteLine");
+        Assert.Contains(result.Evidence, e => e.ExtensionBinding is { State: HarnessExtensionBindingState.Saved });
+        Assert.Contains(result.Evidence, e => e.TargetSymbol?.Name == "WriteLine");
     }
 
     [Fact]
@@ -219,7 +216,7 @@ public sealed class OperationDependencyCollectorTests : IDisposable
     }
 
     [Fact]
-    public void KeepsRealAddScopedRolesTogetherInHarnessWithoutChangingLegacyCalls()
+    public void KeepsServiceAndImplementationRolesAlongsideEachAddScopedCall()
     {
         const string text = """
             using Microsoft.Extensions.DependencyInjection;
@@ -236,19 +233,9 @@ public sealed class OperationDependencyCollectorTests : IDisposable
             }
             """;
         var collected = CollectCore(false, [("Registrations.cs", text)], dependencyInjection: true);
-        var harness = Assert.IsAssignableFrom<IReadOnlyList<CollectedEvidence>>(collected.HarnessEvidence);
-        var roles = harness.Where(entry => entry.Producer == "roslyn-di-registration").ToArray();
+        var roles = collected.Evidence.Where(entry => entry.Producer == "roslyn-di-registration").ToArray();
         Assert.Equal(4, roles.Length);
-        Assert.Equal(collected.Evidence.Count + roles.Length, harness.Count);
-        Assert.True(Assert.IsAssignableFrom<ICollection<CollectedEvidence>>(harness).IsReadOnly);
-        Assert.All(collected.Evidence, entry =>
-        {
-            Assert.Null(entry.ExtensionBinding);
-            Assert.Equal(entry, Assert.Single(harness, candidate => candidate.Evidence.Id == entry.Evidence.Id)
-                with { ExtensionBinding = null });
-        });
-        Assert.DoesNotContain(collected.Evidence, entry => entry.Producer == "roslyn-di-registration"
-            || entry.Evidence.Kind.StartsWith("registers_scoped_", StringComparison.Ordinal));
+        Assert.Equal(collected.Evidence.Count, collected.Evidence.Select(e => e.Evidence.Id).Distinct().Count());
         var calls = collected.From("Consumer", "calls").ToArray();
         Assert.Equal(2, calls.Length);
         Assert.All(calls, entry =>
@@ -297,13 +284,13 @@ public sealed class OperationDependencyCollectorTests : IDisposable
             Assert.Equal("type", Assert.IsType<HarnessTargetSymbol>(entry.TargetSymbol).Kind);
         });
         Assert.All(collected.Evidence.Where(entry => entry.TargetIsExternal), entry =>
-            Assert.Equal(entry.Evidence.TargetTypeId, Assert.IsType<HarnessTargetSymbol>(entry.TargetSymbol).LegacyTypeId));
+            Assert.Equal(entry.Evidence.TargetEntityId, Assert.IsType<HarnessTargetSymbol>(entry.TargetSymbol).LegacyTypeId));
         Assert.Equal(0, collected.Stats.UnresolvedOperations);
         Assert.Equal(0, collected.Stats.CandidateOnlySymbols);
     }
 
     [Fact]
-    public void PreservesConstructedExtensionBindingOnlyInHarnessCallCopies()
+    public void PreservesConstructedExtensionBindingsOnCalls()
     {
         var collected = Collect(("Extensions.cs", """
             #nullable enable
@@ -323,20 +310,10 @@ public sealed class OperationDependencyCollectorTests : IDisposable
                 public System.Func<string, string> Group(List<int> values) => values.Map<int, string>;
             }
             """));
-        var harness = Assert.IsAssignableFrom<IReadOnlyList<CollectedEvidence>>(collected.HarnessEvidence);
-        Assert.All(collected.Evidence, entry =>
-        {
-            Assert.Null(entry.ExtensionBinding);
-            Assert.Equal(entry, Assert.Single(harness, candidate => candidate.Evidence.Id == entry.Evidence.Id)
-                with { ExtensionBinding = null });
-        });
-        Assert.Equal(collected.Evidence.Count(entry => entry.Evidence.Kind == "calls"),
-            harness.Count(entry => entry.Evidence.Kind == "calls"));
-
         HarnessExtensionBinding? BindingOf(string name)
         {
             var owner = Assert.Single(collected.Index.Members, member => member.Name == name);
-            return Assert.Single(harness, entry => entry.Evidence.Kind == "calls"
+            return Assert.Single(collected.Evidence, entry => entry.Evidence.Kind == "calls"
                 && entry.CanonicalSourceMemberId == owner.Id).ExtensionBinding;
         }
 
@@ -357,8 +334,8 @@ public sealed class OperationDependencyCollectorTests : IDisposable
         Assert.DoesNotContain("List<", cast.ReceiverTypeDisplay!, StringComparison.Ordinal);
         Assert.Null(BindingOf("Static"));
         Assert.Null(BindingOf("Conditional"));
-        Assert.All(harness.Where(entry => entry.Evidence.Kind == "memberAccess"), entry => Assert.Null(entry.ExtensionBinding));
-        Assert.Equal(3, harness.Count(entry => entry.ExtensionBinding is not null));
+        Assert.All(collected.Evidence.Where(entry => entry.Evidence.Kind == "memberAccess"), entry => Assert.Null(entry.ExtensionBinding));
+        Assert.Equal(3, collected.Evidence.Count(entry => entry.ExtensionBinding is not null));
     }
 
     [Fact]
@@ -379,22 +356,17 @@ public sealed class OperationDependencyCollectorTests : IDisposable
                 public string Long({{longName}} value) => value.Read();
             }
             """));
-        var harness = Assert.IsAssignableFrom<IReadOnlyList<CollectedEvidence>>(collected.HarnessEvidence);
         var calls = collected.From("Consumer", "calls").ToArray();
         Assert.Equal(2, calls.Length);
         foreach (var entry in calls)
         {
-            Assert.Null(entry.ExtensionBinding);
-            var enriched = Assert.Single(harness, candidate => candidate.Evidence.Id == entry.Evidence.Id);
-            Assert.Equal(entry, enriched with { ExtensionBinding = null });
-            var binding = Assert.IsType<HarnessExtensionBinding>(enriched.ExtensionBinding);
+            var binding = Assert.IsType<HarnessExtensionBinding>(entry.ExtensionBinding);
             Assert.Equal(HarnessExtensionBindingState.Omitted, binding.State);
             Assert.Null(binding.ReceiverTypeDisplay);
             Assert.Null(binding.ConstructedMethodDisplay);
             var owner = Assert.Single(collected.Index.Members, member => member.Id == entry.CanonicalSourceMemberId);
             Assert.Equal(owner.Name == "Open" ? "unsupported-type" : "metadata-budget", binding.OmissionReason);
         }
-        Assert.Equal(collected.Evidence.Count, harness.Count);
         Assert.Equal(0, collected.Stats.UnresolvedOperations);
         Assert.Equal(0, collected.Stats.CandidateOnlySymbols);
     }
@@ -423,7 +395,7 @@ public sealed class OperationDependencyCollectorTests : IDisposable
                 }
             }
             """)], dependencyInjection: true);
-        Assert.DoesNotContain(unsupported.HarnessEvidence ?? unsupported.Evidence,
+        Assert.DoesNotContain(unsupported.Evidence,
             entry => entry.Producer == "roslyn-di-registration");
         Assert.Contains(unsupported.Evidence, entry => entry.Evidence.Kind == "calls"
             && entry.TargetSymbol?.Name == "AddScoped");
@@ -446,10 +418,10 @@ public sealed class OperationDependencyCollectorTests : IDisposable
                 }
             }
             """)], dependencyInjection: true);
-        Assert.DoesNotContain(sameName.HarnessEvidence ?? sameName.Evidence,
+        Assert.DoesNotContain(sameName.Evidence,
             entry => entry.Producer == "roslyn-di-registration");
         Assert.Contains(sameName.Evidence, entry => entry.Evidence.Kind == "calls"
-            && entry.Evidence.TargetTypeId == sameName.Type("ServiceCollectionServiceExtensions").Id);
+            && entry.Evidence.TargetEntityId == sameName.Type("ServiceCollectionServiceExtensions").Id);
     }
 
     [Fact]
@@ -765,7 +737,7 @@ public sealed class OperationDependencyCollectorTests : IDisposable
 
         var order = collected.Type("Order");
         Assert.DoesNotContain(collected.Evidence, entry => entry.Evidence.TargetEntityId == order.Id);
-        Assert.DoesNotContain(collected.HarnessEvidence ?? collected.Evidence, entry => entry.Evidence.TargetEntityId == order.Id);
+        Assert.DoesNotContain(collected.Evidence, entry => entry.Evidence.TargetEntityId == order.Id);
 
         // Isolate an invalid delegate signature so unrelated dynamic/errors cannot hide missing diagnostics.
         var invalidGroup = CollectAllowingErrors(("InvalidGroup.cs", """
@@ -778,7 +750,7 @@ public sealed class OperationDependencyCollectorTests : IDisposable
             """));
         Assert.True(invalidGroup.Stats.CandidateOnlySymbols > 0);
         var targets = invalidGroup.Index.Members.Where(member => member.Name == "Target").Select(member => member.Id).ToHashSet();
-        Assert.DoesNotContain(invalidGroup.HarnessEvidence ?? invalidGroup.Evidence,
+        Assert.DoesNotContain(invalidGroup.Evidence,
             entry => entry.CanonicalTargetMemberId is { } id && targets.Contains(id));
     }
 
@@ -860,7 +832,7 @@ public sealed class OperationDependencyCollectorTests : IDisposable
     }
 
     [Fact]
-    public void KeepsMethodGroupsAndEventHandlersAsHarnessReferencesWithoutGuessingDelegateCallees()
+    public void KeepsMethodGroupsAndEventHandlersAsReferencesWithoutGuessingDelegateCallees()
     {
         var collected = Collect(("References.cs", """
             namespace Sample;
@@ -881,12 +853,9 @@ public sealed class OperationDependencyCollectorTests : IDisposable
                 static void Target() { }
             }
             """));
-        var harness = Assert.IsAssignableFrom<IReadOnlyList<CollectedEvidence>>(collected.HarnessEvidence);
-        var references = harness.Except(collected.Evidence).ToArray();
+        var references = collected.From("Service", "memberAccess").Where(entry => entry.Access == null).ToArray();
         Assert.Equal(5, references.Length);
-        Assert.Equal(collected.Evidence.Count + references.Length, harness.Count);
-        Assert.All(collected.Evidence, entry => Assert.Contains(entry, harness));
-        Assert.True(Assert.IsAssignableFrom<ICollection<CollectedEvidence>>(harness).IsReadOnly);
+        Assert.True(Assert.IsAssignableFrom<ICollection<CollectedEvidence>>(collected.Evidence).IsReadOnly);
         var run = Assert.Single(collected.Index.Members, member => member.Name == "Run");
         var target = Assert.Single(collected.Index.Members, member => member.Name == "Target");
         Assert.Equal(3, references.Count(entry => entry.CanonicalTargetMemberId == target.Id));
@@ -899,12 +868,12 @@ public sealed class OperationDependencyCollectorTests : IDisposable
         });
         var external = Assert.Single(references, entry => entry.TargetIsExternal);
         Assert.Equal("WriteLine", external.TargetSymbol!.Name);
-        Assert.DoesNotContain(collected.Evidence, entry => entry.Evidence.TargetTypeId == external.Evidence.TargetTypeId);
+        Assert.DoesNotContain(collected.From("Service", "calls"), entry => entry.Evidence.TargetEntityId == external.Evidence.TargetEntityId);
         var local = Assert.Single(references, entry => !entry.TargetIsExternal && entry.CanonicalTargetMemberId != target.Id);
         Assert.Equal(local.Evidence.TargetMemberId, local.CanonicalTargetMemberId);
         Assert.NotEqual(run.Id, local.CanonicalTargetMemberId);
         // Delegate invocation binds to Invoke; assigning Target/Local does not prove its runtime callee.
-        var calls = harness.Where(entry => entry.Evidence.Kind == "calls").ToArray();
+        var calls = collected.Evidence.Where(entry => entry.Evidence.Kind == "calls").ToArray();
         Assert.Equal(2, calls.Length);
         Assert.All(calls, entry => Assert.Equal("Invoke", entry.TargetSymbol!.Name));
     }
@@ -1020,7 +989,7 @@ public sealed class OperationDependencyCollectorTests : IDisposable
         {
             Assert.True(entry.TargetIsExternal);
             var symbol = Assert.IsType<HarnessTargetSymbol>(entry.TargetSymbol);
-            Assert.Equal(entry.Evidence.TargetTypeId, symbol.LegacyTypeId);
+            Assert.Equal(entry.Evidence.TargetEntityId, symbol.LegacyTypeId);
             Assert.Equal(entry.CanonicalTargetMemberId, symbol.LegacyMemberId);
             Assert.Equal("method", symbol.Kind);
             Assert.Equal("WriteLine", symbol.Name);

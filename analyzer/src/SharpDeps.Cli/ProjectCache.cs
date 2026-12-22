@@ -15,7 +15,7 @@ using static CliProjectReuse;
 
 internal static class ProjectCache
 {
-    private const byte CurrentVersion = 13;
+    private const byte CurrentVersion = 14;
 
     internal sealed record Header(ProjectBuildRecipe Recipe, byte[] ApiHash, GeneratedSourceDocumentInfo[] Generated,
         CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages,
@@ -87,7 +87,7 @@ internal static class ProjectCache
             w.Text(op.Declarations);
             w.Items(op.Trees, t =>
             {
-                w.Write7BitEncodedInt(t.Primary); w.Write7BitEncodedInt(t.Additional);
+                w.Write7BitEncodedInt(t.Count);
                 w.Write7BitEncodedInt(t.Stats.BodiesScanned); w.Write7BitEncodedInt(t.Stats.UnresolvedOperations);
                 w.Write7BitEncodedInt(t.Stats.DynamicReferences); w.Write7BitEncodedInt(t.Stats.CandidateOnlySymbols);
                 if (w.Present(t.DeclarationHash)) w.Write(t.DeclarationHash!);
@@ -139,13 +139,13 @@ internal static class ProjectCache
         var restore = r.ReadBoolean() ? new CliPackageSource.RestorePaths(r.Required(), r.Required(), r.Text(), r.Text()) : null;
         var packages = r.RequiredItems(() => new PackageInput(r.Required(), r.Required(), r.Required(), Number()));
         var operations = r.ReadBoolean() ? new OperationPartition(r.Required(), r.RequiredItems(() =>
-            new OperationSlice(Number(), Number(), new(Number(), Number(), Number(), Number()),
+            new OperationSlice(Number(), new(Number(), Number(), Number(), Number()),
                 r.ReadBoolean() ? r.ReadBytes(32) : null)), r.Text()) : null;
         return new(recipe, api, generated, restore, packages, operations);
     }
 
-    private readonly record struct Endpoint(string Entity, string? Type, string? Member, string? CanonicalMember,
-        string? Variant, string? Namespace, bool External = false, HarnessTargetSymbol? Symbol = null);
+    private readonly record struct Endpoint(string Entity, string? Member, string? CanonicalMember,
+        string? Variant, bool External = false, HarnessTargetSymbol? Symbol = null);
 
     internal static bool Same(Cached left, Cached right, string? edited = null)
     {
@@ -222,8 +222,8 @@ internal static class ProjectCache
             }
             slot = (++nextEndpoint, endpoint);
             w.Write7BitEncodedInt(0);
-            w.Text(endpoint.Entity); w.Text(endpoint.Type); w.Text(endpoint.Member); w.Text(endpoint.CanonicalMember);
-            w.Text(endpoint.Variant); w.Text(endpoint.Namespace); w.Write(endpoint.External);
+            w.Text(endpoint.Entity); w.Text(endpoint.Member); w.Text(endpoint.CanonicalMember);
+            w.Text(endpoint.Variant); w.Write(endpoint.External);
             if (w.Present(endpoint.Symbol)) WriteTarget(w, endpoint.Symbol!);
         }
 
@@ -233,10 +233,9 @@ internal static class ProjectCache
             var derived = e.PhysicalSpan != null && x.Producer is "roslyn-operation" or "roslyn-declaration" or "roslyn-di-registration";
             w.Text(derived ? null : e.Id);
             w.Text(e.RelationId);
-            WriteEndpoint(new(e.SourceEntityId, e.SourceTypeId, e.SourceMemberId, x.CanonicalSourceMemberId,
-                x.SourceVariantId, x.SourceNamespaceId));
-            WriteEndpoint(new(e.TargetEntityId, e.TargetTypeId, e.TargetMemberId, x.CanonicalTargetMemberId,
-                x.TargetVariantId, x.TargetNamespaceId, x.TargetIsExternal, x.TargetSymbol));
+            WriteEndpoint(new(e.SourceEntityId, e.SourceMemberId, x.CanonicalSourceMemberId, x.SourceVariantId));
+            WriteEndpoint(new(e.TargetEntityId, e.TargetMemberId, x.CanonicalTargetMemberId,
+                x.TargetVariantId, x.TargetIsExternal, x.TargetSymbol));
             w.Text(e.Kind); w.Text(e.Origin); w.Text(e.DocumentId);
             if (e.PhysicalSpan is not { } p) w.Write((byte)0);
             else if (p.StartLine == p.EndLine && p.StartCharacter + (long)p.Length == p.EndCharacter)
@@ -254,7 +253,7 @@ internal static class ProjectCache
             {
                 w.Text(m.RelativePath); w.Write7BitEncodedInt(m.Line); w.Write7BitEncodedInt(m.Character);
             }
-            w.Text(e.SourceContentHash); w.Text(e.Confidence); w.Write(e.PublicSurface); w.Text(e.Snippet);
+            w.Text(e.SourceContentHash); w.Text(e.Confidence); w.Write(e.PublicSurface);
             w.Text(x.Access); w.Text(x.Producer);
             w.Items(x.HarnessDeclarationOwners, o => { w.Text(o.SourceMemberId); w.Write(o.PublicSurface); });
             w.Binding(x.ExtensionBinding); w.Http(x.HttpGetDeclaration); w.Text(x.Route);
@@ -305,7 +304,7 @@ internal static class ProjectCache
             var id = N();
             if (id != 0)
                 return (uint)(id - 1) < endpoints.Count ? endpoints[id - 1] : throw new InvalidDataException();
-            var endpoint = new Endpoint(r.Required(), r.Text(), r.Text(), r.Text(), r.Text(), r.Text(),
+            var endpoint = new Endpoint(r.Required(), r.Text(), r.Text(), r.Text(),
                 r.ReadBoolean(), r.ReadBoolean() ? ReadTarget(r) : null);
             endpoints.Add(endpoint);
             return endpoint;
@@ -331,17 +330,15 @@ internal static class ProjectCache
             var source = ReadEndpoint();
             var target = ReadEndpoint();
             var record = new EvidenceRecord(savedId ?? "", relation,
-                source.Entity, target.Entity,
-                source.Type, source.Member,
-                target.Type, target.Member,
+                source.Entity, target.Entity, source.Member, target.Member,
                 r.Required(), r.Required(), r.Required(), ReadPosition(),
                 r.ReadBoolean() ? new MappedLocation(r.Required(), N(), N()) : null,
-                r.Required(), r.Required(), r.ReadBoolean(), r.Text());
+                r.Required(), r.Required(), r.ReadBoolean());
             if (record.RelationId.Length > 2048 || record.Kind.Length > 128 || record.DocumentId.Length > 2048)
                 throw new InvalidDataException();
             if (savedId is null) record = record with { Id = EvidenceId(record) ?? throw new InvalidDataException() };
             if (source.Variant == null || source.External || source.Symbol != null) throw new InvalidDataException();
-            return new(record, source.Variant, source.Namespace, target.Variant, target.Namespace, target.External,
+            return new(record, source.Variant, target.Variant, target.External,
                 source.CanonicalMember, target.CanonicalMember, r.Text(), target.Symbol, r.Text(),
                 r.Items(() => new HarnessDeclarationOwner(r.Text(), r.ReadBoolean())), r.Binding(), r.Http(), r.Text());
         }

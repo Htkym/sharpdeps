@@ -214,11 +214,11 @@ public static partial class CliIndexer
             var collector = new OperationDependencyCollector(resolver,documents,symbols,profile.ProfileHash);
             var facts = collector.CollectTrees(input,trees,token);
             evidence.AddRange(facts.Declarations);
-            evidence.AddRange(facts.HarnessEvidence ?? facts.Evidence);
+            evidence.AddRange(facts.Evidence);
             if (!rebind.Contains(key)) continue;
             var known = headers[key].Extraction.Evidence.Select(e => e.Evidence)
                 .Select(e => (e.DocumentId,e.PhysicalSpan,e.Kind,e.TargetEntityId,e.TargetMemberId)).ToHashSet();
-            var rebound = (facts.HarnessEvidence ?? facts.Evidence).Select(e => e.Evidence)
+            var rebound = facts.Evidence.Select(e => e.Evidence)
                 .Where(e => !known.Contains((e.DocumentId,e.PhysicalSpan,e.Kind,e.TargetEntityId,e.TargetMemberId)))
                 .Select(e => e.DocumentId).ToHashSet();
             foreach (var file in recipes[key].Sources)

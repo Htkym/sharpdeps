@@ -118,7 +118,7 @@ public static partial class CliIndexer
             var next = direct with
             {
                 Recipe = recipe.WithSyntaxInputs(compilation, loaded.GeneratedDocuments, token),
-                Extraction = new(symbols,[.. facts.Declarations, .. facts.HarnessEvidence ?? facts.Evidence],facts.Stats,facts.Partition)
+                Extraction = new(symbols,[.. facts.Declarations, .. facts.Evidence],facts.Stats,facts.Partition)
             };
             var hashes = new Dictionary<string,string> { [updated.SourceId] = updated.ContentHash };
             var layout = GraphProjection.LineStarts(input.Text);

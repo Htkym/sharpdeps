@@ -288,9 +288,8 @@ internal sealed class EndpointFacts(SymbolResolver resolver, SourceDocumentRegis
         var span = mapped?.ToPhysicalSpan() ?? EvidenceTree.Position(site.Span, site.GetLocation().GetLineSpan());
         var relation = Identity.RelationId("symbolResolved", member ?? sourceId, targetId, profile);
         var id = Identity.EvidenceId(relation, kind, document.Id, $"{span.Start}:{span.Length}");
-        results.Add(new(new(id, relation, sourceId, targetId, sourceId, member, targetId, null, kind,
-            document.Origin, document.Id, span, null, document.ContentHash, "resolved", false, null),
-            key, null, null, null, false, member, Producer: "roslyn-endpoint", Route: route));
+        results.Add(new(new(id, relation, sourceId, targetId, member, null, kind, document.Origin, document.Id,
+            span, null, document.ContentHash, "resolved", false), key, null, false, member, Producer: "roslyn-endpoint", Route: route));
     }
 
     private static IOperation Unwrap(IOperation value)

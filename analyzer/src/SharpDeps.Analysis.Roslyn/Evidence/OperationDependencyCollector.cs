@@ -31,18 +31,14 @@ public sealed record OperationCollectionStats(
     int DynamicReferences,
     int CandidateOnlySymbols);
 
-/// <summary>Evidence preserves report-v2; non-null HarnessEvidence is the full immutable harness input.</summary>
-public sealed record OperationCollectionResult(
-    IReadOnlyList<CollectedEvidence> Evidence,
-    OperationCollectionStats Stats,
-    IReadOnlyList<CollectedEvidence>? HarnessEvidence = null)
+public sealed record OperationCollectionResult(IReadOnlyList<CollectedEvidence> Evidence, OperationCollectionStats Stats)
 {
     internal OperationPartition? Partition { get; init; }
     internal int ReusedTrees { get; init; }
     internal CollectedEvidence[] Declarations { get; init; } = [];
 }
 
-internal sealed record OperationSlice(int Primary, int Additional, OperationCollectionStats Stats, byte[]? DeclarationHash = null);
+internal sealed record OperationSlice(int Count, OperationCollectionStats Stats, byte[]? DeclarationHash = null);
 internal sealed record OperationPartition(string Declarations, OperationSlice[] Trees, string? Layout = null);
 
 public sealed class OperationDependencyCollector
@@ -95,8 +91,7 @@ public sealed class OperationDependencyCollector
         if (retainedSourcesMatch && shape != null && prior?.Declarations == shape && prior.Trees.Length == trees.Length &&
             saved != null && hashes != null)
         {
-            var extra = saved.Length - prior.Trees.Sum(s => s.Additional);
-            var first = extra - prior.Trees.Sum(s => s.Primary);
+            var first = saved.Length - prior.Trees.Sum(s => s.Count);
             if (first < 0) throw new InvalidDataException();
             if (layout != null && layout == prior.Layout)
             {
@@ -116,21 +111,19 @@ public sealed class OperationDependencyCollector
             {
                 var slice = prior.Trees[i];
                 var doc = documents[i];
-                if (!rebindOperations && hashes.TryGetValue(doc.Id, out var hash) && !HasFactory(saved.AsSpan(first, slice.Primary)))
+                if (!rebindOperations && hashes.TryGetValue(doc.Id, out var hash) && !HasFactory(saved.AsSpan(first, slice.Count)))
                 {
-                    var primary = new ArraySegment<CollectedEvidence>(saved, first, slice.Primary);
-                    var rest = new ArraySegment<CollectedEvidence>(saved, extra, slice.Additional);
+                    var retainedRows = new ArraySegment<CollectedEvidence>(saved, first, slice.Count);
                     if (hash == doc.ContentHash)
                     {
-                        parts[i] = new(primary, slice.Stats, rest.Count == 0 ? primary : [.. primary, .. rest]);
+                        parts[i] = new(retainedRows, slice.Stats);
                         retained++;
                     }
                     else if (edit is not null && hash == edit.PreviousHash && trees[i] == edit.Body.SyntaxTree
-                        && RefreshMethod(input, doc, edit, primary, rest, slice, token) is { } refreshed)
+                        && RefreshMethod(input, doc, edit, retainedRows, slice, token) is { } refreshed)
                         parts[i] = refreshed;
                 }
-                first += slice.Primary;
-                extra += slice.Additional;
+                first += slice.Count;
             }
         }
 
@@ -159,41 +152,28 @@ public sealed class OperationDependencyCollector
             Parallel.ForEach(Partitioner.Create(pending, EnumerablePartitionerOptions.NoBuffering), parallel, CollectTree);
         }
         var partition = shape == null ? null : new OperationPartition(shape, parts.Select((p, i) => new OperationSlice(
-            p.Evidence.Count, (p.HarnessEvidence?.Count ?? p.Evidence.Count) - p.Evidence.Count, p.Stats, declarationsByFile[i])).ToArray(), layout);
+            p.Evidence.Count, p.Stats, declarationsByFile[i])).ToArray(), layout);
         var stats = new OperationCollectionStats(parts.Sum(p => p.Stats.BodiesScanned), parts.Sum(p => p.Stats.UnresolvedOperations),
             parts.Sum(p => p.Stats.DynamicReferences), parts.Sum(p => p.Stats.CandidateOnlySymbols));
-        var legacy = parts.SelectMany(p => p.Evidence).ToArray();
-        var result = new OperationCollectionResult(legacy, stats)
+        var rows = parts.SelectMany(p => p.Evidence).ToArray();
+        var displayChars = 0;
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.ExtensionBinding is not { } binding) continue;
+            displayChars += (binding.ReceiverTypeDisplay?.Length ?? 0) + (binding.ConstructedMethodDisplay?.Length ?? 0);
+            if (displayChars > HarnessExtensionBinding.MaximumSnapshotDisplayUtf16 || binding.OmissionReason == "metadata-budget")
+                return CollectCore([input], trees, token, collectDeclarations: true);
+        }
+        return new(rows, stats)
         {
             Partition = partition, ReusedTrees = retained,
             Declarations = declarations ?? parts.SelectMany(p => p.Declarations).ToArray()
         };
-        if (parts.All(p => p.HarnessEvidence is null)) return result;
-
-        var output = new List<CollectedEvidence>(legacy.Length);
-        var displayChars = 0;
-        foreach (var part in parts)
-        {
-            token.ThrowIfCancellationRequested();
-            var rows = part.HarnessEvidence ?? part.Evidence;
-            for (var i = 0; i < part.Evidence.Count; i++)
-            {
-                if (rows[i].ExtensionBinding is { } binding)
-                {
-                    displayChars += (binding.ReceiverTypeDisplay?.Length ?? 0) + (binding.ConstructedMethodDisplay?.Length ?? 0);
-                    if (displayChars > HarnessExtensionBinding.MaximumSnapshotDisplayUtf16 || binding.OmissionReason == "metadata-budget")
-                        return CollectCore([input], trees, token, collectDeclarations: true);
-                }
-                output.Add(rows[i]);
-            }
-        }
-        foreach (var part in parts)
-            if (part.HarnessEvidence is { } rows) output.AddRange(rows.Skip(part.Evidence.Count));
-        return result with { HarnessEvidence = output.AsReadOnly() };
     }
 
     private OperationCollectionResult? RefreshMethod(SymbolIndexInput input, SourceDocument source, ProjectBuildRecipeCache.BodyEdit edit,
-        ArraySegment<CollectedEvidence> primary, ArraySegment<CollectedEvidence> extra, OperationSlice slice, CancellationToken token)
+        ArraySegment<CollectedEvidence> saved, OperationSlice slice, CancellationToken token)
     {
         if (source.Origin != "userSource" || slice.Stats.BodiesScanned <= 1) return null;
         var tree = edit.Body.SyntaxTree;
@@ -202,10 +182,7 @@ public sealed class OperationDependencyCollector
             edit.Previous.SyntaxTree.GetLineSpan(edit.Before, token).EndLinePosition;
         var methodStart = edit.Body.Parent!.SpanStart;
         var changed = new OperationDependencyCollector(this).CollectCore([input], [tree], token, body: edit.Body);
-        var rows = changed.HarnessEvidence ?? changed.Evidence;
-        if (changed.Stats.BodiesScanned != 1 ||
-            Merge(primary, rows.Take(changed.Evidence.Count)) is not { } updated ||
-            Merge(extra, rows.Skip(changed.Evidence.Count)) is not { } additional) return null;
+        if (changed.Stats.BodiesScanned != 1 || Merge() is not { } updated) return null;
 
         var stats = changed.Stats with { BodiesScanned = slice.Stats.BodiesScanned };
         if (slice.Stats is not { UnresolvedOperations: 0, DynamicReferences: 0, CandidateOnlySymbols: 0 })
@@ -220,9 +197,9 @@ public sealed class OperationDependencyCollector
                 slice.Stats.CandidateOnlySymbols - old.CandidateOnlySymbols + stats.CandidateOnlySymbols);
         }
         PhaseMetrics.Count("operations.bodies-reused", slice.Stats.BodiesScanned - 1);
-        return new(updated, stats, additional.Count == 0 ? updated : [.. updated, .. additional]);
+        return new(updated, stats);
 
-        List<CollectedEvidence>? Merge(ArraySegment<CollectedEvidence> saved, IEnumerable<CollectedEvidence> inserted)
+        List<CollectedEvidence>? Merge()
         {
             var result = new List<CollectedEvidence>(saved.Count);
             var insertedRows = false;
@@ -235,7 +212,7 @@ public sealed class OperationDependencyCollector
                 if (!insertedRows && span.Start >= methodStart)
                 {
                     insertedRows = true;
-                    result.AddRange(inserted);
+                    result.AddRange(changed.Evidence);
                 }
                 if (edit.Before.Contains(new TextSpan(span.Start, span.Length))) continue;
                 if (rebase && span.Start >= edit.Before.End)
@@ -252,7 +229,7 @@ public sealed class OperationDependencyCollector
                 }
                 result.Add(row with { Evidence = evidence with { SourceContentHash = source.ContentHash } });
             }
-            if (!insertedRows) result.AddRange(inserted);
+            if (!insertedRows) result.AddRange(changed.Evidence);
             return result;
         }
     }
@@ -345,8 +322,6 @@ public sealed class OperationDependencyCollector
         var declarations = collectDeclarations ? new DeclarationDependencyCollector(_tree) : null;
         declarations?.Begin(cancellationToken);
         var results = new List<CollectedEvidence>();
-        var harnessOnlyEvidence = new List<CollectedEvidence>();
-        var extensionBindings = new List<(int Index, HarnessExtensionBinding Binding)>();
         var extensionDisplayChars = 0;
         var bodies = 0;
         var unresolved = 0;
@@ -382,8 +357,6 @@ public sealed class OperationDependencyCollector
                             input,
                             owner,
                             results,
-                            harnessOnlyEvidence,
-                            extensionBindings,
                             ref extensionDisplayChars,
                             ref unresolved,
                             ref dynamic,
@@ -422,14 +395,7 @@ public sealed class OperationDependencyCollector
         }
 
         var stats = new OperationCollectionStats(bodies, unresolved, dynamic, candidateOnly);
-        if (harnessOnlyEvidence.Count == 0 && extensionBindings.Count == 0)
-            return new(results, stats) { Declarations = declarations?.Finish() ?? [] };
-        var harness = new CollectedEvidence[results.Count + harnessOnlyEvidence.Count];
-        results.CopyTo(harness);
-        foreach (var (index, binding) in extensionBindings)
-            harness[index] = harness[index] with { ExtensionBinding = binding };
-        harnessOnlyEvidence.CopyTo(harness, results.Count);
-        return new(results, stats, Array.AsReadOnly(harness)) { Declarations = declarations?.Finish() ?? [] };
+        return new(results.AsReadOnly(), stats) { Declarations = declarations?.Finish() ?? [] };
     }
 
     /// <summary>
@@ -513,8 +479,6 @@ public sealed class OperationDependencyCollector
         SymbolIndexInput input,
         ISymbol? owner,
         List<CollectedEvidence> results,
-        List<CollectedEvidence> harnessOnlyEvidence,
-        List<(int Index, HarnessExtensionBinding Binding)> extensionBindings,
         ref int extensionDisplayChars,
         ref int unresolved,
         ref int dynamic,
@@ -572,10 +536,10 @@ public sealed class OperationDependencyCollector
                             binding = OmittedBinding("metadata-budget");
                         else extensionDisplayChars += chars;
                     }
-                    extensionBindings.Add((previousCount, binding));
+                    results[previousCount] = results[previousCount] with { ExtensionBinding = binding };
                 }
-                _tree.Endpoints.CollectInvocation(model, invocation, input, owner, harnessOnlyEvidence, cancellationToken);
-                CollectRegistration(model, invocation, info, input, owner, harnessOnlyEvidence, cancellationToken);
+                _tree.Endpoints.CollectInvocation(model, invocation, input, owner, results, cancellationToken);
+                CollectRegistration(model, invocation, info, input, owner, results, cancellationToken);
                 return;
             }
 
@@ -596,7 +560,7 @@ public sealed class OperationDependencyCollector
 
                 // Taking a delegate/event handler is a reference, not a call to its runtime target.
                 AddEvidence(input, owner, target.ContainingType, methodReference.Syntax,
-                    "memberAccess", harnessOnlyEvidence, member: target);
+                    "memberAccess", results, member: target);
                 return;
             }
 
@@ -1056,8 +1020,7 @@ public sealed class OperationDependencyCollector
             if (type is null) return;
             var sameType = ReferenceEquals(_lastType, type) && _lastVariant == variant;
             var id = sameType ? _source.TypeId : Identity.TypeId(variant, SymbolIndexBuilder.TypeKeyOf(type));
-            _source = new(id, sameType ? _source.NamespaceId : _tree.Index.Types.GetValueOrDefault(id)?.NamespaceId,
-                _tree.Resolver.ResolveMemberId(owner, variant), _tree.Resolver.ResolveCanonicalMemberId(owner, variant),
+            _source = new(id, _tree.Resolver.ResolveMemberId(owner, variant), _tree.Resolver.ResolveCanonicalMemberId(owner, variant),
                 PublicSurface.IsExternallyVisible(owner));
             _lastType = type;
             _lastOwner = owner;

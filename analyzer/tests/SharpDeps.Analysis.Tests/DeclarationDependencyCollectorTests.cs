@@ -186,11 +186,11 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
         var facts = collected.Evidence.Where(e => e.CanonicalTargetMemberId is not null).ToArray();
         Assert.Equal(3, facts.Length);
         var implementation = Assert.Single(facts, entry => entry.Evidence.Kind == "implements");
-        Assert.Equal(collected.Type("Hiding").Id, implementation.Evidence.SourceTypeId);
-        Assert.Equal(collected.Type("IContract").Id, implementation.Evidence.TargetTypeId);
+        Assert.Equal(collected.Type("Hiding").Id, implementation.Evidence.SourceEntityId);
+        Assert.Equal(collected.Type("IContract").Id, implementation.Evidence.TargetEntityId);
         Assert.All(facts.Except([implementation]), entry =>
         {
-            Assert.Equal(collected.Type("Outside").Id, entry.Evidence.SourceTypeId);
+            Assert.Equal(collected.Type("Outside").Id, entry.Evidence.SourceEntityId);
             Assert.True(entry.TargetIsExternal);
             Assert.Null(entry.TargetVariantId);
             var target = Assert.IsType<HarnessTargetSymbol>(entry.TargetSymbol);
@@ -202,7 +202,7 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
         var objectOverride = Assert.Single(facts, entry => entry.Evidence.Kind == "overrides");
         Assert.Equal("ToString", objectOverride.TargetSymbol!.Name);
         Assert.DoesNotContain(collected.Evidence, entry => entry.CanonicalTargetMemberId == null &&
-            entry.Evidence.TargetTypeId == objectOverride.Evidence.TargetTypeId);
+            entry.Evidence.TargetEntityId == objectOverride.Evidence.TargetEntityId);
         Assert.Equal("Dispose", Assert.Single(facts, entry => entry.Evidence.Kind == "implements_explicitly").TargetSymbol!.Name);
     }
 
@@ -293,7 +293,7 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
         {
             var symbol = Assert.IsType<HarnessTargetSymbol>(entry.TargetSymbol);
             Assert.Equal("type", symbol.Kind);
-            Assert.Equal(entry.Evidence.TargetTypeId, symbol.LegacyTypeId);
+            Assert.Equal(entry.Evidence.TargetEntityId, symbol.LegacyTypeId);
             Assert.Null(symbol.LegacyMemberId);
             Assert.Equal(symbol.TypeCanonicalSignature, symbol.CanonicalSignature);
             Assert.Equal(symbol.TypeName, symbol.Name);
@@ -553,17 +553,13 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
                 }
                 """));
 
+        var order = collected.Type("Sample.First.Order");
         var self = Assert.Single(collected.For("Sample.First.Order", "Sample.First.Order"));
-        Assert.True(self.IsSelfReference);
-        Assert.True(self.SameNamespace);
-        Assert.True(self.SameProjectVariant);
-
-        var neighbour = Assert.Single(collected.For("Sample.First.Neighbour", "Sample.First.Order"));
-        Assert.True(neighbour.SameNamespace);
-        Assert.False(neighbour.IsSelfReference);
-
-        var far = Assert.Single(collected.For("Sample.Second.Far", "Sample.First.Order"));
-        Assert.False(far.SameNamespace);
+        Assert.Equal(self.SourceVariantId, self.TargetVariantId);
+        Assert.Single(collected.For("Sample.First.Neighbour", "Sample.First.Order"));
+        Assert.Equal(order.NamespaceId, collected.Type("Sample.First.Neighbour").NamespaceId);
+        Assert.Single(collected.For("Sample.Second.Far", "Sample.First.Order"));
+        Assert.NotEqual(order.NamespaceId, collected.Type("Sample.Second.Far").NamespaceId);
     }
 
     [Fact]
@@ -627,7 +623,7 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
         Assert.Equal("implements", implementation.Evidence.Kind);
         Assert.Equal("resolved", implementation.Evidence.Confidence);
         Assert.True(implementation.Evidence.PublicSurface);
-        Assert.False(implementation.SameNamespace);
+        Assert.NotEqual(orderStore.NamespaceId, index.Types.Single(t => t.Id == implementation.Evidence.TargetEntityId).NamespaceId);
         Assert.False(implementation.TargetIsExternal);
         // Infrastructure/OrderStore.cs: "public sealed class OrderStore : IOrderStore"
         // is the fifth line, so the interface token is on 0-based line 4.

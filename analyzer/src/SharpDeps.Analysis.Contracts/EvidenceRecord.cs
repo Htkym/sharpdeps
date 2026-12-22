@@ -23,9 +23,7 @@ public sealed record EvidenceRecord(
     string RelationId,
     string SourceEntityId,
     string TargetEntityId,
-    string? SourceTypeId,
     string? SourceMemberId,
-    string? TargetTypeId,
     string? TargetMemberId,
     string Kind,
     string Origin,
@@ -34,5 +32,4 @@ public sealed record EvidenceRecord(
     MappedLocation? MappedLocation,
     string SourceContentHash,
     string Confidence,
-    bool PublicSurface,
-    string? Snippet);
+    bool PublicSurface);

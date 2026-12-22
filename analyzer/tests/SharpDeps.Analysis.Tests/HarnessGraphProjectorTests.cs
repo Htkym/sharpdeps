@@ -1077,7 +1077,7 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         var projects = inputs.Select(i => new HarnessProjectVariant(i.VariantId,
             HarnessIdentity.ProjectId(Workspace, i.ProjectName + ".csproj"), i.ProjectName,
             i.VariantId == "sample9" ? "net9.0" : "net10.0", "Debug")).ToArray();
-        var evidence = collected.HarnessEvidence ?? collected.Evidence;
+        var evidence = collected.Evidence;
         if (includeDeclarations)
         {
             var declaration = new DeclarationDependencyCollector(resolver, documents, index, "fixture").Collect(inputs);

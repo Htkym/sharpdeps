@@ -777,7 +777,7 @@ public static partial class CliIndexer
                 var collected = collector.CollectProject(input, cancellation, priorFacts?.Operations,
                     priorFacts?.Evidence, priorHashes, rebindOperations: consumer);
                 PhaseMetrics.Count("operations.trees-reused", collected.ReusedTrees);
-                var ownEvidence = collected.Declarations.Concat(collected.HarnessEvidence ?? collected.Evidence).ToArray();
+                var ownEvidence = collected.Declarations.Concat(collected.Evidence).ToArray();
                 extractions[input.VariantId] = new(symbolParts[input.VariantId], ownEvidence, collected.Stats, collected.Partition);
                 return ValueTask.CompletedTask;
             });

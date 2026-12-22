@@ -10,9 +10,7 @@ using SharpDeps.Analysis.Contracts.Harness;
 public sealed record CollectedEvidence(
     EvidenceRecord Evidence,
     string SourceVariantId,
-    string? SourceNamespaceId,
     string? TargetVariantId,
-    string? TargetNamespaceId,
     bool TargetIsExternal,
     string? CanonicalSourceMemberId = null,
     string? CanonicalTargetMemberId = null,
@@ -22,21 +20,8 @@ public sealed record CollectedEvidence(
     IReadOnlyList<HarnessDeclarationOwner>? HarnessDeclarationOwners = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] HarnessExtensionBinding? ExtensionBinding = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] HarnessHttpGetDeclaration? HttpGetDeclaration = null,
-    string? Route = null)
-{
-    /// <summary>A type that depends on itself must not be reported as a cycle.</summary>
-    public bool IsSelfReference => Evidence.SourceEntityId == Evidence.TargetEntityId;
+    string? Route = null);
 
-    /// <summary>Same namespace: aggregation must not turn this into a namespace self-edge.</summary>
-    public bool SameNamespace
-        => SourceNamespaceId is not null && SourceNamespaceId == TargetNamespaceId;
-
-    /// <summary>Same project variant: aggregation must not turn this into a project self-edge.</summary>
-    public bool SameProjectVariant
-        => SourceVariantId == TargetVariantId;
-}
-
-/// <summary>Owner-specific declaration provenance, separate from legacy type aggregation.</summary>
 public sealed record HarnessDeclarationOwner(string? SourceMemberId, bool PublicSurface);
 
 /// <summary>Normalized external identity inputs; legacy hashes are lookup keys, not signatures.</summary>
@@ -55,28 +40,14 @@ public sealed record HarnessTargetSymbol(
 
 /// <summary>Effective accessibility, including the containing types.</summary>
 public static class PublicSurface
-{    public static bool IsExternallyVisible(ISymbol? symbol)
+{
+    public static bool IsExternallyVisible(ISymbol? symbol)
     {
         for (var current = symbol; current is not null; current = current.ContainingType)
-        {
-            if (!IsExternallyVisibleAccessibility(current))
-            {
+            if (current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal))
                 return false;
-            }
-        }
-
         return symbol is not null;
     }
-
-    private static bool IsExternallyVisibleAccessibility(ISymbol symbol) => symbol.DeclaredAccessibility switch
-    {
-        Microsoft.CodeAnalysis.Accessibility.Public => true,
-        Microsoft.CodeAnalysis.Accessibility.Protected => true,
-        Microsoft.CodeAnalysis.Accessibility.ProtectedOrInternal => true,
-        // A file-local type reports NotApplicable; everything else here is internal,
-        // private, or private-protected and therefore not external surface.
-        _ => false
-    };
 }
 
 internal sealed class EvidenceTree(SymbolResolver resolver, SourceDocumentRegistry documents,
@@ -120,7 +91,7 @@ internal sealed class EvidenceTree(SymbolResolver resolver, SourceDocumentRegist
         => new(span.Start, span.Length, lines.StartLinePosition.Line, lines.StartLinePosition.Character,
             lines.EndLinePosition.Line, lines.EndLinePosition.Character);
 
-    internal readonly record struct Owner(string TypeId, string? NamespaceId, string? MemberId, string? CanonicalId, bool PublicSurface);
+    internal readonly record struct Owner(string TypeId, string? MemberId, string? CanonicalId, bool PublicSurface);
 
     internal CollectedEvidence? TypeReference(string variant, Owner source, ITypeSymbol target, SyntaxNode syntax, string kind,
         bool declaration, ISymbol? member = null, string? access = null)
@@ -144,14 +115,9 @@ internal sealed class EvidenceTree(SymbolResolver resolver, SourceDocumentRegist
         var hash = declaration ? index.Hashes.GetValueOrDefault(document.Id, document.ContentHash) : document.ContentHash;
 
         return new CollectedEvidence(
-            new EvidenceRecord(id, relation, source.TypeId, targetId, source.TypeId, source.MemberId,
-                targetId, resolver.ResolveMemberId(member, variant), kind, document.Origin, document.Id,
-                span, mapped, hash, "resolved", source.PublicSurface, null),
-            SourceVariantId: variant,
-            SourceNamespaceId: source.NamespaceId,
-            TargetVariantId: targetType?.ProjectVariantId,
-            TargetNamespaceId: targetType?.NamespaceId,
-            TargetIsExternal: external,
+            new(id, relation, source.TypeId, targetId, source.MemberId, resolver.ResolveMemberId(member, variant),
+                kind, document.Origin, document.Id, span, mapped, hash, "resolved", source.PublicSurface),
+            variant, targetType?.ProjectVariantId, external,
             CanonicalSourceMemberId: source.CanonicalId,
             CanonicalTargetMemberId: resolver.ResolveCanonicalTargetMemberId(member, variant),
             Access: access,
