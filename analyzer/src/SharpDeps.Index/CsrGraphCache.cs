@@ -32,6 +32,7 @@ internal sealed class CsrGraphCache
     private readonly Dictionary<int,List<Edge>> outgoingChanges = [], incomingChanges = [];
     private readonly record struct ImpactStep(int Sid, bool ViaImplementation, bool First);
     private ImpactStep[]? spareQueue;
+    private byte[]? spareSeen;
     private long BaseEpoch { get; init; }
 
     internal bool IsTest(int sid) => sid >= 0 && sid < tests.Length && tests[sid];
@@ -296,7 +297,7 @@ internal sealed class CsrGraphCache
     internal void Impact(IEnumerable<int> roots, Action<int> reached, CancellationToken token)
     {
         const byte via = 1, direct = 2, members = 4;
-        var seen = new byte[forward.Length];
+        var seen = Interlocked.Exchange(ref spareSeen, null) ?? new byte[forward.Length];
         var queue = Interlocked.Exchange(ref spareQueue, null) ?? new ImpactStep[256];
         var count = 0;
         foreach (var root in roots) Visit(root, true);
@@ -330,6 +331,8 @@ internal sealed class CsrGraphCache
             }
         }
 
+        Array.Clear(seen);
+        Volatile.Write(ref spareSeen, seen);
         Volatile.Write(ref spareQueue, queue);
 
         bool HasOutgoing(int id, byte direction)

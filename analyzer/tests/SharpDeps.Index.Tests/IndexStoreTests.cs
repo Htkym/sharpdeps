@@ -849,6 +849,24 @@ public sealed class IndexStoreTests
         edges.OrderBy(e => e.Source).ThenBy(e => e.Target).ThenBy(e => e.Kind));
 
     [Fact]
+    public void InterruptedAndOverlappingImpactQueriesDoNotShareVisitedNodes()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var graph = new CsrGraphCache(Pack([new(2,1,4), new(3,2,4)]), token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var nested = new List<int>();
+        Assert.Throws<OperationCanceledException>(() => graph.Impact([1], _ =>
+        {
+            graph.Impact([2], nested.Add, token);
+            stop.Cancel();
+        }, stop.Token));
+        Assert.Equal([2,3], nested);
+        var next = new List<int>();
+        graph.Impact([1], next.Add, token);
+        Assert.Equal([1,2,3], next);
+    }
+
+    [Fact]
     public void DirectPathAfterImplementationReachesMembersAndPropagatesToTheContainingTypeOnce()
     {
         var token = TestContext.Current.CancellationToken;
