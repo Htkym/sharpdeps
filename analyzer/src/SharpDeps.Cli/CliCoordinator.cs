@@ -19,6 +19,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
     private readonly Task runner;
     private readonly Task listener;
     private long desiredRevision;
+    private Action? interruptScan;
     private long committedRevision;
     private CoordinatorResult? committed;
     private string state = "idle";
@@ -72,6 +73,12 @@ internal sealed class CliCoordinator : IAsyncDisposable
             committed, watchError);
     }
 
+    private void AdvanceRevision()
+    {
+        desiredRevision = checked(desiredRevision + 1);
+        interruptScan?.Invoke();
+    }
+
     internal void StartWatch(CoordinatorUpdate selection, TimeSpan resyncPeriod, bool nativeNotifications = true)
     {
         lock (gate)
@@ -80,7 +87,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
             watch = new(this, selection, resyncPeriod);
             if (!nativeNotifications)
                 watch.SetNotificationsEnabled(false);
-            desiredRevision = checked(desiredRevision + 1);
+            AdvanceRevision();
             state = "dirty";
             watch.Start();
         }
@@ -93,7 +100,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
         lock (gate)
         {
             if (stopping || !ReferenceEquals(watch, source)) return;
-            desiredRevision = checked(desiredRevision + 1);
+            AdvanceRevision();
             if (state != "updating") state = "dirty";
         }
     }
@@ -117,7 +124,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
             watch = null;
             if (stoppedWatch is not null)
             {
-                desiredRevision = checked(desiredRevision + 1);
+                AdvanceRevision();
                 if (!stopping && state != "updating") state = "dirty";
                 watchError = null;
             }
@@ -142,7 +149,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
             {
                 batch = new(update, verifyWatchInputs);
                 pending.Add(batch);
-                if (verifyWatchInputs == null) desiredRevision = checked(desiredRevision + 1);
+                if (verifyWatchInputs == null) AdvanceRevision();
                 signal.Release();
             }
             batch.Waiters.Add(waiter);
@@ -183,17 +190,40 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 operation.CancelAfter(TimeSpan.FromSeconds(CliIndexOptions.MaximumTimeoutSeconds));
                 using var metrics = PhaseMetrics.TryStart(batch.Update.Options.MetricsDirectory, batch.VerifyWatchInputs is null ? "index.update" : "index.watch-update", batch.Update.Options.Root);
                 CliIndexBuild? built = null;
+                Task? interrupted = null;
                 try
                 {
-                    batch.VerifyWatchInputs?.Invoke(operation.Token);
                     var monitor = Watch;
                     var revision = monitor?.Revision ?? 0;
                     if (batch.VerifyWatchInputs != null || executor != null && !batch.Update.Full && writer.CanReadSnapshot)
                     {
                         using var plan = PhaseMetrics.Measure("sync.plan");
                         if (monitor?.NeedsReconciliation == true) batch.Update = batch.Update.RecheckInputs();
-                        batch.Update = monitor?.Plan(batch.Update, revision, operation.Token)
-                            ?? IncrementalSyncPlanner.Plan(batch.Attempts == 0 ? batch.Update : batch.Update.RecheckInputs(), operation.Token);
+                        var periodic = batch.VerifyWatchInputs != null && batch.Update.Options.RecheckContentHashes;
+                        if (periodic)
+                        {
+                            lock (gate)
+                            {
+                                if (captured != desiredRevision || pending.Any(b => b.VerifyWatchInputs == null))
+                                    throw new CliFailure("COORDINATOR_SUPERSEDED", 3);
+                                interruptScan = () => interrupted ??= operation.CancelAsync();
+                            }
+                        }
+                        try
+                        {
+                            batch.VerifyWatchInputs?.Invoke(operation.Token);
+                            batch.Update = monitor?.Plan(batch.Update, revision, operation.Token)
+                                ?? IncrementalSyncPlanner.Plan(batch.Attempts == 0 ? batch.Update : batch.Update.RecheckInputs(), operation.Token);
+                        }
+                        finally
+                        {
+                            if (periodic)
+                            {
+                                lock (gate) interruptScan = null;
+                                if (interrupted != null) await interrupted;
+                            }
+                        }
+                        operation.Token.ThrowIfCancellationRequested();
                     }
                     var unchanged = executor != null && batch.Update.Noop is { } previous
                         && IncrementalSyncPlanner.Current(writer, previous, operation.Token);
@@ -239,7 +269,8 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 catch (Exception error)
                 {
                     metrics?.Fail(error is OperationCanceledException);
-                    var code = ErrorCode(error, lifetime.IsCancellationRequested);
+                    var code = interrupted != null && error is OperationCanceledException && !lifetime.IsCancellationRequested
+                        ? "COORDINATOR_SUPERSEDED" : ErrorCode(error, lifetime.IsCancellationRequested);
                     lock (gate)
                     {
                         // Guard failures and known newer input get one bounded fresh extraction.
@@ -260,7 +291,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                                     batch.Update = batch.Update.RecheckInputs();
                                     pending.Add(batch);
                                 }
-                                desiredRevision = checked(desiredRevision + 1);
+                                AdvanceRevision();
                             }
                             else
                             {

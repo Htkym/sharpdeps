@@ -193,6 +193,36 @@ public sealed partial class IncrementalSyncTests : IDisposable
     }
 
     [Fact]
+    public async Task ExplicitSyncInterruptsOnlyTheObsoletePeriodicScan()
+    {
+        using var writer = await RestoreAndOpenWriterAsync();
+        var first = await PublishInitialAsync(writer, token);
+        await using var owner = new CliCoordinator(writer);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var watch = owner.UpdateAsync(new(options with { RecheckContentHashes = true }, false), "watch", token, scan =>
+        {
+            if (started.TrySetResult(scan)) release.Wait(scan);
+        });
+        var scanning = await started.Task.WaitAsync(token);
+        Task<CoordinatorReply> save;
+        try
+        {
+            var timestamp = File.GetLastWriteTimeUtc(GuidePath);
+            File.WriteAllText(GuidePath, File.ReadAllText(GuidePath).Replace("# Guide", "# Topic"));
+            File.SetLastWriteTimeUtc(GuidePath, timestamp);
+            save = owner.UpdateAsync(new(options, false), "save", token);
+            Assert.True(scanning.IsCancellationRequested);
+        }
+        finally { release.Set(); }
+        Assert.Equal("COORDINATOR_SUPERSEDED", (await watch).ErrorCode);
+        Assert.Null((await save).ErrorCode);
+        using var reader = OpenReader(token);
+        Assert.NotEmpty(reader.Search("Topic", token: token));
+        Assert.Equal(first.Snapshot.Graph.Generation + 1, reader.Generation);
+    }
+
+    [Fact]
     public async Task SupersededWatchStartupStillChecksBytesWithPreservedTimestamps()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
