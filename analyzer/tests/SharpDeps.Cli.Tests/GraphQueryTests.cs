@@ -70,6 +70,7 @@ public sealed partial class IncrementalSyncTests
         }
         foreach (var tool in new[] { "read", "inspect" })
         {
+            using var editor = File.OpenHandle(code, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
             var result = Query(tool, id);
             var text = result.GetProperty("text").GetString();
             Assert.Contains("[dirty-remapped: run sync to refresh callers]", text);

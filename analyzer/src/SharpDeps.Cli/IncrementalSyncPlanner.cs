@@ -1,6 +1,7 @@
 namespace SharpDeps.Cli;
 
 using System.Security.Cryptography;
+using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Index;
 
 internal sealed record SyncPlan(long Generation, string[] Inputs, string[] Changed, bool Rebuild, string? TrackedKey = null)
@@ -147,7 +148,7 @@ internal static class IncrementalSyncPlanner
         if (!recheckContent && HasSameStamp(file, info)) return true;
         if (!info.Exists || file.ByteLength != info.Length) return false;
         CliPaths.RejectLinks(info.FullName);
-        using var stream = info.OpenRead();
+        using var stream = WorkspaceFile.OpenRead(info.FullName);
         return Convert.ToHexString(SHA256.HashData(stream)).Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase);
     }
 

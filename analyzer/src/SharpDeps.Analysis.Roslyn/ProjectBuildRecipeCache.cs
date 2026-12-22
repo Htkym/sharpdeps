@@ -15,6 +15,7 @@ using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 using SharpDeps.Analysis.Core.Diagnostics;
 using SharpDeps.Analysis.Core.Identity;
+using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Analysis.Roslyn.Evidence;
 using SharpDeps.Analysis.Roslyn.Symbols;
 
@@ -714,12 +715,10 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
     internal static SourceText Read(string path, SourceHashAlgorithm algorithm, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
+        using var input = WorkspaceFile.OpenRead(path);
         var length = input.Length;
         if (length > 32 * 1024) return SourceText.From(input, checksumAlgorithm: algorithm);
-        var buffer = new byte[(int)length];
-        input.ReadExactly(buffer);
-        if (input.Length != length) throw new IOException("Compiler input changed while reading.");
+        var buffer = WorkspaceFile.Read(input, length);
         if (buffer is [0 or 0xFE or 0xFF, ..])
             return SourceText.From(new MemoryStream(buffer), checksumAlgorithm: algorithm);
         return SourceText.From(buffer, buffer.Length, checksumAlgorithm: algorithm);
@@ -732,13 +731,8 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         if (previous.ChecksumAlgorithm == algorithm && previous.Encoding is { } before && next.Encoding is { } after
             && before.WebName == after.WebName && before.Preamble.SequenceEqual(after.Preamble))
         {
-            var oldText = previous.ToString().AsSpan();
-            var text = next.ToString().AsSpan();
-            var start = oldText.CommonPrefixLength(text);
-            var suffix = 0;
-            while (suffix < Math.Min(oldText.Length, text.Length) - start && oldText[^(suffix + 1)] == text[^(suffix + 1)])
-                suffix++;
-            var change = new TextChange(TextSpan.FromBounds(start, oldText.Length - suffix), text[start..^suffix].ToString());
+            var (start, end, replacement) = WorkspaceFile.Change(previous.ToString(), next.ToString());
+            var change = new TextChange(TextSpan.FromBounds(start, end), replacement);
             var updated = previous.WithChanges(change);
             if (updated.GetChecksum().AsSpan().SequenceEqual(next.GetChecksum().AsSpan())) next = updated;
         }

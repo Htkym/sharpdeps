@@ -17,22 +17,19 @@ internal sealed class SourceFile(string text, bool changed)
     internal static SourceFile Open(string root, string path, byte[] hash, long size, SourceFile? previous, CancellationToken token)
     {
         IndexSnapshotValidator.ValidateRelativePath(path);
-        using var stream = File.OpenRead(IndexPaths.Absolute(Path.Combine(root,path)));
-        if (stream.Length > IndexSnapshotValidator.MaximumInputFileBytes || size is < 0 or > IndexSnapshotValidator.MaximumInputFileBytes)
+        using var stream = WorkspaceFile.OpenRead(IndexPaths.Absolute(Path.Combine(root,path)));
+        var length = stream.Length;
+        if (length > IndexSnapshotValidator.MaximumInputFileBytes || size is < 0 or > IndexSnapshotValidator.MaximumInputFileBytes)
             throw new IndexStoreException("SOURCE_CHANGED_SINCE_STAGING",$"Source exceeds the reading limit: {path}.");
-        var bytes = new byte[checked((int)stream.Length)];
-        stream.ReadExactly(bytes);
+        var bytes = WorkspaceFile.Read(stream, length);
         var text = SourceTextEncoding.Decode(bytes);
         var changed = bytes.Length != size || !SHA256.HashData(bytes).AsSpan().SequenceEqual(hash);
         if (changed && previous?.Text == text) return previous;
         var current = new SourceFile(text, changed);
         if (current.Changed && previous?.syntax is { } tree)
         {
-            var before = previous.Text;
-            var start = text.AsSpan().CommonPrefixLength(before);
-            var tail = 0;
-            while (tail < Math.Min(before.Length,text.Length) - start && before[^(tail+1)] == text[^(tail+1)]) tail++;
-            var edit = new TextChange(new TextSpan(start,before.Length - start - tail), text[start..^tail]);
+            var (start, end, replacement) = WorkspaceFile.Change(previous.Text, text);
+            var edit = new TextChange(TextSpan.FromBounds(start, end), replacement);
             current.syntax = tree.WithChangedText(tree.GetText(token).WithChanges(edit));
         }
         return current;

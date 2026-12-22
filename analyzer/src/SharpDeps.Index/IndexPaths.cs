@@ -99,7 +99,7 @@ internal static class IndexPaths
             {
                 if (input.ByteLength is < 0 or > IndexSnapshotValidator.MaximumInputFileBytes) Changed();
                 var size = checked((int)input.ByteLength);
-                using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, WorkspaceFile.Sharing);
                 var buffer = ArrayPool<byte>.Shared.Rent(size + 1);
                 try
                 {

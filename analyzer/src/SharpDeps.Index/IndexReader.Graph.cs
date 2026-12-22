@@ -3,6 +3,7 @@ namespace SharpDeps.Index;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using SharpDeps.Analysis.Core.Text;
 using Edge = SharpDeps.Index.CsrGraphCache.Edge;
 
 public static class IndexTools
@@ -421,7 +422,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
                 changed = !file.Exists || file.Length != rows.GetInt64(0) || file.Length > IndexSnapshotValidator.MaximumInputFileBytes;
                 if (!changed && Flag("trusted"))
                 {
-                    using var stream = file.OpenRead();
+                    using var stream = WorkspaceFile.OpenRead(file.FullName);
                     changed = !SHA256.HashData(stream).AsSpan().SequenceEqual((byte[])rows[2]);
                 }
                 else if (!changed) changed = (file.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100 != rows.GetInt64(1);

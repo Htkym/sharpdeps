@@ -320,9 +320,14 @@ public sealed partial class IncrementalSyncTests
         await Observe(1, "tier2-full");
         await Observe(1, "noop");
         fixture.WriteLibrary("System.Math.Abs(1)", 0);
+        using var code = Edit("Library/Library.cs");
         await Observe(2, "tier1a-local");
         File.WriteAllText(Path.Combine(fixture.Root, "Guide.md"), "# 保存");
+        using var guide = Edit("Guide.md");
         await Observe(3, "markdown-delta");
+
+        Microsoft.Win32.SafeHandles.SafeFileHandle Edit(string path)
+            => File.OpenHandle(Path.Combine(fixture.Root, path), FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
 
         async Task Observe(long epoch, string mode)
         {

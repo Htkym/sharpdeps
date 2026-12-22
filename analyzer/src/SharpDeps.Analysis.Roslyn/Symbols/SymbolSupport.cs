@@ -2,6 +2,7 @@ namespace SharpDeps.Analysis.Roslyn.Symbols;
 
 using SharpDeps.Analysis.Contracts;
 using SharpDeps.Analysis.Core.Identity;
+using SharpDeps.Analysis.Core.Text;
 
 /// <summary>
 /// A generated document cannot be registered under one stable identity. The code
@@ -73,7 +74,8 @@ public sealed partial class SourceDocumentRegistry
         byte[] bytes;
         try
         {
-            bytes = File.ReadAllBytes(normalized);
+            using var stream = WorkspaceFile.OpenRead(normalized);
+            bytes = WorkspaceFile.Read(stream, stream.Length);
         }
         catch
         {

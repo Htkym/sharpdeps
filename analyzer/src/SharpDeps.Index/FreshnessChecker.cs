@@ -1,6 +1,7 @@
 namespace SharpDeps.Index;
 
 using System.Security.Cryptography;
+using SharpDeps.Analysis.Core.Text;
 
 internal sealed class FreshnessChecker
 {
@@ -63,7 +64,7 @@ internal sealed class FreshnessChecker
                 }
                 if (file.Length > IndexSnapshotValidator.MaximumInputFileBytes) return false;
                 IndexPaths.RejectLinks(file.FullName);
-                using var stream = file.OpenRead();
+                using var stream = WorkspaceFile.OpenRead(file.FullName);
                 return SHA256.HashData(stream).AsSpan().SequenceEqual(input.Hash);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or IndexStoreException)

@@ -206,7 +206,11 @@ internal sealed class CliCoordinator : IAsyncDisposable
                     }
                     var unchanged = executor != null && batch.Update.Noop is { } previous
                         && Current(previous, operation.Token);
-                    if (!unchanged) built = await build(batch.Update, operation.Token);
+                    if (!unchanged)
+                    {
+                        batch.VerifyWatchInputs?.Invoke(operation.Token);
+                        built = await build(batch.Update, operation.Token);
+                    }
                     lock (gate)
                     {
                         if (stopping) throw new CliFailure("COORDINATOR_STOPPING", 6);

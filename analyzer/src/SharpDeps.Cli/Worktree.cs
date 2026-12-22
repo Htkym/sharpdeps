@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using Microsoft.CodeAnalysis;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
+using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Analysis.Roslyn.Evidence;
 using SharpDeps.Analysis.Roslyn.Symbols;
@@ -49,7 +50,7 @@ public static partial class CliIndexer
             var absolute = paths[relative];
             if (saved.TryGetValue(relative, out var old))
             {
-                using var stream = File.OpenRead(absolute);
+                using var stream = WorkspaceFile.OpenRead(absolute);
                 if (stream.Length == old.ByteLength && SHA256.HashData(stream).AsSpan().SequenceEqual(Convert.FromHexString(old.ContentHash))) return;
             }
             var input = await ReadInput(absolute, cancellation);

@@ -2,6 +2,7 @@ namespace SharpDeps.Cli;
 
 using System.Security.Cryptography;
 using SharpDeps.Analysis.Contracts;
+using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Analysis.Roslyn;
 using SharpDeps.Analysis.Roslyn.Evidence;
 using SharpDeps.Analysis.Roslyn.Symbols;
@@ -114,7 +115,7 @@ internal static class CliProjectReuse
 
         static byte[] FileHash(string path)
         {
-            using var input = File.OpenRead(path);
+            using var input = WorkspaceFile.OpenRead(path);
             return SHA256.HashData(input);
         }
     }

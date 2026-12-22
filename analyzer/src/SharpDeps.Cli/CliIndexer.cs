@@ -1510,7 +1510,7 @@ public static partial class CliIndexer
         string path, CancellationToken token, Action<long>? reserve = null)
     {
         RejectLinks(path);
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, useAsync: true);
+        using var stream = WorkspaceFile.OpenRead(path, useAsync: true);
         using var readMetrics = PhaseMetrics.ObserveRead(PhaseMetrics.ReadCategory.Workspace, stream);
         var length = stream.Length;
         if (length > IndexSnapshotValidator.MaximumInputFileBytes)

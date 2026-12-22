@@ -8,6 +8,7 @@ using Microsoft.Build.Framework;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
 using SharpDeps.Analysis.Core.Diagnostics;
+using SharpDeps.Analysis.Core.Text;
 
 namespace SharpDeps.Analysis.Roslyn;
 
@@ -33,7 +34,7 @@ internal static class DesignTimeSolution
 
         private static byte[] Hash(string path)
         {
-            using var stream = File.OpenRead(path);
+            using var stream = WorkspaceFile.OpenRead(path);
             return SHA256.HashData(stream);
         }
 
