@@ -14,6 +14,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 using SharpDeps.Analysis.Core.Diagnostics;
+using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Roslyn.Evidence;
 using SharpDeps.Analysis.Roslyn.Symbols;
 
@@ -96,7 +97,7 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
         }
         if (generated.Any(d => d.GeneratorIdentity == interop) && !imports) return null;
         var bits = prior?.ToArray() ?? new byte[Math.Clamp(names.Count * 2, 64, 16384)];
-        foreach (var name in names) CheckBinding(bits, name, add: true);
+        foreach (var name in names) SymbolNameFilter.Check(bits, name, add: true);
         return bits;
     }
 
@@ -114,21 +115,6 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
             && (type.SpecialType is SpecialType.System_Int32 or SpecialType.System_String or SpecialType.System_IntPtr
                 or SpecialType.System_UIntPtr || type is INamedTypeSymbol { TypeArguments: [{ SpecialType: SpecialType.System_Byte }] } span
                 && SymbolEqualityComparer.Default.Equals(span.OriginalDefinition, compilation.GetTypeByMetadataName("System.Span`1")));
-    }
-
-    internal static bool CheckBinding(byte[] bits, string name, bool add = false)
-    {
-        uint hash = 2166136261;
-        foreach (var ch in name) hash = unchecked((hash ^ ch) * 16777619);
-        var step = (hash >> 16) | 1;
-        for (var i = 0; i < 5; i++, hash = unchecked(hash + step))
-        {
-            var index = (int)(hash % (bits.Length * 8));
-            var mask = (byte)(1 << (index & 7));
-            if (add) bits[index >> 3] |= mask;
-            else if ((bits[index >> 3] & mask) == 0) return false;
-        }
-        return true;
     }
 
     internal static bool CanIgnoreBody(SyntaxNode body) => !body.ContainsDirectives &&
@@ -508,8 +494,8 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             recipe.Usings.Any(u => names.Members.Any(u.Contains) || names.BaseTypes.Any(u.Contains)))
             return ApiImpact.Binding;
         if (recipe.BindingFilter is { Length: >= 64 and <= 16384 } bits &&
-            !names.Members.Any(n => ProjectBuildRecipe.CheckBinding(bits, n)) &&
-            !names.BaseTypes.Any(n => ProjectBuildRecipe.CheckBinding(bits, ":" + n))) return ApiImpact.None;
+            !names.Members.Any(n => SymbolNameFilter.Check(bits, n)) &&
+            !names.BaseTypes.Any(n => SymbolNameFilter.Check(bits, ":" + n))) return ApiImpact.None;
         var generate = !recipe.SupportsLiteralReuse;
         var parse = new CSharpParseOptions(recipe.LanguageVersion, recipe.DocumentationMode, preprocessorSymbols: recipe.Defines);
         foreach (var source in generated)

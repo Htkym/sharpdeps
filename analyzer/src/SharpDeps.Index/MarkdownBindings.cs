@@ -8,23 +8,41 @@ using System.Text.Json;
 internal static class MarkdownBindings
 {
     private sealed record Binding(IndexReuseSymbol Symbol, HarnessNodeKind Kind, int Sid);
-    private sealed record Catalog(string Workspace, byte[] Revision, Dictionary<string,int> Paths, ILookup<string, Binding> Names);
+    private sealed record Catalog(string Workspace, byte[] Revision, Dictionary<string,int> Paths, Group[] Groups);
     private static volatile Catalog? recent;
+    private const int GroupSize = 128;
+    private const int FilterSize = 2048;
 
-    private static Catalog Remember(string workspace, byte[] revision, Dictionary<string,int> paths, Binding[] bindings)
+    private sealed record Group(byte[] Filter, int Length, byte[] Data)
     {
-        var names = bindings.SelectMany(b => Keys(b.Symbol), (binding, key) => (binding, key))
-            .ToLookup(pair => pair.key, pair => pair.binding, StringComparer.Ordinal);
-        return recent = new(workspace, revision, paths, names);
+        private volatile Binding[]? decoded;
 
-        static IEnumerable<string> Keys(IndexReuseSymbol symbol)
+        internal Binding[] Candidates(HashSet<string> names, CancellationToken token)
         {
-            yield return symbol.NodeId;
-            yield return symbol.FullName;
-            if (symbol.ShortName != symbol.FullName) yield return symbol.ShortName;
-            if (symbol.DocumentationId != null) yield return symbol.DocumentationId;
-            if (symbol.SourceId != null) yield return symbol.SourceId;
+            token.ThrowIfCancellationRequested();
+            if (names.Count <= GroupSize && !names.Any(key => SymbolNameFilter.Check(Filter, key))) return [];
+            if (decoded is { } cached) return cached;
+            using var reader = new SnapshotDecoder(new MemoryStream(IndexDatabase.Expand(Data,Length)), token);
+            var bindings = reader.RequiredItems(() =>
+            {
+                var node = reader.Required();
+                var sid = reader.Read7BitEncodedInt();
+                var kind = (HarnessNodeKind)reader.Read7BitEncodedInt();
+                return new Binding(new(node, reader.Required(), reader.Required(), reader.Text(),
+                    reader.Text(), reader.Text(), reader.Text(), reader.Text()), kind, sid);
+            });
+            if (bindings.Length is 0 or > GroupSize || reader.BaseStream.Position != Length) throw new InvalidDataException();
+            return decoded = bindings;
         }
+    }
+
+    private static IEnumerable<string> Keys(IndexReuseSymbol symbol)
+    {
+        yield return symbol.NodeId;
+        yield return symbol.FullName;
+        if (symbol.ShortName != symbol.FullName) yield return symbol.ShortName;
+        if (symbol.DocumentationId != null) yield return symbol.DocumentationId;
+        if (symbol.SourceId != null) yield return symbol.SourceId;
     }
 
     private static byte[] Digest(byte[] ids, byte[] data) => [.. SHA256.HashData(ids), .. SHA256.HashData(data)];
@@ -35,23 +53,33 @@ internal static class MarkdownBindings
     {
         var documents = snapshot.Files.Where(f => f.Kind == "markdown").Select(f => f.SourceId).ToHashSet();
         var count = snapshot.Graph.Nodes.Count(n => !EvidenceParts.IsDocumentNode(n, documents));
-        var bindings = snapshot.Catalog.Select(s => new Binding(s, nodes[s.NodeId].Kind, ids.GetValueOrDefault(s.NodeId))).ToArray();
         using var stream = new MemoryStream();
         using var writer = new SnapshotEncoder(stream);
         writer.Text(snapshot.Graph.WorkspaceId);
-        writer.Items(bindings, binding =>
+        writer.Items(snapshot.Catalog.Chunk(GroupSize).ToArray(), group =>
         {
-            token.ThrowIfCancellationRequested();
-            var symbol = binding.Symbol;
-            writer.Text(symbol.NodeId);
-            writer.Write7BitEncodedInt(binding.Sid);
-            writer.Write7BitEncodedInt((int)binding.Kind);
-            writer.Text(symbol.FullName); writer.Text(symbol.ShortName); writer.Text(symbol.DocumentationId);
-            writer.Text(symbol.Project); writer.Text(symbol.Namespace); writer.Text(symbol.VariantId); writer.Text(symbol.SourceId);
+            var filter = new byte[FilterSize];
+            using var block = new MemoryStream();
+            using var part = new SnapshotEncoder(block);
+            part.Items(group, symbol =>
+            {
+                token.ThrowIfCancellationRequested();
+                foreach (var key in Keys(symbol)) SymbolNameFilter.Check(filter, key, add: true);
+                part.Text(symbol.NodeId);
+                part.Write7BitEncodedInt(ids.GetValueOrDefault(symbol.NodeId));
+                part.Write7BitEncodedInt((int)nodes[symbol.NodeId].Kind);
+                part.Text(symbol.FullName); part.Text(symbol.ShortName); part.Text(symbol.DocumentationId);
+                part.Text(symbol.Project); part.Text(symbol.Namespace); part.Text(symbol.VariantId); part.Text(symbol.SourceId);
+            });
+            var compressed = IndexDatabase.CompressCache(block.GetBuffer().AsSpan(0, (int)block.Length));
+            writer.Write(filter);
+            writer.Write7BitEncodedInt((int)block.Length);
+            writer.Write7BitEncodedInt(compressed.Length);
+            writer.Write(compressed);
         });
         var paths = ids.Where(p => !p.Key.StartsWith("hsym_", StringComparison.Ordinal)).ToDictionary();
         var packed = IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(paths), quality: 4);
-        var data = IndexDatabase.CompressCache(stream.GetBuffer().AsSpan(0, (int)stream.Length));
+        var data = stream.ToArray();
         var revision = Guid.NewGuid().ToByteArray();
         const string keys = "('symbol_ids','markdown_bindings','markdown_hash')";
         foreach (var (operation, when) in new[] { ("INSERT", $"NEW.key IN {keys}"), ("DELETE", $"OLD.key IN {keys}"),
@@ -64,7 +92,6 @@ internal static class MarkdownBindings
             INSERT OR REPLACE INTO meta VALUES('symbol_ids',$paths),('markdown_bindings',$data),('markdown_hash',$hash),
                 ('markdown_group_count',$count),('markdown_revision',$revision)
             """, ("$paths", packed), ("$data", data), ("$hash", Digest(packed, data)), ("$count", count), ("$revision", revision));
-        Remember(snapshot.Graph.WorkspaceId, revision, paths, bindings);
     }
 
     private static Catalog Read(Func<string,object> meta, CancellationToken token)
@@ -76,18 +103,21 @@ internal static class MarkdownBindings
         var data = (byte[])meta("markdown_bindings");
         if (!Digest(packed, data).AsSpan().SequenceEqual((byte[])meta("markdown_hash"))) throw new InvalidDataException();
         var paths = JsonSerializer.Deserialize<Dictionary<string,int>>(IndexDatabase.Expand(packed))!;
-        using var reader = new SnapshotDecoder(new MemoryStream(IndexDatabase.Expand(data)), token);
+        using var reader = new SnapshotDecoder(new MemoryStream(data), token);
         var workspace = reader.Required();
-        var bindings = reader.RequiredItems(() =>
+        long remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
+        var groups = reader.RequiredItems(() =>
         {
-            var key = reader.Required();
-            var sid = reader.Read7BitEncodedInt();
-            var kind = (HarnessNodeKind)reader.Read7BitEncodedInt();
-            return new Binding(new(key, reader.Required(), reader.Required(), reader.Text(),
-                reader.Text(), reader.Text(), reader.Text(), reader.Text()), kind, sid);
+            var filter = reader.ReadBytes(FilterSize);
+            var length = reader.Read7BitEncodedInt();
+            var size = reader.Read7BitEncodedInt();
+            if (length <= 0 || (remaining -= length) < 0 || size < 1 || size > data.Length - reader.BaseStream.Position)
+                throw new InvalidDataException();
+            return new Group(filter, length, reader.ReadBytes(size));
         });
-        if (reader.BaseStream.Position != reader.BaseStream.Length) throw new InvalidDataException();
-        return Remember(workspace, revision, paths, bindings);
+        if (reader.BaseStream.Position != reader.BaseStream.Length ||
+            groups.Length > (IndexSnapshotValidator.MaximumCollectionItems + GroupSize - 1) / GroupSize) throw new InvalidDataException();
+        return recent = new(workspace, revision, paths, groups);
     }
 
     internal static Dictionary<string,int> Select(HarnessGraphEnvelope graph, HashSet<string> names,
@@ -111,7 +141,8 @@ internal static class MarkdownBindings
                 nodes.Add(id, new(id, HarnessNodeKind.SourceFile, file.RelativePath, graph.WorkspaceId, Location(file.SourceId)));
             }
         }
-        var selected = names.SelectMany(key => cache.Names[key]).Distinct();
+        var selected = cache.Groups.SelectMany(group => group.Candidates(names, token))
+            .Where(binding => Keys(binding.Symbol).Any(names.Contains)).Distinct();
         foreach (var group in selected.GroupBy(b => (b.Symbol.NodeId, b.Symbol.VariantId)))
         {
             token.ThrowIfCancellationRequested();
