@@ -200,7 +200,7 @@ internal static class IncrementalSyncPlanner
         using var latest = IndexReader.Open(indexPath, state.WorkspaceUuid, token);
         if (latest.Generation != previous.Generation)
             return;
-        var built = await CliIndexer.BuildForPublicationAsync(options, null, token, null, markdownReader: latest);
+        var built = await CliIndexer.BuildDocumentsAsync(options, latest, token);
         built.Publish(writer, token);
     }
 }

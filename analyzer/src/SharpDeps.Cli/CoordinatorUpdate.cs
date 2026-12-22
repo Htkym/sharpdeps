@@ -177,7 +177,7 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
         {
             var build = markdownReader is null
                 ? await CliIndexer.BuildForPublicationAsync(options, previous, token, null, null, candidate, semanticSession)
-                : await CliIndexer.BuildForPublicationAsync(options, null, token, null, preparedCache: candidate, markdownReader: markdownReader);
+                : await CliIndexer.BuildDocumentsAsync(options, markdownReader, token, candidate);
             var adopted = false;
             return build with
             {
