@@ -18,11 +18,10 @@
     <PackageProjectUrl>https://github.com/Htkym/sharpdeps</PackageProjectUrl>
     <UseAppHost>false</UseAppHost>
     <ServerGarbageCollection>true</ServerGarbageCollection>
-    <GarbageCollectionAdaptationMode>0</GarbageCollectionAdaptationMode>
     <TieredPGO>false</TieredPGO>
   </PropertyGroup>
   <ItemGroup>
-    <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="8" />
+    <RuntimeHostConfigurationOption Include="System.GC.NoAffinitize" Value="true" />
     <ProjectReference Include="..\SharpDeps.Mcp\SharpDeps.Mcp.csproj" />
     <InternalsVisibleTo Include="SharpDeps.Mcp.Tests" />
     <Reference Include="Microsoft.Build" HintPath="$(MSBuildBinPath)/Microsoft.Build.dll" Private="false" />
