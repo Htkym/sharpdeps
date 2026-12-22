@@ -114,6 +114,7 @@ public sealed partial class CliTests
         var callers = (await Query("relations","Store.Get","--direction","incoming")).GetProperty("text").GetString();
         Assert.DoesNotContain("App.Run",callers);
         Assert.Contains("QueueReader.Load",callers);
+        Assert.Contains("QueueReader.Load",(await Query("relations","App.Run")).GetProperty("text").GetString());
         var map = await Query("relations","--map");
         Assert.Contains(map.GetProperty("nodes").EnumerateArray(),n => n.GetProperty("name").GetString() == "QueueReader");
         Assert.DoesNotContain(map.GetProperty("nodes").EnumerateArray(),n => n.GetProperty("name").GetString() == "ObsoleteWidget");

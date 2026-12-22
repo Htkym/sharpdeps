@@ -41,10 +41,12 @@ public static partial class CliIndexer
             var absolute = InsideRoot(root,file.RelativePath);
             if (File.Exists(absolute)) paths.TryAdd(file.RelativePath,absolute);
         }
+        var deleted = saved.Values.Where(f => !f.IsStored && !paths.ContainsKey(f.RelativePath)).Select(f => f.RelativePath).ToArray();
         var changed = new ConcurrentDictionary<string,InputText>();
-        await Parallel.ForEachAsync(paths, token, async (pair, cancellation) =>
+        static bool CSharp(string p) => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase);
+        async ValueTask Check(string relative, CancellationToken cancellation)
         {
-            var (relative, absolute) = pair;
+            var absolute = paths[relative];
             if (saved.TryGetValue(relative, out var old))
             {
                 using var stream = File.OpenRead(absolute);
@@ -54,16 +56,28 @@ public static partial class CliIndexer
             var id = Identity.DocumentId(Identity.WorkspaceRootId(workspace.BaseRoot), relative, "userSource");
             changed[relative] = new(absolute, new(id, relative, "source", input.Hash, input.Bytes, input.Text.Length),
                 input.Text, input.HasBom, input.EncodingName);
-        });
-        var masked = saved.Values.Where(f => !f.IsStored && (changed.ContainsKey(f.RelativePath) || !paths.ContainsKey(f.RelativePath)))
-            .Select(f => f.RelativePath).ToHashSet();
-        var deleted = masked.Where(p => !paths.ContainsKey(p)).ToArray();
+        }
+        bool ExistingSource(string p) => CSharp(p) && saved.ContainsKey(p);
+        await Parallel.ForEachAsync(paths.Keys.Where(p => !ExistingSource(p)), token, Check);
         var next = checked(generation + 1);
-        IndexSnapshot snapshot;
+        var local = !update.Full && update.Options is { TargetFramework: null, ProjectPaths: null } &&
+            changed.Keys.Concat(deleted).All(CSharp);
+        IndexSnapshot? snapshot = null;
         Action? verify = null;
-        if (!update.Full && update.Options is { TargetFramework: null, ProjectPaths: null } &&
-            changed.Keys.Concat(masked).All(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
-            snapshot = await ProjectOverlay(reader, workspace.BaseRoot, update.Options, saved, paths, changed, next, token);
+        var additions = changed.ToDictionary();
+        var scan = Parallel.ForEachAsync(paths.Keys.Where(ExistingSource), token, Check);
+        try
+        {
+            if (local && additions.Count != 0 && !scan.IsCompleted)
+                snapshot = await ProjectOverlay(reader, workspace.BaseRoot, update.Options, saved, paths, additions, next, token);
+        }
+        finally { await scan; }
+        var masked = deleted.ToHashSet();
+        if (local)
+        {
+            if (snapshot == null || changed.Keys.Any(saved.ContainsKey))
+                snapshot = await ProjectOverlay(reader, workspace.BaseRoot, update.Options, saved, paths, changed.ToDictionary(), next, token);
+        }
         else
         {
             var build = await BuildForPublicationAsync(update.Options, null, token);
@@ -102,7 +116,7 @@ public static partial class CliIndexer
     private static string Relative(string root, string path) => Path.GetRelativePath(root,path).Replace('\\','/');
 
     private static async Task<IndexSnapshot> ProjectOverlay(IndexReader reader, string main, CliIndexOptions options,
-        Dictionary<string,IndexFile> saved, Dictionary<string,string> paths, ConcurrentDictionary<string,InputText> changed,
+        Dictionary<string,IndexFile> saved, Dictionary<string,string> paths, Dictionary<string,InputText> changed,
         long generation, CancellationToken token)
     {
         var projectPaths = new List<string>();
