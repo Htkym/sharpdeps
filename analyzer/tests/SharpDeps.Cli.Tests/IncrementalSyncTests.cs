@@ -126,7 +126,8 @@ public sealed partial class IncrementalSyncTests
                 }
             }).ToArray();
             var variant = project with { Extraction = project.Extraction with { Evidence = facts } };
-            var decoded = ProjectCache.Decode(ProjectCache.Encode([variant]), token);
+            using var buffer = new MemoryStream();
+            var decoded = ProjectCache.Decode(ProjectCache.Encode([variant],buffer).ToArray(), token);
             Assert.Equal(facts, Assert.Single(decoded).Extraction.Evidence);
         }, iter: 32, threads: 1);
     }

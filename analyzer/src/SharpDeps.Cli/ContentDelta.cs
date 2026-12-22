@@ -31,22 +31,22 @@ public static partial class CliIndexer
         try
         {
             using var phase = PhaseMetrics.Measure("sync.body");
-            var projects = new Dictionary<string,IndexProject>(PathComparer);
+            var projects = new Dictionary<string,(IndexProject Index, CliProjectReuse.Cached Project)>(PathComparer);
             var cached = new Dictionary<string,CliProjectReuse.Cached>();
             var pending = new Queue<string>([ownerPath]);
             while (pending.TryDequeue(out var current))
             {
                 if (projects.ContainsKey(current)) continue;
                 if (reader.ReadProjects(token,current) is not [var project] ||
-                    ProjectCache.Decode(project.BuildCache,token) is not [var saved] ||
+                    session.Read(project,token) is not { } saved ||
                     saved.Packages.Length != 0 || !CliPaths.SamePath(saved.Recipe.Variant.ProjectPath,InsideRoot(options.Root,current))) return null;
-                projects.Add(current, project);
+                projects.Add(current, (project, saved));
                 cached.Add(saved.Recipe.Variant.VariantKey,previous.ReboundSources == null ? saved :
                     CliProjectReuse.Rebind(saved,previous.ReboundSources));
                 foreach (var reference in saved.Recipe.ProjectReferences)
                     pending.Enqueue(Relative(options.Root, reference.Path.Split('|')[0]));
             }
-            var owner = projects[ownerPath];
+            var owner = projects[ownerPath].Index;
             var direct = cached.Values.Single(c => c.Recipe.Sources.Contains(absolute,PathComparer));
             var recipe = direct.Recipe;
             var key = recipe.Variant.VariantKey;
@@ -83,7 +83,7 @@ public static partial class CliIndexer
             {
                 var info = build.Recipe.Variant;
                 var projectPath = Relative(options.Root,info.ProjectPath);
-                projectVariants.Add(new(info.VariantKey,manifest[projectPath].SourceId,projects[projectPath].Name,
+                projectVariants.Add(new(info.VariantKey,manifest[projectPath].SourceId,projects[projectPath].Index.Name,
                     info.TargetFramework!,info.Configuration,options.Platform));
                 foreach (var generatedFile in build.Generated)
                     documents.RegisterGenerated(info.VariantKey,info.ProjectName,generatedFile.GeneratorIdentity,generatedFile.HintName,
@@ -122,10 +122,11 @@ public static partial class CliIndexer
             };
             var hashes = new Dictionary<string,string> { [updated.SourceId] = updated.ContentHash };
             var layout = GraphProjection.LineStarts(input.Text);
-            var bytes = ProjectCache.Encode([next]);
+            using var buffer = new MemoryStream(owner.CacheLength);
+            var bytes = ProjectCache.Encode([next],buffer).ToArray();
             SourcePartition? partition = null;
             if (input.Text.Length != length || previous.SourceLayouts[original.SourceId] != EvidenceParts.Layout(layout)
-                || !ProjectCache.Encode([CliProjectReuse.Rebind(direct,hashes)]).AsSpan().SequenceEqual(bytes))
+                || !ProjectCache.Encode([CliProjectReuse.Rebind(direct,hashes)],buffer).SequenceEqual(bytes))
             {
                 partition = ProjectSource(previous,new(absolute,updated,input.Text,false),0,direct,next,
                     cached.Values.ToList(),projectVariants,all,token);
@@ -143,12 +144,13 @@ public static partial class CliIndexer
             if (partition != null) PhaseMetrics.Count("graph.files-replaced",1);
             PhaseMetrics.Count("projects.reused",previous.Graph.Variants.Count - 1);
             PhaseMetrics.Count("projects.extracted",1);
+            projects[ownerPath] = (snapshot.Projects[0],next);
             retained = true;
             var adopted = false;
             return new(snapshot,() => VerifyRetained(options,plan,snapshot,packages,token))
             {
                 SyncMode = "tier1a-local", ChangedPaths = plan.Changed, PreviousSnapshot = previous with { Projects = [owner] },
-                AdoptCommittedState = () => { session.Adopt(snapshot.Graph.Generation,"tier1a-local"); adopted = true; },
+                AdoptCommittedState = () => { session.Adopt(snapshot.Graph.Generation,"tier1a-local",projects); adopted = true; },
                 DiscardPreparedState = () => { if (!adopted) session.Clear(); }
             };
         }
@@ -204,7 +206,7 @@ public static partial class CliIndexer
             }
             var saved = cached[key];
             var expected = CliProjectReuse.Rebind(saved, hashes);
-            if (!layoutChanged && ProjectCache.Encode([expected]).AsSpan().SequenceEqual(ProjectCache.Encode([build]))) continue;
+            if (!layoutChanged && ProjectCache.Same(expected,build)) continue;
             if (changed is not [var path] || builds.Count - reused.Count != 1 || previous.DeferredNodeCount == null ||
                 !offsets.TryGetValue(manifest[path].File.SourceId, out var offset)) return null;
             using var timing = PhaseMetrics.Measure("graph.source-delta");

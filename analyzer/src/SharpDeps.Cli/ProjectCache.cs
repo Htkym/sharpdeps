@@ -147,13 +147,15 @@ internal static class ProjectCache
     private readonly record struct Endpoint(string Entity, string? Type, string? Member, string? CanonicalMember,
         string? Variant, string? Namespace, bool External = false, HarnessTargetSymbol? Symbol = null);
 
-    internal static byte[] Encode(Cached[] projects)
+    internal static bool Same(Cached left, Cached right, string? edited = null)
     {
-        using var output = new MemoryStream();
-        return Encode(projects, output).ToArray();
+        using var first = new MemoryStream();
+        var expected = Encode([left], first, edited);
+        using var second = new MemoryStream(expected.Length);
+        return expected.SequenceEqual(Encode([right], second, edited));
     }
 
-    internal static ReadOnlySpan<byte> Encode(Cached[] projects, MemoryStream output)
+    internal static ReadOnlySpan<byte> Encode(Cached[] projects, MemoryStream output, string? edited = null)
     {
         output.SetLength(0);
         using var w = new SnapshotEncoder(output);
@@ -162,6 +164,16 @@ internal static class ProjectCache
         w.Write(CurrentVersion);
         w.Items(projects, project =>
         {
+            if (edited != null)
+                project = project with
+                {
+                    Recipe = project.Recipe with { BindingFilter = null },
+                    Extraction = project.Extraction with
+                    {
+                        Operations = null,
+                        Evidence = project.Extraction.Evidence.Where(e => e.Evidence.DocumentId != edited).ToArray()
+                    }
+                };
             WriteHeader(w, project);
             var symbols = project.Extraction.Symbols;
             w.Items(symbols.Namespaces, x =>
@@ -192,7 +204,8 @@ internal static class ProjectCache
         void Declaration(SymbolDeclarationLocation x)
         {
             w.Text(x.DocumentId); w.Text(x.RelativePath);
-            Position(x.Start, x.Length, x.StartLine, x.StartCharacter, x.EndLine, x.EndCharacter);
+            if (x.DocumentId == edited) Position(0,0,0,0,0,0);
+            else Position(x.Start, x.Length, x.StartLine, x.StartCharacter, x.EndLine, x.EndCharacter);
         }
         void Position(int start, int length, int line, int column, int endLine, int endColumn)
         {

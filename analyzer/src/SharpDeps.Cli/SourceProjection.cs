@@ -18,7 +18,7 @@ public static partial class CliIndexer
         if (old.Operations == null || old.Operations.Declarations != next.Operations?.Declarations ||
             old.Stats != next.Stats || input.EncodingName != "utf8" || input.Text.AsSpan().ContainsAny('\u0085','\u2028','\u2029') ||
             builds.Count(b => b.Recipe.Sources.Contains(input.AbsolutePath, PathComparer)) != 1 ||
-            !ProjectCache.Encode([Stable(saved)]).AsSpan().SequenceEqual(ProjectCache.Encode([Stable(build)]))) return null;
+            !ProjectCache.Same(saved,build,source)) return null;
 
         var lines = GraphProjection.LineStarts(input.Text);
         var moved = !previous.SourceLayouts![source].StartsWith($"{lines.Length}/", StringComparison.Ordinal);
@@ -105,32 +105,6 @@ public static partial class CliIndexer
         bool InFile(SymbolDeclarationLocation d) => d.DocumentId == source;
         bool Here(CollectedEvidence e) => e.Evidence.DocumentId == source;
         bool FromFile(HarnessEdge e) => e.Evidence?.SourceId == source;
-
-        CliProjectReuse.Cached Stable(CliProjectReuse.Cached item)
-        {
-            var part = item.Extraction;
-            var table = part.Symbols;
-            return item with
-            {
-                Recipe = item.Recipe with { BindingFilter = null },
-                Extraction = part with
-                {
-                    Evidence = part.Evidence.Where(e => !Here(e)).ToArray(), Operations = null,
-                    Symbols = table with
-                    {
-                        Types = table.Types.Select(t => t with { Declarations = Normalize(t.Declarations) }).ToArray(),
-                        Members = table.Members.Select(m => m with
-                        {
-                            Declarations = Normalize(m.Declarations),
-                            HarnessDeclarations = m.HarnessDeclarations == null ? null : Normalize(m.HarnessDeclarations)
-                        }).ToArray()
-                    }
-                }
-            };
-        }
-
-        SymbolDeclarationLocation[] Normalize(IReadOnlyList<SymbolDeclarationLocation> locations) =>
-            locations.Select(d => InFile(d) ? d with { Start = 0, Length = 0, StartLine = 0, EndLine = 0, StartCharacter = 0, EndCharacter = 0 } : d).ToArray();
 
         HarnessGraphEnvelope Project(CollectedEvidence[] rows) =>
             HarnessGraphProjector.Project(workspace, graph.SnapshotId, graph.Generation, graph.Coverage,

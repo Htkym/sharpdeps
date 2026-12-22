@@ -146,7 +146,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         var delay = 12;
         do
         {
-            if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = 250;
+            if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = 75;
         } while (await wake.WaitAsync(TimeSpan.FromMilliseconds(delay), stopped.Token));
     }
 
