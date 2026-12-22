@@ -8,7 +8,7 @@ internal static class MarkdownBindings
     private const int GroupSize = 128;
     private const int FilterSize = 2048;
 
-    private sealed record Group(byte[] Filter, int Length, byte[] Data)
+    private sealed record Group(ArraySegment<byte> Filter, int Length, ArraySegment<byte> Data)
     {
         private volatile Binding[]? decoded;
 
@@ -106,16 +106,23 @@ internal static class MarkdownBindings
         long remaining = MaximumInputTotalBytes;
         var groups = reader.RequiredItems(() =>
         {
-            var filter = reader.ReadBytes(FilterSize);
+            var filter = Slice(FilterSize);
             var length = reader.Read7BitEncodedInt();
             var size = reader.Read7BitEncodedInt();
-            if (length <= 0 || (remaining -= length) < 0 || size < 1 || size > data.Length - reader.BaseStream.Position)
+            if (length <= 0 || (remaining -= length) < 0 || size < 1)
                 throw new InvalidDataException();
-            return new Group(filter, length, reader.ReadBytes(size));
+            return new Group(filter, length, Slice(size));
         });
         if (reader.BaseStream.Position != reader.BaseStream.Length ||
             groups.Length > (MaximumCollectionItems + GroupSize - 1) / GroupSize) throw new InvalidDataException();
         return recent = new(workspace, revision, paths, groups);
+
+        ArraySegment<byte> Slice(int size)
+        {
+            var segment = new ArraySegment<byte>(data, (int)reader.BaseStream.Position, size);
+            reader.BaseStream.Position += size;
+            return segment;
+        }
     }
 
     internal static Dictionary<string,int> Select(HarnessGraphEnvelope graph, HashSet<string> names,

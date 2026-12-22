@@ -160,9 +160,9 @@ internal static class IndexDatabase
         return result.ToArray();
     }
 
-    internal static byte[] Expand(byte[] bytes, long limit = MaximumInputTotalBytes)
+    internal static byte[] Expand(ArraySegment<byte> bytes, long limit = MaximumInputTotalBytes)
     {
-        using var input = new MemoryStream(bytes);
+        using var input = new MemoryStream(bytes.Array!, bytes.Offset, bytes.Count, writable: false);
         using var stream = new BrotliStream(input, CompressionMode.Decompress);
         using var result = new MemoryStream();
         Span<byte> buffer = stackalloc byte[8192];

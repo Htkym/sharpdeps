@@ -33,6 +33,20 @@ public sealed partial class IndexWriter : IDisposable
         catch { transaction.Dispose(); throw; }
     }
 
+    [DllImport("kernel32", ExactSpelling = true)]
+    private static extern nint GetCurrentProcess();
+
+    [DllImport("kernel32", ExactSpelling = true)]
+    private static extern bool GetProcessTimes(nint process, out long creation, out long exit, out long kernel, out long user);
+
+    private static DateTime ProcessStartUtc()
+    {
+        if (OperatingSystem.IsWindows() && GetProcessTimes(GetCurrentProcess(), out var creation, out _, out _, out _))
+            return DateTime.FromFileTimeUtc(creation);
+        using var process = Process.GetCurrentProcess();
+        return process.StartTime.ToUniversalTime();
+    }
+
     public static IndexWriter Open(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted)
         => Open(canonicalRoot, indexPath, workspaceUuid, isTrusted, null);
 
@@ -58,10 +72,9 @@ public sealed partial class IndexWriter : IDisposable
             acquired?.Invoke();
             var existing=File.Exists(path);
             var schemaVersion=existing ? IndexDatabase.InspectHeader(path) : IndexDatabase.CurrentSchemaVersion;
-            using var process = Process.GetCurrentProcess();
-            var started = process.StartTime.ToUniversalTime().ToString("o");
+            var started = ProcessStartUtc().ToString("o");
             lease.SetLength(0);
-            System.Text.Json.JsonSerializer.Serialize(lease, new IndexWriterOwner(process.Id, started, root, path, schemaVersion), LeaseJson.Default.IndexWriterOwner);
+            System.Text.Json.JsonSerializer.Serialize(lease, new IndexWriterOwner(Environment.ProcessId, started, root, path, schemaVersion), LeaseJson.Default.IndexWriterOwner);
             lease.Flush();
             var connection = Connect(path, workspace, existing, schemaVersion);
             return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion) { Created = !existing, LeaseStartUtc = started };

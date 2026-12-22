@@ -2,7 +2,7 @@ namespace SharpDeps.Analysis.Core.Identity;
 
 internal static class SymbolNameFilter
 {
-    internal static bool Check(byte[] bits, string name, bool add = false)
+    internal static bool Check(Span<byte> bits, string name, bool add = false)
     {
         uint hash = 2166136261;
         foreach (var ch in name) hash = unchecked((hash ^ ch) * 16777619);

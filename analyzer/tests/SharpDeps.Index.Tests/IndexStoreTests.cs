@@ -934,6 +934,8 @@ public sealed class IndexStoreTests
                 { await Task.Delay(25, timeout.Token); }
             }
             using var recovered = recoveredWriter;
+            using var owner = Process.GetCurrentProcess();
+            Assert.Equal(owner.StartTime.ToUniversalTime().ToString("o"), recovered.LeaseStartUtc);
             recovered.Commit(IndexStage.Create(fixture.Snapshot(1, "Recovered")));
             using var reader = fixture.Reader();
             Assert.Equal(fixture.MemberId, Assert.Single(reader.Search("Recovered")).NodeId);
