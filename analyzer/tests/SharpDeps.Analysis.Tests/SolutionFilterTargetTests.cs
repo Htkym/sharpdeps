@@ -8,6 +8,21 @@ namespace SharpDeps.Analysis.Tests;
 [Collection("semantic")]
 public sealed class SolutionFilterTargetTests
 {
+    [Theory]
+    [InlineData("net11.0", "not available")]
+    [InlineData("net10.0", "conflict")]
+    public async Task RejectsMissingFrameworksAndIncompatibleReferences(string framework, string reason)
+    {
+        var root = TestPaths.Fixture("semantic-baseline");
+        var domain = Identity.ProjectLogicalId(Identity.WorkspaceRootId(root), "src/Domain/Domain.csproj");
+        var options = new SemanticLoadOptions(Path.Combine(root, "SemanticBaseline.sln"),
+            ProjectVariants: [new(domain, framework)]);
+        Assert.True(SemanticEnvironment.TryRegister(TestPaths.RepositoryRoot, out var failure), failure);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            SemanticLoader.LoadAsync(options, TestContext.Current.CancellationToken));
+        Assert.Contains(reason, error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task SiblingFilterUsesParentSourceRootAndRequestedTargetFramework()
     {

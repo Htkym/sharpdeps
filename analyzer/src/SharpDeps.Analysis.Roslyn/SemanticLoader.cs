@@ -54,26 +54,7 @@ public sealed record SemanticLoadResult(
 /// </remarks>
 public static class SemanticLoader
 {
-    /// <summary>
-    /// Generated content is retained with the analysis result; one document above this
-    /// stays in the report as a hash only, and the limitation says so.
-    /// </summary>
     private const int MaxGeneratedDocumentChars = 1 << 20;
-
-    /// <summary>
-    /// Compiler errors the user can act on. Restore and language-version problems are
-    /// turned into named limitations instead of a bare error count.
-    /// </summary>
-    private static readonly Dictionary<string, string> ErrorHints = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["CS0246"] = "resolve",
-        ["CS0234"] = "resolve",
-        ["CS1069"] = "resolve",
-        ["CS1705"] = "resolve",
-        ["CS8630"] = "language",
-        ["CS8400"] = "language",
-        ["CS9058"] = "language"
-    };
 
     public static async Task<SemanticLoadResult> LoadAsync(
         SemanticLoadOptions options,
@@ -90,16 +71,11 @@ public static class SemanticLoader
     {
         using var loadMetrics = PhaseMetrics.Measure("semantic.load");
         if (!Microsoft.Build.Locator.MSBuildLocator.IsRegistered)
-        {
-            throw new InvalidOperationException(
-                "MSBuild is not registered. Call SemanticEnvironment.TryRegister before loading.");
-        }
+            throw new InvalidOperationException("MSBuild is not registered. Call SemanticEnvironment.TryRegister before loading.");
 
         var targetPath = Path.GetFullPath(options.TargetPath);
         if (!File.Exists(targetPath))
-        {
             throw new FileNotFoundException($"Analysis target was not found: {targetPath}", targetPath);
-        }
 
         if (SolutionFilterTarget.IsFilter(targetPath))
         {
@@ -111,26 +87,20 @@ public static class SemanticLoader
             options = options with { TargetPath = targetPath, SelectedProjectPaths = selected };
         }
 
-        var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Configuration"] = options.Configuration
-        };
-        if (!string.IsNullOrWhiteSpace(options.Platform))
-        {
-            properties["Platform"] = options.Platform;
-        }
-
+        var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Configuration"] = options.Configuration };
+        if (!string.IsNullOrWhiteSpace(options.Platform)) properties["Platform"] = options.Platform;
         var diagnostics = new ConcurrentQueue<WorkspaceDiagnostic>();
         static ProbeDiagnostic Describe(WorkspaceDiagnostic diagnostic) => new(diagnostic.Kind.ToString(), diagnostic.Message);
 
-        var owner = new Lazy<MSBuildWorkspace>(() =>
+        MSBuildWorkspace CreateWorkspace()
         {
             var created = MSBuildWorkspace.Create(properties);
             created.RegisterWorkspaceFailedHandler(args => diagnostics.Enqueue(args.Diagnostic));
             return created;
-        });
+        }
 
         MSBuildWorkspace? workspace = null;
+
         Solution solution;
         try
         {
@@ -144,7 +114,7 @@ public static class SemanticLoader
                 try
                 {
                     if (loading is null || compiler is null || options.ProjectVariants is { Count: > 0 })
-                        workspace = owner.Value;
+                        workspace = CreateWorkspace();
                 }
                 finally
                 {
@@ -159,7 +129,7 @@ public static class SemanticLoader
             }
             using (PhaseMetrics.Measure("semantic.workspace-open"))
             {
-                workspace ??= owner.Value;
+                workspace ??= CreateWorkspace();
                 var inProcess = commands is null ? null : DesignTimeSolution.TryOpen(commands, workspace, cancellationToken);
                 solution = inProcess ?? await OpenAsync(workspace, targetPath, options.SelectedProjectPaths, progress, cancellationToken);
             }
@@ -226,22 +196,23 @@ public static class SemanticLoader
             var root = Path.GetDirectoryName(targetPath)!;
             var rootId = Identity.WorkspaceRootId(root);
             var requested = options.ProjectVariants.ToDictionary(item => item.ProjectLogicalId, item => item.TargetFramework);
-            string LogicalId(Project project) => Identity.ProjectLogicalId(rootId, Path.GetRelativePath(root, project.FilePath!));
-            var csharp = solution.Projects.Where(project => project.Language == LanguageNames.CSharp && project.FilePath is not null).ToArray();
-            foreach (var request in requested)
+            var csharp = solution.Projects.Where(p => p.Language == LanguageNames.CSharp && p.FilePath != null).ToArray();
+            var found = new HashSet<string>(StringComparer.Ordinal);
+            var omitted = new HashSet<ProjectId>();
+            foreach (var project in csharp)
             {
-                if (!csharp.Any(project => LogicalId(project) == request.Key && TryGetTargetFramework(project) == request.Value))
-                    throw new InvalidOperationException($"The requested project/TFM is not available: {request.Key} / {request.Value}.");
+                var id = Identity.ProjectLogicalId(rootId, Path.GetRelativePath(root, project.FilePath!));
+                if (!requested.TryGetValue(id, out var framework)) continue;
+                if (TryGetTargetFramework(project) == framework) found.Add(id);
+                else omitted.Add(project.Id);
             }
-            var selected = csharp.Where(project => !requested.TryGetValue(LogicalId(project), out var tfm)
-                || TryGetTargetFramework(project) == tfm).Select(project => project.Id).ToHashSet();
-            foreach (var project in csharp.Where(project => selected.Contains(project.Id)))
-            {
-                if (project.ProjectReferences.Any(reference => !selected.Contains(reference.ProjectId)
-                    && csharp.Any(candidate => candidate.Id == reference.ProjectId)))
+            foreach (var (id, framework) in requested)
+                if (!found.Contains(id))
+                    throw new InvalidOperationException($"The requested project/TFM is not available: {id} / {framework}.");
+            foreach (var project in csharp)
+                if (!omitted.Contains(project.Id) && project.ProjectReferences.Any(r => omitted.Contains(r.ProjectId)))
                     throw new InvalidOperationException($"The selected TFMs conflict with evaluated ProjectReferences in '{project.Name}'. Choose compatible TFMs or Automatic.");
-            }
-            foreach (var project in csharp.Where(project => !selected.Contains(project.Id))) solution = solution.RemoveProject(project.Id);
+            foreach (var id in omitted) solution = solution.RemoveProject(id);
         }
 
         return solution;
@@ -255,21 +226,16 @@ public static class SemanticLoader
         var identities = projects.ToDictionary(project => project.Id, project => ResolveVariant(project, options));
         string KeyOf(Project project) => identities[project.Id].Key;
         var limitations = new List<ProbeLimitation>();
-        var addedReferences = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var errors = new ConcurrentDictionary<string, Diagnostic[]>(StringComparer.OrdinalIgnoreCase);
-        var compilations = await BuildCompilationsAsync(
-            solution,
-            KeyOf,
-            addedReferences,
-            errors,
-            limitations,
-            cancellationToken);
+        Dictionary<ProjectId, HashSet<ProjectId>> dependencies;
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> referenceMap;
+        using (PhaseMetrics.Measure("semantic.reference-map"))
+            referenceMap = Symbols.SemanticReferenceMap.Build(solution, KeyOf, out dependencies);
+        var builds = await BuildCompilationsAsync(solution, KeyOf, dependencies, limitations, cancellationToken);
 
         var variants = new List<ProjectVariantInfo>();
         var references = new List<ReferenceEdgeInfo>();
         var unresolvedReferences = 0;
         var projectErrors = new List<(string Project, string? Framework, Diagnostic[] Errors)>();
-        var loadedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var generatedDocuments = new List<GeneratedSourceDocumentInfo>();
 
         var profile = new List<SemanticVariantInfo>();
@@ -281,76 +247,41 @@ public static class SemanticLoader
             if (project.Language == LanguageNames.CSharp)
                 profile.Add(new(project.Name, project.FilePath ?? string.Empty, targetFramework));
 
-            if (project.FilePath is not null)
-            {
-                loadedPaths.Add(Path.GetFullPath(project.FilePath));
-            }
+            if (targetFramework != null && FrameworkFromName(project.Name) is { } named
+                && !string.Equals(named, targetFramework, StringComparison.OrdinalIgnoreCase))
+                limitations.Add(new("semantic.variantNameMismatch",
+                    $"The workspace name '{project.Name}' suggests TFM {named}, "
+                    + $"but the evaluated symbols say {targetFramework}. The variant is reported as unresolved data.", 1));
 
-            if (targetFramework is not null
-                && FrameworkFromName(project.Name) is { } nameTargetFramework
-                && !string.Equals(nameTargetFramework, targetFramework, StringComparison.OrdinalIgnoreCase))
-            {
-                limitations.Add(
-                    new ProbeLimitation(
-                        "semantic.variantNameMismatch",
-                        $"The workspace name '{project.Name}' suggests TFM {nameTargetFramework}, "
-                        + $"but the evaluated symbols say {targetFramework}. The variant is reported as unresolved data.",
-                        1));
-            }
-
-            var generatedCount = 0;
+            var first = generatedDocuments.Count;
             string? generatedError = null;
             try
             {
-                using var generatedMetrics = PhaseMetrics.Measure("semantic.generated-documents");
-                var projectDocuments = await project.GetSourceGeneratedDocumentsAsync(cancellationToken);
-                foreach (var generated in projectDocuments.OrderBy(
-                             entry => entry.FilePath,
-                             StringComparer.Ordinal))
+                using var metrics = PhaseMetrics.Measure("semantic.generated-documents");
+                var generated = await project.GetSourceGeneratedDocumentsAsync(cancellationToken);
+                foreach (var document in generated.OrderBy(d => d.FilePath, StringComparer.Ordinal))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    generatedDocuments.Add(
-                        await DescribeGeneratedDocumentAsync(
-                            generated,
-                            variantKey,
-                            project.Name,
-                            limitations,
-                            cancellationToken));
-                    generatedCount++;
+                    generatedDocuments.Add(await DescribeGeneratedDocumentAsync(document, variantKey, project.Name, limitations, cancellationToken));
                 }
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
                 generatedError = error.Message;
-                limitations.Add(
-                    new ProbeLimitation(
-                        "semantic.generatedDocumentsUnavailable",
-                        $"Source-generated documents could not be read for '{project.Name}': {error.Message}",
-                        1));
+                limitations.Add(new("semantic.generatedDocumentsUnavailable",
+                    $"Source-generated documents could not be read for '{project.Name}': {error.Message}", 1));
             }
 
+            var generatedCount = generatedDocuments.Count - first;
             PhaseMetrics.Count("generated.documents", generatedCount);
-            var compilationObtained = errors.TryGetValue(variantKey, out var diagnosticsForProject);
-            var errorDiagnostics = diagnosticsForProject?.Length ?? 0;
-            string? firstCompilerErrorCode = diagnosticsForProject?.FirstOrDefault()?.Id;
-            if (diagnosticsForProject is { Length: > 0 })
-                projectErrors.Add((project.Name, targetFramework, diagnosticsForProject));
+            var build = builds.GetValueOrDefault(variantKey);
+            if (build?.Errors is { Length: > 0 } errors)
+                projectErrors.Add((project.Name, targetFramework, errors));
 
-            variants.Add(
-                new ProjectVariantInfo(
-                    ProjectName: project.Name,
-                    ProjectPath: project.FilePath ?? string.Empty,
-                    TargetFramework: targetFramework,
-                    Configuration: options.Configuration,
-                    VariantKey: variantKey,
-                    LoadState: "loaded",
-                    GeneratedDocumentCount: generatedCount,
-                    GeneratedDocumentError: generatedError,
-                    AddedTransitiveReferences: addedReferences.GetValueOrDefault(variantKey),
-                    CompilationObtained: compilationObtained,
-                    ErrorDiagnosticCount: errorDiagnostics,
-                    FailureReason: null,
-                    Kind: ReadProjectKind(project.FilePath, project.Name, project.CompilationOptions?.OutputKind, limitations)) { FirstCompilerErrorCode = firstCompilerErrorCode });
+            var kind = ReadProjectKind(project.FilePath, project.Name, project.CompilationOptions?.OutputKind, limitations);
+            variants.Add(new(project.Name, project.FilePath ?? string.Empty, targetFramework, options.Configuration,
+                variantKey, "loaded", generatedCount, generatedError, build?.Added ?? 0, build != null,
+                build?.Errors.Length ?? 0, null, kind) { FirstCompilerErrorCode = build?.Errors.FirstOrDefault()?.Id });
 
             foreach (var reference in project.ProjectReferences)
             {
@@ -368,108 +299,52 @@ public static class SemanticLoader
                     ProjectVariantResolver.ResolveReferenceTarget(targetFramework, [targetFrameworkValue], out resolution, out note);
                 if (resolution == "unresolved") unresolvedReferences++;
 
-                references.Add(
-                    new ReferenceEdgeInfo(
-                        SourceVariantKey: variantKey,
-                        SourceProjectName: project.Name,
-                        SourceTargetFramework: targetFramework ?? "(not specified)",
-                        TargetProjectName: target.Name,
-                        TargetProjectPath: target.FilePath ?? string.Empty,
-                        TargetVariantKey: targetKey,
-                        TargetTargetFramework: targetFrameworkValue,
-                        Resolution: resolution,
-                        Note: note));
+                references.Add(new(variantKey, project.Name, targetFramework ?? "(not specified)",
+                    target.Name, target.FilePath ?? string.Empty, targetKey, targetFrameworkValue, resolution, note));
             }
         }
 
-        // Transitive references live only in the compilations: report them as edges so
-        // the model can distinguish them from declared ProjectReference items.
-        foreach (var (variantKey, count) in addedReferences)
-        {
-            if (count > 0)
-            {
-                limitations.Add(new ProbeLimitation(
-                    "semantic.transitiveReferencesAdded",
+        foreach (var pair in builds.OrderBy(p => p.Key, StringComparer.Ordinal))
+            if (pair.Value.Added > 0)
+                limitations.Add(new("semantic.transitiveReferencesAdded",
                     "MSBuildWorkspace exposes direct ProjectReferences only; the transitively referenced projects the "
                     + "compiler would see were added to the in-memory compilations (project files are not modified).",
-                    count));
-            }
-        }
+                    pair.Value.Added));
 
-        // Projects the workspace could not load at all are reported as failed instead of
-        // silently disappearing from the model.
         var diagnostics = loadDiagnostics.ToArray();
         foreach (var (path, message) in CollectFailedProjects(diagnostics))
         {
-            if (loadedPaths.Contains(path))
+            var matched = false;
+            for (var i = 0; i < variants.Count; i++)
             {
-                for (var i = 0; i < variants.Count; i++)
-                    if (string.Equals(Path.GetFullPath(variants[i].ProjectPath), path, StringComparison.OrdinalIgnoreCase))
-                        variants[i] = variants[i] with { LoadState = "failed", FailureReason = message };
-                continue;
+                var variant = variants[i];
+                if (variant.ProjectPath.Length == 0 ||
+                    !string.Equals(Path.GetFullPath(variant.ProjectPath), path, StringComparison.OrdinalIgnoreCase)) continue;
+                variants[i] = variant with { LoadState = "failed", FailureReason = message };
+                matched = true;
             }
-
-            variants.Add(
-                new ProjectVariantInfo(
-                    ProjectName: Path.GetFileNameWithoutExtension(path),
-                    ProjectPath: path,
-                    TargetFramework: null,
-                    Configuration: options.Configuration,
-                    VariantKey: ProjectVariantResolver.VariantKey(path, null, options.Configuration, options.Platform),
-                    LoadState: "failed",
-                    GeneratedDocumentCount: 0,
-                    GeneratedDocumentError: null,
-                    AddedTransitiveReferences: 0,
-                    CompilationObtained: false,
-                    ErrorDiagnosticCount: 0,
-                    FailureReason: message));
+            if (matched) continue;
+            var key = ProjectVariantResolver.VariantKey(path, null, options.Configuration, options.Platform);
+            variants.Add(new(Path.GetFileNameWithoutExtension(path), path, null, options.Configuration, key,
+                "failed", 0, null, 0, false, 0, message));
         }
 
         AddCompilationErrors(projectErrors, limitations.Add);
 
-        var otherProjects = projects.Where(project => project.Language != LanguageNames.CSharp).ToArray();
-        if (otherProjects.Length > 0)
-        {
-            var otherLanguages = otherProjects
-                .Select(project => project.Language)
-                .Distinct()
-                .OrderBy(language => language, StringComparer.Ordinal)
-                .ToArray();
-            limitations.Add(
-                new ProbeLimitation(
-                    "semantic.nonCSharpProjects",
-                    $"Non-C# projects are out of the semantic scope: {string.Join(", ", otherLanguages)}.",
-                    otherProjects.Length));
-        }
-
+        var otherLanguages = projects.Select(p => p.Language).Where(language => language != LanguageNames.CSharp).ToArray();
+        if (otherLanguages.Length > 0)
+            limitations.Add(new("semantic.nonCSharpProjects",
+                $"Non-C# projects are out of the semantic scope: {Names(otherLanguages)}.", otherLanguages.Length));
         if (diagnostics.Length > 0)
-        {
-            limitations.Add(
-                new ProbeLimitation(
-                    "semantic.workspaceDiagnostics",
-                    "The workspace reported failures while loading; see diagnostics for details.",
-                    diagnostics.Length));
-        }
+            limitations.Add(new("semantic.workspaceDiagnostics",
+                "The workspace reported failures while loading; see diagnostics for details.", diagnostics.Length));
 
-        var report = new SemanticProbeReport(
-            Profile: BuildProfile(profile.ToArray(), options),
-            Variants: variants,
-            References: references,
-            Diagnostics: diagnostics,
-            Limitations: limitations,
-            UnresolvedReferences: unresolvedReferences);
-
-        using var referenceMetrics = PhaseMetrics.Measure("semantic.reference-map");
-        var referenceMap = Symbols.SemanticReferenceMap.Build(solution, KeyOf);
-
+        var report = new SemanticProbeReport(BuildProfile(profile.ToArray(), options),
+            variants, references, diagnostics, limitations, unresolvedReferences);
+        var compilations = builds.ToDictionary(pair => pair.Key, pair => pair.Value.Compilation, StringComparer.OrdinalIgnoreCase);
         return new SemanticLoadResult(report, compilations, referenceMap, generatedDocuments);
     }
 
-    /// <summary>
-    /// Reads one generated document while the workspace is alive. The content is kept
-    /// with the analysis result; a document above the retention budget is reported by
-    /// hash only, so the caller can still show that it existed.
-    /// </summary>
     private static async Task<GeneratedSourceDocumentInfo> DescribeGeneratedDocumentAsync(
         Document document,
         string variantKey,
@@ -561,25 +436,22 @@ public static class SemanticLoader
         }
     }
 
-    private static async Task<IReadOnlyDictionary<string, Compilation>> BuildCompilationsAsync(
-        Solution solution,
-        Func<Project, string> variantKey,
-        Dictionary<string, int> addedReferences,
-        ConcurrentDictionary<string, Diagnostic[]> errors,
-        List<ProbeLimitation> limitations,
-        CancellationToken cancellationToken)
+    private sealed record Build(Compilation Compilation, Diagnostic[] Errors, int Added);
+
+    private static async Task<IReadOnlyDictionary<string, Build>> BuildCompilationsAsync(
+        Solution solution, Func<Project, string> variantKey, Dictionary<ProjectId, HashSet<ProjectId>> dependencies,
+        List<ProbeLimitation> limitations, CancellationToken token)
     {
         var pending = solution.Projects.Where(p => p.Language == LanguageNames.CSharp).ToDictionary(p => p.Id);
         var builds = new Dictionary<ProjectId, Task<Compilation?>>(pending.Count);
-        var result = new ConcurrentDictionary<string, Compilation>(StringComparer.OrdinalIgnoreCase);
-        var transitive = new ConcurrentDictionary<string, int>();
+        var result = new ConcurrentDictionary<string, Build>(StringComparer.OrdinalIgnoreCase);
         var diagnostics = new List<Task>(pending.Count);
         using var slots = new SemaphoreSlim(Environment.ProcessorCount);
         try
         {
             while (pending.Count > 0)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 var wave = pending.Values.Where(p => p.ProjectReferences.All(r => !pending.ContainsKey(r.ProjectId))).ToArray();
                 if (wave.Length == 0)
                 {
@@ -588,67 +460,49 @@ public static class SemanticLoader
                 }
                 foreach (var project in wave)
                 {
-                    var key = variantKey(project);
                     var direct = project.ProjectReferences.Select(r => r.ProjectId).ToHashSet();
                     var parents = direct.Where(Scheduled).Select(id => builds[id]).ToArray();
-                    var indirect = TransitiveClosure(solution, direct).Where(Scheduled).Select(id => builds[id]).ToArray();
-                    var build = CompileAsync(project, key, parents, indirect);
+                    var indirect = dependencies[project.Id].Where(id => !direct.Contains(id) && Scheduled(id)).Select(id => builds[id]).ToArray();
+                    var build = CompileAsync(project, parents, indirect);
                     builds.Add(project.Id, build);
-                    diagnostics.Add(DiagnoseAsync(key, build));
+                    diagnostics.Add(DiagnoseAsync(variantKey(project), build, indirect));
                 }
                 foreach (var project in wave) pending.Remove(project.Id);
             }
         }
-        finally
-        {
-            await Task.WhenAll(diagnostics);
-        }
-        foreach (var (key, count) in transitive.OrderBy(k => k.Key, StringComparer.Ordinal))
-            addedReferences[key] = count;
-
+        finally { await Task.WhenAll(diagnostics); }
         return result;
 
         bool Scheduled(ProjectId id) => !pending.ContainsKey(id) && builds.ContainsKey(id);
 
-        async Task<Compilation?> CompileAsync(Project project, string key, Task<Compilation?>[] parents,
-            Task<Compilation?>[] indirect)
+        async Task<Compilation?> CompileAsync(Project project, Task<Compilation?>[] parents, Task<Compilation?>[] indirect)
         {
             await Task.WhenAll(parents);
-            var dependencies = await Task.WhenAll(indirect);
-            await slots.WaitAsync(cancellationToken);
+            var references = await Task.WhenAll(indirect);
+            await slots.WaitAsync(token);
             try
             {
                 return await Task.Run(async () =>
                 {
                     using var metrics = PhaseMetrics.Measure("semantic.compilation-get");
-                    var compilation = await project.GetCompilationAsync(cancellationToken);
-                    if (compilation is null) return null;
-                    var additions = dependencies.OfType<Compilation>().Select(c => c.ToMetadataReference()).ToArray();
-                    if (additions.Length != 0)
-                    {
-                        compilation = compilation.AddReferences(additions);
-                        transitive[key] = additions.Length;
-                    }
-                    return compilation;
-                }, cancellationToken);
+                    var compilation = await project.GetCompilationAsync(token);
+                    if (compilation is null || references.Length == 0) return compilation;
+                    return compilation.AddReferences(references.OfType<Compilation>().Select(c => c.ToMetadataReference()));
+                }, token);
             }
-            finally
-            {
-                slots.Release();
-            }
+            finally { slots.Release(); }
         }
 
-        async Task DiagnoseAsync(string key, Task<Compilation?> build)
+        async Task DiagnoseAsync(string key, Task<Compilation?> build, Task<Compilation?>[] indirect)
         {
             if (await build is not { } compilation) return;
             await Task.Run(() =>
             {
                 using var metrics = PhaseMetrics.Measure("semantic.diagnostics");
                 compilation = WithSemanticModelCache(compilation);
-                result[key] = compilation;
-                errors[key] = compilation.GetDiagnostics(cancellationToken)
-                    .Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
-            }, cancellationToken);
+                var errors = compilation.GetDiagnostics(token).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+                result[key] = new(compilation, errors, indirect.Count(t => t.Result is not null));
+            }, token);
         }
     }
 
@@ -656,120 +510,59 @@ public static class SemanticLoader
         => compilation.WithAnalyzers([], new CompilationWithAnalyzersOptions(
             new AnalyzerOptions([]), null, compilation.Options.ConcurrentBuild, false, compilation.Options.ReportSuppressedDiagnostics)).Compilation;
 
-    private static IEnumerable<ProjectId> TransitiveClosure(Solution solution, IReadOnlySet<ProjectId> roots)
-    {
-        var queue = new Queue<ProjectId>(roots);
-        var seen = new HashSet<ProjectId>(roots);
-        while (queue.Count > 0)
-        {
-            var current = solution.GetProject(queue.Dequeue());
-            if (current is null)
-            {
-                continue;
-            }
-
-            foreach (var reference in current.ProjectReferences)
-            {
-                if (!seen.Add(reference.ProjectId))
-                {
-                    continue;
-                }
-
-                queue.Enqueue(reference.ProjectId);
-                yield return reference.ProjectId;
-            }
-        }
-    }
-
-    /// <summary>Maps diagnostic messages back to the project files they mention.</summary>
-    private static IReadOnlyList<(string Path, string Message)> CollectFailedProjects(
-        IReadOnlyList<ProbeDiagnostic> diagnostics)
+    private static IEnumerable<KeyValuePair<string, string>> CollectFailedProjects(ProbeDiagnostic[] diagnostics)
     {
         var failures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var pattern = new Regex(
-            "(?:[A-Za-z]:[\\\\/]|/)[^\\r\\n\"']+?\\.(?:csproj|vbproj|fsproj|vcxproj)",
-            RegexOptions.CultureInvariant);
-
+        const string pattern = "(?:[A-Za-z]:[\\\\/]|/)[^\\r\\n\"']+?\\.(?:csproj|vbproj|fsproj|vcxproj)";
         foreach (var diagnostic in diagnostics)
-        {
-            if (diagnostic.Kind != "Failure") continue;
-            foreach (Match match in pattern.Matches(diagnostic.Message))
-            {
-                if (!failures.ContainsKey(match.Value))
-                {
-                    failures[match.Value] = diagnostic.Message;
-                }
-            }
-        }
-
-        return failures
-            .OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase)
-            .Select(entry => (entry.Key, entry.Value))
-            .ToArray();
+            if (diagnostic.Kind == "Failure")
+                foreach (Match match in Regex.Matches(diagnostic.Message, pattern, RegexOptions.CultureInvariant))
+                    failures.TryAdd(match.Value, diagnostic.Message);
+        return failures.OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase);
     }
+
+    private static string Names(IEnumerable<string> names) => string.Join(", ", names.Distinct().Order(StringComparer.Ordinal));
 
     internal static void AddCompilationErrors(
         IEnumerable<(string Project, string? Framework, Diagnostic[] Errors)> projectErrors, Action<ProbeLimitation> add)
     {
-        var hints = new List<(string Project, string Hint, string Id, string Message)>();
-        foreach (var (project, framework, errors) in projectErrors.OrderBy(entry => entry.Project, StringComparer.Ordinal))
+        var hints = new List<(string Project, bool Resolve, Diagnostic Error)>();
+        foreach (var (project, framework, errors) in projectErrors.OrderBy(e => e.Project, StringComparer.Ordinal))
         {
-            foreach (var diagnostic in errors)
-                if (ErrorHints.TryGetValue(diagnostic.Id, out var hint))
-                    hints.Add((project, hint, diagnostic.Id, diagnostic.GetMessage()));
-
-            var sampleErrors = errors.Take(3).Select(d => d.Id + ": " + d.GetMessage());
+            foreach (var error in errors)
+                switch (error.Id.ToUpperInvariant())
+                {
+                    case "CS0246" or "CS0234" or "CS1069" or "CS1705": hints.Add((project, true, error)); break;
+                    case "CS8630" or "CS8400" or "CS9058": hints.Add((project, false, error)); break;
+                }
+            var sample = errors.Take(3).Select(d => d.Id + ": " + d.GetMessage());
             add(new("semantic.compilationErrors",
                 $"'{project}' ({framework ?? "unknown TFM"}) has {errors.Length} error diagnostic(s): "
-                + string.Join(" | ", sampleErrors), errors.Length));
+                + string.Join(" | ", sample), errors.Length));
         }
 
-        foreach (var group in hints.GroupBy(hint => hint.Hint, StringComparer.Ordinal))
+        foreach (var group in hints.GroupBy(hint => hint.Resolve))
         {
-            var projects = group
-                .Select(entry => entry.Project)
-                .Distinct(StringComparer.Ordinal)
-                .OrderBy(name => name, StringComparer.Ordinal)
-                .ToArray();
-            var ids = group
-                .Select(entry => entry.Id)
-                .Distinct(StringComparer.Ordinal)
-                .OrderBy(id => id, StringComparer.Ordinal)
-                .ToArray();
-            var sample = group.First().Message;
-
-            var (code, message) = group.Key switch
-            {
-                "resolve" => (
-                    "semantic.referencesUnresolved",
-                    $"Referenced packages or projects could not be resolved ({string.Join(", ", ids)}) for "
-                    + $"{string.Join(", ", projects)}. Run `dotnet restore` for the target and analyze again; "
-                    + "SharpDeps never restores automatically. Example: " + sample),
-                "language" => (
-                    "semantic.languageVersionUnsupported",
-                    $"The projects use a C# feature the loaded compiler options reject ({string.Join(", ", ids)}) for "
-                    + $"{string.Join(", ", projects)}. Check LangVersion and the SDK used for the analysis. Example: " + sample),
-                _ => ("semantic.compilationHint", "Compilation diagnostics require attention. Example: " + sample)
-            };
-
-            add(new(code, message, group.Count()));
+            var ids = Names(group.Select(e => e.Error.Id));
+            var projects = Names(group.Select(e => e.Project));
+            var sample = group.First().Error.GetMessage();
+            add(group.Key
+                ? new("semantic.referencesUnresolved",
+                    $"Referenced packages or projects could not be resolved ({ids}) for "
+                    + $"{projects}. Run `dotnet restore` for the target and analyze again; "
+                    + "SharpDeps never restores automatically. Example: " + sample, group.Count())
+                : new("semantic.languageVersionUnsupported",
+                    $"The projects use a C# feature the loaded compiler options reject ({ids}) for "
+                    + $"{projects}. Check LangVersion and the SDK used for the analysis. Example: " + sample, group.Count()));
         }
     }
 
     internal static SemanticProfileInfo BuildProfile(SemanticVariantInfo[] variants, SemanticLoadOptions options)
     {
-        var profileHash = Identity.ProfileHash(
-            options.Configuration,
-            options.Platform,
-            variants.Select(variant => (
-                ProjectLogicalId: ProjectVariantResolver.VariantKey(
-                    variant.ProjectPath,
-                    variant.TargetFramework,
-                    options.Configuration,
-                    options.Platform),
-                TargetFramework: variant.TargetFramework ?? string.Empty)));
-
-        return new SemanticProfileInfo(options.Configuration, options.Platform, profileHash, variants);
+        var inputs = variants.Select(v => (ProjectVariantResolver.VariantKey(v.ProjectPath, v.TargetFramework,
+            options.Configuration, options.Platform), v.TargetFramework ?? string.Empty));
+        var hash = Identity.ProfileHash(options.Configuration, options.Platform, inputs);
+        return new(options.Configuration, options.Platform, hash, variants);
     }
 
     /// <summary>Variant key of a loaded project: path + TFM + configuration + platform.</summary>
@@ -806,10 +599,6 @@ public static class SemanticLoader
     internal static string? TargetFrameworkFromPath(string? path) =>
         path?.Replace('\\', '/').Split('/').LastOrDefault(IsFramework);
 
-    /// <summary>
-    /// Opens the target with the matching workspace entry point. A single project
-    /// file is opened as a project; solutions (including .slnx) as a solution.
-    /// </summary>
     private static async Task<Solution> OpenAsync(
         MSBuildWorkspace workspace,
         string targetPath,
@@ -817,14 +606,8 @@ public static class SemanticLoader
         IProgress<ProjectLoadProgress>? progress,
         CancellationToken cancellationToken)
     {
-        var extension = Path.GetExtension(targetPath);
-        if (string.Equals(extension, ".csproj", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(extension, ".vbproj", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(extension, ".fsproj", StringComparison.OrdinalIgnoreCase))
-        {
-            var project = await workspace.OpenProjectAsync(targetPath, progress: progress, cancellationToken: cancellationToken);
-            return project.Solution;
-        }
+        if (Path.GetExtension(targetPath).ToLowerInvariant() is ".csproj" or ".vbproj" or ".fsproj")
+            return (await workspace.OpenProjectAsync(targetPath, progress: progress, cancellationToken: cancellationToken)).Solution;
 
         if (selectedPaths is not { Count: > 0 })
             return await workspace.OpenSolutionAsync(targetPath, progress: progress, cancellationToken: cancellationToken);

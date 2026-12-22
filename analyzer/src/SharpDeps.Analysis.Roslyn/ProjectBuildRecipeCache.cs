@@ -406,14 +406,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
     }
 
     internal static HashSet<string> Closure(ProjectBuildRecipe recipe, IReadOnlyDictionary<string, ProjectBuildRecipe> graph)
-    {
-        var queue = new Queue<string>(recipe.ProjectReferences.Select(r => r.Path));
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        while (queue.TryDequeue(out var id))
-            if (seen.Add(id))
-                foreach (var reference in graph[id].ProjectReferences) queue.Enqueue(reference.Path);
-        return seen;
-    }
+        => SemanticReferenceMap.Closure(recipe.ProjectReferences.Select(r => r.Path), id => graph[id].ProjectReferences.Select(r => r.Path));
 
     private CSharpCompilation FromSaved(ProjectBuildRecipe recipe, IEnumerable<MetadataReference> refs,
         Func<string, GeneratedSourceDocumentInfo[]> savedGenerated, CancellationToken cancellation)

@@ -198,58 +198,45 @@ public sealed class SymbolResolver
 public static class SemanticReferenceMap
 {
     public static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Build(
-        Solution solution,
-        Func<Project, string?> variantKeyOf)
+        Solution solution, Func<Project, string?> variantKeyOf)
+        => Build(solution, variantKeyOf, out _);
+
+    internal static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Build(
+        Solution solution, Func<Project, string?> variantKeyOf, out Dictionary<ProjectId, HashSet<ProjectId>> dependencies)
     {
         var result = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var project in solution.Projects)
+        dependencies = [];
+        var csharpOnly = solution.Projects.All(p => p.Language == LanguageNames.CSharp);
+        foreach (var project in solution.Projects.Where(p => p.Language == LanguageNames.CSharp))
         {
-            if (project.Language != LanguageNames.CSharp)
-            {
-                continue;
-            }
-
-            var ownerVariant = variantKeyOf(project);
-            if (string.IsNullOrEmpty(ownerVariant))
-            {
-                continue;
-            }
-
+            var owner = variantKeyOf(project);
+            if (string.IsNullOrEmpty(owner)) continue;
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrEmpty(project.AssemblyName))
+            if (!string.IsNullOrEmpty(project.AssemblyName)) map[project.AssemblyName] = owner;
+            var all = dependencies[project.Id] = Traverse(true);
+            foreach (var id in csharpOnly ? all : Traverse(false))
             {
-                map[project.AssemblyName] = ownerVariant;
+                if (solution.GetProject(id) is not { Language: LanguageNames.CSharp, AssemblyName.Length: > 0 } target) continue;
+                if (variantKeyOf(target) is { Length: > 0 } key) map[target.AssemblyName] = key;
             }
+            result[owner] = map;
 
-            var queue = new Queue<ProjectId>(project.ProjectReferences.Select(reference => reference.ProjectId));
-            var seen = new HashSet<ProjectId>(queue);
-            while (queue.Count > 0)
-            {
-                var target = solution.GetProject(queue.Dequeue());
-                if (target is null || target.Language != LanguageNames.CSharp)
-                {
-                    continue;
-                }
-
-                var targetVariant = variantKeyOf(target);
-                if (!string.IsNullOrEmpty(targetVariant) && !string.IsNullOrEmpty(target.AssemblyName))
-                {
-                    map[target.AssemblyName] = targetVariant;
-                }
-
-                foreach (var reference in target.ProjectReferences)
-                {
-                    if (seen.Add(reference.ProjectId))
-                    {
-                        queue.Enqueue(reference.ProjectId);
-                    }
-                }
-            }
-
-            result[ownerVariant] = map;
+            HashSet<ProjectId> Traverse(bool includeOtherLanguages) =>
+                Closure(References(project), id => solution.GetProject(id) is { } dependency
+                    && (includeOtherLanguages || dependency.Language == LanguageNames.CSharp) ? References(dependency) : []);
         }
-
         return result;
+
+        static IEnumerable<ProjectId> References(Project project) => project.ProjectReferences.Select(r => r.ProjectId);
+    }
+
+    internal static HashSet<T> Closure<T>(IEnumerable<T> roots, Func<T, IEnumerable<T>> references) where T : notnull
+    {
+        var seen = new HashSet<T>();
+        var pending = new Queue<T>(roots);
+        while (pending.TryDequeue(out var item))
+            if (seen.Add(item))
+                foreach (var reference in references(item)) pending.Enqueue(reference);
+        return seen;
     }
 }
