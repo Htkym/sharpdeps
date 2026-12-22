@@ -1,5 +1,7 @@
 # SharpDeps 2.0 measurements
 
+The [final Carbon High comparison](carbon-final.md) covers the release candidate at `ac5c8be`. The installed Windows and Ubuntu tools passed the 180 ms discovery check. Windows standalone Markdown updates and some first calls still exceeded their targets. The [recorded samples](carbon-final.json) include the control, failed trials, publication checks and package hashes.
+
 The [impact and startup comparison](impact-followup.md) covers the selected Syntamark 4.0.1 build at `616ac70`. Its [samples](impact-followup.json) include both Windows prototypes and the final package checks. The [migration report](syntamark-v4.md) and [original samples](syntamark-v4-measurements.json) cover `4263be2`. The measurements below describe the earlier Syntamark 3.0.0 build.
 
 This report covers the packaged product from commit `b68b6dfedc78d629b4c202b72436f243d1cb12f0` on one Intel Core Ultra 7 258V machine. The [sample data](measurements.json) includes startup, warmup, individual edits and verification results. The repository was clean at build time. Only this report and its recorded data postdate the build.
