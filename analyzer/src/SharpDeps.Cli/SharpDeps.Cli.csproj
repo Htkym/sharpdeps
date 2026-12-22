@@ -18,7 +18,7 @@
     <PackageProjectUrl>https://github.com/Htkym/sharpdeps</PackageProjectUrl>
     <UseAppHost>false</UseAppHost>
     <SelfContained>false</SelfContained>
-    <RuntimeIdentifiers>win-x64;linux-x64;any</RuntimeIdentifiers>
+    <RuntimeIdentifiers>win-x64;linux-x64;linux-musl-x64;any</RuntimeIdentifiers>
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <TieredPGO>false</TieredPGO>
   </PropertyGroup>

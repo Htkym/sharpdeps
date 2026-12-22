@@ -8,6 +8,10 @@
 
 C# と Razor の索引作成には、.NET 11 SDK に含まれる `dotnet-format` の Roslyn を使います。対象プロジェクトが別の SDK に固定されている場合も、同じ `dotnet` から .NET 11 SDK を利用できるようにしてください。対応環境は Windows、Linux（musl を含む）、macOS の x64 と Arm64 です。
 
+インストール時に `SharpDeps` を指定すると、SDK が実行環境に合うパッケージを選びます。Windows x64 と Linux x64（glibc）のリリース版では、単独で Markdown を更新するときにネイティブの起動プログラムを使います。Linux x64（musl）など、その他の対応環境では .NET 上で動く CLI を使います。VS Code 拡張機能には汎用版の CLI が付属します。どの環境でも索引の形式は共通です。
+
+オフラインでインストールする場合は、同じバージョンの `SharpDeps`、`SharpDeps.win-x64`、`SharpDeps.linux-x64`、`SharpDeps.linux-musl-x64`、`SharpDeps.any` の 5 パッケージを同じディレクトリに置きます。インストールコマンドに `--source <ディレクトリ>` を追加してください。
+
 ```sh
 dotnet tool install --global SharpDeps --version 2.0.0
 dotnet restore Shop.slnx

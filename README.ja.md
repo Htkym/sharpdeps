@@ -31,7 +31,9 @@ sharpdeps sync --trusted --target Shop.slnx
 sharpdeps sync --check
 ```
 
-旧版からの移行には Schema 6 の新しい索引が必要です。以前の索引を残す場合は別のチェックアウトを使うか、CLI と MCP の両方で `--index .sharpdeps/v6.sqlite` を指定してください。VS Code は既定の `.sharpdeps/index.sqlite` を読みます。[旧版からの移行手順](docs/mcp.ja.md#旧版からの移行)
+Syntamark 3 で作成した Schema 6 の索引は、以前と同じ対象と設定で `sharpdeps sync --trusted` を一度実行すると更新できます。見出しへのリンクは大文字と小文字を区別するため、更新後に `sharpdeps check-docs` で確認してください。
+
+1.x または 0.x から移行する場合は、Schema 6 の新しい索引が必要です。以前の索引を残す場合は別のチェックアウトを使うか、CLI と MCP の両方で `--index .sharpdeps/v6.sqlite` を指定してください。VS Code は既定の `.sharpdeps/index.sqlite` を読みます。[旧版からの移行手順](docs/mcp.ja.md#旧版からの移行)
 
 ## AI コーディングアシスタントから検索する
 

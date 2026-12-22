@@ -31,6 +31,8 @@ sharpdeps sync --trusted --target Shop.slnx
 sharpdeps sync --check
 ```
 
+For a schema 6 index created with Syntamark 3, run `sharpdeps sync --trusted` once with the original target and options. Then run `sharpdeps check-docs` to check case-sensitive heading links.
+
 **Upgrading from 1.x or 0.x?** Schema 6 requires a fresh index. Keep the old database and create the new index in a separate checkout or use `--index .sharpdeps/v6.sqlite` consistently in the CLI and MCP. VS Code reads the default `.sharpdeps/index.sqlite`. [Migration guide](docs/mcp.md#upgrade-to-sharpdeps-20)
 
 ## Connect an AI coding assistant

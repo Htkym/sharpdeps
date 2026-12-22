@@ -8,6 +8,10 @@ Install the tool with the .NET 11 SDK. Restore your solution with its target SDK
 
 C# and Razor indexing loads Roslyn from `dotnet-format` in the .NET 11 SDK. Keep that SDK available to the same `dotnet` host even if the solution pins another SDK. The tool supports x64 and Arm64 on Windows, Linux (including musl), and macOS.
 
+Install `SharpDeps` by name. The SDK selects the runtime package. On Windows x64 and Linux x64 with glibc, the release includes a native launcher for standalone Markdown updates. Linux x64 with musl and the other supported platforms use the managed CLI. The VS Code extension bundles the portable CLI. All use the same index format.
+
+For an offline feed, copy the five NuGet packages for the same version into one directory. Include `SharpDeps`, `SharpDeps.win-x64`, `SharpDeps.linux-x64`, `SharpDeps.linux-musl-x64` and `SharpDeps.any`. Add `--source <directory>` to the install command.
+
 ```sh
 dotnet tool install --global SharpDeps --version 2.0.0
 dotnet restore Shop.slnx

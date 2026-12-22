@@ -233,7 +233,8 @@ async function checkVsix(file, definition = checkDefinitions()) {
   };
 }
 
-const runtimes = ['win-x64', 'linux-x64', 'any'];
+const nativeRuntimes = ['win-x64', 'linux-x64'];
+const runtimes = [...nativeRuntimes, 'linux-musl-x64', 'any'];
 
 function toolsInFeed(file, version, definition) {
   return [
@@ -289,6 +290,7 @@ async function checkCli(file, version, definition = checkDefinitions()) {
   );
   assert.equal(pkg.packageArguments[2].variables.workspace_root.isRequired, true);
   const packages = [];
+  const sqliteHashes = new Map();
   for (const [i, rid] of runtimes.entries()) {
     const prefix = `tools/${analyzerTargetFramework()}/${rid}/`;
     const win = rid === 'win-x64';
@@ -337,6 +339,12 @@ async function checkCli(file, version, definition = checkDefinitions()) {
       files[prefix + 'DotnetToolSettings.xml'].toString('utf8'),
       /<Command Name="sharpdeps" EntryPoint="SharpDeps\.Cli\.dll" Runner="dotnet"\s*\/>/
     );
+    if (rid === 'any') {
+      for (const [name, expected] of sqliteHashes)
+        assert.equal(hash(files[prefix + name]), expected, `Wrong SQLite binary for ${name}`);
+    } else {
+      sqliteHashes.set(`runtimes/${rid}/native/${sqlite[0]}`, hash(files[prefix + sqlite[0]]));
+    }
     const native = files[prefix + shim];
     assert.deepEqual(
       Object.keys(files).filter((name) => name.includes('/shims/')),
@@ -344,7 +352,7 @@ async function checkCli(file, version, definition = checkDefinitions()) {
     );
     assert.equal(Boolean(files[prefix + host]), Boolean(native), `${rid} host library`);
     if (native) {
-      assert.notEqual(rid, 'any');
+      assert.ok(nativeRuntimes.includes(rid), `Unexpected native launcher for ${rid}`);
       assert.ok(files['licenses/dotnet/LICENSE.TXT']?.length);
       assert.ok(files['licenses/dotnet/THIRD-PARTY-NOTICES.TXT']?.length);
       assert.equal(native.readUInt16LE(), win ? 0x5a4d : 0x457f);
@@ -427,7 +435,12 @@ async function withTool(file, version, verify) {
       ),
       'Wrong package installed'
     );
-    const platform = process.platform === 'win32' ? 'win' : process.platform;
+    const platform =
+      process.platform === 'win32'
+        ? 'win'
+        : process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime
+          ? 'linux-musl'
+          : process.platform;
     const runtime =
       identity.packages.find((pack) => pack.rid === `${platform}-${process.arch}`) ??
       identity.packages.find((pack) => pack.rid === 'any');
@@ -475,7 +488,8 @@ async function main() {
     report.cli = await checkCli(options['--cli-package'], options['--cli-version'], definition);
     if (options['--tag']) {
       for (const pkg of report.cli.packages) {
-        if (pkg.rid !== 'any') assert.ok(pkg.launcher, `Missing native launcher for ${pkg.rid}`);
+        if (nativeRuntimes.includes(pkg.rid))
+          assert.ok(pkg.launcher, `Missing native launcher for ${pkg.rid}`);
       }
     }
   }

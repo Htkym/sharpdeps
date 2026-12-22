@@ -7,6 +7,7 @@
 - Rebuild the index for schema 6. The CLI, MCP server and VS Code map share the same SQLite index. The Quick, Semantic and Query report hosts are retired.
 - Use `sync --check` to check freshness. Use `sync --trusted` for both creation and updates, including linked worktrees. Trusted MCP sessions can watch an existing index. See the [migration guide](docs/mcp.md#upgrade-to-sharpdeps-20) before upgrading.
 - Use `relations --impact` for test selection, routes and documentation. Search C# subwords and Japanese terms, inspect eight symbols at once, and follow factories, options, dynamic components, navigation, JS, SignalR and EF Core.
+- Install `SharpDeps` with the .NET 11 SDK. Windows x64 and Linux x64 (glibc) use a native launcher for standalone Markdown updates. Offline feeds need the [matching runtime packages](docs/mcp.md#create-a-saved-index).
 - Refresh changed Markdown and C# inputs incrementally. Trusted readers can remap moved declarations in saved files before the next sync. Syntamark 4.0.1 supplies heading IDs and inline code spans in one pass. Run `sync --trusted` once to refresh a schema 6 index created with Syntamark 3.
 
 ### 日本語
@@ -14,6 +15,7 @@
 - 索引を Schema 6 で作り直してください。CLI、MCP サーバー、VS Code のマップは同じ SQLite 索引を使います。Quick、Semantic、Query の各ホストを廃止しました。
 - 索引の鮮度は `sync --check` で確認します。リンクされた作業ツリーも含め、作成と更新には `sync --trusted` を使います。信頼済みの MCP サーバーは既存の索引を自動更新できます。[旧版からの移行手順](docs/mcp.ja.md#旧版からの移行)をご確認ください。
 - `relations --impact` で影響を受けるテスト、ルート、文書が分かります。C# の識別子の一部や日本語で検索でき、`inspect` で一度に 8 件のシンボルを調べられます。DI のファクトリ、Options、動的コンポーネント、画面遷移、JavaScript、SignalR、EF Core も追跡できます。
+- `SharpDeps` のインストールには .NET 11 SDK を使います。Windows x64 と Linux x64（glibc）では、単独で Markdown を更新するときの起動を高速化しました。オフラインでの導入には[同じバージョンの実行環境別パッケージ](docs/mcp.ja.md)が必要です。
 - Markdown と C# の差分更新を改善しました。信頼済みのワークスペースでは、同期前でも保存済みファイル内で移動した宣言を探せます。Syntamark 4.0.1 で見出し ID とインラインコードの範囲を一度に取得します。Syntamark 3 で作成した Schema 6 の索引は、`sync --trusted` を一度実行して更新してください。
 
 ## 1.0.1

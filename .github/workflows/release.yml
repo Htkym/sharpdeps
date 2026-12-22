@@ -151,7 +151,7 @@ jobs:
             --cli-package "artifacts/release-tools/SharpDeps.$version.nupkg" \
             > artifacts/release-tools/release-identity.json
           node scripts/check-mcp-mutation.js "artifacts/release-tools/SharpDeps.$version.nupkg" "$version" > artifacts/release-tools/mutation-helper.json
-          test "$(ls -1 artifacts/release-tools/*.nupkg | wc -l)" -eq 4
+          test "$(ls -1 artifacts/release-tools/*.nupkg | wc -l)" -eq 5
           skill_zip="artifacts/release-tools/sharpdeps-query-$version.zip"
           git archive --worktree-attributes --mtime="$(git show -s --format=%cI HEAD)" --format=zip --output="$skill_zip" HEAD:skills sharpdeps-query
           unzip -q "$skill_zip" -d "$RUNNER_TEMP/skill-check"
@@ -247,7 +247,7 @@ jobs:
           console.log(base.endsWith('/') ? base : base + '/');
           JS
           )
-          for id in SharpDeps.any SharpDeps.linux-x64 SharpDeps.win-x64 SharpDeps; do
+          for id in SharpDeps.any SharpDeps.linux-musl-x64 SharpDeps.linux-x64 SharpDeps.win-x64 SharpDeps; do
             lower="${id,,}"
             local="artifacts/release-tools/$id.$version.nupkg"
             published="$RUNNER_TEMP/$id.published.nupkg"
