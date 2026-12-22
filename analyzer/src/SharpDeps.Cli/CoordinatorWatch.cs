@@ -73,7 +73,8 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         lock (modified)
         {
             if (rescanRevision.HasValue || !NativeAvailable || captured != revision || modified.Count == 0 ||
-                update.Options.RecheckContentHashes || !modified.All(CliIndexer.IsMarkdown)) return null;
+                update.Options.RecheckContentHashes || !modified.All(CliIndexer.IsMarkdown) ||
+                update.Options.Plan is { } prior && !prior.Changed.All(modified.Contains)) return null;
             paths = modified.Order(StringComparer.Ordinal).ToArray();
         }
         var options = update.Options;

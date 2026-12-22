@@ -202,7 +202,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         using var plan = PhaseMetrics.Measure("sync.plan");
                         if (monitor?.NeedsReconciliation == true) batch.Update = batch.Update.RecheckInputs();
                         batch.Update = monitor?.Plan(batch.Update, revision, operation.Token)
-                            ?? IncrementalSyncPlanner.Plan(batch.Update, operation.Token);
+                            ?? IncrementalSyncPlanner.Plan(batch.Attempts == 0 ? batch.Update : batch.Update.RecheckInputs(), operation.Token);
                     }
                     var unchanged = executor != null && batch.Update.Noop is { } previous
                         && Current(previous, operation.Token);
@@ -258,8 +258,14 @@ internal sealed class CliCoordinator : IAsyncDisposable
                                 && ReferenceEquals(queued.VerifyWatchInputs, batch.VerifyWatchInputs));
                             if (matching is null)
                             {
-                                batch.Update = batch.Update.RecheckInputs();
-                                pending.Add(batch);
+                                if (code == "COORDINATOR_SUPERSEDED" && watch != null &&
+                                    batch.Update.Options.Plan?.MarkdownOnly == true && pending.All(q => q.VerifyWatchInputs != null))
+                                    pending.Insert(0, batch);
+                                else
+                                {
+                                    batch.Update = batch.Update.RecheckInputs();
+                                    pending.Add(batch);
+                                }
                                 desiredRevision = checked(desiredRevision + 1);
                             }
                             else
