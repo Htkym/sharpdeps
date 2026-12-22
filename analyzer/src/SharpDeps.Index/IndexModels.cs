@@ -15,7 +15,7 @@ public sealed record IndexProject(string Name, string Path, string Tfm, byte[] C
     byte[] ApiHash, byte[] BuildCache)
 {
     public IndexReference[] References { get; init; } = [];
-    internal byte[] EncodeReferences() => IndexDatabase.CompressCache(IndexJson.Bytes(References), 1);
+    internal byte[] EncodeReferences() => Compress(IndexJson.Bytes(References));
     private readonly byte[] bytes = BuildCache;
     private readonly int? expandedLength;
 
@@ -77,7 +77,7 @@ public sealed record IndexPackageBody(string SourceId, string Body);
 public static class IndexFileKinds
 {
     internal static int TrackedCount(IEnumerable<IndexFile> files) =>
-        files.Count(f => !f.Deleted && f.Kind is not (GeneratedSource or PackageSource));
+        files.Count(f => !f.Deleted && !f.IsStored);
 
     public const string GeneratedSource = "generatedSource";
     public const string PackageSource = "packageSource";

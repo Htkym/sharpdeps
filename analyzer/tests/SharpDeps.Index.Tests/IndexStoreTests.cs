@@ -854,6 +854,10 @@ public sealed class IndexStoreTests
         var graph = snapshot.Graph;
         var invalid = new[]
         {
+            snapshot with { Graph = graph with { Nodes = graph.Nodes.Select(n => n.Id == fixture.MemberId
+                ? n with { ParentId = n.Id } : n).ToArray() } },
+            snapshot with { SearchText = [snapshot.SearchText[0] with { Body = null! }] },
+            snapshot with { Catalog = [new(fixture.MemberId, "App.Service.Before", "Before", null, null, null, null, "markdown-v1")] },
             snapshot with { Graph = graph with { Edges = [graph.Edges[0] with { TargetNodeId = "missing-target" }] } },
             snapshot with { Graph = graph with { SymbolOccurrences = [graph.SymbolOccurrences[0] with { VariantId = "missing-variant" }] } },
             snapshot with { Graph = graph with { Nodes = graph.Nodes.Select(n => n.Id == fixture.MemberId
@@ -947,6 +951,7 @@ public sealed class IndexStoreTests
     [InlineData(2)]
     [InlineData(3)]
     [InlineData(4)]
+    [InlineData(5)]
     public void OlderIndexesRequireExplicitRebuildOnBothReadAndWrite(int schema)
     {
         using var fixture = new StoreFixture();
@@ -960,6 +965,35 @@ public sealed class IndexStoreTests
         AssertCode("INDEX_SCHEMA_UPGRADE_REQUIRED", () => fixture.Writer());
         AssertCode("INDEX_SCHEMA_UPGRADE_REQUIRED", () => fixture.Reader());
         Assert.Equal(header,File.ReadAllBytes(fixture.IndexPath));
+    }
+
+    [Fact]
+    public void ForeignDatabasesWithAnOlderUserVersionAreNotSharpDepsUpgradeCandidates()
+    {
+        using var fixture = new StoreFixture();
+        Directory.CreateDirectory(Path.GetDirectoryName(fixture.IndexPath)!);
+        using var db = IndexDatabase.Open(fixture.IndexPath,SqliteOpenMode.ReadWriteCreate);
+        IndexDatabase.Execute(db,null,"PRAGMA user_version=5");
+        AssertCode("INDEX_SCHEMA_UNSUPPORTED", () => IndexDatabase.InspectHeader(fixture.IndexPath));
+        AssertCode("INDEX_SCHEMA_UNSUPPORTED", () => IndexDatabase.CheckIdentity(db,null,null));
+    }
+
+    [Theory]
+    [InlineData(false, "INDEX_GENERATED_BODY_INVALID")]
+    [InlineData(true, "INDEX_PACKAGE_BODY_INVALID")]
+    public void StoredBodyValidationReportsStructuralErrorsBeforeIntegrityErrors(bool package, string code)
+    {
+        using var fixture = new StoreFixture();
+        var token = TestContext.Current.CancellationToken;
+        var snapshot = WithStoredBody(fixture.Snapshot(1, "Before"), "設定 🎮", package);
+        var body = snapshot.Files[^1];
+        IndexSnapshot WithFile(IndexFile replacement) => snapshot with { Files = [.. snapshot.Files.SkipLast(1), replacement] };
+        var changed = WithFile(body with { ContentHash = new string('0', 64) });
+        AssertCode(code, () => IndexSnapshotValidator.Validate(changed,token));
+        AssertCode(code, () => IndexSnapshotValidator.Validate(WithFile(body with { Utf16Length = (int)body.ByteLength }),token));
+        AssertCode("INDEX_INVALID_SNAPSHOT", () => IndexSnapshotValidator.Validate(changed with { Documents = [] },token));
+        AssertCode("INDEX_INVALID_SNAPSHOT", () => IndexSnapshotValidator.Validate(changed with { GeneratedBodies = [], PackageBodies = [] },token));
+        AssertCode("INDEX_INVALID_SNAPSHOT", () => IndexSnapshotValidator.Validate(WithFile(body with { Utf16Length = null }),token));
     }
 
     [Theory]

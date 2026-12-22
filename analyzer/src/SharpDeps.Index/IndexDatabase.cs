@@ -11,18 +11,24 @@ internal static class IndexDatabase
 
     public static int InspectHeader(string path)
     {
+        const string unsupported = "This index schema is not supported; retain it and rebuild into a separate index.";
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         Span<byte> header = stackalloc byte[100];
         if (file.Read(header) != 100 || !header[..16].SequenceEqual("SQLite format 3\0"u8))
-            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "This index schema is not supported; retain it and rebuild into a separate index.");
-        var version = BinaryPrimitives.ReadInt32BigEndian(header[60..64]);
-        if (version is >= 1 and < CurrentSchemaVersion && BinaryPrimitives.ReadInt32BigEndian(header[68..72]) == ApplicationId)
-            throw UpgradeRequired(version);
-        if (version != CurrentSchemaVersion
-            || BinaryPrimitives.ReadInt32BigEndian(header[68..72]) != ApplicationId)
-            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "This index schema is not supported; retain it and rebuild into a separate index.");
+            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", unsupported);
+        return CheckVersion(BinaryPrimitives.ReadInt32BigEndian(header[60..]), BinaryPrimitives.ReadInt32BigEndian(header[68..]), unsupported);
+    }
+
+    private static int CheckVersion(int version, int application, string unsupported)
+    {
+        if (application == ApplicationId && version is >= 1 and < CurrentSchemaVersion)
+            throw new IndexStoreException("INDEX_SCHEMA_UPGRADE_REQUIRED",
+                $"Index schema v{version} is incompatible with SharpDeps v2.0. Retain the old database and run 'sharpdeps sync --trusted --index <new-path>'.");
+        if (version != CurrentSchemaVersion || application != ApplicationId)
+            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", unsupported);
         return version;
     }
+
     public static SqliteConnection Open(string path, SqliteOpenMode mode)
     {
         IndexPaths.RejectLinks(path + "-wal");
@@ -63,12 +69,8 @@ internal static class IndexDatabase
 
     internal static int CheckIdentity(SqliteConnection connection, SqliteTransaction? transaction, string? workspace)
     {
-        var version = Convert.ToInt32(Scalar(connection,transaction,"PRAGMA user_version;"));
-        if (version is >= 1 and < CurrentSchemaVersion && Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) == ApplicationId)
-            throw UpgradeRequired(version);
-        if (version != CurrentSchemaVersion
-            || Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) != ApplicationId)
-            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The index schema is unsupported.");
+        var version = CheckVersion(Convert.ToInt32(Scalar(connection,transaction,"PRAGMA user_version;")),
+            Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")), "The index schema is unsupported.");
         if ((string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='schema_version'") != "6")
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The schema version does not match the index header.");
         if (workspace != null && (string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='workspace_id'") != workspace)
@@ -78,16 +80,10 @@ internal static class IndexDatabase
 
     internal static void CheckCatalog(SqliteConnection connection, SqliteTransaction? transaction)
     {
-        if (Scalar(connection, transaction, DocumentCatalogValid) is not 1L)
+        const string complete = "SELECT (SELECT count(*) FROM exact_catalog) = (SELECT count(*) FROM symbols)";
+        if (Scalar(connection, transaction, complete) is not 1L)
             throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Document lookup data is incomplete.");
     }
-
-    internal const string DocumentCatalogValid = """
-        SELECT (SELECT count(*) FROM exact_catalog) = (SELECT count(*) FROM symbols)
-        """;
-
-    private static IndexStoreException UpgradeRequired(int version) => new("INDEX_SCHEMA_UPGRADE_REQUIRED",
-        $"Index schema v{version} is incompatible with SharpDeps v2.0. Retain the old database and run 'sharpdeps sync --trusted --index <new-path>'.");
 
     public static void Create(SqliteConnection c, string workspace, int schemaVersion)
     {
