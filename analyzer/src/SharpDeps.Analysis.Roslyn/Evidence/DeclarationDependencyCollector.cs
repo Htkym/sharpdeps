@@ -149,8 +149,7 @@ public sealed class DeclarationDependencyCollector
         var document = _tree.Document(ownerVariant, tree);
         var physicalSpan = EvidenceTree.Position(writtenSpan, tree.GetLineSpan(writtenSpan, _tree.Token));
         var relationId = Identity.RelationId("symbolResolved", sourceMemberId, targetMemberId, _tree.ProfileHash);
-        var evidenceId = Identity.EvidenceId(relationId, kind, document.Id,
-            $"{physicalSpan.StartLine}:{physicalSpan.StartCharacter}:{physicalSpan.Length}");
+        var evidenceId = EvidenceTree.EvidenceId(relationId, kind, document.Id, physicalSpan);
         if (!_harnessSeen.Add(evidenceId)) return;
         var external = _tree.Resolver.IsExternal(targetType, _tree.Variant);
         var indexedTarget = _tree.Index.Types.GetValueOrDefault(targetTypeId);

@@ -202,19 +202,14 @@ public sealed class OperationDependencyCollector
                     result.AddRange(changed.Evidence);
                 }
                 if (edit.Before.Contains(new TextSpan(span.Start, span.Length))) continue;
+                var id = evidence.Id;
                 if (rebase && span.Start >= edit.Before.End)
                 {
                     var offset = new TextSpan(span.Start + delta, span.Length);
-                    var position = EvidenceTree.Position(offset, tree.GetLineSpan(offset, token));
-                    var key = row.Producer == "roslyn-endpoint" ? $"{offset.Start}:{span.Length}"
-                        : $"{position.StartLine}:{position.StartCharacter}:{span.Length}";
-                    evidence = evidence with
-                    {
-                        Id = Identity.EvidenceId(evidence.RelationId, evidence.Kind, source.Id, key),
-                        PhysicalSpan = position
-                    };
+                    span = EvidenceTree.Position(offset, tree.GetLineSpan(offset, token));
+                    id = EvidenceTree.EvidenceId(evidence.RelationId, evidence.Kind, source.Id, span, row.Producer == "roslyn-endpoint");
                 }
-                result.Add(row with { Evidence = evidence with { SourceContentHash = source.ContentHash } });
+                result.Add(row with { Evidence = evidence with { Id = id, PhysicalSpan = span, SourceContentHash = source.ContentHash } });
             }
             if (!insertedRows) result.AddRange(changed.Evidence);
             return result;

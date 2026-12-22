@@ -287,10 +287,10 @@ internal sealed partial class EvidenceTree
         var member = owner is IMethodSymbol { IsImplicitlyDeclared: true, Name: "<Main>$" } ? null
             : Resolver.ResolveCanonicalMemberId(owner, key);
         var mapped = Documents.RazorLocation(site.SyntaxTree, site.Span, hint ?? owner?.Name);
-        if (mapped is not null) document = Documents.RazorDocument(mapped);
-        var span = mapped?.ToPhysicalSpan() ?? Position(site.Span, site.SyntaxTree.GetLineSpan(site.Span, Token));
+        if (mapped is { } razor) document = razor.Document;
+        var span = mapped?.Location.ToPhysicalSpan() ?? Position(site.Span, site.SyntaxTree.GetLineSpan(site.Span, Token));
         var relation = Identity.RelationId("symbolResolved", member ?? sourceId, targetId, ProfileHash);
-        var id = Identity.EvidenceId(relation, kind, document.Id, $"{span.Start}:{span.Length}");
+        var id = EvidenceId(relation, kind, document.Id, span, endpoint: true);
         results.Add(new(new(id, relation, sourceId, targetId, member, null, kind, document.Origin, document.Id,
             span, null, document.ContentHash, "resolved", false), key, null, false, member, Producer: "roslyn-endpoint", Route: route));
     }

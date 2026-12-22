@@ -60,8 +60,7 @@ public sealed partial class SourceDocumentRegistry(string rootId, string rootDir
         }
 
         var hash = bytes.Length == 0 ? "unavailable" : Convert.ToHexStringLower(SHA256.HashData(bytes));
-        if (normalized.EndsWith(".razor", StringComparison.OrdinalIgnoreCase))
-            _razor[normalized] = SourceText.From(new MemoryStream(bytes));
+        if (IsRazor(normalized)) _razor[normalized] = SourceText.From(new MemoryStream(bytes));
         return RegisterCaptured(normalized, hash, bytes.LongLength);
     }
 

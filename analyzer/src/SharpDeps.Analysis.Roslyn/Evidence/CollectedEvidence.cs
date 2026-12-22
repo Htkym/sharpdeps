@@ -115,6 +115,10 @@ internal sealed partial class EvidenceTree(SymbolResolver resolver, SourceDocume
         => new(span.Start, span.Length, lines.StartLinePosition.Line, lines.StartLinePosition.Character,
             lines.EndLinePosition.Line, lines.EndLinePosition.Character);
 
+    internal static string EvidenceId(string relation, string kind, string document, PhysicalSpan span, bool endpoint = false) =>
+        Identity.EvidenceId(relation, kind, document, endpoint ? $"{span.Start}:{span.Length}"
+            : $"{span.StartLine}:{span.StartCharacter}:{span.Length}");
+
     internal readonly record struct Owner(string TypeId, string? MemberId, string? CanonicalId, bool PublicSurface);
 
     internal CollectedEvidence? TypeReference(Owner source, ITypeSymbol target, SyntaxNode syntax, string kind,
@@ -129,13 +133,12 @@ internal sealed partial class EvidenceTree(SymbolResolver resolver, SourceDocume
         var mapped = documents.MappedLocationFor(syntax, lines);
         if (document.Origin == "generatedSource" && mapped != null && documents.RazorExpression(mapped, syntax) is { } razor)
         {
-            document = documents.RazorDocument(razor);
-            span = razor.ToPhysicalSpan();
+            (document, span) = razor;
             mapped = null;
         }
         if (!_relations.TryGetValue((source.TypeId, targetId), out var relation))
             _relations[(source.TypeId, targetId)] = relation = Identity.RelationId("symbolResolved", source.TypeId, targetId, profileHash);
-        var id = Identity.EvidenceId(relation, kind, document.Id, $"{span.StartLine}:{span.StartCharacter}:{span.Length}");
+        var id = EvidenceId(relation, kind, document.Id, span);
         var external = !index.Types.TryGetValue(targetId, out var targetType);
         var hash = declaration ? index.Hashes.GetValueOrDefault(document.Id, document.ContentHash) : document.ContentHash;
 

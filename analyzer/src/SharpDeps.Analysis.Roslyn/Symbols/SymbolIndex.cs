@@ -224,7 +224,7 @@ public static class SymbolIndexBuilder
             void Add(List<SymbolDeclarationLocation> target, TextSpan span)
             {
                 if (documents.RazorLocation(tree, span, symbol is INamedTypeSymbol ? null : symbol.Name) is { } razor)
-                    target.Add(razor);
+                    target.Add(razor.Location);
                 var lines = tree.GetLineSpan(span, token);
                 target.Add(new(document.Id, document.RelativePath, span.Start, span.Length,
                     lines.StartLinePosition.Line, lines.StartLinePosition.Character,
