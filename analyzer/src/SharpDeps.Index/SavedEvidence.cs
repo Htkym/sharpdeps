@@ -171,8 +171,7 @@ internal static class SavedEvidence
         {
             var data = IndexDatabase.Expand(bytes, 1L << 30);
             if (partitionKey != null && RelationChunk.KeyFor(data) != partitionKey) throw new InvalidDataException();
-            using var input = new MemoryStream(data);
-            using var r = new SnapshotDecoder(input, token);
+            using var r = new SnapshotDecoder(data, token);
             var version = r.ReadByte();
             var anchors = (version & 16) != 0;
             var format = version & ~16;
@@ -266,7 +265,7 @@ internal static class SavedEvidence
             var catalog = r.RequiredItems(() => new IndexReuseSymbol(r.Required(), r.Required(), r.Required(),
                 r.Text(), r.Text(), r.Text(), r.Text(), r.Text()));
             var options = r.Text();
-            if (input.Position != input.Length) throw new InvalidDataException();
+            if (!r.AtEnd) throw new InvalidDataException();
             return new(graph, [], documents, aliases, search) { Catalog = catalog, OptionsHash = options };
 
             HarnessLocation? Location()
@@ -286,8 +285,7 @@ internal static class SavedEvidence
                 return occurrence;
             }
         }
-        catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or OverflowException
-            or IndexOutOfRangeException or FormatException)
+        catch (Exception error) when (SnapshotDecoder.Malformed(error))
         {
             throw InvalidSnapshot("Invalid saved evidence.", error);
         }

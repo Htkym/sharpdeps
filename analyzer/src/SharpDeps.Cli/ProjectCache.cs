@@ -17,8 +17,7 @@ internal static class ProjectCache
 
     internal static Header[] Headers(byte[] bytes, CancellationToken token)
     {
-        using var input = new MemoryStream(bytes);
-        using var reader = new SnapshotDecoder(input, token);
+        using var reader = new SnapshotDecoder(bytes, token);
         var version = reader.ReadByte();
         if (version != CurrentVersion) throw new InvalidDataException();
         if (reader.Read7BitEncodedInt() != 2)
@@ -265,8 +264,7 @@ internal static class ProjectCache
 
     internal static Cached[] Decode(byte[] bytes, CancellationToken token)
     {
-        using var input = new MemoryStream(bytes);
-        using var r = new SnapshotDecoder(input, token);
+        using var r = new SnapshotDecoder(bytes, token);
         var version = r.ReadByte();
         if (version != CurrentVersion) throw new InvalidDataException();
         var endpoints = new List<Endpoint>();
@@ -285,7 +283,7 @@ internal static class ProjectCache
             return new Cached(header.Recipe, header.ApiHash, header.Generated, new(symbols, evidence, stats, header.Operations),
                 header.RestorePaths, header.Packages);
         });
-        if (input.Position != input.Length) throw new InvalidDataException();
+        if (!r.AtEnd) throw new InvalidDataException();
         return projects;
 
         int N() => r.Read7BitEncodedInt();

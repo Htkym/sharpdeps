@@ -104,43 +104,38 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         return files;
     }
 
-    private static IndexFile?[] DecodeManifest(byte[] bytes, bool split)
+    private static T Decode<T>(byte[] bytes, int version, string message, Func<SnapshotDecoder,T> decode)
     {
         try
         {
-            using var stream = new MemoryStream(IndexDatabase.Expand(bytes));
-            using var reader = new SnapshotDecoder(stream, CancellationToken.None);
-            if (reader.ReadByte() != (split ? 4 : 2)) throw new InvalidDataException();
-            var files = reader.RequiredItems<IndexFile?>(() =>
-            {
-                var key = split ? reader.ReadByte() : 0;
-                if (key > 2) throw new InvalidDataException();
-                if (key == 1) return null;
-                var sourceId = key == 2 ? null : reader.ReadString();
-                var path = reader.ReadString();
-                var kind = reader.Required();
-                var hash = ReadHash();
-                var length = reader.ReadInt64();
-                var utf16 = reader.ReadInt32();
-                if (utf16 < -1 || split == (kind == "markdown")) throw new InvalidDataException();
-                return new IndexFile(sourceId ?? SourcePrefix + path, path, kind, hash, length,
-                    utf16 == -1 ? null : utf16, reader.ReadBoolean()) { MtimeNs = reader.ReadInt64() };
-            });
-            if (stream.Position != stream.Length) throw new InvalidDataException();
-            return files;
-
-            string ReadHash()
-            {
-                Span<byte> buffer = stackalloc byte[32];
-                stream.ReadExactly(buffer);
-                return Convert.ToHexStringLower(buffer);
-            }
+            using var reader = new SnapshotDecoder(IndexDatabase.Expand(bytes));
+            if (reader.ReadByte() != version) throw new InvalidDataException();
+            var result = decode(reader);
+            if (!reader.AtEnd) throw new InvalidDataException();
+            return result;
         }
-        catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or OverflowException or FormatException)
+        catch (Exception error) when (SnapshotDecoder.Malformed(error) || error is InvalidOperationException)
         {
-            throw InvalidSnapshot("Invalid input manifest.", error);
+            throw InvalidSnapshot(message, error);
         }
     }
+
+    private static IndexFile?[] DecodeManifest(byte[] bytes, bool split)
+        => Decode(bytes, split ? 4 : 2, "Invalid input manifest.", reader => reader.RequiredItems<IndexFile?>(() =>
+        {
+            var key = split ? reader.ReadByte() : 0;
+            if (key > 2) throw new InvalidDataException();
+            if (key == 1) return null;
+            var sourceId = key == 2 ? null : reader.ReadString();
+            var path = reader.ReadString();
+            var kind = reader.Required();
+            var hash = Convert.ToHexStringLower(reader.Slice(32).AsSpan());
+            var length = reader.ReadInt64();
+            var utf16 = reader.ReadInt32();
+            if (utf16 < -1 || split == (kind == "markdown")) throw new InvalidDataException();
+            return new IndexFile(sourceId ?? SourcePrefix + path, path, kind, hash, length,
+                utf16 == -1 ? null : utf16, reader.ReadBoolean()) { MtimeNs = reader.ReadInt64() };
+        }));
 
     internal static byte[] EncodeExternal(IReadOnlyDictionary<string,long> paths)
     {
@@ -157,23 +152,12 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
     }
 
     private static IReadOnlyDictionary<string,long> DecodeExternal(byte[] bytes)
-    {
-        try
+        => Decode(bytes, 1, "Invalid external inputs.", reader =>
         {
-            using var stream = new MemoryStream(IndexDatabase.Expand(bytes));
-            using var reader = new SnapshotDecoder(stream, CancellationToken.None);
-            if (reader.ReadByte() != 1) throw new InvalidDataException();
             var count = reader.Read7BitEncodedInt();
             if (count is < 0 or > MaximumCollectionItems) throw new InvalidDataException();
             var paths = new Dictionary<string,long>();
             for (var i = 0; i < count; i++) paths.Add(reader.ReadString(), reader.ReadInt64());
-            if (stream.Position != stream.Length) throw new InvalidDataException();
             return paths.AsReadOnly();
-        }
-        catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or FormatException
-            or InvalidOperationException or OverflowException)
-        {
-            throw InvalidSnapshot("Invalid external inputs.", error);
-        }
-    }
+        });
 }

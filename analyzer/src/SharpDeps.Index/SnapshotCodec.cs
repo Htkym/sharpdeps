@@ -49,9 +49,22 @@ internal sealed class SnapshotEncoder(Stream output) : BinaryWriter(output, new 
     }
 }
 
-internal sealed class SnapshotDecoder(Stream input, CancellationToken token) : BinaryReader(input, new UTF8Encoding(false, true), true)
+internal sealed class SnapshotDecoder(byte[] data, CancellationToken token = default)
+    : BinaryReader(new MemoryStream(data, writable: false), new UTF8Encoding(false, true))
 {
     private readonly List<string> strings = [];
+
+    internal static bool Malformed(Exception error) => error is ArgumentException or InvalidDataException
+        or IOException or OverflowException or IndexOutOfRangeException or FormatException;
+
+    internal bool AtEnd => BaseStream.Position == data.Length;
+
+    internal ArraySegment<byte> Slice(int size)
+    {
+        var segment = new ArraySegment<byte>(data, (int)BaseStream.Position, size);
+        BaseStream.Position += size;
+        return segment;
+    }
 
     internal void Intern(string value) => strings.Add(value);
 

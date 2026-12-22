@@ -537,6 +537,25 @@ public sealed class IndexStoreTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SyncRejectsIncompleteAndTrailingManifestData(bool truncate)
+    {
+        using var fixture = new StoreFixture();
+        var token = TestContext.Current.CancellationToken;
+        using (var writer = fixture.Writer()) writer.WriteFull(fixture.Snapshot(1, "Before"), token);
+        using (var db = IndexDatabase.Open(fixture.IndexPath, SqliteOpenMode.ReadWrite))
+        {
+            var blob = (byte[])IndexDatabase.Scalar(db, null, "SELECT value FROM meta WHERE key='manifest_files'")!;
+            var data = IndexDatabase.Expand(blob);
+            Array.Resize(ref data, data.Length + (truncate ? -1 : 1));
+            IndexDatabase.Execute(db, null, "UPDATE meta SET value=$data WHERE key='manifest_files'",
+                ("$data", IndexDatabase.Compress(data)));
+        }
+        AssertCode("INDEX_INVALID_SNAPSHOT", () => SyncInputs.Load(fixture.IndexPath, fixture.Workspace, token));
+    }
+
     [Fact]
     public void SyncAndQueryRejectNoncanonicalSchemaMetadata()
     {

@@ -17,7 +17,7 @@ internal static class MarkdownBindings
             token.ThrowIfCancellationRequested();
             if (names.Count <= GroupSize && !names.Any(key => SymbolNameFilter.Check(Filter, key))) return [];
             if (decoded is { } cached) return cached;
-            using var reader = new SnapshotDecoder(new MemoryStream(IndexDatabase.Expand(Data,Length)), token);
+            using var reader = new SnapshotDecoder(IndexDatabase.Expand(Data, Length), token);
             var bindings = reader.RequiredItems(() =>
             {
                 var node = reader.Required();
@@ -101,28 +101,21 @@ internal static class MarkdownBindings
         var data = (byte[])meta("markdown_bindings");
         if (!Digest(packed, data).AsSpan().SequenceEqual((byte[])meta("markdown_hash"))) throw new InvalidDataException();
         var paths = IndexJson.Expand<Dictionary<string,int>>(packed)!;
-        using var reader = new SnapshotDecoder(new MemoryStream(data), token);
+        using var reader = new SnapshotDecoder(data, token);
         var workspace = reader.Required();
         long remaining = MaximumInputTotalBytes;
         var groups = reader.RequiredItems(() =>
         {
-            var filter = Slice(FilterSize);
+            var filter = reader.Slice(FilterSize);
             var length = reader.Read7BitEncodedInt();
             var size = reader.Read7BitEncodedInt();
             if (length <= 0 || (remaining -= length) < 0 || size < 1)
                 throw new InvalidDataException();
-            return new Group(filter, length, Slice(size));
+            return new Group(filter, length, reader.Slice(size));
         });
-        if (reader.BaseStream.Position != reader.BaseStream.Length ||
+        if (!reader.AtEnd ||
             groups.Length > (MaximumCollectionItems + GroupSize - 1) / GroupSize) throw new InvalidDataException();
         return recent = new(workspace, revision, paths, groups);
-
-        ArraySegment<byte> Slice(int size)
-        {
-            var segment = new ArraySegment<byte>(data, (int)reader.BaseStream.Position, size);
-            reader.BaseStream.Position += size;
-            return segment;
-        }
     }
 
     internal static Dictionary<string,int> Select(HarnessGraphEnvelope graph, HashSet<string> names,
@@ -204,8 +197,8 @@ public sealed partial class IndexReader
             };
             return ReadSnapshot(true, true, token, selected: selected);
         }
-        catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException
-            or KeyNotFoundException or OverflowException or FormatException or InvalidOperationException or InvalidCastException or JsonException)
+        catch (Exception error) when (SnapshotDecoder.Malformed(error)
+            || error is KeyNotFoundException or InvalidOperationException or InvalidCastException or JsonException)
         {
             throw Invalid();
         }
