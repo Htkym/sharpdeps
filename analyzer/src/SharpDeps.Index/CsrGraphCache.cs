@@ -257,7 +257,7 @@ internal sealed class CsrGraphCache
         }
     }
 
-    internal IEnumerable<int> Impact(IEnumerable<int> roots, CancellationToken token)
+    internal void Impact(IEnumerable<int> roots, Action<int> reached, CancellationToken token)
     {
         const byte via = 1, direct = 2, members = 4;
         var seen = new byte[forward.Length];
@@ -272,7 +272,7 @@ internal sealed class CsrGraphCache
             {
                 token.ThrowIfCancellationRequested();
                 var (id, viaImplementation, first) = queue[start];
-                if (first) yield return id;
+                if (first) reached(id);
                 if (depth == 8) continue;
                 for (var side = HasOutgoing(id, FollowOutgoing) ? 0 : 1; side <= 1; side++)
                 {

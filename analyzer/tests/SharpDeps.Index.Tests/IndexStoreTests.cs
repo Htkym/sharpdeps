@@ -788,7 +788,11 @@ public sealed class IndexStoreTests
             var compacted = new CsrGraphCache(Pack(live), token);
             foreach (var sid in Enumerable.Range(1,24))
             {
-                Assert.Equal(compacted.Impact([sid],token), graph.Impact([sid],token));
+                var expectedImpact = new List<int>();
+                var actualImpact = new List<int>();
+                compacted.Impact([sid], expectedImpact.Add, token);
+                graph.Impact([sid], actualImpact.Add, token);
+                Assert.Equal(expectedImpact, actualImpact);
                 Assert.Equal(live.Where(e => e.Source == sid), graph.Adjacent(sid,"outgoing"));
                 Assert.Equal(live.Where(e => e.Target == sid), graph.Adjacent(sid,"incoming"));
             }

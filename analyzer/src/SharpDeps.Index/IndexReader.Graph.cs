@@ -219,6 +219,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
     private List<Symbol> Find(string query, int limit)
     {
         token.ThrowIfCancellationRequested();
+        if (limit < 1) return [];
         List<Symbol> matches = [];
         var scope = Text("scope","all");
         if (query.StartsWith('#') && int.TryParse(query.AsSpan(1),out var id))
@@ -249,7 +250,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
 
         void Add(Symbol symbol)
         {
-            if (matches.Count < limit && Allowed(symbol) &&
+            if (Allowed(symbol) &&
                 (scope == "all" || (scope == "docs") == (symbol.Kind is "document" or "section"))) matches.Add(symbol);
         }
 
@@ -258,7 +259,11 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             foreach (var sid in Sids($"""
                 SELECT e.sid FROM exact_catalog e LEFT JOIN symbols s ON s.sid=e.sid
                 WHERE {filter} ORDER BY s.is_test,s.in_degree DESC,e.sid
-                """,parameters)) Add(Get(sid));
+                """,parameters))
+            {
+                Add(Get(sid));
+                if (matches.Count == limit) break;
+            }
         }
     }
 
@@ -364,13 +369,13 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         var limit = Number("limit",0);
         var capacity = limit == 0 ? budget / 3 : limit;
         HashSet<string>[] distinct = [[],[],[]];
-        foreach (var sid in Graph.Impact(Seeds(), token))
+        Graph.Impact(Seeds(), sid =>
         {
-            if (!targets.TryGetValue(sid, out var target)) continue;
+            if (!targets.TryGetValue(sid, out var target)) return;
             var (group, label) = target;
             if (groups[group].Count == capacity) truncated |= !distinct[group].Contains(label);
             else if (distinct[group].Add(label)) groups[group].Add(label);
-        }
+        }, token);
         if (limit == 0)
         {
             var remaining = budget;
