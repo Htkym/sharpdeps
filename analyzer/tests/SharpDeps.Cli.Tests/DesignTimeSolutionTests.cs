@@ -139,6 +139,30 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task FallbackForCustomEncodingRunsAnImportedBuildTargetOnce()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        var directory = Path.Combine(fixture.Root, "Library");
+        await fixture.Restore(token);
+        File.WriteAllText(Path.Combine(directory, "Directory.Build.targets"), """
+            <Project>
+              <PropertyGroup><CodePage>65001</CodePage></PropertyGroup>
+              <Target Name="RecordBuild" BeforeTargets="CoreCompile">
+                <WriteLinesToFile File="$(MSBuildProjectDirectory)/marker.txt" Lines="run" />
+              </Target>
+            </Project>
+            """);
+        Assert.True(SemanticEnvironment.TryRegister(fixture.Root, out var reason), reason);
+        using var compiler = new ProjectBuildRecipeCache();
+        using var loaded = await SemanticLoader.LoadCandidateAsync(
+            new(Path.Combine(directory, "Library.csproj")), token, compiler: compiler);
+        Assert.Single(loaded.Result.Compilations);
+        Assert.Null(loaded.Recipes);
+        Assert.Equal(["run"], File.ReadAllLines(Path.Combine(directory, "marker.txt")));
+    }
+
+    [Fact]
     public async Task SharedEvaluationKeepsImportedOutputExclusions()
     {
         using var fixture = new Fixture();

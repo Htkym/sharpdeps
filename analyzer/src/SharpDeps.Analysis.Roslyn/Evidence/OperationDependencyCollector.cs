@@ -274,10 +274,8 @@ public sealed class OperationDependencyCollector
             return digest.GetHashAndReset();
         }
         var start = 0;
-        foreach (var method in root.DescendantNodes(n => n is not MethodDeclarationSyntax).OfType<MethodDeclarationSyntax>())
+        foreach (var body in ProjectBuildRecipe.MethodBodies(root))
         {
-            var body = (SyntaxNode?)method.Body ?? method.ExpressionBody;
-            if (body == null || body.ContainsDirectives) continue;
             Append(digest, text.AsSpan(start, body.SpanStart - start));
             start = body.Span.End;
             if (positions == null) continue;

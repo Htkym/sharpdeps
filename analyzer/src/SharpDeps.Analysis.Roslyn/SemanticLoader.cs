@@ -359,7 +359,7 @@ public static class SemanticLoader
         try
         {
             var text = await document.GetTextAsync(cancellationToken);
-            return DescribeGeneratedDocument(text.ToString(), hintName, document.FilePath, variantKey, projectName, limitations);
+            return DescribeGeneratedDocument(text.ToString(), hintName, document.FilePath, variantKey, projectName, limitations.Add);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -374,19 +374,15 @@ public static class SemanticLoader
     }
 
     internal static GeneratedSourceDocumentInfo DescribeGeneratedDocument(string content, string hintName,
-        string? path, string variantKey, string projectName, List<ProbeLimitation> limitations)
+        string? path, string variantKey, string projectName, Action<ProbeLimitation> reportIssue)
     {
         var bytes = System.Text.Encoding.UTF8.GetBytes(content);
         var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
         var truncated = content.Length > MaxGeneratedDocumentChars;
         if (truncated)
-        {
-            limitations.Add(new ProbeLimitation(
-                "semantic.generatedDocumentTooLarge",
+            reportIssue(new("semantic.generatedDocumentTooLarge",
                 $"The generated document '{hintName}' in '{projectName}' exceeds the retained-content budget; "
-                + "the analysis keeps its hash only.",
-                1));
-        }
+                + "the analysis keeps its hash only.", 1));
 
         return new(variantKey, projectName, hintName, path, hash, bytes.Length, truncated ? null : content,
             truncated, GeneratorIdentityOf(path, hintName));

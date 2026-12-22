@@ -28,15 +28,15 @@ internal sealed partial class ProjectBuildRecipeCache
             for (var i = 0; i < inputs.Length; i++)
             {
                 var links = commands[i].References.Select(index =>
-                    new ReferenceRecipe(inputs[index].Recipe.Variant.VariantKey, [], false)).ToArray();
+                    new ReferenceRecipe(inputs[index].Recipe.Key, [], false)).ToArray();
                 recipes[i] = inputs[i].Recipe with { ProjectReferences = links };
             }
-            invocations = inputs.ToDictionary(input => input.Recipe.Variant.VariantKey, StringComparer.Ordinal);
+            invocations = inputs.ToDictionary(input => input.Recipe.Key, StringComparer.Ordinal);
             await FinishPreparation();
             compilationReady.TrySetResult();
             var batch = await CompileAsync(recipes, options, token);
-            var captured = recipes.ToDictionary(r => r.Variant.VariantKey, r =>
-                r with { SupportsLiteralReuse = states[r.Variant.VariantKey].SupportsLiteralReuse }, StringComparer.Ordinal);
+            var captured = recipes.ToDictionary(r => r.Key, r =>
+                r with { SupportsLiteralReuse = states[r.Key].SupportsLiteralReuse }, StringComparer.Ordinal);
             PhaseMetrics.Decision("semantic.design-time", "compiler");
             loaded = true;
             return new(null, null, batch.Loaded) { Recipes = captured };
@@ -98,13 +98,9 @@ internal sealed partial class ProjectBuildRecipeCache
         if (limitations.Count != 0) throw new InvalidDataException();
         var variant = new ProjectVariantInfo(command.Name, command.Project, framework, options.Configuration, key, "loaded",
             0, null, 0, true, 0, null, kind);
-        var recipe = new ProjectBuildRecipe(variant, assembly, command.Target, parse.SpecifiedLanguageVersion,
-            parse.DocumentationMode, parse.PreprocessorSymbolNames.ToArray(), compile.OutputKind,
-            compile.NullableContextOptions, compile.AllowUnsafe, compile.CheckOverflow, compile.OptimizationLevel,
-            compile.Platform, compile.MainTypeName, compile.Usings.ToArray(), sources, additional, configs,
-            analyzers, references, [])
+        var recipe = new ProjectBuildRecipe(variant, assembly, command.Target, parse, compile,
+            sources, additional, configs, analyzers, references, [])
         {
-            Settings = CompilerSettings.Capture(parse, compile),
             ChecksumAlgorithm = args.ChecksumAlgorithm,
             GeneratorBaseDirectory = args.GeneratedFilesOutputDirectory ?? args.OutputDirectory
         };
