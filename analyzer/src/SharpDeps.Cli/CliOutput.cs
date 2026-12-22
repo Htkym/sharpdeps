@@ -28,7 +28,15 @@ public static partial class CliApplication
         return exit;
     }
 
-    private static string Message(string code, Exception error) => code + (code switch
+    internal static CliFailure? ToolError(CliArguments host, CliWorkspace workspace, string tool, JsonElement input)
+    {
+        if (tool == "sync" && !(input.TryGetProperty("checkOnly", out var check) && check.GetBoolean()))
+            return host.Has("trusted") && host.Has("allow-mutations") ? null : new("MCP_MUTATIONS_DISABLED", 5);
+        if (tool == "read" && !host.Has("trusted")) return new("WORKSPACE_UNTRUSTED", 5);
+        return File.Exists(workspace.IndexPath) ? null : new("INDEX_MISSING", 3);
+    }
+
+    internal static string Message(string code, Exception error) => code + (code switch
     {
         "INDEX_MISSING" => ": run sharpdeps sync --trusted in the workspace.",
         "WORKSPACE_UNTRUSTED" => ": use --trusted only for a trusted workspace.",
@@ -44,7 +52,7 @@ public static partial class CliApplication
         _ => ""
     });
 
-    private static (string Code, int ExitCode) GraphFailure(Exception error) => error switch
+    internal static (string Code, int ExitCode) GraphFailure(Exception error) => error switch
     {
         CliFailure failure => (failure.Code, failure.ExitCode),
         IndexStoreException failure => (failure.Code, ExitFor(failure.Code)),

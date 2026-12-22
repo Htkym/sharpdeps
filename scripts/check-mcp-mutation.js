@@ -31,25 +31,54 @@ async function idleBytes(pid) {
   return Number(status.match(/^VmRSS:\s+(\d+) kB$/m)[1]) * 1024;
 }
 
+const _meta = {
+  'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+  'io.modelcontextprotocol/clientCapabilities': {}
+};
+
 async function verifyIdleHost(executable, cwd) {
   const host = spawn(executable, ['mcp', '--root', cwd], { cwd, timeout: 15000 });
   const closed = once(host, 'close', { signal: AbortSignal.timeout(15000) });
   try {
-    const response = once(createInterface({ input: host.stdout }), 'line', {
-      signal: AbortSignal.timeout(10000)
-    });
+    const replies = createInterface({ input: host.stdout })[Symbol.asyncIterator]();
+    const receive = async () => JSON.parse((await replies.next()).value);
     host.stdin.write('{"jsonrpc":"2.0","method":"tools/list","id":1}\n');
-    const [line] = await response;
-    const reply = JSON.parse(line);
+    const reply = await receive();
     assert.equal(reply.id, 1);
     assert.deepEqual(
       reply.result.tools.map((tool) => tool.name),
       tools
     );
-    if (process.platform !== 'linux') return;
-    assert.deepEqual(children(host.pid), []);
-    const bytes = await idleBytes(host.pid);
-    assert.ok(bytes <= 40000000, `MCP idle RSS: ${bytes} bytes`);
+    let bytes;
+    if (process.platform === 'linux') {
+      assert.deepEqual(children(host.pid), []);
+      bytes = await idleBytes(host.pid);
+      assert.ok(bytes <= 40000000, `MCP idle RSS: ${bytes} bytes`);
+    }
+    const frames = [
+      ['tools/call', { name: 'read', arguments: { targets: ['Service'] } }],
+      ['tools/call', { name: 'sync' }],
+      ['tools/call', { name: 'locate', arguments: { queries: ['Service'] } }],
+      ['tools/list', {}]
+    ].map(([method, params], i) =>
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method,
+        id: i + 2,
+        params: i === 3 ? params : { _meta, ...params }
+      })
+    );
+    host.stdin.write(frames.join('\n') + '\n');
+    const results = new Map();
+    for (let i = 0; i < frames.length; i++) {
+      const response = await receive();
+      results.set(response.id, response);
+    }
+    assert.match(results.get(2).result.content[0].text, /WORKSPACE_UNTRUSTED/);
+    assert.match(results.get(3).result.content[0].text, /MCP_MUTATIONS_DISABLED/);
+    assert.match(results.get(4).result.content[0].text, /Service\.cs:1/);
+    assert.equal(results.get(4).result.resultType, 'complete');
+    assert.equal(results.get(5).error.code, -32602);
     return bytes;
   } finally {
     host.stdin.end();
@@ -245,10 +274,6 @@ async function verify(executable, scratch) {
     assert.equal(checked.snapshotId, updated.snapshotId);
     let loadedRss;
     if (process.platform === 'linux') {
-      const _meta = {
-        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-        'io.modelcontextprotocol/clientCapabilities': {}
-      };
       await request('tools/list', { _meta });
       loadedRss = await idleBytes(child.pid);
       const missing = send('tools/list', {});

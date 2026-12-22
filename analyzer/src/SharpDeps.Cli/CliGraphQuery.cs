@@ -34,7 +34,7 @@ internal sealed partial class CliArguments
 
 public static partial class CliApplication
 {
-    internal static async Task<int> McpAsync(string[] args, TextWriter error, CancellationToken token)
+    internal static async Task<int> McpAsync(string[] args, TextWriter error, CancellationToken token, ReadOnlyMemory<byte> prefix = default)
     {
         try
         {
@@ -53,7 +53,7 @@ public static partial class CliApplication
                 }
                 await using var adapter = new McpQueryAdapter((tool, input, ct) =>
                     CallAsync(host, workspace, tool, input, ct, session, pending));
-                return await McpHost.RunAsync(adapter, token);
+                return await McpHost.RunAsync(adapter, token, prefix);
             }
             finally
             {
@@ -121,13 +121,12 @@ public static partial class CliApplication
         try
         {
             token.ThrowIfCancellationRequested();
+            if (ToolError(host, workspace, tool, input) is { } blocked) throw blocked;
             if (tool == "sync")
             {
                 if (input.TryGetProperty("checkOnly", out var check) && check.GetBoolean()) tool = "status";
                 else
                 {
-                    if (!host.Has("trusted") || !host.Has("allow-mutations"))
-                        throw new CliFailure("MCP_MUTATIONS_DISABLED", 5);
                     var full = input.TryGetProperty("full", out var value) && value.GetBoolean();
                     if (pending != null && await pending.Value is { } writer)
                         return (await UpdateResidentAsync(writer, workspace, full, token), false);
@@ -139,8 +138,6 @@ public static partial class CliApplication
                 }
             }
             var trusted = host.Has("trusted");
-            if (tool == "read" && !trusted) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
-            if (!File.Exists(workspace.IndexPath)) throw new CliFailure("INDEX_MISSING", 3);
             if (trusted && !workspace.WorktreeReadonly && (tool == "check_docs"
                 || tool == "locate" && input.TryGetProperty("scope", out var scope) && scope.GetString() == "docs"))
             {

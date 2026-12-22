@@ -2,7 +2,6 @@ namespace SharpDeps.Mcp;
 
 using System.Buffers;
 using System.Reflection;
-using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
@@ -17,7 +16,7 @@ public sealed partial class McpHost
         """;
 
     private const string Modern = "2026-07-28";
-    private static readonly string Version = Assembly.GetEntryAssembly()!
+    private static readonly string Version = (Assembly.GetEntryAssembly() ?? typeof(McpHost).Assembly)
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
     private static readonly JsonElement Empty = JsonElement.Parse("{}"u8);
     private readonly ArrayBufferWriter<byte> buffer = new(4096);
@@ -27,30 +26,29 @@ public sealed partial class McpHost
 
     internal McpHost(Stream output) => this.output = output;
 
-    public static async Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token)
+    internal static async Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token, ReadOnlyMemory<byte> pending)
     {
-        using var input = new BoundedMcpInput(Console.OpenStandardInput());
+        using var input = Console.OpenStandardInput();
         using var output = Console.OpenStandardOutput();
-        await new McpHost(output).ServeAsync(input, adapter, token);
+        await new McpHost(output).ServeAsync(input, adapter, token, pending);
         return 0;
     }
 
-    internal async Task ServeAsync(Stream input, McpQueryAdapter? adapter, CancellationToken token)
+    internal async Task<ReadOnlyMemory<byte>> ServeAsync(Stream input, McpQueryAdapter? adapter, CancellationToken token,
+        ReadOnlyMemory<byte> pending = default, Func<string, JsonElement, string?>? preflight = null)
     {
-        using var reader = new StreamReader(input, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+        var reader = new BoundedMcpInput(input, pending);
         using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
         var calls = new Dictionary<string,Call>();
         try
         {
-            while (true)
+            while (await reader.ReadLineAsync(session.Token) is { } line)
             {
-                var next = reader.ReadLineAsync(session.Token).AsTask();
-                if (await next.WaitAsync(session.Token) is not { } line) break;
                 JsonElement request;
                 try
                 {
-                    request = JsonElement.Parse(line, new() { AllowDuplicateProperties = false });
-                    if (line.Contains("\\u", StringComparison.Ordinal)) ValidateEscapes(request);
+                    request = JsonElement.Parse(line.Span, new() { AllowDuplicateProperties = false });
+                    if (line.Span.IndexOf("\\u"u8) >= 0) ValidateEscapes(request);
                 }
                 catch (Exception error) when (error is JsonException or InvalidOperationException)
                 {
@@ -106,7 +104,23 @@ public sealed partial class McpHost
                 modernSession = modern;
                 if (method == "tools/call")
                 {
-                    StartCall(args, id, key, modern);
+                    if (Text(args, "name") is not { } name)
+                    {
+                        Error(id, -32602, "Expected a tool name.");
+                        continue;
+                    }
+                    var arguments = args.TryGetProperty("arguments", out var supplied) ? supplied : Empty;
+                    if (preflight != null)
+                    {
+                        try
+                        {
+                            McpQueryAdapter.ValidateArguments(name, arguments);
+                            if (preflight(name, arguments) is not { } error) return reader.Pending;
+                            ToolReply(id, modern, (error, true), session.Token);
+                        }
+                        catch (McpArgumentException error) { Error(id, -32602, error.Message); }
+                    }
+                    else StartCall(name, arguments, id, key, modern);
                 }
                 else if (method == "tools/list")
                     Reply(id,modern,w =>
@@ -156,6 +170,7 @@ public sealed partial class McpHost
                 else
                     Error(id,-32601,"Method not found.");
             }
+            return default;
         }
         finally
         {
@@ -164,13 +179,8 @@ public sealed partial class McpHost
             finally { foreach (var call in calls.Values) call.Cancellation.Dispose(); }
         }
 
-        void StartCall(JsonElement args, JsonElement id, string key, bool modern)
+        void StartCall(string name, JsonElement arguments, JsonElement id, string key, bool modern)
         {
-            if (Text(args, "name") is not { } name)
-            {
-                Error(id, -32602, "Expected a tool name.");
-                return;
-            }
             foreach (var completed in calls)
             {
                 if (!completed.Value.Task.IsCompleted) continue;
@@ -184,22 +194,12 @@ public sealed partial class McpHost
                 return;
             }
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
-            var arguments = args.TryGetProperty("arguments",out var supplied) ? supplied : Empty;
             var task = Task.Run(async () =>
             {
                 try
                 {
                     var result = await adapter!.DispatchAsync(name,arguments,cancellation.Token);
-                    Reply(id,modern,w =>
-                    {
-                        w.WriteStartArray("content");
-                        w.WriteStartObject();
-                        w.WriteString("type","text");
-                        w.WriteString("text",result.Text);
-                        w.WriteEndObject();
-                        w.WriteEndArray();
-                        w.WriteBoolean("isError",result.Error);
-                    },cancellation.Token);
+                    ToolReply(id, modern, result, cancellation.Token);
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
                 catch (McpArgumentException error) { Error(id,-32602,error.Message, token:cancellation.Token); }
@@ -209,6 +209,18 @@ public sealed partial class McpHost
             calls.Add(key, new(task,cancellation));
         }
     }
+
+    private void ToolReply(JsonElement id, bool modern, (string Text, bool Error) result, CancellationToken token) =>
+        Reply(id,modern,w =>
+        {
+            w.WriteStartArray("content");
+            w.WriteStartObject();
+            w.WriteString("type","text");
+            w.WriteString("text",result.Text);
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteBoolean("isError",result.Error);
+        },token);
 
     private static void ValidateEscapes(JsonElement value)
     {

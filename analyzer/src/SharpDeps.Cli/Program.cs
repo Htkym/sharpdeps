@@ -1,12 +1,35 @@
 using SharpDeps.Cli;
 
-if (OperatingSystem.IsLinux() && (args is ["mcp", ..] || args is [var cmd, ..] && cmd.Equals("watch", StringComparison.OrdinalIgnoreCase)))
-    AppContext.SetSwitch("System.Globalization.Invariant", true);
-using var cancellation = new CancellationTokenSource();
-Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = true; cancellation.Cancel(); };
-if (args is ["mcp", ..])
+return await Program.RunAsync(args, default);
+
+internal partial class Program
 {
-    Console.SetOut(TextWriter.Null);
-    return await CliApplication.McpAsync(args, Console.Error, cancellation.Token);
+    [UnmanagedCallersOnly]
+    public static int ResumeMcp(nint argv, int count, nint data, int size)
+    {
+        try
+        {
+            var args = new string[count];
+            for (var i = 0; i < count; i++)
+                args[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size))!;
+            var prefix = new byte[size];
+            Marshal.Copy(data, prefix, 0, size);
+            return RunAsync(args, prefix).GetAwaiter().GetResult();
+        }
+        catch (Exception) { return 7; }
+    }
+
+    internal static async Task<int> RunAsync(string[] args, ReadOnlyMemory<byte> prefix)
+    {
+        if (OperatingSystem.IsLinux() && (args is ["mcp", ..] || args is [var cmd, ..] && cmd.Equals("watch", StringComparison.OrdinalIgnoreCase)))
+            AppContext.SetSwitch("System.Globalization.Invariant", true);
+        using var cancellation = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = true; cancellation.Cancel(); };
+        if (args is ["mcp", ..])
+        {
+            Console.SetOut(TextWriter.Null);
+            return await CliApplication.McpAsync(args, Console.Error, cancellation.Token, prefix);
+        }
+        return await CliApplication.RunAsync(args, Console.Out, Console.Error, cancellation.Token);
+    }
 }
-return await CliApplication.RunAsync(args, Console.Out, Console.Error, cancellation.Token);

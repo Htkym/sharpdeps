@@ -116,9 +116,8 @@ public sealed class McpTests
     {
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         using var idle = new IdleInput();
-        using var input = new BoundedMcpInput(idle);
         await using var adapter = new McpQueryAdapter((_, _, _) => throw new InvalidOperationException());
-        var serving = new McpHost(Stream.Null).ServeAsync(input, adapter, shutdown.Token);
+        var serving = new McpHost(Stream.Null).ServeAsync(idle, adapter, shutdown.Token);
         try
         {
             Assert.False(serving.IsCompleted);
@@ -139,37 +138,38 @@ public sealed class McpTests
     [Fact]
     public async Task StdioInputBoundsBytesAndRejectsIncompleteUtf8BeforeJsonAllocation()
     {
-        var buffer = new byte[4096];
-        using var input = new BoundedMcpInput(new MemoryStream(Encoding.UTF8.GetBytes(new string('a', BoundedMcpInput.MaximumMessageBytes + 1))));
-        await Assert.ThrowsAsync<IOException>(async () => { while (await input.ReadAsync(buffer.AsMemory(), TestContext.Current.CancellationToken) > 0) { } });
-        using var invalid = new BoundedMcpInput(new MemoryStream([0xe3, 0x81]));
-        await Assert.ThrowsAsync<IOException>(async () => { while (await invalid.ReadAsync(buffer.AsMemory(), TestContext.Current.CancellationToken) > 0) { } });
-        using var lines = new BoundedMcpInput(new MemoryStream(Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("日本語\n", 10000)))));
-        while (await lines.ReadAsync(buffer.AsMemory(), TestContext.Current.CancellationToken) > 0) { }
+        var token = TestContext.Current.CancellationToken;
+        var limit = new string('a', BoundedMcpInput.MaximumMessageBytes);
+        using var wire = new MemoryStream(Encoding.UTF8.GetBytes(limit + "\n日本語\n" + limit + "x\n"));
+        var reader = new BoundedMcpInput(wire, default);
+        Assert.Equal(limit.Length, (await reader.ReadLineAsync(token))!.Value.Length);
+        Assert.Equal("日本語", Encoding.UTF8.GetString((await reader.ReadLineAsync(token))!.Value.Span));
+        await Assert.ThrowsAsync<IOException>(() => reader.ReadLineAsync(token).AsTask());
+        using var invalid = new MemoryStream([0xe3, 0x81]);
+        await Assert.ThrowsAsync<IOException>(() => new BoundedMcpInput(invalid, default).ReadLineAsync(token).AsTask());
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ZeroLengthReadsPreservePendingUtf8(bool asynchronous)
+    [Fact]
+    public async Task DiscoveryTransfersTheFirstCallAndPartialUtf8ExactlyOnce()
     {
-        var expected = Encoding.UTF8.GetBytes("\u65e5\n");
-        var actual = new byte[expected.Length];
-        using var input = new BoundedMcpInput(new MemoryStream(expected));
-        if (asynchronous)
-        {
-            Assert.Equal(1, await input.ReadAsync(actual.AsMemory(0, 1), TestContext.Current.CancellationToken));
-            Assert.Equal(0, await input.ReadAsync(Memory<byte>.Empty, TestContext.Current.CancellationToken));
-            Assert.Equal(expected.Length - 1, await input.ReadAsync(actual.AsMemory(1), TestContext.Current.CancellationToken));
-            Assert.Equal(0, await input.ReadAsync(actual.AsMemory(), TestContext.Current.CancellationToken));
-        }
-        else
-        {
-            Assert.Equal(1, input.Read(actual, 0, 1));
-            Assert.Equal(0, input.Read(actual, 1, 0));
-            Assert.Equal(expected.Length - 1, input.Read(actual, 1, actual.Length - 1));
-            Assert.Equal(0, input.Read(actual, 0, actual.Length));
-        }
-        Assert.Equal(expected, actual);
+        var token = TestContext.Current.CancellationToken;
+        var wire = """
+            {"jsonrpc":"2.0","id":1,"method":"ping"}
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sync"}}
+            {"jsonrpc":"2.0","id":"日本","method":"ping"}
+            """;
+        var bytes = Encoding.UTF8.GetBytes(wire);
+        var split = bytes.AsSpan().IndexOf("日本"u8) + 1;
+        using var start = new MemoryStream(bytes, 0, split);
+        using var output = new MemoryStream();
+        var pending = await new McpHost(output).ServeAsync(start, null, token, preflight: (_, _) => null);
+        Assert.Equal(bytes[(Array.IndexOf(bytes, (byte)'\n') + 1)..split], pending.ToArray());
+        using var rest = new MemoryStream(bytes[split..]);
+        var reader = new BoundedMcpInput(rest, pending);
+        var call = await reader.ReadLineAsync(token);
+        Assert.Equal(2, JsonElement.Parse(call!.Value.Span).GetProperty("id").GetInt32());
+        var ping = await reader.ReadLineAsync(token);
+        Assert.Equal("日本", JsonElement.Parse(ping!.Value.Span).GetProperty("id").GetString());
+        Assert.Null(await reader.ReadLineAsync(token));
     }
 }

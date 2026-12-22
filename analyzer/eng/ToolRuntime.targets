@@ -27,8 +27,8 @@
       <_Crossgen Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(_Crossgen).exe</_Crossgen>
     </PropertyGroup>
     <ItemGroup>
-      <_Startup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll" />
-      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SharpDeps.Analysis.Markdown.dll"
+      <_Startup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll" />
+      <_Startup Include="$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SharpDeps.Analysis.Markdown.dll"
                 Condition="'$(_TargetOs)' != 'windows' or '$(SharpDepsStartupDir)' == '' or !Exists('$(_Launcher)/sharpdeps.exe')" />
     </ItemGroup>
     <MakeDir Directories="$(_Directory)" />
