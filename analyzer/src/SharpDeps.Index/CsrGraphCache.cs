@@ -188,7 +188,7 @@ internal sealed class CsrGraphCache
             var edge = edges[i];
             var source = Source(edge);
             var target = Target(edge);
-            var kind = (int)(edge >> KindShift) & KindMask;
+            var kind = Kind(edge);
             if (source < previous || source > capacity || target < 1 || target > capacity ||
                 kind < 1 || kind >= kindCount) throw Invalid();
             if ((edge >> HitsShift) == 0)
@@ -214,12 +214,13 @@ internal sealed class CsrGraphCache
 
     private static int Source(ulong edge) => (int)edge & IdMask;
     private static int Target(ulong edge) => (int)(edge >> IdBits) & IdMask;
+    private static int Kind(ulong edge) => (int)(edge >> KindShift) & KindMask;
 
     private Edge Get(int index)
     {
         var edge = Edges[index];
         var hits = (int)(edge >> HitsShift);
-        return new(Source(edge), Target(edge), (int)(edge >> KindShift) & KindMask,
+        return new(Source(edge), Target(edge), Kind(edge),
             hits == 0 ? largeCounts![index] : hits, 1 + ((int)(edge >> CertaintyShift) & 1));
     }
 
@@ -231,6 +232,27 @@ internal sealed class CsrGraphCache
         private int i = graph.Offset(sid,inbound), j;
         private readonly int end = graph.Offset(sid+1,inbound);
         private readonly List<Edge>? delta = (inbound ? graph.incomingChanges : graph.outgoingChanges).GetValueOrDefault(sid);
+
+        internal bool Next(out int other, out int kind)
+        {
+            if (delta != null && j < delta.Count)
+            {
+                var found = Next(out var edge);
+                other = inbound ? edge.Source : edge.Target;
+                kind = edge.Kind;
+                return found;
+            }
+            if (i >= end)
+            {
+                other = kind = 0;
+                return false;
+            }
+            var packed = graph.Edges[inbound ? graph.incoming[i] : i];
+            i++;
+            other = inbound ? Source(packed) : Target(packed);
+            kind = Kind(packed);
+            return true;
+        }
 
         internal bool Next(out Edge edge)
         {
@@ -277,10 +299,8 @@ internal sealed class CsrGraphCache
                 for (var side = HasOutgoing(id, FollowOutgoing) ? 0 : 1; side <= 1; side++)
                 {
                     var cursor = new Cursor(this,id,side == 1);
-                    while (cursor.Next(out var edge))
+                    while (cursor.Next(out var other, out var kind))
                     {
-                        var other = edge.Other(id);
-                        var kind = edge.Kind;
                         if (side == 0 && other != id)
                         {
                             if (kind is 1 or 3 or 11) Visit(other, false, kind != 11);
@@ -316,8 +336,8 @@ internal sealed class CsrGraphCache
             seen[id] |= members;
             if (!HasOutgoing(id, ContainsMembers)) return;
             var cursor = new Cursor(this,id,false);
-            while (cursor.Next(out var edge))
-                if (edge.Kind == 20) Visit(edge.Target,false);
+            while (cursor.Next(out var other, out var kind))
+                if (kind == 20) Visit(other,false);
         }
     }
 

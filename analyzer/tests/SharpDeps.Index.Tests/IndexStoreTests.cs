@@ -848,7 +848,7 @@ public sealed class IndexStoreTests
     private static byte[] Pack(CsrGraphCache.Edge[] edges) => CsrGraphCache.PackOrdered(edges.Length,
         edges.OrderBy(e => e.Source).ThenBy(e => e.Target).ThenBy(e => e.Kind));
 
-    [Fact(DisplayName = "Bidirectional shortest paths agree with directed breadth-first distances")]
+    [Fact(DisplayName = "Shortest paths and reverse impact agree with directed breadth-first distances")]
     public void DirectedDistances()
     {
         var token = TestContext.Current.CancellationToken;
@@ -865,6 +865,9 @@ public sealed class IndexStoreTests
             for (var target = 1; target <= 12; target++)
             {
                 var expected = distance.GetValueOrDefault(target,-1);
+                var affected = false;
+                graph.Impact([target], id => affected |= id == 1, token);
+                Assert.Equal(expected is >= 0 and <= 8, affected);
                 var paths = graph.Shortest(1,target,"outgoing",_ => true,token).ToArray();
                 Assert.Equal(expected > 8 ? -1 : expected,paths.FirstOrDefault()?.Length ?? -1);
                 foreach (var path in paths)
