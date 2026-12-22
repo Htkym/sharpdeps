@@ -233,6 +233,9 @@ public sealed partial class IncrementalSyncTests
             }
             """);
         File.WriteAllText(Path.Combine(fixture.Root, "Guide.md"), "---\nsharpdeps:\n  symbols:\n    - documentationId: M:Library.Read\n---\n");
+        File.WriteAllLines(Path.Combine(fixture.Root, "App/Routes.cs"),
+            ["class Routes {", .. Enumerable.Range(0, 60).Select(i =>
+                $"[Microsoft.AspNetCore.Mvc.HttpGet(\"many/screens/inventory/catalog/item/{i}\")] public int Route{i}() => {i};"), "}"]);
         await fixture.Restore(token);
         using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
         (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
@@ -264,6 +267,16 @@ public sealed partial class IncrementalSyncTests
         Assert.DoesNotContain("Sales.Different", Tests("Sales.Handler"));
         Assert.Contains("Sales.Different", Tests("Sales.IRoot"));
         Assert.Contains("Sales.Different", Tests("Sales.Handler", "Sales.IRoot"));
+
+        var crowded = JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, mode = "impact",
+            symbols = new[] { "App/Routes.cs", "Library.Read" } });
+        var compact = session.Query(fixture.Root, "relations", crowded, token: token);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(compact) <= 2048);
+        var preview = JsonElement.Parse(compact);
+        Assert.True(preview.GetProperty("truncated").GetBoolean());
+        Assert.Contains("Sales.Direct", preview.GetProperty("affectedTests").Deserialize<string[]>()!);
+        Assert.NotEmpty(preview.GetProperty("affectedEndpoints").EnumerateArray());
+        Assert.Equal(["Guide.md"], preview.GetProperty("affectedDocs").Deserialize<string[]>()!);
 
         File.Move(Path.Combine(fixture.Root, "Guide.md"), Path.Combine(fixture.Root, "Renamed.md"));
         using var executor = new CoordinatorExecutor(writer);

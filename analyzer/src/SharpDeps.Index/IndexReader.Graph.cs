@@ -33,7 +33,6 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
     {
         internal readonly Dictionary<int,Symbol> Symbols = [];
         internal Dictionary<int,(int Kind,string Label)>? ImpactTargets;
-        internal int ShortestTarget = int.MaxValue;
         internal readonly Dictionary<Edge,(string Path, int Line)> Sites = [];
         internal CsrGraphCache? Graph;
         internal CsrGraphCache? PreviousGraph;
@@ -55,7 +54,6 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
                 var kind = rows.GetInt32(1);
                 var label = rows.GetString(2);
                 if (kind == 14 && label.LastIndexOf('.') is > 0 and var end) label = label[..end];
-                ShortestTarget = Math.Min(ShortestTarget,label.Length + 3);
                 result.Add(rows.GetInt32(0),(kind == 11 ? 10 : kind,label));
             }
             return ImpactTargets = result;
@@ -324,22 +322,34 @@ internal sealed class GraphQuery(IndexReader reader, string root, JsonElement ar
         var targets = cache.Targets(reader,token);
         List<string> affectedTests = [], affectedEndpoints = [], affectedDocs = [];
         var truncated = false;
-        var limit = Number("limit",int.MaxValue);
-        var remaining = limit == int.MaxValue ? 1900 : int.MaxValue;
+        const int budget = 1900;
+        var limit = Number("limit",0);
+        var capacity = limit == 0 ? budget / 3 : limit;
         var distinct = new HashSet<(int,string)>();
         foreach (var sid in Graph.Impact(Seeds(), token))
         {
-            if (!targets.TryGetValue(sid, out var target) || !distinct.Add(target)) continue;
-            var (kind, value) = target;
-            var list = kind switch { 14 => affectedTests, 12 => affectedEndpoints, _ => affectedDocs };
-            var bytes = limit == int.MaxValue ? JsonEncodedText.Encode(value).EncodedUtf8Bytes.Length + 3 : 0;
-            if (bytes > remaining || list.Count == limit) truncated = true;
-            else
+            if (!targets.TryGetValue(sid, out var target)) continue;
+            var list = target.Kind switch { 14 => affectedTests, 12 => affectedEndpoints, _ => affectedDocs };
+            if (list.Count == capacity) truncated |= !distinct.Contains(target);
+            else if (distinct.Add(target)) list.Add(target.Label);
+        }
+        if (limit == 0)
+        {
+            List<string>[] groups = [affectedTests, affectedEndpoints, affectedDocs];
+            var remaining = budget;
+            var count = groups.Max(group => group.Count);
+            for (var i = 0; i < count; i++)
+            foreach (var group in groups)
             {
-                remaining -= bytes;
-                list.Add(value);
+                if (i >= group.Count) continue;
+                var bytes = JsonEncodedText.Encode(group[i]).EncodedUtf8Bytes.Length + 3;
+                if (bytes <= remaining) remaining -= bytes;
+                else
+                {
+                    group.RemoveRange(i, group.Count - i);
+                    truncated = true;
+                }
             }
-            if (truncated && remaining < cache.ShortestTarget) break;
         }
         return JsonSerializer.Serialize(new { epoch,mode,affectedTests,affectedEndpoints,affectedDocs,truncated });
 

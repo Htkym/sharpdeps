@@ -137,7 +137,7 @@ CLI の `check-docs` は MCP の `check_docs` に対応します。MCP の `sync
 
 CLI の `relations --impact` に対応する MCP の引数は `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` です。変更したシンボルやファイルを起点に、最大 8 ホップまで依存関係を逆にたどります。
 
-`affectedTests` には変更箇所に近い順にテストクラスの完全修飾名が並びます。`--filter-class` に対応するテストランナーでは、この名前を指定してください。確認するルートは `affectedEndpoints`、見直す文書は `affectedDocs` で分かります。既定の応答は 2 KB 以内です。`truncated` が `true` なら起点を絞るか、`limit` で項目ごとの件数を 256 件まで指定してください。
+`affectedTests` には変更箇所に近い順にテストクラスの完全修飾名が並びます。`--filter-class` に対応するテストランナーでは、この名前を指定してください。確認するルートは `affectedEndpoints`、見直す文書は `affectedDocs` で分かります。既定の応答は 2 KB 以内です。ルートが多いときもテストや文書を確認できるように、テスト、ルート、文書の順に 1 件ずつ選びます。`truncated` が `true` なら起点を絞るか、`limit` で項目ごとの件数を 256 件まで指定してください。
 
 ほかの検索では既定でテストを除外します。対象プロジェクトの選択や動的に構築されるルートによっては、依存関係の一部が表示されません。
 

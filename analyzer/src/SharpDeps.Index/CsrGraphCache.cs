@@ -26,8 +26,11 @@ internal sealed class CsrGraphCache
     private readonly Dictionary<int,int>? largeCounts;
     private readonly BitArray tests;
     private readonly int[] forward, reverse, incoming;
+    private const byte FollowOutgoing = 1, ContainsMembers = 2;
+    private readonly byte[] impactDirections;
     private const int MaximumEdges = IndexSnapshotValidator.MaximumCollectionItems * 2;
     private readonly Dictionary<(int Sid,bool Incoming),List<Edge>> changes = [];
+    private List<(int Sid, bool ViaImplementation, bool First)>? spareQueue;
     private long BaseEpoch { get; init; }
 
     internal bool IsTest(int sid) => sid >= 0 && sid < tests.Length && tests[sid];
@@ -40,6 +43,7 @@ internal sealed class CsrGraphCache
         incoming = previous.incoming;
         forward = previous.forward;
         reverse = previous.reverse;
+        impactDirections = previous.impactDirections;
         largeCounts = previous.largeCounts;
         BaseEpoch = previous.BaseEpoch;
         tests = flags;
@@ -184,6 +188,7 @@ internal sealed class CsrGraphCache
             capacity = Math.Max(capacity, Math.Max(Source(edge), Target(edge)));
         if (capacity > MaximumSid) throw Invalid();
         tests = flags ?? new BitArray(capacity + 1);
+        impactDirections = new byte[capacity + 1];
         forward = new int[capacity + 2];
         reverse = new int[capacity + 2];
         var previous = 1;
@@ -203,6 +208,8 @@ internal sealed class CsrGraphCache
                 (largeCounts ??= []).Add(i, extra[0]);
                 extra = extra[1..];
             }
+            if (kind is 1 or 3 or 11 || source == target) impactDirections[source] |= FollowOutgoing;
+            if (kind == 20) impactDirections[source] |= ContainsMembers;
             previous = source;
             forward[source + 1]++;
             reverse[target]++;
@@ -241,7 +248,28 @@ internal sealed class CsrGraphCache
             this.inbound = inbound;
             var offsets = inbound ? graph.reverse : graph.forward;
             if (sid < offsets.Length - 1) (i,end) = (offsets[sid],offsets[sid+1]);
-            graph.changes.TryGetValue((sid,inbound),out delta);
+            if (graph.changes.Count > 0) graph.changes.TryGetValue((sid,inbound),out delta);
+        }
+
+        internal int NextKind(out int other)
+        {
+            if (delta != null)
+            {
+                if (Next(out var edge))
+                {
+                    other = inbound ? edge.Source : edge.Target;
+                    return edge.Kind;
+                }
+            }
+            else if (i < end)
+            {
+                var bits = graph.Edges[inbound ? graph.incoming[i] : i];
+                i++;
+                other = inbound ? Source(bits) : Target(bits);
+                return (int)(bits >> KindShift) & KindMask;
+            }
+            other = 0;
+            return 0;
         }
 
         internal bool Next(out Edge edge)
@@ -273,7 +301,8 @@ internal sealed class CsrGraphCache
     {
         const byte via = 1, direct = 2, members = 4;
         var seen = new byte[forward.Length];
-        var queue = new List<(int Sid, bool ViaImplementation, bool First)>();
+        var queue = Interlocked.Exchange(ref spareQueue, null) ?? [];
+        queue.Clear();
         foreach (var root in roots) Visit(root, true);
         var start = 0;
         for (var depth = 0; depth <= 8 && start < queue.Count; depth++)
@@ -285,24 +314,30 @@ internal sealed class CsrGraphCache
                 var (id, viaImplementation, first) = queue[start];
                 if (first) yield return id;
                 if (depth == 8) continue;
-                for (var side = 0; side <= 1; side++)
+                for (var side = HasOutgoing(id, FollowOutgoing) ? 0 : 1; side <= 1; side++)
                 {
                     var cursor = new Cursor(this,id,side == 1);
-                    while (cursor.Next(out var edge))
+                    while (cursor.NextKind(out var other) is > 0 and var kind)
                     {
-                        if (edge.Target != id)
+                        if (side == 0 && other != id)
                         {
-                            if (edge.Kind is 1 or 3 or 11) Visit(edge.Target, false, edge.Kind != 11);
+                            if (kind is 1 or 3 or 11) Visit(other, false, kind != 11);
                             continue;
                         }
-                        if (side == 1 && edge.Source == id || edge.Kind is 18 or 21 or 22 ||
-                            viaImplementation && edge.Kind is 1 or 3) continue;
-                        Visit(edge.Source, edge.Kind is 1 or 2 or 14 or 15 or >= 23,
-                            edge.Kind is >= 6 and <= 10 || viaImplementation && edge.Kind == 20);
+                        if (side == 1 && other == id || kind is 18 or 21 or 22 ||
+                            viaImplementation && kind is 1 or 3) continue;
+                        Visit(other, kind is 1 or 2 or 14 or 15 or >= 23,
+                            kind is >= 6 and <= 10 || viaImplementation && kind == 20);
                     }
                 }
             }
         }
+
+        Volatile.Write(ref spareQueue, queue);
+
+        bool HasOutgoing(int id, byte direction)
+            => id < impactDirections.Length && (impactDirections[id] & direction) != 0 ||
+                changes.Count != 0 && changes.ContainsKey((id,false));
 
         void Visit(int id, bool includeMembers, bool viaImplementation = false)
         {
@@ -313,9 +348,10 @@ internal sealed class CsrGraphCache
             seen[id] |= viaImplementation ? via : direct;
             if (!includeMembers || (state & members) != 0) return;
             seen[id] |= members;
+            if (!HasOutgoing(id, ContainsMembers)) return;
             var cursor = new Cursor(this,id,false);
-            while (cursor.Next(out var e))
-                if (e.Kind == 20) Visit(e.Target,false);
+            while (cursor.NextKind(out var other) is > 0 and var kind)
+                if (kind == 20) Visit(other,false);
         }
     }
 

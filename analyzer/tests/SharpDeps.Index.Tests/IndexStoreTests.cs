@@ -760,7 +760,7 @@ public sealed class IndexStoreTests
                 foreach (var (index,n) in input.Skip(18).Index())
                 {
                     var edge = index < 4 ? edges[index % edges.Length] with { Hits = index % 2 == 0 ? 0 : 7012 }
-                        : new CsrGraphCache.Edge(n / 12 + 1,n % 12 + 13,20);
+                        : new CsrGraphCache.Edge(n / 12 + 1,n % 12 + 13,(index % 4) switch { 0 => 1, 1 => 3, 2 => 11, _ => 20 });
                     IndexDatabase.Execute(db,transaction,"INSERT OR REPLACE INTO csr_overrides VALUES($s,$t,$k,$h,$c)",
                         ("$s",edge.Source),("$t",edge.Target),("$k",edge.Kind),("$h",edge.Hits),("$c",edge.Certainty));
                     expected[(edge.Source,edge.Target,edge.Kind)] = edge;
@@ -770,8 +770,10 @@ public sealed class IndexStoreTests
             using var reader = fixture.Reader();
             var graph = CsrGraphCache.Load(reader,token);
             var live = expected.Values.Where(e => e.Hits > 0).OrderBy(e => e.Source).ThenBy(e => e.Target).ThenBy(e => e.Kind).ToArray();
+            var compacted = new CsrGraphCache(Pack(live), token);
             foreach (var sid in Enumerable.Range(1,24))
             {
+                Assert.Equal(compacted.Impact([sid],token), graph.Impact([sid],token));
                 Assert.Equal(live.Where(e => e.Source == sid), graph.Adjacent(sid,"outgoing"));
                 Assert.Equal(live.Where(e => e.Target == sid), graph.Adjacent(sid,"incoming"));
             }

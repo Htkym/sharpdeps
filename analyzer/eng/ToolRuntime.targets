@@ -10,7 +10,7 @@
   </ItemGroup>
   <Target Name="PackStartupAssemblies" AfterTargets="SelectToolPayload" Condition="'$(Configuration)' == 'Release'">
     <PropertyGroup>
-      <_StartupOptions>-r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; --targetarch x64 -O --Os --strip-debug-info --strip-inlining-info</_StartupOptions>
+      <_StartupOptions>-r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; --targetarch x64 -O --Ot --strip-debug-info --strip-inlining-info</_StartupOptions>
       <_StartupDir>$(IntermediateOutputPath)startup/</_StartupDir>
       <_RuntimeDir>runtimes/$(_StartupRid)/lib/$(TargetFramework)/</_RuntimeDir>
       <_References>$(NuGetPackageRoot)/microsoft.netcore.app.runtime.$(_StartupRid)/$(BundledNETCoreAppPackageVersion)/$(_RuntimeDir)</_References>
