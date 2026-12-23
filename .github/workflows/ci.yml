@@ -150,7 +150,9 @@ jobs:
           version="$(node -p "require('./package.json').version")"
           dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true -p:BuildNativeLauncher=true -p:SharpDepsStartupDir="$RUNNER_TEMP/sharpdeps-startup" -p:Version="$version" --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/cli
           SHARPDEPS_CLI_PACKAGE="$PWD/artifacts/cli/SharpDeps.$version.nupkg" npm run check:vsix
-          pwsh -NoProfile -File eng/verification/matrix/checkers/Check-Syntamark.ps1 -Vsix sharpdeps-check.vsix -CliPackage "artifacts/cli/SharpDeps.$version.nupkg" > artifacts/cli/candidate-identity.json
+          pwsh -NoProfile -File eng/verification/matrix/checkers/Check-Syntamark.ps1 \
+            -AssetsFile "$RUNNER_TEMP/sharpdeps-cli/obj/SharpDeps.Analysis.Markdown/project.assets.json" \
+            -Vsix sharpdeps-check.vsix -CliPackage "artifacts/cli/SharpDeps.$version.nupkg" > artifacts/cli/candidate-identity.json
           node scripts/check-mcp-mutation.js "artifacts/cli/SharpDeps.$version.nupkg" "$version" > artifacts/cli/mutation-helper.json
 
       - name: Verify incremental indexing with the installed tool
