@@ -1,4 +1,4 @@
-# SharpDeps CLI と MCP
+# SharpDeps 2.0 CLI と MCP
 
 [English](mcp.md) · [旧版からの移行](#旧版からの移行) · [スキルの手動導入](#skills-over-mcp-に未対応の場合) · [照会の例](#照会の例)
 
@@ -26,10 +26,12 @@ sharpdeps sync --check
 
 ### MCP サーバーを接続する
 
-索引を作成したディレクトリでクライアントを起動します。[Codex](https://developers.openai.com/codex/mcp/) では `codex mcp add sharpdeps -- sharpdeps mcp` を一度実行してください。`mcpServers` を使うクライアントでは、次の設定を追加します。
+`/path/to/workspace` は、同期時の `--root` と同じ絶対パスに置き換えます。Windows の JSON では `"D:/src/Shop"` のように書けます。
+
+[Codex](https://developers.openai.com/codex/mcp/) では `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"` を一度実行してください。`mcpServers` を使うクライアントでは、次の設定を追加します。
 
 ```json
-{"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
+{"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp","--root","/path/to/workspace"]}}}
 ```
 
 NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.0.0 --yes -- mcp --root "/path/to/workspace"` を使ってください。
@@ -150,3 +152,10 @@ CLI の `relations --impact` に対応する MCP の引数は `{"mode":"impact",
 ほかの検索では既定でテストを除外します。対象プロジェクトの選択や動的に構築されるルートによっては、依存関係の一部が表示されません。
 
 [MCP の引数](contracts/mcp-stdio-v2.ja.md) · [差分同期](contracts/incremental-update-v2.ja.md) · [保存形式](contracts/index-storage-v2.ja.md)
+
+## 検索結果を確認する
+
+- **日本語の機能名しか分からないとき**は、まず `locate` に `{"queries":["保存"]}` を渡します。見つかった節から宣言へ移り、`inspect` で実装や登録を確認します。名前が重複する場合は、同じ世代の `#ID` で絞ります。
+- **CLI とエディターで結果が違うとき**は、ルート、索引のパス、世代、対象プロジェクトを照合します。`sharpdeps sync --check --json` で保存済みファイルの変更を確認し、同期後はマップを再読み込みします。`sharpdeps doctor` で実行環境を確認できます。
+- **経路を報告するとき**は矢印と関係の種類を併記します。サンプルの `LayoutEditor` から `DisplayHub` までの 7 ホップには、DI や包含関係も含まれます。経路の長さから実行時の呼び出し回数は分かりません。
+- **文書を更新したとき**は `sharpdeps check-docs` を実行します。MCP のツール名は `check_docs` です。修正後にもう一度同期して結果を確認します。

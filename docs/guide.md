@@ -1,10 +1,17 @@
-# SharpDeps for VS Code
+# Explore the SharpDeps 2.0 dependency map in VS Code
 
 English · [日本語](guide.ja.md) · [README](../README.md)
 
 SharpDeps 2.0 shows the C# and Markdown relationships saved by the [CLI and MCP server](mcp.md). Open the same workspace folder in each client to use the same index. The extension includes the CLI.
 
-If you already use schema 6 with Syntamark 3, run `sharpdeps sync --trusted` once after updating. See [how to upgrade](mcp.md#upgrade-to-sharpdeps-20).
+## Where to start
+
+| What you have | First action |
+| --- | --- |
+| A CLI or MCP index | Open the folder used as `--root` and run **SharpDeps: Show Dependency Map**. |
+| A new workspace | Review the project and [create the index](#create-or-update-an-index). |
+| A newer generation published by another client | Run **SharpDeps: Refresh Dependency Map**. |
+| An index from an earlier release | [Check the schema and migrate](mcp.md#upgrade-to-sharpdeps-20). |
 
 ## Read a saved index
 
@@ -17,7 +24,7 @@ Reading an index does not evaluate the project. In an untrusted workspace, the e
 ## Create or update an index
 
 1. Review the project before trusting the workspace. Indexing can run MSBuild logic and source generators.
-2. Install the SDK selected by the target's `global.json`. Check `dotnet --version` from the solution or project directory. Restore dependencies first, for example with `dotnet restore App.slnx`.
+2. Install the .NET 11 SDK and the SDK selected by the target's `global.json`. Check `dotnet --version` from the solution or project directory. Restore dependencies first, for example with `dotnet restore App.slnx`.
 3. Run **SharpDeps: Update Saved Index** and choose a `.sln`, `.slnx`, `.slnf` or `.csproj` inside the selected workspace. If **Show Dependency Map** finds no index in a trusted folder, **Create Index** starts this same workflow.
 4. Enter the build configuration and optional platform. Choose all projects and frameworks, the projects selected by the solution filter, or a single project and framework.
 5. Check the generation and coverage after the update. If you cancel an update, refresh to see which generation was committed. Unsaved edits are never indexed.
@@ -35,7 +42,7 @@ The extension does not restore packages or download a runtime. To use a differen
 
 The Quick and Semantic report hosts and the `sharpdeps.analysisMode` and `sharpdeps.resultProvider` settings have been retired. SharpDeps 2.0 uses SQLite schema 6. Keep the previous index if you need it and create a new default index in a separate checkout. An incompatible index is rejected. Editing a schema number cannot migrate the data.
 
-Earlier versions could use the .NET Install Tool. Install the .NET 11 runtime yourself before opening the new map. See the [previous guide](https://github.com/Htkym/sharpdeps/blob/v1.0.1/docs/guide.md) for the earlier extension.
+For a schema 6 preview index created with Syntamark 3, sync once with the original settings. If you used `--index` to create a second database, the map still opens the default `.sharpdeps/index.sqlite`. Use the default path when sharing the index.
 
 ## Inspect dependencies and evidence
 

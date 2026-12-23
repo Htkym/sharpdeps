@@ -1,5 +1,7 @@
 # SharpDeps 2.0 final Carbon High comparison
 
+[Measurement history](README.md) · [Diagnostic procedure](../../docs/metrics.md) · [Sync modes](../../docs/mcp.md#keep-the-index-current)
+
 **The packaged tool passed the 180 ms startup check on both systems. The complete latency targets remain open.** Windows missed the standalone Markdown deadline in all 16 edits. The worktree cache brought every repeated query below 5 ms. Some first calls and high-degree queries still exceeded that limit.
 
 | Revision | Role |

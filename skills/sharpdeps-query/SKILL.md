@@ -3,7 +3,7 @@ name: sharpdeps-query
 description: Use SharpDeps to trace C# callers, Blazor components, DI registrations, routes and linked Markdown, and select tests for a change.
 ---
 
-# SharpDeps
+# SharpDeps 2.0
 
 - Unknown name → start with `locate` before grep. Search Japanese terms, routes or filenames. Follow Markdown links to C# declarations. Reuse `#ID` only within its index epoch.
 - Known symbols → use `inspect` for up to eight names or IDs. Follow `impl_bridge` to registrations and `calls_via_interface` to indirect callers. For more implementations, use `relations` with `edgeKinds:["implements"]`.

@@ -1,5 +1,7 @@
 # SharpDeps 2.0 with Syntamark 4
 
+This migration run precedes the [final V2 comparison](carbon-final.md). Follow the [upgrade instructions](../../docs/mcp.md#upgrade-to-sharpdeps-20) for a saved index.
+
 **The Markdown parser meets the migration targets. Several v2 performance targets remain unmet.** In a fresh CLI process on Windows, all 12 ordinary Markdown edits took more than 80 ms. In Ubuntu on WSL 2, all 12 finished within 50 ms. The first impact request on Windows, some high-degree searches and the Windows startup check also exceeded their limits.
 
 This report covers product commit `4263be2141b9f14542fab14e4258832c05f2aa3b`. The [measurements](syntamark-v4-measurements.json) include raw samples, package hashes, failed limits and development comparisons. [The original v2 report](README.md) covers the control at `b68b6dfedc78d629b4c202b72436f243d1cb12f0`. Both tools have version 2.0.0. The table labels v3 and v4 refer to Syntamark. Their binaries, parsers and packaging differ. The paired results measure the entire upgrade.

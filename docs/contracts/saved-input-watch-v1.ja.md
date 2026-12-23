@@ -1,4 +1,6 @@
-# ファイルの監視と VS Code への反映
+# SharpDeps 2.0 の保存通知と VS Code への反映
+
+自動更新には、保存内容を索引に反映する処理と、更新された索引をマップに読み込む処理があります。保存後に表示が変わらない場合は、まず `sharpdeps sync --check --json` で索引の世代と鮮度を確認します。
 
 ファイルの保存を監視するのは、`sharpdeps watch --trusted` または解析条件の合う `sharpdeps mcp --trusted` です。VS Code は確定済みの世代を読みます。
 

@@ -1,5 +1,7 @@
 # Impact queries and Windows startup
 
+This intermediate comparison informs the [final V2 decision](carbon-final.md). See [impact arguments](../../docs/mcp.md#select-tests-after-an-edit) for the shipped interface.
+
 **Keep the graph changes in `616ac7074175046ac7e8af57752c9e3d4c401959`.** On Jellyfin, the median fell in 11 of 12 rounds with the default response budget and in all 12 with `limit=256`. Every one of the 2,400 measured requests in the running host took at most 5 ms. Two of 12 first requests exceeded 5 ms.
 
 The Windows Native AOT MCP prototype improved startup but delayed updates, used more memory and missed the 5 ms limit after a save. The Windows file verification prototype increased both standalone medians. Neither prototype ships.

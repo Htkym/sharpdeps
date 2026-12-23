@@ -1,4 +1,10 @@
-# Attach-only process observation
+# Observe SharpDeps 2.0 processes on Windows
+
+For a resident update, attach to the PID that owns the index, such as the running `sharpdeps watch --trusted` process. A short-lived `sync` client can spend most of its time waiting for that owner. Record the workspace, index path, command and PID together. For a worktree overlay, track the overlay and the base separately.
+
+Use [phase diagnostics](metrics.md) for work inside the owner. Use an external launch-to-exit timer for standalone commands. Attaching after launch misses startup.
+
+## Attach to one process
 
 `scripts/observe-process.ps1` is a separate, opt-in observer.
 It requires PowerShell 7 on Windows with identified local-volume paths and an

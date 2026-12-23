@@ -1,45 +1,43 @@
-# SharpDeps の識別子 v1 とグラフ JSON v2
+# SharpDeps 2.0 の識別子 v1 とグラフ JSON v2
 
-現行のHarness graphは旧report v2から独立したidentity、graph envelope、read/write trustを使います。CLIの索引作成、保存QueryとMCPへ接続済みです。現在の入口は[CLI契約](cli-skill-v1.ja.md)、保存形式と再索引条件は[索引保存契約](index-storage-v2.ja.md)を参照します。
+[CLI](cli-skill-v1.ja.md) が解析結果をグラフにまとめ、[SQLite 索引](index-storage-v2.ja.md)に保存します。製品のバージョン、グラフの形式、識別子の形式、SQLite のスキーマは独立して管理します。
 
-## 新旧の境界
+## グラフと識別子の形式
 
-グラフの `format` は `sharpdeps-harness-graph`、`schemaVersion` は `2` です。識別子の形式は `sharpdeps-harness/1` のままです。従来の `wrk`、`prj`、`var`、`ty`、`mb`、`doc` などの16桁のハッシュも従来どおり扱います。グラフと旧レポートの JSON は別々に読み書きします。
+グラフの `format` は `sharpdeps-harness-graph`、`schemaVersion` は `2` です。識別子の形式は `sharpdeps-harness/1` です。VS Code の[エクスポート用 JSON](saved-query-export-v1.ja.md) は別の形式を使います。
 
 データ型は `Contracts/Harness`、識別子を組み立てる関数は `Core/Identity/HarnessIdentity` にあります。Contracts と Core に Markdown、MSBuild、SQLite、VS Code、Node.js の依存関係を追加しません。表示側は[保存済み索引の読み取り](saved-query-provider-v1.ja.md)に従います。
 
-## durable identity
+## 永続識別子
 
-workspace UUIDには呼出し側が永続化した非empty Guidを渡します。ID helperがrootからUUIDを生成したり、untrusted状態でsidecarを作成したりしません。WorkspaceIdはhw_とlowercase UUIDのN形式です。同じworkspaceを移動する場合はUUIDを保持し、canonical rootは属性として更新します。別workspaceは別UUIDです。
+呼び出し側は保存済みの空でない UUID を渡します。ワークスペース ID は `hw_` に小文字の UUID（N 形式）を続けます。同じワークスペースを移動した場合は UUID を維持し、ルートの正規パスを更新します。別のワークスペースには別の UUID を割り当てます。
 
-| ID   | 入力と意味                                                                                  |
-| ---- | ------------------------------------------------------------------------------------------- |
-| hpr  | workspace UUIDと正規化した相対project pathからの初期seed                                    |
-| hsym | workspace UUID、persisted project ID（hpr）、symbol kind、Roslyn側で正規化した完全signature |
-| hvar | workspace UUID、project ID、TFM、Configuration、nullable Platform/RIDの選択条件             |
-| hocc | workspace UUID、logical symbol ID、variant ID                                               |
-| hdoc | workspace UUIDと永続document UUID。pathは入力にしない                                       |
-| hsec | workspace UUID、document ID、確定した永続section token                                      |
+| 接頭辞 | 識別に使う入力 |
+| --- | --- |
+| `hpr` | ワークスペース UUID とプロジェクトの相対パスから得た初期値 |
+| `hsym` | ワークスペース UUID、永続プロジェクト ID、種類、正規化した完全なシグネチャ |
+| `hvar` | ワークスペース UUID、プロジェクト ID、TFM、構成、プラットフォーム、RID |
+| `hocc` | ワークスペース UUID、論理シンボル ID、構成の ID |
+| `hdoc` | ワークスペース UUID と文書の永続 UUID |
+| `hsec` | ワークスペース UUID、文書 ID、確定した節のトークン |
 
-hpr以降はfull SHA256の64桁です。hashはidentityVersion、prefix、各fieldを順に処理します。fieldはnullなら1byteの0、既知なら1byteの1、UTF-8 byte長のuint64 big-endian、strict UTF-8 bytesです。framingではnullと空文字を区別し、曖昧なseparator連結を使いません。Platform/RIDのselectionだけは先にnull/空/whitespaceを未指定のnullへ正規化します。MSBuildの取得経路によって同じ選択が二つのvariantへ分かれないようにします。
+これらの値は SHA-256 の 64 桁のハッシュを使います。識別子の版、接頭辞、各フィールドを順に処理します。`null` は 1 バイトの 0、それ以外は 1 バイトの 1、UTF-8 のバイト数（符号なし 64 ビット、ビッグエンディアン）、厳密な UTF-8 の本文で表します。プラットフォームと RID の空文字や空白だけの値は事前に `null` にそろえます。
 
-project seedはslashを統一し、空segmentとdotを除き、absolute/colon/parent traversalを拒否します。caseは保持します。これだけでsymlinkやroot内アクセス権を証明するわけではありません。project移動やcase aliasは、storage/updateで確証と対応表を保存した場合だけ同じpersisted IDへ結びます。移動後のpathからseedを再計算した結果を同じIDとは扱いません。
+プロジェクトの相対パスは区切り文字を統一し、空の要素と `.` を取り除き、大文字と小文字を維持します。絶対パス、コロン、親ディレクトリへの移動は拒否します。リンクの安全性とルート内の権限は別に検査します。移動後に同じ ID を使うには、対応を裏付ける記録が必要です。
 
-LogicalSymbolId helperはproject scope（hpr）を受け取ります。external assemblyの識別とそのsymbol producerは[member graph契約](member-graph-v1.ja.md)で定義し、assembly IDをこのhelperへ無条件に渡しません。
+シンボルの論理 ID と構成別の出現箇所を分け、構成が違う辺は合算しません。SDK、参照、フラグ、インポート、ジェネレーターなどは解析条件として別に記録します。[書き込み側の検査](coordinator-ipc-v1.ja.md)と[検索時の鮮度確認](query-context-v1.ja.md)で現在の入力との一致を判断します。
 
-symbol IDにfile path、行、TFM、analysis fingerprintを含めません。TFM別の宣言・関係はoccurrenceへ保持し、異なるvariantの辺を合算しません。VariantIdは選択keyで、SDK/参照/flags/import/generator等を含むanalysis fingerprintは別fieldです。現在入力との一致は[coordinator](coordinator-ipc-v1.ja.md)と[Queryの鮮度検査](query-context-v1.ja.md)で判断します。
+文書と節の ID は[Markdown の照合規則](markdown-identity-mentions-v1.ja.md)に従います。パーサーの `SourceId`、見出しのローカルキー、重複した見出し ID だけでは永続 ID を確定できません。
 
-document UUIDとsection tokenの割当・保存・move照合は[Markdown identity契約](markdown-identity-mentions-v1.ja.md)と[差分更新契約](incremental-update-v2.ja.md)に従います。parser SourceId、heading LocalKeyや重複slugからdurable IDを無条件に作りません。UUIDの紛失時に旧path hashから同じidentityへ復元できるとは主張しません。
+## グラフと原文の位置
 
-## graph envelopeと位置
+`HarnessGraphEnvelope` はシンボル、出現箇所、構成、辺、解析範囲を分けて保持します。辺は論理的な端点を持ち、出現箇所と構成が不明な場合があります。候補や未解決の関係を確定扱いにはしません。[メンバーの依存関係](member-graph-v1.ja.md)と[Markdown の解析](markdown-graph-v1.ja.md)に従います。
 
-HarnessGraphEnvelopeはlogical node、symbol occurrence、variant、edgeとcoverageを分けます。edgeはlogical端点とnullable occurrence/variantを持ち、Candidate/UnresolvedをResolvedへ昇格させません。具体的なmember edgeの抽出と所有・read/write provenanceは[member graph](member-graph-v1.ja.md)、Markdownのnode/位置投影は[Markdown graph](markdown-graph-v1.ja.md)に従います。
-
-位置は元入力UTF-16、zero-based半開区間です。unknownはnull、既知の空範囲はlength 0です。source identity/version/content hashを位置と一緒に持ちます。shared Markdownのraw segmentsやUnknownを位置が確定した証拠へ変換しません。Markdown metadataはnullableで、未接続を空の完全解析とは扱いません。
+原文の位置は UTF-16 の 0 始まりの半開区間です。不明な位置は `null`、既知の空範囲は長さ 0 とします。原文の ID、版、ハッシュを位置と一緒に保持します。Markdown の情報が欠けている場合に、解析済みで結果が空だとは判断できません。
 
 グラフ JSON は `HarnessGraphJsonContext` で読み書きします。プロパティ名は camelCase、列挙値は C# の列挙名です。第2版では `legacyReferences` を廃止しました。解析時にシンボルのキーと出現箇所を対応付け、Markdown の参照解決と検索結果の分類に使います。利用側は論理シンボルの ID と出現箇所の ID を使ってください。第1版のグラフ JSON は読み込めないため、元の入力から生成し直してください。旧ルートの ID を UUID に自動変換したり、旧データを上書きしたりする処理はありません。
 
-## read/write trust
+## 読み書きの信頼境界
 
 | 操作                                      | trusted | untrusted |
 | ----------------------------------------- | ------- | --------- |
@@ -49,10 +47,10 @@ HarnessGraphEnvelopeはlogical node、symbol occurrence、variant、edgeとcover
 
 `ReadSaved` は保存済みの結果を読み取るための権限です。ワークスペースのソースを読む操作、解析や更新の実行、索引の作成や移行は含みません。各操作の前に対象のワークスペースと信頼の状態を確認します。
 
-trust gateはOS sandboxではありません。信頼して実行するMSBuild/analyzer/generatorのnetworkやroot外アクセスを防ぐ機構ではありません。root/path検証、保存snapshot検証、各processの権限はそれぞれの入口で別に扱います。workspace trustを外部AIへのsource送信許可とみなしません。
+信頼の設定は OS のサンドボックスを提供しません。MSBuild、アナライザー、ジェネレーターはネットワークやルート外のファイルにアクセスできる場合があります。ソースを外部の AI に送信する許可は別に確認してください。
 
-## 読込みと検証
+## 読み込みと検証
 
-HarnessGraphContract.ValidateHeader は format／schema／identity version、UUID、generation、必要な配列を確認します。この header 検査だけでは graph 全体の root／path、node 参照、payload の検証を代替しません。保存 snapshot の検証は[索引保存](index-storage-v2.ja.md)、Query の検査は[Query context](query-context-v1.ja.md)を参照してください。harness-v1.fixtures.json は identity と graph の機械可読な契約例として保持します。
+`HarnessGraphContract.ValidateHeader` は形式、スキーマ、識別子の版、UUID、世代、必須の配列を確認します。パスやノード参照、保存内容の整合性は[索引の保存時](index-storage-v2.ja.md)や[検索時](query-context-v1.ja.md)にも確認します。[識別子とグラフの例](harness-v1.fixtures.json)を参照してください。
 
-読込みは HarnessGraphContract.Read を使い、必須 constructor 項目の欠落、header 不一致、不正 span を JsonException として拒否します。coverage や certainty の欠落を Complete／Resolved へ補完しません。nullable 項目の null も JSON に明示します。
+`HarnessGraphContract.Read` は必須項目の欠落、ヘッダーの不一致、不正な位置を `JsonException` として拒否します。解析範囲や確度の欠落を `Complete` や `Resolved` で補うことはありません。

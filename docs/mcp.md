@@ -1,4 +1,4 @@
-# SharpDeps CLI and MCP
+# SharpDeps 2.0 CLI and MCP
 
 [日本語](mcp.ja.md) · [Upgrade to 2.0](#upgrade-to-sharpdeps-20) · [Without Skills over MCP](#use-sharpdeps-without-skills-over-mcp) · [Tool arguments](#query-tools)
 
@@ -26,10 +26,12 @@ Use `inspect` to see implementations, registrations and callers together. If a n
 
 ### Connect the MCP server
 
-Start the client in the indexed workspace. For [Codex](https://developers.openai.com/codex/mcp/), run `codex mcp add sharpdeps -- sharpdeps mcp` once. For clients that use `mcpServers`, add this stdio entry instead.
+Replace `/path/to/workspace` with the absolute directory used as `--root` during sync. On Windows, a JSON path such as `"D:/src/Shop"` works.
+
+For [Codex](https://developers.openai.com/codex/mcp/), run `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"` once. For clients that use `mcpServers`, add this stdio entry instead.
 
 ```json
-{"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
+{"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp","--root","/path/to/workspace"]}}}
 ```
 
 You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. To start the server without a global install, use `dnx SharpDeps@2.0.0 --yes -- mcp --root "/path/to/workspace"`.
@@ -141,3 +143,10 @@ Check `[stale-lines]` before citing a saved location. In trusted workspaces, `re
 Run `sharpdeps relations --impact OrderStore.Save src/Orders.cs` or use the MCP example above. SharpDeps follows dependencies back up to eight hops from the named symbols, IDs or workspace-relative paths. Start with the closest class in `affectedTests`. Pass its fully qualified name to `--filter-class` if your test runner supports that option. Check `affectedEndpoints` for routes to exercise and `affectedDocs` for documents to review. The default JSON response fits in 2 KB. SharpDeps takes one result at a time from each list, starting with tests, so a long list of routes leaves room for other results. If `truncated` is true, narrow the inputs or set `limit` to request up to 256 results per category.
 
 Other queries omit tests by default. Use `includeTests` for test callers. A missing edge does not prove the absence of a dependency. Project selection, generated code and dynamic routing can limit the graph.
+
+## Verify a result before citing it
+
+- **Only a feature name is known.** Start with `locate` and `{"queries":["保存"]}`. Follow the matching section to a declaration, then use `inspect` for implementations and registrations. Resolve ambiguity with a `#ID` from that epoch.
+- **The editor and CLI disagree.** Compare roots, database paths, epochs and project selection. Check saved inputs with `sharpdeps sync --check --json`. Refresh the map after a sync. Use `sharpdeps doctor` to check the runtime environment.
+- **A path crosses several layers.** Report the edge kinds and arrow directions. The seven hops from `LayoutEditor` to `DisplayHub` in the sample include injection and containment. A hop count cannot tell you how many calls ran.
+- **A documentation link changed.** Run `sharpdeps check-docs` in the CLI or `check_docs` over MCP. Sync after editing and check again.

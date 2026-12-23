@@ -1,4 +1,4 @@
-# シンボルと依存関係の検索
+# SharpDeps 2.0 のシンボルと依存関係の検索
 
 SharpDeps 2.0 では、CLI、MCP、VS Code が同じ[保存済み索引](index-storage-v2.ja.md)を読みます。以前の `SharpDeps.Query` と QueryHost は廃止しました。
 
@@ -13,4 +13,4 @@ SharpDeps 2.0 では、CLI、MCP、VS Code が同じ[保存済み索引](index-s
 
 各照会は確定済みの世代を使います。世代が変わった後は、名前からシンボル ID を取得し直してください。同期前の変更と、古い行番号を示す表示については [MCP の引数と出力](mcp-stdio-v2.ja.md)を参照してください。
 
-[2.0 の使い方](../mcp.ja.md) · [1.0.1 の検索契約](https://github.com/Htkym/sharpdeps/blob/v1.0.1/docs/contracts/query-context-v1.ja.md)
+[検索例と引数](../mcp.ja.md#照会の例) · [索引の世代と保存形式](index-storage-v2.ja.md) · [MCP の権限](mcp-stdio-v2.ja.md)

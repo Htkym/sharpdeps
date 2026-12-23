@@ -1,4 +1,6 @@
-# 依存関係マップの更新と信頼
+# SharpDeps 2.0 の依存関係マップの更新と信頼
+
+**SharpDeps: Show Dependency Map** で開き、別のクライアントが更新した場合は **SharpDeps: Refresh Dependency Map** を実行します。保存した変更を索引に反映する操作は **SharpDeps: Update Saved Index** です。
 
 マップを開く操作は確定済みの索引を読みます。再読み込みだけでビルドは始まりません。索引がない場合は信頼済みのワークスペースで作成できます。操作名は[VS Code ガイド](../guide.ja.md)を参照してください。
 

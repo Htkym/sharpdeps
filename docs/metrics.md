@@ -1,7 +1,19 @@
-# Phase diagnostics
+# SharpDeps 2.0 sync and watch diagnostics
 
-Index, update and watch-update owners can write opt-in JSONL diagnostics with
-`--metrics-directory <absolute-directory>`. Use a directory below the analyzed workspace's `.sharpdeps` directory.
+Start with `sharpdeps sync --check --json`. Use the reported epoch to match results to the saved index. To investigate an update in a trusted, restored workspace, run the following commands with your solution and original build options.
+
+```sh
+sharpdeps sync --trusted --target Shop.slnx --json --metrics-directory "$PWD/.sharpdeps/metrics"
+sharpdeps sync --check --json
+```
+
+For a resident session, start `sharpdeps watch --trusted --target Shop.slnx --metrics-directory "$PWD/.sharpdeps/metrics"` instead. Keep the owner running while you save a file. Record the initial sync, the first save and subsequent saves separately.
+
+**Measure end-to-end latency separately.** An instrumented sync uses the managed path. Adding `--metrics-directory` or `--timeout-seconds` can bypass native standalone Markdown sync. For release comparisons, time the installed command from launch through exit with neither option and no running owner. Record the package, OS, input set, repository state and cache conditions. See [V2 results and limitations](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/carbon-final.md).
+
+## Output and privacy
+
+Use an absolute directory under the analyzed workspace’s `.sharpdeps` directory.
 Other destinations are refused. The destination must also be disjoint from the
 running tool payload, the runtime's entire dotnet tree, NUGET_PACKAGES and default
 NuGet package caches. Both ancestor and descendant overlap is refused before
@@ -26,52 +38,23 @@ subtraction. A parent with unfinished children has a null exclusive value. Span 
 identify repeated/nested phases without recording project identities. CPU,
 allocation and GC deltas are process-wide and may include other requests. They are not per-request resource attribution.
 
-Implemented intervals cover Index construction, physical capture/read/hash,
-selected/output/structure fingerprint passes, semantic MSBuild open, compilation
-acquisition, generated-document enumeration, symbol indexing, declaration/operation
-collection, graph projection, catalog, Markdown prepare/projection/mentions, search
-text, snapshot validation, stage validation/serialization/rehydration, graph insert,
-FTS/search insert, publication guard and durable commit. A failed phase records its
-elapsed interval but does not imply successful work. An exclusive run interrupted
-before publication retains `incomplete`; shared-owner failures distinguish failed
-and cancelled. A completed extraction run means durable publication succeeded.
+## Find the expensive phase
 
-Reuse decisions are emitted at existing proof capture, environment/budget rejection,
-semantic admission and project selection boundaries. Some legacy compound guards
-remain one combined reason rather than re-running checks to infer a finer cause.
-Selected, dirty and clean project counts are distinct from the actual extracted and
-reused collector counts. A successful closure proof does not establish edit reuse
-or an end-to-end speed improvement.
+Use `syncMode` from the CLI response to distinguish a no-op, Markdown delta, local C# edit, cascade, full analysis or worktree overlay. The phase file describes work executed for that attempt. Some paths skip phases.
 
-## Saved queries
+| Phase | Question it helps answer |
+| --- | --- |
+| `sync.plan`, `input.capture-read-hash` | How much time went into planning and capturing inputs? |
+| `semantic.msbuild-open`, `semantic.compilation-get`, `semantic.api-hash` | Did loading projects, compiling them or checking public APIs dominate? |
+| `markdown.prepare`, `markdown.identity-project-merge`, `markdown.mentions` | How much time went into parsing and resolving documentation? |
+| `writer.project`, `projection.relations` | What did building the saved graph cost? |
+| `writer.verify-selection`, `writer.verify-final`, `writer.commit` | How long did input checks and the transaction commit take? |
 
-SharpDeps 1.0 uses Schema 5. See [incremental indexing performance](mcp.md#incremental-indexing-performance) for sync timings and the commands to identify each update mode. The [Schema 4 comparison runner](../comparison/measure_graph_queries.py) uses the older CLI and MCP names and response format. Use it only with the matching 0.x tools.
+A `run.end` record reports the outcome of its own attempt. A completed no-op can retain the same epoch. Check `syncMode` and `epoch` together before reporting a publication. An interrupted attempt can leave an incomplete file. See [sync modes and ownership](mcp.md#keep-the-index-current).
 
 ## Read attribution and MSBuild progress
 
-`read` records report logical position differences on explicitly instrumented
-existing product FileStreams, with
-fixed `workspace`, `sdk`, `git`, `package` or `tool` categories chosen at the owning
-call site. Every read explicitly identifies its matching phase span and parent
-span, so parallel records join to the owning fingerprint/proof pass without
-relying on adjacent JSONL order. Repeated passes and rereads remain separate. The
-`input.read-*` spans cover the observed stream lifetime after it opens, including
-any hash, parse and validation done before disposal. They are not isolated disk
-latency. Stream position observation adds no reads, seeks or path inspection. A
-failed/cancelled pass retains bytes already read; unavailable stream positions are
-null with `stream-position-unavailable`. The earlier generic `read.bytes` counters
-are replaced by these categorized observations, not a second copy to add to them.
-These are not physical disk bytes or operating-system cache-hit measurements.
-Roslyn/MSBuild internal reads, uninstrumented library reads and child-process I/O
-are separate unmeasured scopes. Do not fill those missing scopes with category
-sums, process counters, zero or estimates; explicit logical reads are not total
-SDK/runtime/package I/O coverage.
-Git and package proof phases retain both inventory/validation passes. SDK provider
-validation reads are categorized as SDK, not as Git/package content reads.
-
-`collector.operation` and `collector.declaration` are children of the existing
-combined collector span. Operation collection still runs first. These inclusive
-intervals can include Roslyn lazy work and must not be added to their parent.
+A `read` record reports logical stream positions for an instrumented read. Join it to the phase by span ID. Reads of the same file can occur more than once. Missing positions are unknown. Internal compiler reads, child processes and other uninstrumented streams are outside this measurement. The counters cannot establish physical disk traffic or cache hits.
 
 The cold loader supplies a synchronous `IProgress<ProjectLoadProgress>` reporter
 to the existing MSBuildWorkspace open call. `reported-duration` records retain the
@@ -102,8 +85,8 @@ cycle does not establish an idle interval or a successful reconciliation.
 
 A completed cycle means reconciliation and the following wait finished normally.
 Stopping during a successful cycle's idle wait yields cancelled. A preceding
-reconciliation failure remains failed if stop then cancels idle. Only the separate
-completed extraction-owner run establishes durable publication. No cycle event
+reconciliation failure remains failed if stop then cancels idle. Use the separate
+owner result and saved epoch to verify publication. No cycle event
 changes watcher revision checks, full-resync policy, owner lease or session expiry.
 
 The opt-in [attach-only observer](process-observation.md) records

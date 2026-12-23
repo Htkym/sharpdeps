@@ -1,10 +1,17 @@
-# VS Code で SharpDeps を使う
+# SharpDeps 2.0 の依存関係マップを VS Code で使う
 
 [English](guide.md) · 日本語 · [README](../README.ja.md)
 
 SharpDeps 2.0 の拡張機能は、[CLI と MCP サーバー](mcp.ja.md) が保存した C# や Markdown の依存関係を表示します。同じ索引を使うには、各クライアントで同じワークスペースフォルダーを開いてください。拡張機能には CLI が付属します。
 
-Syntamark 3 で作成した Schema 6 の索引を使っている場合は、更新後に `sharpdeps sync --trusted` を一度実行してください。[移行手順](mcp.ja.md#旧版からの移行)をご覧ください。
+## 最初に行う操作
+
+| フォルダーの状態 | 操作 |
+| --- | --- |
+| CLI や MCP で索引を作成済み | **SharpDeps: Show Dependency Map** で開きます。CLI の `--root` と同じフォルダーを選びます。 |
+| 索引がない | プロジェクトを確認してから[索引を作成](#索引を作成更新する)します。 |
+| 別のクライアントが同期した | **SharpDeps: Refresh Dependency Map** で読み直します。 |
+| 旧版で作った索引がある | [移行手順](mcp.ja.md#旧版からの移行)でスキーマと作成方法を確認します。 |
 
 ## 保存済み索引を使う
 
@@ -17,7 +24,7 @@ VS Code 1.149 以降で、[Visual Studio Marketplace](https://marketplace.visual
 ## 索引を作成・更新する
 
 1. 索引の作成時には MSBuild の処理やソースジェネレーターが実行されることがあります。プロジェクトの内容を確認してから、ワークスペースを信頼します。
-2. 対象の `global.json` が指定する SDK を用意します。ソリューションやプロジェクトのディレクトリで `dotnet --version` を確認し、`dotnet restore App.slnx` などで依存パッケージを復元します。
+2. .NET 11 SDK と、対象の `global.json` が指定する SDK を用意します。ソリューションやプロジェクトのディレクトリで `dotnet --version` を確認し、`dotnet restore App.slnx` などで依存パッケージを復元します。
 3. **SharpDeps: Update Saved Index** を実行し、ワークスペース内の `.sln`、`.slnx`、`.slnf`、`.csproj` のいずれかを選びます。未作成のときは、信頼済みのフォルダーで **Show Dependency Map** を実行してから **Create Index** を選ぶ方法もあります。
 4. ビルド構成と必要に応じてプラットフォームを入力します。対象には全プロジェクトと全フレームワーク、ソリューションフィルターの指定範囲、個別のプロジェクトとフレームワークを選べます。
 5. 更新後に世代と解析範囲を確認します。キャンセルした場合は、索引を再読み込みすると、どの世代まで保存されたかを確認できます。未保存の編集は索引に反映されません。
@@ -35,7 +42,7 @@ sharpdeps sync --root "$PWD" --target App.slnx --trusted
 
 Quick と Semantic のレポート用ホスト、`sharpdeps.analysisMode` と `sharpdeps.resultProvider` の設定は廃止されました。SharpDeps 2.0 は SQLite のスキーマ 6 を使います。旧版の索引を残す場合は、別の作業コピーを用意して既定の場所に新しい索引を作成します。互換性のない索引は読み込めません。スキーマ番号の書き換えでは移行できません。
 
-旧バージョンでは .NET Install Tool を利用できました。新しい拡張機能を使う前に .NET 11 ランタイムをインストールしてください。旧版の操作方法は [1.0.1 のガイド](https://github.com/Htkym/sharpdeps/blob/v1.0.1/docs/guide.ja.md) を参照してください。
+Syntamark 3 で作成したスキーマ 6 の索引は、元の設定で一度同期します。CLI の `--index` で別名の索引を作った場合、マップはその索引を自動で選びません。共有するには既定の `.sharpdeps/index.sqlite` を使います。
 
 ## 依存関係と根拠を調べる
 

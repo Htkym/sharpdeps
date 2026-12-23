@@ -1,5 +1,17 @@
-# CLI とエージェントの操作
+# SharpDeps 2.0 の CLI とエージェントの操作
 
-CLI の現行の操作は [CLI と MCP の操作ガイド](../mcp.ja.md)、ツールごとの引数は [MCP の仕様](mcp-stdio-v2.ja.md) を参照してください。CLI の `check-docs` は MCP の `check_docs` に対応します。CLI は既定でテキストを返し、`--json` 指定時に JSON を返します。
+[CLI と MCP の操作ガイド](../mcp.ja.md)に導入手順、[MCP の仕様](mcp-stdio-v2.ja.md)にツールの権限と入力制限があります。
+
+| 操作 | CLI | MCP |
+| --- | --- | --- |
+| 鮮度の確認 | `sync --check --json` | `sync` に `{"checkOnly":true}` |
+| 機能名から検索 | `locate 保存 --scope docs` | `locate` に `{"queries":["保存"],"scope":"docs"}` |
+| 宣言と実装 | `inspect IDraftService` | `inspect` に `{"queries":["IDraftService"]}` |
+| 呼び出し元 | `relations IDraftService.SaveAsync --direction incoming --edge-kind calls` | `relations` に `{"symbol":"IDraftService.SaveAsync","direction":"incoming","edgeKinds":["calls"]}` |
+| 変更の影響 | `relations --impact Drafts.cs` | `relations` に `{"mode":"impact","symbols":["Drafts.cs"]}` |
+| ソースの照合 | `read LayoutEditor.SaveDraft --trusted` | 信頼済みの `read` に `{"targets":["LayoutEditor.SaveDraft"]}` |
+| 文書の検査 | `check-docs` | `check_docs` |
+
+`relations --impact` は既定で JSON を返します。引用する場合は対象の世代とファイルを確認し、世代が変わったら検索し直します。
 
 [差分同期](incremental-update-v2.ja.md) · [保存形式](index-storage-v2.ja.md) · [スキルの導入](../mcp.ja.md#skills-over-mcp-に未対応の場合)

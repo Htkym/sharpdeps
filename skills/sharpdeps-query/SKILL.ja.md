@@ -1,4 +1,4 @@
-# SharpDeps の検索
+# SharpDeps 2.0 の検索
 
 - 名前が分からない場合は grep より先に `locate` を使う。日本語の用語やルート、ファイル名から文書と C# の宣言をたどる。`#ID` は同じ世代でのみ使う。
 - 名前や ID が分かる場合は `inspect` に 8 件まで渡せる。実装と DI 登録は `impl_bridge`、インターフェイス経由の呼び出しは `calls_via_interface` で確認する。残りの実装は `relations` に `edgeKinds:["implements"]` を指定して調べる。
