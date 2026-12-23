@@ -1,83 +1,45 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as os from 'node:os';
-import { randomBytes } from 'node:crypto';
-import type { ProfileRequest, HostToWebviewMessage, SavedUpdatePhase } from './view/protocolV2';
+import type { HostToWebviewMessage, SavedUpdatePhase } from './view/protocolV2';
 import * as vscode from 'vscode';
-import { resolveAnalysisTarget } from './solution/resolveTarget';
-import { resolveParentSolution } from './solution/resolveParentSolution';
-import {
-  ensureDotnet,
-  ensureSemanticDotnet,
-  ensureSavedQueryDotnet,
-  DotnetNotAvailableError
-} from './runtime/ensureDotnet';
-import { AnalyzerError, locateAnalyzer } from './analyzer/runAnalyzer';
-import { AnalysisController, type AnalysisStage } from './analyzer/analysisController';
-import { ReportStore, ReportStoreError } from './analyzer/reportStore';
-import { createReportBridge } from './analyzer/reportBridge';
+import { ensureSavedQueryDotnet, DotnetNotAvailableError } from './runtime/ensureDotnet';
 import { QueryClient, QueryClientError } from './analyzer/queryClient';
 import { SavedQueryProvider } from './analyzer/queryProvider';
 import { affectsSavedInput } from './analyzer/savedInputChanges';
-import { SavedIndexAutoRefresh, readSavedOwnerStatus } from './analyzer/savedIndexAutoRefresh';
-import type { CodeMapReport } from './analyzer/types';
+import { SavedIndexAutoRefresh, readSavedIndexStatus } from './analyzer/savedIndexAutoRefresh';
 import { CodeMapPanel } from './view/codeMapPanel';
-import { CycleDiagnostics } from './diagnostics/cycleDiagnostics';
-import { createGeneratedDocumentProvider } from './generatedDocuments/generatedDocumentProvider';
-import { GENERATED_DOCUMENT_SCHEME } from './generatedDocuments/documentUri';
-import { resolveTypeAtCursor } from './commands/typeNavigation';
 import { openSavedLocation } from './commands/openSavedLocation';
 import { updateSavedIndex } from './commands/updateSavedIndex';
 import { SavedUpdateError, type SavedUpdateResult } from './analyzer/savedUpdateClient';
 import { trustDecision } from './security/trust';
 
-const STAGE_LABELS: Record<AnalysisStage, string> = {
-  discover: 'Discovering projects…',
-  load: 'Loading projects…',
-  compile: 'Compiling…',
-  extract: 'Collecting evidence…',
-  aggregate: 'Aggregating…',
-  write: 'Writing results…'
-};
-
-export function activate(context: vscode.ExtensionContext): ReturnType<typeof extensionTestApi> {
-  const channel = vscode.window.createOutputChannel('SharpDeps');
-  // A short ring buffer so the end-to-end suite can report why a run failed.
-  // The channel object itself is not patched: VS Code's output channel properties are
-  // read-only, so the tail lives in a thin wrapper.
-  const outputTail: string[] = [];
-  const output = {
-    name: 'SharpDeps',
-    append: (value: string) => channel.append(value),
-    appendLine: (value: string) => {
-      outputTail.push(value);
-      if (outputTail.length > 60) {
-        outputTail.shift();
-      }
-
-      channel.appendLine(value);
-    },
-    replace: (value: string) => channel.replace(value),
-    clear: () => channel.clear(),
-    show: (...args: unknown[]) => {
-      (channel.show as (...parameters: unknown[]) => void)(...args);
-    },
-    hide: () => channel.hide(),
-    dispose: () => channel.dispose()
-  } as unknown as vscode.OutputChannel;
-  const diagnostics = new CycleDiagnostics(output);
-  const store = new ReportStore({}, vscode.env.language?.split('-')[0] === 'ja' ? 'ja' : 'en');
-  const projectionLimits = (granularity: 'project' | 'namespace' | 'type') => {
+export function activate(context: vscode.ExtensionContext) {
+  const output = vscode.window.createOutputChannel('SharpDeps');
+  const bundledCli = path.join(
+    context.extensionUri.fsPath,
+    'analyzer',
+    'bin',
+    'cli',
+    'SharpDeps.Cli.dll'
+  );
+  const cliPath = () =>
+    vscode.workspace.isTrusted
+      ? vscode.workspace
+          .getConfiguration('sharpdeps')
+          .get<string>('savedIndexCliPath', '')
+          .trim() || bundledCli
+      : bundledCli;
+  const inWorkspace = (root: string) =>
+    vscode.workspace.workspaceFolders?.some(
+      (folder) => folder.uri.scheme === 'file' && folder.uri.fsPath === root
+    ) ?? false;
+  const projectionLimits = () => {
     const config = vscode.workspace.getConfiguration('sharpdeps');
     return {
-      maxNodes: config.get<number>(
-        granularity === 'type' ? 'maxVisibleTypes' : 'maxProjects',
-        granularity === 'type' ? 100 : 60
-      ),
+      maxNodes: config.get<number>('maxVisibleTypes', 100),
+      maxProjects: config.get<number>('maxProjects', 60),
       maxEdges: config.get<number>('maxEdges', 200)
     };
   };
-  const legacyBridge = createReportBridge(store, { projectionLimits });
   let savedProvider: SavedQueryProvider | undefined;
   let savedUpdateStop: AbortController | undefined;
   let savedUpdateAnalysisId: string | undefined;
@@ -86,102 +48,54 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
   let savedAutoRefresh: SavedIndexAutoRefresh | undefined;
   let savedQueryOptions: ConstructorParameters<typeof QueryClient>[0] | undefined;
   let pendingSavedClient: QueryClient | undefined;
-  const bridge = { handle: (message: unknown) => (savedProvider ?? legacyBridge).handle(message) };
-  context.subscriptions.push(output, diagnostics);
-
-  // Generated code is opened read-only from the analysis result: the provider
-  // serves the retained content and never writes a file into the workspace.
-  context.subscriptions.push(
-    vscode.workspace.registerTextDocumentContentProvider(
-      GENERATED_DOCUMENT_SCHEME,
-      createGeneratedDocumentProvider(store)
-    )
-  );
-
-  let workRoot = path.join(context.globalStorageUri?.fsPath ?? context.extensionUri.fsPath, 'runs');
-  try {
-    fs.mkdirSync(workRoot, { recursive: true });
-  } catch {
-    workRoot = os.tmpdir();
-  }
-
-  const targets = new Map<string, { targetPath: string; solutionPath?: string }>();
-  let requestGeneration = 0;
-  let activeAnalysisId: string | undefined;
-  let inputVersion = 0;
-  const storedTarget = context.workspaceState.get<string>('sharpdeps.lastTarget');
-  let lastTarget: vscode.Uri | undefined = storedTarget ? vscode.Uri.file(storedTarget) : undefined;
-  let lastMode: 'quick' | 'semantic' | undefined;
-  let lastProfile: ProfileRequest = { configuration: 'Debug' };
-  const VIEW_STATE_KEY = 'sharpdeps.viewState';
-  const controller = new AnalysisController({
-    workRoot,
-    onLog: (line, source) => output.appendLine(`[${source}] ${line}`),
-    onProgress: (event) => {
-      if (event.analysisId === activeAnalysisId) CodeMapPanel.currentPanel?.notifyProgress(event);
-    },
-    processFactory: (request, workDirectory) => {
-      const launcher = request.executable;
-      if (!launcher) throw new AnalyzerError('The analyzer has not been resolved yet.');
-      return {
-        command: launcher.dotnetPath,
-        args: [
-          launcher.analyzerPath,
-          '--solution',
-          request.targetPath,
-          '--output',
-          path.join(workDirectory, 'report.json'),
-          '--analysis-id',
-          request.analysisId!,
-          '--watch-stdin',
-          ...(request.mode === 'semantic'
-            ? [
-                '--configuration',
-                request.configuration ?? 'Debug',
-                ...(request.platform ? ['--platform', request.platform] : []),
-                ...(request.projectVariants?.length
-                  ? ['--project-variants', JSON.stringify(request.projectVariants)]
-                  : [])
-              ]
-            : [
-                '--max-projects',
-                String(request.maxProjects ?? 60),
-                '--max-edges',
-                String(request.maxEdges ?? 200)
-              ])
-        ],
-        cwd: path.dirname(request.targetPath)
-      };
-    },
-    onCompleted: async (outcome, isCurrent) => {
-      if (!outcome.reportPath) throw new AnalyzerError('The analyzer did not write a result.');
-      await store.register({
-        directory: path.dirname(outcome.reportPath),
-        reportFileName: path.basename(outcome.reportPath),
-        ...targets.get(outcome.analysisId),
-        isCurrent
-      });
+  const bridge = {
+    async handle(message: unknown): Promise<HostToWebviewMessage> {
+      return (
+        savedProvider?.handle(message) ?? {
+          type: 'error',
+          code: 'INDEX_MISSING',
+          message: 'Open a saved SharpDeps index.'
+        }
+      );
     }
-  });
-  context.subscriptions.push({
+  };
+  let requestGeneration = 0;
+  let inputVersion = 0;
+  const VIEW_STATE_KEY = 'sharpdeps.viewState';
+  context.subscriptions.push(output, {
     dispose: () => {
       requestGeneration++;
+      closePendingSavedClient();
       closeSavedProvider();
-      pendingSavedClient?.dispose();
-      void controller.dispose();
     }
   });
-  const rootDirectory = (
-    analysisId = savedProvider?.analysisId ?? store.currentAnalysisId
-  ): string | undefined => {
-    if (savedProvider && savedProvider.analysisId === analysisId) return savedProvider.root;
-    return analysisId ? store.getRootDirectory(analysisId) : undefined;
-  };
 
-  /**
-   * An untrusted workspace must not run the analyzer: it evaluates MSBuild and project
-   * logic. Reading a stored result stays allowed because it is data only.
-   */
+  async function chooseRoot(requested?: vscode.Uri): Promise<string | undefined> {
+    if (requested)
+      return requested.scheme === 'file'
+        ? vscode.workspace.getWorkspaceFolder(requested)?.uri.fsPath
+        : undefined;
+    if (savedProvider) return savedProvider.root;
+    const selected = vscode.window.activeTextEditor?.document.uri;
+    if (selected?.scheme === 'file') {
+      const active = vscode.workspace.getWorkspaceFolder(selected);
+      if (active) return active.uri.fsPath;
+    }
+    const folders = (vscode.workspace.workspaceFolders ?? []).filter(
+      (f) => f.uri.scheme === 'file'
+    );
+    if (folders.length === 1) return folders[0].uri.fsPath;
+    if (!folders.length) {
+      void vscode.window.showInformationMessage('SharpDeps: Open a local workspace folder.');
+      return;
+    }
+    const choice = await vscode.window.showQuickPick(
+      folders.map((folder) => ({ label: folder.name, folder })),
+      { placeHolder: 'Select a SharpDeps workspace' }
+    );
+    return choice?.folder.uri.fsPath;
+  }
+
   function requireTrustedWorkspace(): boolean {
     const decision = trustDecision(vscode.workspace.isTrusted);
     if (decision.allowed) {
@@ -216,105 +130,85 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
   }
 
   function cancelAnalysis(analysisId?: string): void {
-    if (analysisId) {
-      if (savedProvider?.analysisId === analysisId) {
-        if (savedUpdateStop && savedUpdateAnalysisId === analysisId) {
-          savedUpdatePhase = 'cancelling';
-          savedUpdateStop.abort();
-          notifySavedUpdateState();
-        }
-        // Keep the pinned reader while this caller waits for cooperative drain.
-        return;
-      }
-      if (activeAnalysisId !== analysisId) return;
+    if (analysisId && savedProvider?.analysisId !== analysisId) return;
+    if (savedUpdateStop) {
+      savedUpdatePhase = 'cancelling';
+      savedUpdateStop.abort();
+      notifySavedUpdateState();
     }
-    requestGeneration++;
-    controller.cancel('user');
-    closePendingSavedClient();
-    if (savedProvider) {
-      CodeMapPanel.currentPanel?.notifyFailure(
-        savedProvider.analysisId,
-        'Saved Query stopped.',
-        true
-      );
-      closeSavedProvider();
+    if (!analysisId) {
+      requestGeneration++;
+      closePendingSavedClient();
     }
-    if (activeAnalysisId)
-      CodeMapPanel.currentPanel?.notifyFailure(activeAnalysisId, 'Analysis stopped.', true);
-    activeAnalysisId = undefined;
   }
 
-  /** Both the palette and primary action enter the same explicitly selected update. */
-  async function updateCurrentSavedIndex(analysisId?: string): Promise<void> {
+  async function updateCurrentSavedIndex(analysisId?: string, target?: vscode.Uri): Promise<void> {
     const provider = savedProvider;
     if (analysisId && provider?.analysisId !== analysisId) return;
-    if (!requireTrustedWorkspace()) {
+    if (!requireTrustedWorkspace() || savedUpdateStop) {
       notifySavedUpdateState();
       return;
     }
-    if (!provider) {
-      void vscode.window.showInformationMessage(
-        'SharpDeps: Open a saved index before updating it.'
-      );
-      return;
-    }
-    if (savedUpdateStop) {
-      void vscode.window.showInformationMessage(
-        'SharpDeps: A saved index update is still running.'
-      );
-      notifySavedUpdateState();
-      return;
-    }
+    const ticket = ++requestGeneration;
+    closePendingSavedClient();
+    const version = inputVersion;
     const stop = new AbortController();
     savedUpdateStop = stop;
-    savedUpdateAnalysisId = provider.analysisId;
+    savedUpdateAnalysisId = provider?.analysisId;
     savedUpdatePhase = 'selecting';
     notifySavedUpdateState();
-    const ticket = requestGeneration,
-      version = inputVersion;
-    const current = () =>
-      savedProvider === provider &&
-      requestGeneration === ticket &&
-      (vscode.workspace.workspaceFolders ?? []).some(
-        (folder) => folder.uri.scheme === 'file' && folder.uri.fsPath === provider.root
-      );
     try {
+      const root = await chooseRoot(target);
+      const current = () =>
+        savedProvider === provider &&
+        requestGeneration === ticket &&
+        savedUpdateStop === stop &&
+        !!root &&
+        inWorkspace(root) &&
+        vscode.workspace.isTrusted;
+      if (!root || !current() || stop.signal.aborted) return;
       const result = await updateSavedIndex({
-        root: provider.root,
+        root,
+        cliPath: cliPath(),
+        target: target && /\.(?:csproj|slnx?|slnf)$/i.test(target.fsPath) ? target : undefined,
         current,
         stop,
         output,
         onUpdating: () => {
-          savedUpdatePhase = 'updating';
-          notifySavedUpdateState();
+          if (current()) {
+            savedUpdatePhase = 'updating';
+            notifySavedUpdateState();
+          }
         },
         onCancelling: () => {
-          savedUpdatePhase = 'cancelling';
-          notifySavedUpdateState();
+          if (current()) {
+            savedUpdatePhase = 'cancelling';
+            notifySavedUpdateState();
+          }
         }
       });
-      if (result && current() && vscode.workspace.isTrusted && !stop.signal.aborted) {
-        // The helper has exited/drained; read back the exact committed tuple before swapping.
-        await showSavedIndex(vscode.Uri.file(provider.root), result, version);
-      }
+      if (result && current() && !stop.signal.aborted)
+        await showSavedIndex(vscode.Uri.file(root), {
+          expected: result,
+          updateInputVersion: version
+        });
       savedUpdatePhase = stop.signal.aborted ? 'cancelled' : 'idle';
     } catch (error) {
       savedUpdatePhase = stop.signal.aborted ? 'cancelled' : 'failed';
-      output.appendLine(
-        error instanceof SavedUpdateError
-          ? error.code
-          : error instanceof Error
-            ? error.message
-            : 'Saved update failed.'
-      );
-      void vscode.window.showWarningMessage(
-        error instanceof SavedUpdateError
-          ? `SharpDeps: ${error.message}`
-          : 'SharpDeps: The saved update could not be confirmed. Refresh the saved view to check its generation; no automatic restore was attempted.'
-      );
+      if (!stop.signal.aborted && savedProvider === provider) {
+        output.appendLine(error instanceof Error ? error.message : 'Index update failed.');
+        void vscode.window.showWarningMessage(
+          error instanceof SavedUpdateError
+            ? 'SharpDeps: ' + error.message
+            : 'SharpDeps: The index update could not be confirmed. Refresh the map to check the saved generation.'
+        );
+      }
     } finally {
-      if (savedUpdateStop === stop) savedUpdateStop = undefined;
-      notifySavedUpdateState();
+      if (savedUpdateStop === stop) {
+        savedUpdateStop = undefined;
+        if (savedUpdatePhase === 'selecting') savedUpdatePhase = 'idle';
+        notifySavedUpdateState();
+      }
     }
   }
 
@@ -334,7 +228,6 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     savedProvider?.dispose();
     savedProvider = candidate;
     savedWatchers.push(...watchers);
-    diagnostics.clear();
     CodeMapPanel.currentPanel?.notifyAnalysis(candidate.analysisId);
   }
 
@@ -343,22 +236,12 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     savedAutoRefresh = undefined;
     const launch = savedQueryOptions;
     const config = vscode.workspace.getConfiguration('sharpdeps');
-    const cliPath = config.get<string>('savedIndexCliPath', '').trim();
     const enabled = () =>
       vscode.workspace.isTrusted &&
       vscode.workspace.workspaceFolders?.length === 1 &&
       vscode.workspace.workspaceFolders[0].uri.fsPath === launch?.root &&
-      vscode.workspace.getConfiguration('sharpdeps').get<boolean>('savedIndexAutoRefresh', false) &&
-      vscode.workspace.getConfiguration('sharpdeps').get<string>('resultProvider', 'legacy') ===
-        'savedIndex';
-    if (
-      !launch ||
-      !savedProvider ||
-      !enabled() ||
-      !path.isAbsolute(cliPath) ||
-      path.extname(cliPath).toLowerCase() !== '.dll'
-    )
-      return;
+      vscode.workspace.getConfiguration('sharpdeps').get<boolean>('savedIndexAutoRefresh', false);
+    if (!launch || !savedProvider || !enabled()) return;
     savedAutoRefresh = new SavedIndexAutoRefresh({
       provider: () => savedProvider,
       captureCurrent: () => {
@@ -367,7 +250,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
         return () =>
           enabled() && !savedUpdateStop && requestGeneration === ticket && inputVersion === version;
       },
-      readStatus: (signal) => readSavedOwnerStatus({ ...launch, cliPath, signal }),
+      readStatus: (signal) => readSavedIndexStatus({ ...launch, signal }),
       load: async (signal) => {
         const client = new QueryClient(launch);
         const dispose = () => client.dispose();
@@ -378,7 +261,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
             client,
             launch.root,
             config.get<string>('savedIndexVariant', '').trim() || undefined,
-            projectionLimits('type')
+            projectionLimits()
           );
         } catch (error) {
           client.dispose();
@@ -416,12 +299,9 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
 
   function panelHost(): Parameters<typeof CodeMapPanel.show>[1] {
     return {
-      store,
       bridge,
       output,
-      rootDirectory,
-      projectionLimits,
-      currentAnalysisId: () => savedProvider?.analysisId ?? store.currentAnalysisId,
+      currentAnalysisId: () => savedProvider?.analysisId,
       savedUpdateState,
       onUpdateSavedIndex: (analysisId) => void updateCurrentSavedIndex(analysisId),
       savedAnalysisState: (analysisId) =>
@@ -445,7 +325,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
           prepared.assertCurrent();
         };
         assertCurrent();
-        return { data: prepared.data, assertCurrent };
+        return { ...prepared, assertCurrent };
       },
       openSavedSource: async (request, current = () => true) => {
         const provider = savedProvider;
@@ -474,13 +354,10 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
           throw new QueryClientError('QUERY_ANALYSIS_EXPIRED');
         savedProvider.dismissCandidateInvestigation(request.originId);
       },
-      targetName: () =>
-        store.currentAnalysisId
-          ? path.basename(store.getTargetPath(store.currentAnalysisId) ?? '')
-          : '',
+      targetName: () => (savedProvider ? path.basename(savedProvider.root) : 'sharpdeps'),
       saveViewState: (state) => void context.workspaceState.update(VIEW_STATE_KEY, state),
       loadViewState: () => context.workspaceState.get<Record<string, unknown>>(VIEW_STATE_KEY),
-      onAnalyze: (mode, profile) => void runAndShow(lastTarget, mode, profile),
+      onAnalyze: () => void showSavedIndex(),
       onCancel: cancelAnalysis,
       onDispose: () => {
         cancelAnalysis();
@@ -495,53 +372,23 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
         if (state && typeof state === 'object')
           await context.workspaceState.update(VIEW_STATE_KEY, state);
         CodeMapPanel.restore(panel, context.extensionUri, panelHost());
+        if (!savedProvider && vscode.workspace.workspaceFolders?.length === 1)
+          await showSavedIndex();
       }
     })
   );
 
-  const targetWatchers: vscode.Disposable[] = [];
-  const affectsInput = (file: string, analysisId: string): boolean => {
-    const root = rootDirectory(analysisId);
-    if (!root || /[\\/](bin|obj|node_modules|\.git)[\\/]/.test(file)) return false;
-    const relative = path.relative(root, file).replace(/\\/g, '/');
-    const target = store.getTargetPath(analysisId);
-    const report = store.getReport(analysisId);
-    return (
-      (target !== undefined && path.relative(target, file) === '') ||
-      report.projects.some(
-        (project) => path.relative(path.resolve(root, project.relativePath), file) === ''
-      ) ||
-      !!store.documentIdForPath(analysisId, relative) ||
-      (!path.isAbsolute(relative) &&
-        !relative.startsWith('../') &&
-        /\.(cs|csproj|fsproj|vbproj|vcxproj|sln|slnx|slnf|props|targets)$/i.test(file)) ||
-      [
-        'global.json',
-        'Directory.Build.props',
-        'Directory.Build.targets',
-        'Directory.Packages.props',
-        'NuGet.Config'
-      ].includes(path.basename(file))
-    );
-  };
   const changed = (uri: vscode.Uri, reason: 'savedChange' | 'unsavedChange') => {
     if (uri.scheme !== 'file') return;
-    const ignoredLegacy = /[\\/](bin|obj|node_modules|\.git)[\\/]/.test(uri.fsPath);
-    const saved = savedProvider;
-    const savedAffected = saved && affectsSavedInput(saved.root, uri.fsPath);
-    if (ignoredLegacy && !savedAffected) return;
+    const provider = savedProvider;
+    if (provider && !affectsSavedInput(provider.root, uri.fsPath)) return;
     inputVersion++;
-    if (savedAffected) {
-      saved.markStale(reason);
-      CodeMapPanel.currentPanel?.notifyStale(saved.analysisId, reason);
-    }
-    for (const id of ignoredLegacy ? [] : store.analysisIds) {
-      if (affectsInput(uri.fsPath, id)) {
-        store.markStale(id);
-        CodeMapPanel.currentPanel?.notifyStale(id, reason);
-      }
+    if (provider) {
+      provider.markStale(reason);
+      CodeMapPanel.currentPanel?.notifyStale(provider.analysisId, reason);
     }
   };
+
   function watchSavedResult(provider: SavedQueryProvider): vscode.Disposable[] {
     const watchers: vscode.Disposable[] = [];
     const watch = (directory: string, pattern: string) => {
@@ -576,61 +423,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
       throw error;
     }
   }
-  function watchResult(analysisId: string): void {
-    targetWatchers.splice(0).forEach((watcher) => watcher.dispose());
-    const root = rootDirectory(analysisId)!;
-    const directories = new Set([root]);
-    const target = store.getTargetPath(analysisId);
-    if (target) directories.add(path.dirname(target));
-    const report = store.getReport(analysisId);
-    for (const project of report.projects) {
-      if (project.relativePath.startsWith('../') || path.isAbsolute(project.relativePath))
-        directories.add(path.dirname(path.resolve(root, project.relativePath)));
-    }
-    for (const doc of report.sourceManifest) {
-      if (doc.origin === 'userSource' && doc.relativePath.startsWith('..'))
-        directories.add(path.dirname(path.resolve(root, doc.relativePath)));
-    }
-    for (const directory of directories) {
-      const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(
-          directory,
-          '**/*.{cs,csproj,fsproj,vbproj,vcxproj,sln,slnx,slnf,props,targets,json,config}'
-        )
-      );
-      targetWatchers.push(
-        watcher,
-        watcher.onDidCreate((uri) => changed(uri, 'savedChange')),
-        watcher.onDidChange((uri) => changed(uri, 'savedChange')),
-        watcher.onDidDelete((uri) => changed(uri, 'savedChange'))
-      );
-    }
-    // MSBuild and SDK selection also read configuration above the workspace root.
-    for (let ancestor = path.dirname(root); ; ancestor = path.dirname(ancestor)) {
-      const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(
-          ancestor,
-          '{global.json,Directory.Build.props,Directory.Build.targets,Directory.Packages.props,NuGet.Config}'
-        )
-      );
-      targetWatchers.push(
-        watcher,
-        watcher.onDidCreate((uri) => changed(uri, 'savedChange')),
-        watcher.onDidChange((uri) => changed(uri, 'savedChange')),
-        watcher.onDidDelete((uri) => changed(uri, 'savedChange'))
-      );
-      if (path.dirname(ancestor) === ancestor) break;
-    }
-  }
-  const configurationWatcher = vscode.workspace.createFileSystemWatcher(
-    '**/{global.json,Directory.Build.*,Directory.Packages.props,NuGet.Config}'
-  );
   context.subscriptions.push(
-    configurationWatcher,
-    configurationWatcher.onDidChange((uri) => changed(uri, 'savedChange')),
-    configurationWatcher.onDidCreate((uri) => changed(uri, 'savedChange')),
-    configurationWatcher.onDidDelete((uri) => changed(uri, 'savedChange')),
-    { dispose: () => targetWatchers.splice(0).forEach((watcher) => watcher.dispose()) },
     vscode.workspace.onDidChangeTextDocument((event) => {
       if (event.document.isDirty) changed(event.document.uri, 'unsavedChange');
     }),
@@ -638,18 +431,16 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (!event.affectsConfiguration('sharpdeps')) return;
       inputVersion++;
-      for (const id of store.analysisIds) {
-        store.markStale(id);
-        CodeMapPanel.currentPanel?.notifyStale(id, 'profileChange');
-      }
       if (savedProvider) {
         savedProvider.markStale('profileChange');
         CodeMapPanel.currentPanel?.notifyStale(savedProvider.analysisId, 'profileChange');
       }
       if (
         event.affectsConfiguration('sharpdeps.savedIndexVariant') ||
+        event.affectsConfiguration('sharpdeps.savedIndexCliPath') ||
         event.affectsConfiguration('sharpdeps.dotnetPath')
       ) {
+        cancelAnalysis();
         savedAutoRefresh?.dispose();
         savedAutoRefresh = undefined;
         savedQueryOptions = undefined;
@@ -658,231 +449,100 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
   );
 
   async function showTypeFromEditor(kind: 'dependencies' | 'dependents'): Promise<void> {
-    if (savedProvider) {
-      void vscode.window.showInformationMessage(
-        'SharpDeps: Saved index navigation uses exact search results. Cursor-to-type declarations require the legacy Semantic provider.'
-      );
-      return;
-    }
-    const resolution = await resolveTypeAtCursor(store, rootDirectory(), output);
-    if (!resolution.ok) {
-      // No result, Quick only, or no declaration index: say why and offer to analyze.
-      const choice = await vscode.window.showInformationMessage(
-        `SharpDeps: ${resolution.reason}`,
-        '解析する'
-      );
-      if (choice === '解析する') {
-        await runAndShow(lastTarget, 'semantic');
-      }
-      return;
-    }
-
-    const panel = CodeMapPanel.show(context.extensionUri, panelHost());
-    panel.revealEntity(
-      resolution.value.typeId,
-      {
-        kind,
-        id: resolution.value.typeId,
-        depth: 1
-      },
-      'type'
-    );
-    output.appendLine(
-      `Revealing ${kind} of ${resolution.value.typeId} in ${
-        resolution.value.projectName ?? 'the current analysis'
-      }.`
-    );
-  }
-
-  async function runAndShow(
-    requestedTarget?: vscode.Uri,
-    requestedMode?: 'quick' | 'semantic',
-    profile: ProfileRequest = lastProfile
-  ): Promise<void> {
-    if (
-      !requestedMode &&
-      vscode.workspace
-        .getConfiguration('sharpdeps')
-        .get<'legacy' | 'savedIndex'>('resultProvider', 'legacy') === 'savedIndex'
-    ) {
-      await showSavedIndex(requestedTarget);
-      return;
-    }
     if (!requireTrustedWorkspace()) return;
-    closePendingSavedClient();
-    closeSavedProvider();
-    const ticket = ++requestGeneration;
-    controller.cancel('superseded');
-    const target = await resolveAnalysisTarget(requestedTarget);
-    if (!target || ticket !== requestGeneration || !requireTrustedWorkspace()) return;
-    const config = vscode.workspace.getConfiguration('sharpdeps');
-    const mode = requestedMode ?? config.get<'quick' | 'semantic'>('analysisMode', 'quick');
-    const analysisId = `an_${randomBytes(8).toString('hex')}`;
-    const versionAtStart = inputVersion;
-    activeAnalysisId = analysisId;
-    targets.set(analysisId, { targetPath: target.fsPath });
-    const panel = CodeMapPanel.show(context.extensionUri, panelHost());
-    panel.notifyStarted(analysisId, mode, {
-      name: path.basename(target.fsPath),
-      relativePath: vscode.workspace.asRelativePath(target)
-    });
-    diagnostics.clear();
-    await vscode.window.withProgress(
-      {
-        location: vscode.ProgressLocation.Notification,
-        title: 'SharpDeps: Analyzing dependencies…',
-        cancellable: true
-      },
-      async (progress, token) => {
-        const cancellation = token.onCancellationRequested(cancelAnalysis);
-        try {
-          const solutionPath = await resolveParentSolution(target.fsPath);
-          targets.set(analysisId, { targetPath: target.fsPath, solutionPath });
-          const sdkDirectory = path.dirname(solutionPath);
-          const dotnet =
-            mode === 'semantic'
-              ? await ensureSemanticDotnet(sdkDirectory)
-              : await ensureDotnet(context);
-          const analyzer = locateAnalyzer(context, mode);
-          if (
-            ticket !== requestGeneration ||
-            token.isCancellationRequested ||
-            !requireTrustedWorkspace()
-          )
-            return;
-          progress.report({ message: STAGE_LABELS.discover });
-          const outcome = await controller.start({
-            targetPath: target.fsPath,
-            mode,
-            analysisId,
-            configuration: profile.configuration ?? 'Debug',
-            platform: profile.platform ?? undefined,
-            projectVariants: profile.projectVariants,
-            executable: { dotnetPath: dotnet.dotnetPath, analyzerPath: analyzer.path },
-            maxProjects: config.get<number>('maxProjects', 60),
-            maxEdges: config.get<number>('maxEdges', 200),
-            timeoutMs: config.get<number>('analysisTimeoutSeconds', 180) * 1000
-          });
-          if (ticket !== requestGeneration) return;
-          if (outcome.status !== 'completed' || !outcome.reportPath) {
-            panel.notifyFailure(
-              analysisId,
-              outcome.error ?? 'The analysis did not complete.',
-              outcome.status === 'cancelled'
-            );
-            if (outcome.status !== 'cancelled')
-              reportError(new AnalyzerError(outcome.error ?? 'The analysis failed.'), output);
-            return;
-          }
-          lastTarget = target;
-          lastMode = mode;
-          lastProfile = profile;
-          void context.workspaceState.update('sharpdeps.lastTarget', target.fsPath);
-          const stored = store.getReport(analysisId);
-          if (
-            versionAtStart !== inputVersion ||
-            vscode.workspace.textDocuments.some(
-              (doc) => doc.isDirty && affectsInput(doc.uri.fsPath, analysisId)
-            )
-          )
-            store.markStale(analysisId);
-          panel.notifyAnalysis(analysisId);
-          watchResult(analysisId);
-          if (mode === 'semantic')
-            await diagnostics.updateFromStore(store, analysisId, rootDirectory(analysisId));
-          else {
-            const report = JSON.parse(
-              await fs.promises.readFile(
-                path.join(path.dirname(outcome.reportPath), 'report.json'),
-                'utf8'
-              )
-            ) as CodeMapReport;
-            if (ticket === requestGeneration) diagnostics.update(report, analysisId, 'quick');
-          }
-          progress.report({ message: `Analyzed ${stored.coverage.analyzed} project(s)` });
-          output.appendLine(
-            `Analysis ${analysisId}: ${stored.completeness}, ${stored.relations.length} relation(s).`
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.document.uri.scheme !== 'file' || editor.document.isDirty) {
+      void vscode.window.showInformationMessage(
+        'SharpDeps: Save and select an indexed source file.'
+      );
+      return;
+    }
+    const version = editor.document.version;
+    const position = editor.selection.active;
+    const current = () =>
+      vscode.workspace.isTrusted &&
+      vscode.window.activeTextEditor === editor &&
+      editor.document.version === version &&
+      editor.selection.active.isEqual(position);
+    const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
+    if (!folder) return;
+    const relative = path
+      .relative(folder.uri.fsPath, editor.document.uri.fsPath)
+      .replaceAll('\\', '/');
+    const offset = editor.document.offsetAt(position);
+    const text = editor.document.getText();
+    const resolve = async (provider: SavedQueryProvider) => {
+      if (!current()) return;
+      try {
+        const id = await provider.typeAt(relative, offset, text);
+        if (!current()) return;
+        if (id) return { kind, id, depth: 1 } as const;
+        void vscode.window.showInformationMessage(
+          'SharpDeps: No indexed type declaration at the cursor.'
+        );
+      } catch (error) {
+        if (current())
+          void vscode.window.showWarningMessage(
+            error instanceof Error
+              ? error.message
+              : 'SharpDeps: The cursor location is unavailable.'
           );
-        } catch (error) {
-          if (ticket === requestGeneration) {
-            panel.notifyFailure(analysisId, error instanceof Error ? error.message : String(error));
-            reportError(error, output);
-          }
-        } finally {
-          cancellation.dispose();
-          targets.delete(analysisId);
-          if (activeAnalysisId === analysisId) activeAnalysisId = undefined;
-        }
       }
-    );
+    };
+    const provider = savedProvider;
+    if (provider?.root !== folder.uri.fsPath) {
+      await showSavedIndex(folder.uri, { resolve });
+      return;
+    }
+    const scope = await resolve(provider);
+    if (scope && current() && savedProvider === provider)
+      CodeMapPanel.show(context.extensionUri, panelHost()).revealEntity(scope.id, scope, 'type');
   }
 
   async function showSavedIndex(
     requestedTarget?: vscode.Uri,
-    expected?: SavedUpdateResult,
-    updateInputVersion?: number
+    {
+      expected,
+      updateInputVersion,
+      resolve
+    }: {
+      expected?: SavedUpdateResult;
+      updateInputVersion?: number;
+      resolve?: (
+        provider: SavedQueryProvider
+      ) => Promise<{ kind: 'dependencies' | 'dependents'; id: string; depth: 1 } | undefined>;
+    } = {}
   ): Promise<void> {
     const savedStartVersion = inputVersion;
     const ticket = ++requestGeneration;
-    controller.cancel('superseded');
-    if (activeAnalysisId) {
-      CodeMapPanel.currentPanel?.notifyFailure(
-        activeAnalysisId,
-        'Analysis stopped for saved Query.',
-        true
-      );
-      activeAnalysisId = undefined;
-    }
     closePendingSavedClient();
-    const selectedUri =
-      requestedTarget ??
-      (savedProvider ? vscode.Uri.file(savedProvider.root) : undefined) ??
-      lastTarget ??
-      vscode.window.activeTextEditor?.document.uri;
-    const folders = vscode.workspace.workspaceFolders ?? [];
-    const folder =
-      (selectedUri ? vscode.workspace.getWorkspaceFolder(selectedUri) : undefined) ??
-      (folders.length === 1
-        ? folders[0]
-        : (
-            await vscode.window.showQuickPick(
-              folders.map((entry) => ({ label: entry.name, folder: entry })),
-              { placeHolder: 'Select the workspace folder with a saved SharpDeps index' }
-            )
-          )?.folder);
-    if (!folder || ticket !== requestGeneration) return;
+    const root = await chooseRoot(requestedTarget);
+    if (!root || ticket !== requestGeneration || !inWorkspace(root)) return;
     let candidate: SavedQueryProvider | undefined;
     try {
       const dotnet = await ensureSavedQueryDotnet();
-      if (ticket !== requestGeneration) return;
-      const hostPath = path.join(
-        context.extensionUri.fsPath,
-        'analyzer',
-        'bin',
-        'query',
-        'sharpdeps-query-host.dll'
-      );
-      const client = new QueryClient({
+      if (ticket !== requestGeneration || !inWorkspace(root)) return;
+      const config = vscode.workspace.getConfiguration('sharpdeps');
+      const launch = {
         dotnetPath: dotnet.dotnetPath,
-        hostPath,
-        root: folder.uri.fsPath,
-        cwd: context.extensionUri.fsPath
-      });
+        cliPath: cliPath(),
+        root,
+        cwd: context.extensionUri.fsPath,
+        timeoutSeconds: config.get<number>('analysisTimeoutSeconds', 180)
+      };
+      const client = new QueryClient(launch);
       pendingSavedClient = client;
       try {
         candidate = await SavedQueryProvider.create(
           client,
-          folder.uri.fsPath,
-          vscode.workspace
-            .getConfiguration('sharpdeps')
-            .get<string>('savedIndexVariant', '')
-            .trim() || undefined,
-          projectionLimits('type')
+          root,
+          config.get<string>('savedIndexVariant', '').trim() || undefined,
+          projectionLimits()
         );
       } finally {
         if (pendingSavedClient === client) pendingSavedClient = undefined;
       }
-      if (ticket !== requestGeneration) {
+      if (ticket !== requestGeneration || !inWorkspace(root)) {
         candidate.dispose();
         return;
       }
@@ -895,6 +555,11 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
           metadata.generation !== expected.generation
         )
           throw new SavedUpdateError('SAVED_UPDATE_READBACK_CHANGED');
+      }
+      const scope = await resolve?.(candidate);
+      if (ticket !== requestGeneration || !inWorkspace(root) || (resolve && !scope)) {
+        candidate.dispose();
+        return;
       }
       candidate.inheritStaleness(savedProvider);
       const candidateRoot = candidate.root;
@@ -911,44 +576,43 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
         candidate.markStale('unknown');
       savedAutoRefresh?.dispose();
       savedAutoRefresh = undefined;
-      CodeMapPanel.show(context.extensionUri, panelHost());
+      const panel = CodeMapPanel.show(context.extensionUri, panelHost());
       publishSavedProvider(candidate);
-      savedQueryOptions = {
-        dotnetPath: dotnet.dotnetPath,
-        hostPath,
-        root: candidate.root,
-        cwd: context.extensionUri.fsPath
-      };
+      if (scope) panel.revealEntity(scope.id, scope, 'type');
+      savedQueryOptions = launch;
       configureSavedAutoRefresh();
       output.appendLine(
-        `Read-only saved index: ${candidate.analysisId}. Refresh rereads the saved generation; no analysis is started.`
+        `Read-only saved index: ${candidate.analysisId}. Refresh reads the saved generation.`
       );
     } catch (error) {
       if (candidate && savedProvider === candidate) closeSavedProvider();
       else candidate?.dispose();
       if (ticket !== requestGeneration) return;
       if (expected) throw error;
-      const previousId = store.currentAnalysisId;
-      const previousTarget = previousId ? store.getTargetPath(previousId) : undefined;
-      const sameWorkspace =
-        previousTarget &&
-        vscode.workspace.getWorkspaceFolder(vscode.Uri.file(previousTarget))?.uri.fsPath ===
-          folder.uri.fsPath;
+      output.appendLine(error instanceof Error ? error.message : 'Saved index unavailable.');
+      const moved = error instanceof QueryClientError && error.code === 'WORKTREE_BASE_CHANGED';
+      if (moved && savedProvider?.root === root) {
+        savedProvider.markStale('unknown');
+        CodeMapPanel.currentPanel?.notifyStale(savedProvider.analysisId, 'unknown');
+      }
       if (
         error instanceof QueryClientError &&
-        error.code === 'INDEX_NOT_FOUND' &&
-        previousId &&
-        sameWorkspace
+        (moved || error.code === 'INDEX_MISSING' || error.code === 'INDEX_NO_SNAPSHOT') &&
+        vscode.workspace.isTrusted
       ) {
-        closeSavedProvider();
-        CodeMapPanel.show(context.extensionUri, panelHost()).notifyAnalysis(previousId);
-        output.appendLine(
-          'No saved index exists. Displaying the retained legacy result read-only; no analyzer fallback was started.'
+        const create = await vscode.window.showInformationMessage(
+          moved
+            ? 'SharpDeps: The main index changed. Update this worktree to load its changes.'
+            : 'SharpDeps: This workspace has no index. Creating one evaluates the selected project and can run project code.',
+          moved ? 'Update Saved Index' : 'Create Index'
         );
+        if (create && requestGeneration === ticket && inWorkspace(root))
+          await updateCurrentSavedIndex(undefined, requestedTarget ?? vscode.Uri.file(root));
       } else {
-        output.appendLine(error instanceof Error ? error.message : 'Saved Query is unavailable.');
         void vscode.window.showWarningMessage(
-          'SharpDeps: The saved index could not be opened. Check the runtime, index and savedIndexVariant setting, or select the legacy provider.'
+          error instanceof DotnetNotAvailableError
+            ? error.message
+            : 'SharpDeps: Could not open the saved index. Check the runtime and selected variant, then run Update Saved Index.'
         );
       }
     }
@@ -956,6 +620,7 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      cancelAnalysis();
       const provider = savedProvider;
       if (
         provider &&
@@ -976,15 +641,9 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     }),
     vscode.commands.registerCommand('sharpdeps.updateSavedIndex', () => updateCurrentSavedIndex()),
     vscode.commands.registerCommand('sharpdeps.showDependencyMap', (uri?: vscode.Uri) =>
-      runAndShow(uri)
+      showSavedIndex(uri)
     ),
-    vscode.commands.registerCommand('sharpdeps.refresh', () =>
-      vscode.workspace
-        .getConfiguration('sharpdeps')
-        .get<'legacy' | 'savedIndex'>('resultProvider', 'legacy') === 'savedIndex'
-        ? showSavedIndex()
-        : runAndShow(lastTarget, lastMode, lastProfile)
-    ),
+    vscode.commands.registerCommand('sharpdeps.refresh', () => showSavedIndex()),
     vscode.commands.registerCommand('sharpdeps.showTypeDependencies', () =>
       showTypeFromEditor('dependencies')
     ),
@@ -1003,53 +662,9 @@ export function activate(context: vscode.ExtensionContext): ReturnType<typeof ex
     )
   );
 
-  return extensionTestApi(store, context, outputTail);
-}
-
-export function deactivate(): void {
-  // The controller and output channel are disposed through context.subscriptions.
-}
-
-/**
- * Test surface for the end-to-end suite: the analysis ids the store holds and
- * the persisted view state. Nothing here changes behaviour; it only lets an automated
- * run assert what the UI would show.
- */
-export function extensionTestApi(
-  store: ReportStore,
-  context: vscode.ExtensionContext,
-  outputTail: string[]
-) {
   return {
-    getAnalysisIds: () => store.analysisIds,
-    getCurrentAnalysisId: () => store.currentAnalysisId,
-    getCurrentReport: () =>
-      store.currentAnalysisId ? store.getReport(store.currentAnalysisId) : undefined,
-    getViewState: () => context.workspaceState.get<Record<string, unknown>>('sharpdeps.viewState'),
-    /** Last lines of the SharpDeps output channel, for end-to-end failure reports. */
-    getOutputTail: () => [...outputTail]
+    getCurrentAnalysisId: () => savedProvider?.analysisId,
+    getCurrentSnapshot: () => savedProvider?.analysisState('saved').queryMetadata,
+    getViewState: () => context.workspaceState.get<Record<string, unknown>>(VIEW_STATE_KEY)
   };
-}
-
-function reportError(err: unknown, output: vscode.OutputChannel): void {
-  if (err instanceof DotnetNotAvailableError) {
-    output.appendLine(err.message);
-    return;
-  }
-
-  if (err instanceof AnalyzerError || err instanceof ReportStoreError) {
-    output.appendLine(err.message);
-    void vscode.window
-      .showErrorMessage(`SharpDeps: ${err.message}`, 'Show Output')
-      .then((choice) => {
-        if (choice === 'Show Output') {
-          output.show();
-        }
-      });
-    return;
-  }
-
-  const message = err instanceof Error ? err.message : String(err);
-  output.appendLine(message);
-  void vscode.window.showErrorMessage(`SharpDeps: ${message}`);
 }

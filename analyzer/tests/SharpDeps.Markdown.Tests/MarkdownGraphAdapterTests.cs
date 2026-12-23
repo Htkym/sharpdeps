@@ -3,11 +3,8 @@ namespace SharpDeps.Markdown.Tests;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Syntamark;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Markdown;
-using Xunit;
 
 public sealed class MarkdownGraphAdapterTests
 {
@@ -24,14 +21,13 @@ public sealed class MarkdownGraphAdapterTests
         var projected = adapter.Project(request, prepared, true);
         Assert.Equal(JsonSerializer.Serialize(adapter.Analyze(request, true)), JsonSerializer.Serialize(projected));
         Assert.Same(prepared.Facts, projected.Facts);
-        Assert.NotNull(prepared.SyntaxRoot);
         Assert.Throws<NotSupportedException>(() => ((IList<MarkdownMetadataValue>)prepared.Attributes).Add(prepared.Attributes[0]));
         Assert.Throws<NotSupportedException>(() => ((IList<string>)prepared.IgnoredMetadataKeys).Clear());
 
         var rebound = request with
         {
             DocumentUuid = Guid.Parse("bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"), SnapshotId = "snapshot-b", Generation = 2,
-            Options = new MarkdownParseOptions(),
+            Options = new MarkdownParseOptions(profileId: MarkdownProfile.Documentation),
             SectionTokens = prepared.Facts.Sections.Select((section, index) => (section.LocalKey, Token: "prepared:" + index))
                 .ToDictionary(section => section.LocalKey, section => section.Token, StringComparer.Ordinal),
             SectionIdentityTextHash = prepared.Facts.TextHash
@@ -57,16 +53,16 @@ public sealed class MarkdownGraphAdapterTests
             request with { ScopeId = "other-scope" },
             request with { SourceId = "other.md" },
             request with { SourceVersion = "version-b" },
-            request with { Options = new MarkdownParseOptions(maxInputUtf16: 1048577) },
-            request with { Options = new MarkdownParseOptions(maxOutputItems: 131073) },
-            request with { Options = new MarkdownParseOptions(maxNestingDepth: 201) },
-            request with { Options = new MarkdownParseOptions(maxScanUnits: 16777217) },
+            request with { Options = new MarkdownParseOptions(maxInputUtf16: 1048577, profileId: MarkdownProfile.Documentation) },
+            request with { Options = new MarkdownParseOptions(maxOutputItems: 131073, profileId: MarkdownProfile.Documentation) },
+            request with { Options = new MarkdownParseOptions(maxNestingDepth: 199, profileId: MarkdownProfile.Documentation) },
+            request with { Options = new MarkdownParseOptions(maxScanUnits: 16777217, profileId: MarkdownProfile.Documentation) },
             request with { Options = new MarkdownParseOptions(profileId: "commonmark/0.31.2") }
         };
         foreach (var mismatch in mismatches)
             Assert.Throws<ArgumentException>(() => adapter.Project(mismatch, prepared, true));
-        foreach (var options in new[] { new MarkdownParseOptions(MarkdownInputKind.Body),
-            new MarkdownParseOptions(MarkdownFrontMatterRecovery.TreatAsBody) })
+        foreach (var options in new[] { new MarkdownParseOptions(MarkdownInputKind.Body, profileId: MarkdownProfile.Documentation),
+            new MarkdownParseOptions(MarkdownFrontMatterRecovery.TreatAsBody, profileId: MarkdownProfile.Documentation) })
         {
             var changed = request with { Options = options };
             var changedPrepared = adapter.Prepare(changed, true);
@@ -81,9 +77,9 @@ public sealed class MarkdownGraphAdapterTests
     }
 
     [Theory]
-    [InlineData("IReadOnlyState<T>", "LMD006")]
-    [InlineData("---\ntitle: value\n", "LMD004")]
-    public void NonResourcePartialFactsAndDiagnosticsMatchOrdinaryAnalysis(string raw, string diagnosticId)
+    [InlineData("IReadOnlyState<T>", "LMD006", MarkdownParseStatus.Complete)]
+    [InlineData("---\ntitle: value\n", "LMD004", MarkdownParseStatus.Partial)]
+    public void NonResourceDiagnosticsMatchOrdinaryAnalysis(string raw, string diagnosticId, MarkdownParseStatus status)
     {
         var request = Request(raw);
         var adapter = new LithoSharpMarkdownAdapter();
@@ -91,32 +87,15 @@ public sealed class MarkdownGraphAdapterTests
         var prepared = adapter.Prepare(request, true);
         var projected = adapter.Project(request, prepared, true);
 
-        Assert.Equal(MarkdownParseStatus.Partial, projected.Facts.Status);
+        Assert.Equal(status, projected.Facts.Status);
         Assert.Contains(projected.Facts.Diagnostics, diagnostic => diagnostic.Id == diagnosticId);
         Assert.DoesNotContain(projected.Facts.Diagnostics, diagnostic => diagnostic.Id == "LMD003");
         if (projected.Facts.FrontMatter.State == MarkdownFrontMatterState.Unterminated)
         {
-            Assert.Equal<RawSpan?>(new RawSpan(raw.Length, 0), projected.Facts.FrontMatter.FailureSpan);
+            Assert.Equal<SourceSpan?>(new SourceSpan(raw.Length, 0), projected.Facts.FrontMatter.FailureSpan);
             Assert.Equal<int?>(3, projected.Facts.FrontMatter.FailureLine);
         }
         Assert.Equal(JsonSerializer.Serialize(baseline), JsonSerializer.Serialize(projected));
-    }
-
-    [Fact]
-    public void SyntaxBudgetFailureFallsBackToTheExactOrdinaryFactsAndDiagnostics()
-    {
-        var request = Request("# A\n") with { Options = new MarkdownParseOptions(maxOutputItems: 5) };
-        var adapter = new LithoSharpMarkdownAdapter();
-        var baseline = adapter.Analyze(request, true);
-        Assert.Equal(MarkdownParseStatus.Complete, baseline.Facts.Status);
-        var syntax = MarkdownParser.ParseWithSyntax(request.RawText, request.ScopeId, request.SourceId,
-            request.SourceVersion, request.Options);
-        Assert.Contains(syntax.Facts.Diagnostics, diagnostic => diagnostic.Id == "LMD003");
-
-        var prepared = adapter.Prepare(request, true);
-        var projected = adapter.Project(request, prepared, true);
-        Assert.Equal(JsonSerializer.Serialize(baseline), JsonSerializer.Serialize(projected));
-        Assert.DoesNotContain(projected.Facts.Diagnostics, diagnostic => diagnostic.Id == "LMD003");
     }
 
     [Fact]
@@ -127,7 +106,7 @@ public sealed class MarkdownGraphAdapterTests
         var projection = adapter.Analyze(request, true);
         var heading = Assert.Single(projection.Facts.Headings);
         var decoded = heading.Text.Text!;
-        var mapping = heading.Text.Map(new RawSpan(decoded.IndexOf('&'), 1));
+        var mapping = heading.Text.Map(new SourceSpan(decoded.IndexOf('&'), 1));
         var fragment = Assert.Single(mapping.RawFragments);
         Assert.Equal("&amp;", request.RawText.Substring(fragment.Start, fragment.Length));
         Assert.Contains(heading.Text.SourceSegments, s => s.Kind == MarkdownSegmentKind.Atomic);
@@ -205,7 +184,7 @@ public sealed class MarkdownGraphAdapterTests
         Assert.Equal(MarkdownParseStatus.Failed, failed.Facts.Status);
         Assert.Equal(HarnessCoverage.Failed, failed.Graph.Coverage);
         Assert.Null(failed.Facts.TextHash);
-        var limited = adapter.Analyze(Request("# First\n# Second\n") with { Options = new MarkdownParseOptions(maxInputUtf16: 1) }, true);
+        var limited = adapter.Analyze(Request("# First\n# Second\n") with { Options = new MarkdownParseOptions(maxInputUtf16: 1, profileId: MarkdownProfile.Documentation) }, true);
         Assert.NotEqual(HarnessCoverage.CompleteWithinScope, limited.Graph.Coverage);
     }
 
@@ -219,9 +198,8 @@ public sealed class MarkdownGraphAdapterTests
     }
 
     [Fact]
-    public void OpaqueGenericInputKeepsPartialFactsAndDurableRawSectionBindings()
+    public void OpaqueGenericInputKeepsPartialMappingAndDurableRawSectionBindings()
     {
-        // Bare generic syntax can leave decoded mapping Partial while raw section positions remain complete.
         var request = Request("IReadOnlyState<T>");
         var adapter = new LithoSharpMarkdownAdapter();
         var parsed = adapter.Analyze(request, true);
@@ -230,7 +208,7 @@ public sealed class MarkdownGraphAdapterTests
         var projected = adapter.Analyze(request with { SectionTokens = sections.SectionTokens,
             SectionIdentityTextHash = sections.TextHash }, true);
 
-        Assert.Equal(MarkdownParseStatus.Partial, projected.Facts.Status);
+        Assert.Equal(MarkdownParseStatus.Complete, projected.Facts.Status);
         Assert.Equal(MarkdownCoverageState.Complete, projected.Facts.Coverage.RawPositions);
         Assert.Equal(MarkdownCoverageState.Partial, projected.Facts.Coverage.DecodedMapping);
         Assert.NotEmpty(projected.Facts.Coverage.UnprojectedRegions);

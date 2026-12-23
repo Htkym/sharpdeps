@@ -1,10 +1,5 @@
 namespace SharpDeps.Analysis.Roslyn;
 
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using SharpDeps.Analysis.Core.Diagnostics;
-using SharpDeps.Analysis.Roslyn.Symbols;
-
 internal sealed partial class ProjectBuildRecipeCache
 {
     private sealed record Invocation(ProjectBuildRecipe Recipe, CSharpParseOptions Parse, CSharpCompilationOptions Options);
@@ -17,6 +12,8 @@ internal sealed partial class ProjectBuildRecipeCache
     internal async Task<SemanticColdLoad?> TryLoadAsync(DesignTimeSolution.Command[] commands, SemanticLoadOptions options,
         CancellationToken token)
     {
+        if (!states.IsEmpty) ClearProjects();
+        var loaded = false;
         try
         {
             var inputs = new Invocation[commands.Length];
@@ -26,17 +23,18 @@ internal sealed partial class ProjectBuildRecipeCache
             for (var i = 0; i < inputs.Length; i++)
             {
                 var links = commands[i].References.Select(index =>
-                    new ReferenceRecipe(inputs[index].Recipe.Variant.VariantKey, [], false)).ToArray();
+                    new ReferenceRecipe(inputs[index].Recipe.Key, [], false)).ToArray();
                 recipes[i] = inputs[i].Recipe with { ProjectReferences = links };
             }
-            invocations = inputs.ToDictionary(input => input.Recipe.Variant.VariantKey, StringComparer.Ordinal);
+            invocations = inputs.ToDictionary(input => input.Recipe.Key);
             await FinishPreparation();
             compilationReady.TrySetResult();
             var batch = await CompileAsync(recipes, options, token);
-            var captured = recipes.ToDictionary(r => r.Variant.VariantKey, r =>
-                r with { SupportsLiteralReuse = states[r.Variant.VariantKey].SupportsLiteralReuse }, StringComparer.Ordinal);
+            var captured = recipes.ToDictionary(r => r.Key, r =>
+                r with { SupportsLiteralReuse = states[r.Key].SupportsLiteralReuse });
             PhaseMetrics.Decision("semantic.design-time", "compiler");
-            return new(null, null, options, [], batch.Loaded) { Recipes = captured };
+            loaded = true;
+            return new(null, null, batch.Loaded) { Recipes = captured };
         }
         catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
         {
@@ -47,7 +45,13 @@ internal sealed partial class ProjectBuildRecipeCache
         finally
         {
             invocations = null;
+            if (!loaded) ClearProjects();
+        }
+
+        void ClearProjects()
+        {
             states.Clear();
+            references.Clear();
             metadata.Clear();
         }
     }
@@ -66,38 +70,26 @@ internal sealed partial class ProjectBuildRecipeCache
         var sources = args.SourceFiles.Select(f => Resolve(f.Path)).ToArray();
         var additional = args.AdditionalFiles.Select(f => Resolve(f.Path)).ToArray();
         var configs = args.AnalyzerConfigPaths.Select(Resolve).ToArray();
-        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        var seen = new HashSet<string>(comparer);
-        if (sources.Concat(additional).Concat(configs).Any(path => !seen.Add(path)))
-            throw new InvalidDataException();
-        var analyzers = args.AnalyzerReferences.Select(a => Resolve(a.FilePath)).Distinct(comparer).ToArray();
+        DesignTimeSolution.Command.CheckInputs(sources.Concat(additional).Concat(configs));
+        var analyzers = args.AnalyzerReferences.Select(a => Resolve(a.FilePath)).Distinct(DesignTimeSolution.PathComparer).ToArray();
         var references = args.MetadataReferences.Select(r => new ReferenceRecipe(Resolve(r.Reference),
             r.Properties.Aliases.ToArray(), r.Properties.EmbedInteropTypes)).ToArray();
-        if (references.Select(r => r.Path).Distinct(comparer).Count() != references.Length)
-            throw new InvalidDataException();
-        var parse = args.ParseOptions.DocumentationMode == DocumentationMode.None
-            ? args.ParseOptions.WithDocumentationMode(DocumentationMode.Parse) : args.ParseOptions;
-        var compile = args.CompilationOptions.WithSourceReferenceResolver(new SourceFileResolver([], root))
+        DesignTimeSolution.Command.CheckInputs(references.Select(r => r.Path));
+        var parse = DesignTimeSolution.Command.Parsing(args.ParseOptions);
+        var compile = command.Compilation(args.CompilationOptions)
             .WithXmlReferenceResolver(new XmlFileResolver(root))
-            .WithAssemblyIdentityComparer(DesktopAssemblyIdentityComparer.Default)
             .WithStrongNameProvider(new DesktopStrongNameProvider(args.KeyFileSearchPaths, Path.GetTempPath()));
 
         var framework = SemanticLoader.TargetFrameworkFromPath(command.Target) ?? throw new InvalidDataException();
         var key = ProjectVariantResolver.VariantKey(command.Project, framework, options.Configuration, options.Platform);
-        var documents = sources.Order(StringComparer.Ordinal).Take(SemanticLoader.MaxDocumentPaths)
-            .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/')).ToArray();
         var limitations = new List<ProbeLimitation>();
         var kind = SemanticLoader.ReadProjectKind(command.Project, command.Name, compile.OutputKind, limitations);
         if (limitations.Count != 0) throw new InvalidDataException();
         var variant = new ProjectVariantInfo(command.Name, command.Project, framework, options.Configuration, key, "loaded",
-            sources.Length, documents, sources.Length > documents.Length, 0, null, references.Length, 0, true, 0, null, kind);
-        var recipe = new ProjectBuildRecipe(variant, assembly, command.Target, parse.SpecifiedLanguageVersion,
-            parse.DocumentationMode, parse.PreprocessorSymbolNames.ToArray(), compile.OutputKind,
-            compile.NullableContextOptions, compile.AllowUnsafe, compile.CheckOverflow, compile.OptimizationLevel,
-            compile.Platform, compile.MainTypeName, compile.Usings.ToArray(), sources, additional, configs,
-            analyzers, references, [])
+            0, null, 0, true, 0, null, kind);
+        var recipe = new ProjectBuildRecipe(variant, assembly, command.Target, parse, compile,
+            sources, additional, configs, analyzers, references, [])
         {
-            Settings = CompilerSettings.Capture(parse, compile),
             ChecksumAlgorithm = args.ChecksumAlgorithm,
             GeneratorBaseDirectory = args.GeneratedFilesOutputDirectory ?? args.OutputDirectory
         };

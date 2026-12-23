@@ -1,62 +1,16 @@
 using System.Security.Cryptography;
 using System.Text;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using Xunit;
 
 namespace SharpDeps.Analysis.Tests;
 
-public sealed class SymbolIndexTests : IDisposable
+public sealed class SymbolIndexTests
 {
-    private readonly List<string> _temporaryDirectories = [];
-
-    public void Dispose()
+    private static SymbolIndex BuildFromSource(params (string Path, string Text)[] files)
     {
-        foreach (var directory in _temporaryDirectories)
-        {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Builds an index from source text only: fast, hermetic, and enough to pin the
-    /// declaration/flags/position behavior.
-    /// </summary>
-    private SymbolIndex BuildFromSource(params (string Path, string Text)[] files)
-    {
-        var root = CreateTemporaryDirectory();
-        var trees = new List<SyntaxTree>();
-        foreach (var (relativePath, text) in files)
-        {
-            var fullPath = Path.Combine(root, relativePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-            File.WriteAllText(fullPath, text);
-            trees.Add(CSharpSyntaxTree.ParseText(text, path: fullPath));
-        }
-
-        var references = PlatformReferences();
-        var hasTopLevelStatements = trees.Any(tree =>
-            tree.GetRoot().ChildNodes().Any(node => node is Microsoft.CodeAnalysis.CSharp.Syntax.GlobalStatementSyntax));
-        var compilation = CSharpCompilation.Create(
-            "Sample",
-            trees,
-            references,
-            new CSharpCompilationOptions(
-                hasTopLevelStatements ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary));
-
-        var errors = compilation.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
-        Assert.True(
-            errors.Length == 0,
-            string.Join(Environment.NewLine, errors.Select(error => error.ToString())));
-
-        return SymbolIndexBuilder.Build(
-            SharpDeps.Analysis.Core.Identity.Identity.WorkspaceRootId(root),
-            root,
-            [new SymbolIndexInput("var_sample", "Sample", compilation)]);
+        using var sources = new TestSources();
+        var trees = files.Select(file => sources.Parse(file.Path, file.Text)).ToArray();
+        var input = new SymbolIndexInput("var_sample", "Sample", TestSources.Compile(trees));
+        return SymbolIndexBuilder.Build(Identity.WorkspaceRootId(sources.Root), sources.Root, [input], TestContext.Current.CancellationToken);
     }
 
     [Fact]
@@ -91,7 +45,7 @@ public sealed class SymbolIndexTests : IDisposable
             ("Two.cs", "namespace Sample; file class Same { }"));
         Assert.Equal(2, index.Types.Where(type => type.Name == "Same").Select(type => type.Id).Distinct().Count());
         Assert.Equal("Sample", Assert.Single(index.Namespaces).Name);
-        Assert.Equal(4, index.Namespaces[0].TypeCount);
+        Assert.Equal(4, index.Types.Count(t => t.NamespaceId == index.Namespaces[0].Id));
     }
 
     [Fact]
@@ -195,20 +149,21 @@ public sealed class SymbolIndexTests : IDisposable
         var notifier = Assert.Single(index.Types, entry => entry.Name == "Notifier");
         var recorded = Assert.Single(index.Types, entry => entry.Name == "Recorded");
 
-        Assert.True(inner.IsNested);
         Assert.Equal(outer.Id, inner.ContainingTypeId);
-        Assert.False(outer.IsNested);
+        var parent = Assert.Single(outer.Declarations);
+        var child = Assert.Single(inner.Declarations);
+        Assert.Equal(parent.DocumentId, child.DocumentId);
+        Assert.True(parent.Start < child.Start && child.Start + child.Length < parent.Start + parent.Length);
+        Assert.Null(outer.ContainingTypeId);
 
-        Assert.True(generic.IsGeneric);
         Assert.Equal(1, generic.Arity);
 
-        Assert.True(fileLocal.IsFileLocal);
         Assert.Equal("file", fileLocal.Accessibility);
 
         Assert.Equal("enum", kind.Kind);
         Assert.Equal("delegate", notifier.Kind);
         Assert.Equal("record", recorded.Kind);
-        Assert.True(index.Summary.HasTopLevelStatements);
+        Assert.Contains(index.Types, type => type.Name == "Program");
     }
 
     [Fact]
@@ -242,28 +197,6 @@ public sealed class SymbolIndexTests : IDisposable
     }
 
     [Fact]
-    public void FindsTheInnermostTypeAtAPosition()
-    {
-        var index = BuildFromSource((
-            "Nested.cs",
-            "namespace Sample;\n\npublic sealed class Outer\n{\n    public sealed class Inner\n    {\n    }\n}\n"));
-
-        var outer = Assert.Single(index.Types, entry => entry.Name == "Outer");
-        var inner = Assert.Single(index.Types, entry => entry.Name == "Inner");
-        var outerDeclaration = Assert.Single(outer.Declarations);
-
-        // Inside the nested declaration the innermost type wins.
-        Assert.Equal(inner.Id, index.PositionIndex.FindTypeIdAt(inner.Declarations[0].DocumentId, inner.Declarations[0].Start + 1));
-
-        // Before the nested type, the outer type owns the position.
-        Assert.Equal(outer.Id, index.PositionIndex.FindTypeIdAt(outerDeclaration.DocumentId, outerDeclaration.Start + 1));
-
-        // Positions outside any declaration have no owner.
-        Assert.Null(index.PositionIndex.FindTypeIdAt(outerDeclaration.DocumentId, 0));
-        Assert.Null(index.PositionIndex.FindTypeIdAt("doc_missing", 10));
-    }
-
-    [Fact]
     public void IndexesMembersWithStableIdsAndSignatures()
     {
         var first = BuildFromSource((
@@ -287,16 +220,14 @@ public sealed class SymbolIndexTests : IDisposable
     [Fact]
     public void GeneratedTreeTypeWithGeneratedCodeAttributeIsIndexed()
     {
-        var root = CreateTemporaryDirectory();
-        var rootId = SharpDeps.Analysis.Core.Identity.Identity.WorkspaceRootId(root);
+        using var sources = new TestSources();
         const string variant = "Sample.csproj|net10.0|Debug|AnyCPU";
         const string source = "[System.CodeDom.Compiler.GeneratedCode(\"Some.Generator\", \"1.0\")] public class GeneratedType { public void Run() { } }";
-        var tree = CSharpSyntaxTree.ParseText(source, path: Path.Combine(root, "obj", "Some.Generator", "Generated.g.cs"));
-        var compilation = CSharpCompilation.Create("Sample", [tree], PlatformReferences(),
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        var errors = compilation.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
-        Assert.True(errors.Length == 0, string.Join(Environment.NewLine, errors.Select(error => error.ToString())));
-        var registry = new SourceDocumentRegistry(rootId, root);
+        var token = TestContext.Current.CancellationToken;
+        var path = Path.Combine(sources.Root, "obj", "Some.Generator", "Generated.g.cs");
+        var tree = CSharpSyntaxTree.ParseText(source, path: path, cancellationToken: token);
+        var compilation = TestSources.Compile([tree]);
+        var registry = sources.Registry();
         var bytes = Encoding.UTF8.GetBytes(source);
         var document = registry.RegisterGenerated(variant, "Sample", "Some.Generator/Generator", "Generated.g.cs",
             tree.FilePath, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), bytes.Length);
@@ -304,7 +235,7 @@ public sealed class SymbolIndexTests : IDisposable
 
         Assert.True(registry.IsGeneratedTree(variant, tree));
         Assert.Same(document, registry.ResolveTreeDocument(variant, tree));
-        var index = SymbolIndexBuilder.Build(registry, inputs);
+        var index = SymbolIndexBuilder.Build(registry, inputs, token);
         var type = Assert.Single(index.Types, entry => entry.Name == "GeneratedType");
         var member = Assert.Single(index.Members, entry => entry.TypeId == type.Id && entry.Name == "Run");
         foreach (var declaration in new[] { Assert.Single(type.Declarations), Assert.Single(member.Declarations) })
@@ -315,9 +246,9 @@ public sealed class SymbolIndexTests : IDisposable
             Assert.Contains("/net10.0_Debug_AnyCPU/", declaredDocument.RelativePath, StringComparison.Ordinal);
         }
 
-        var unregistered = new SourceDocumentRegistry(rootId, root);
+        var unregistered = sources.Registry();
         Assert.False(unregistered.IsGeneratedTree(variant, tree));
-        var excluded = SymbolIndexBuilder.Build(unregistered, inputs);
+        var excluded = SymbolIndexBuilder.Build(unregistered, inputs, token);
         Assert.DoesNotContain(excluded.Types, entry => entry.Name == "GeneratedType");
         Assert.DoesNotContain(excluded.Members, entry => entry.Name == "Run");
     }
@@ -325,9 +256,9 @@ public sealed class SymbolIndexTests : IDisposable
     [Fact]
     public void GeneratedDocumentsWithTheSameHintAndTreePathRemainDistinctAcrossVariants()
     {
-        var root = CreateTemporaryDirectory();
-        var registry = new SourceDocumentRegistry(SharpDeps.Analysis.Core.Identity.Identity.WorkspaceRootId(root), root);
-        var path = Path.Combine(root, "obj", "Generated.g.cs");
+        using var sources = new TestSources();
+        var registry = sources.Registry();
+        var path = Path.Combine(sources.Root, "obj", "Generated.g.cs");
         var first = registry.RegisterGenerated("Sample.csproj|net10.0|Debug", "Sample", "Some.Generator/Generator",
             "Generated.g.cs", path, new string('a', 64), 10);
         var second = registry.RegisterGenerated("Sample.csproj|net8.0|Debug", "Sample", "Some.Generator/Generator",
@@ -336,7 +267,7 @@ public sealed class SymbolIndexTests : IDisposable
         Assert.Equal(2, registry.Documents.Count);
         Assert.NotEqual(first.Id, second.Id);
         Assert.NotEqual(first.RelativePath, second.RelativePath);
-        var tree = CSharpSyntaxTree.ParseText("", path: path);
+        var tree = CSharpSyntaxTree.ParseText("", path: path, cancellationToken: TestContext.Current.CancellationToken);
         Assert.Same(first, registry.ResolveTreeDocument("Sample.csproj|net10.0|Debug", tree));
         Assert.Same(second, registry.ResolveTreeDocument("Sample.csproj|net8.0|Debug", tree));
     }
@@ -344,9 +275,9 @@ public sealed class SymbolIndexTests : IDisposable
     [Fact]
     public void GeneratedDocumentIdentityReusesTheSameBodyAndRejectsAConflictingHash()
     {
-        var root = CreateTemporaryDirectory();
-        var registry = new SourceDocumentRegistry(SharpDeps.Analysis.Core.Identity.Identity.WorkspaceRootId(root), root);
-        var path = Path.Combine(root, "obj", "Generated.g.cs");
+        using var sources = new TestSources();
+        var registry = sources.Registry();
+        var path = Path.Combine(sources.Root, "obj", "Generated.g.cs");
         var first = registry.RegisterGenerated("variant", "Sample", "Some.Generator/Generator", "Generated.g.cs",
             path, new string('a', 64), 10);
 
@@ -361,8 +292,8 @@ public sealed class SymbolIndexTests : IDisposable
     [Fact]
     public void GeneratedDocumentPathsIncludeTheDistinctGeneratorIdentities()
     {
-        var root = CreateTemporaryDirectory();
-        var registry = new SourceDocumentRegistry(SharpDeps.Analysis.Core.Identity.Identity.WorkspaceRootId(root), root);
+        using var sources = new TestSources();
+        var registry = sources.Registry();
         var first = registry.RegisterGenerated("variant", "Sample", "First.Assembly/First.Generator", "Generated.g.cs",
             null, new string('a', 64), 10);
         var second = registry.RegisterGenerated("variant", "Sample", "Second.Assembly/Second.Generator", "Generated.g.cs",
@@ -377,7 +308,7 @@ public sealed class SymbolIndexTests : IDisposable
     [Fact]
     public void GeneratedDocumentPathsAreStableRegardlessOfRegistrationOrder()
     {
-        var root = CreateTemporaryDirectory();
+        using var sources = new TestSources();
         const string project = "Sample";
         const string generator = "Some.Generator/Generator";
         const string hint = "Generated.g.cs";
@@ -387,10 +318,10 @@ public sealed class SymbolIndexTests : IDisposable
         const string secondVariant = "C:/work/second/src/Sample.csproj|net10.0|Debug|AnyCPU";
         var hash = new string('a', 64);
 
-        var forward = new SourceDocumentRegistry(SharpDeps.Analysis.Core.Identity.Identity.WorkspaceRootId(root), root);
+        var forward = sources.Registry();
         var forwardFirst = forward.RegisterGenerated(firstVariant, project, generator, hint, null, hash, 10);
         var forwardSecond = forward.RegisterGenerated(secondVariant, project, generator, hint, null, hash, 10);
-        var reverse = new SourceDocumentRegistry(SharpDeps.Analysis.Core.Identity.Identity.WorkspaceRootId(root), root);
+        var reverse = sources.Registry();
         var reverseSecond = reverse.RegisterGenerated(secondVariant, project, generator, hint, null, hash, 10);
         var reverseFirst = reverse.RegisterGenerated(firstVariant, project, generator, hint, null, hash, 10);
 
@@ -410,11 +341,11 @@ public sealed class SymbolIndexTests : IDisposable
     [Fact]
     public void GeneratedDocumentRegistrationRefusesAnUnidentifiedGenerator()
     {
-        var root = CreateTemporaryDirectory();
-        var registry = new SourceDocumentRegistry(SharpDeps.Analysis.Core.Identity.Identity.WorkspaceRootId(root), root);
+        using var sources = new TestSources();
+        var registry = sources.Registry();
 
         var withPath = Assert.Throws<GeneratedDocumentRegistrationException>(() => registry.RegisterGenerated("variant", "Sample", "",
-            "Generated.g.cs", Path.Combine(root, "obj", "Generated.g.cs"), new string('a', 64), 10));
+            "Generated.g.cs", Path.Combine(sources.Root, "obj", "Generated.g.cs"), new string('a', 64), 10));
         var withoutPath = Assert.Throws<GeneratedDocumentRegistrationException>(() => registry.RegisterGenerated("variant", "Sample", " ",
             "Generated.g.cs", null, new string('a', 64), 10));
         Assert.Equal(GeneratedDocumentRegistrationException.GeneratorUnidentified, withPath.Code);
@@ -425,36 +356,17 @@ public sealed class SymbolIndexTests : IDisposable
     [Fact]
     public void GeneratedDocumentTreePathsRefuseASecondIdentity()
     {
-        var root = CreateTemporaryDirectory();
-        var registry = new SourceDocumentRegistry(SharpDeps.Analysis.Core.Identity.Identity.WorkspaceRootId(root), root);
-        var path = Path.Combine(root, "obj", "Generated.g.cs");
+        using var sources = new TestSources();
+        var registry = sources.Registry();
+        var path = Path.Combine(sources.Root, "obj", "Generated.g.cs");
         var first = registry.RegisterGenerated("variant", "Sample", "First.Assembly/Generator", "Generated.g.cs",
             path, new string('a', 64), 10);
 
-        Assert.Same(first, registry.ResolveTreeDocument("variant", CSharpSyntaxTree.ParseText(string.Empty, path: path)));
+        var tree = CSharpSyntaxTree.ParseText(string.Empty, path: path, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Same(first, registry.ResolveTreeDocument("variant", tree));
         var ambiguous = Assert.Throws<GeneratedDocumentRegistrationException>(() => registry.RegisterGenerated("variant", "Sample",
             "Second.Assembly/Generator", "Generated.g.cs", path, new string('b', 64), 10));
         Assert.Equal(GeneratedDocumentRegistrationException.IdentityAmbiguous, ambiguous.Code);
         Assert.Same(first, Assert.Single(registry.Documents));
-    }
-
-    private static MetadataReference[] PlatformReferences()
-    {
-        var trustedPlatformAssemblies =
-            (string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? string.Empty;
-        return trustedPlatformAssemblies
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-            .Select(path => MetadataReference.CreateFromFile(path))
-            .ToArray();
-    }
-
-    private string CreateTemporaryDirectory()
-    {
-        var directory = Path.Combine(
-            Path.GetTempPath(),
-            "sharpdeps-symbols-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        _temporaryDirectories.Add(directory);
-        return directory;
     }
 }

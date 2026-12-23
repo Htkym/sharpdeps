@@ -1,8 +1,6 @@
 namespace SharpDeps.Cli;
 
 using System.Buffers.Binary;
-using System.Security.Cryptography;
-using System.Text;
 
 public static partial class CliIndexer
 {
@@ -10,7 +8,7 @@ public static partial class CliIndexer
         Dictionary<string, FileInfo>? Entries = null, Dictionary<string, long>? DirectoryTimes = null)
     {
         internal Inventory Confirm(string root, string? expected, CancellationToken token)
-            => Entries == null || TrackedKey == expected ? this : GitInventory(root, token);
+            => !Git || Entries == null || TrackedKey == expected ? this : GitInventory(root, token);
 
         internal string[] MarkdownPaths(string root, string indexPath, string? expected, CancellationToken token)
         {
@@ -30,6 +28,11 @@ public static partial class CliIndexer
     {
         if (!IncrementalSyncPlanner.ExternalUnchanged(external))
             throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+        if (plan.VerifyChanges != null)
+        {
+            plan.VerifyChanges();
+            return;
+        }
         if (plan.DirectoryTimes is { } times &&
             (plan.TrackedKey == null || GitStamp(options.Root) is { } stamp && plan.TrackedKey.StartsWith(stamp, StringComparison.Ordinal)) &&
             IncrementalSyncPlanner.ExternalUnchanged(times))
@@ -139,7 +142,7 @@ public static partial class CliIndexer
                         {
                             if (!ExcludedDirectories.Contains(child.Name)) subdirs.Add(child);
                         }
-                        else if (entry is FileInfo file && IsInput(file.Name)) names.Add(file);
+                        else if (entry is FileInfo file && IsInput(file.FullName)) names.Add(file);
                     }
                     lock (pending)
                     {

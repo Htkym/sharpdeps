@@ -1,13 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Runtime.InteropServices;
-using System.Text;
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Index;
-using SharpDeps.Query;
-using Xunit;
-
 [Collection("markdown-index")]
 public sealed class FullBuildOracleTests(ITestOutputHelper output)
 {
@@ -97,12 +89,6 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
                     AssertFull(incremental);
                 if (step >= 2)
                     Assert.True(Count(incremental, "cli.compilerErrors") > 0);
-                foreach (var reply in full.Queries.Values.Concat(incremental.Queries.Values))
-                {
-                    Assert.Empty(reply.Errors);
-                    Assert.False(reply.Truncated);
-                    Assert.Null(reply.NextCursor);
-                }
                 output.WriteLine($"Step {step}: extracted={Count(incremental, "cli.projectCollectorsExtracted")}, "
                     + $"collectorsReused={Count(incremental, "cli.projectCollectorsReused")}, "
                     + $"semanticReused={Count(incremental, "cli.semanticGraphReused")}.");
@@ -286,12 +272,12 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
     public void ComparatorRejectsIntentionalSemanticAndRankingDifferences(string mutation)
     {
         var location = new HarnessLocation("source", "v1", new string('a', 64), new(0, 5));
-        var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, 1, HarnessGraphContract.IdentityVersion,
+        var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion, HarnessGraphContract.IdentityVersion,
             "hw_11111111222243338444555555555555", "baseline", 1, HarnessCoverage.Partial, [],
             [new("symbol", HarnessNodeKind.Type, "Service", null, location)], [],
-            [new("edge", "symbol", "symbol", null, null, null, "calls", HarnessCertainty.Resolved, "semantic", location)], [], null,
+            [new("edge", "symbol", "symbol", null, null, null, "calls", HarnessCertainty.Resolved, "semantic", location)], null,
             [new("cli.compilerErrors", 1), new("cli.projectCollectorsExtracted", 3)]);
-        var baseline = new OracleObservation(new(graph, [], [], [], []),
+        var baseline = new OracleObservation(new(graph, [], [], []),
             new() { ["Service"] = [new("symbol", 1, "fts")] }, new(), 1);
         var changed = baseline with { Snapshot = baseline.Snapshot with { Graph = graph with { SnapshotId = "other", Generation = 7 } }, ProcessId = 2 };
         Assert.Empty(FullBuildOracle.Differences(baseline, changed));
@@ -313,11 +299,11 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
     [InlineData("extra")]
     public void WideCatalogComparisonIgnoresOrderAndRetainsEveryDifference(string mutation)
     {
-        var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, 1, HarnessGraphContract.IdentityVersion,
-            "hw_11111111222243338444555555555555", "baseline", 1, HarnessCoverage.Partial, [], [], [], [], [], null, []);
+        var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion, HarnessGraphContract.IdentityVersion,
+            "hw_11111111222243338444555555555555", "baseline", 1, HarnessCoverage.Partial, [], [], [], [], null, []);
         var catalog = Enumerable.Range(0, 1024).ToDictionary(i => $"term-{i:D4}",
             _ => new[] { new IndexSearchHit("symbol", 1, "fts") }, StringComparer.Ordinal);
-        var baseline = new OracleObservation(new(graph, [], [], [], []), catalog, new(), 1);
+        var baseline = new OracleObservation(new(graph, [], [], []), catalog, new(), 1);
         var reordered = catalog.Reverse().ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
         var changed = baseline with { Fts = reordered, ProcessId = 2 };
         Assert.Empty(FullBuildOracle.Differences(baseline, changed));
@@ -348,10 +334,10 @@ public sealed class FullBuildOracleTests(ITestOutputHelper output)
     [InlineData("order")]
     public void LargeArrayComparisonPreservesOrderLengthsAndValues(string mutation)
     {
-        var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, 1, HarnessGraphContract.IdentityVersion,
-            "hw_11111111222243338444555555555555", "baseline", 1, HarnessCoverage.Partial, [], [], [], [], [], null, []);
+        var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion, HarnessGraphContract.IdentityVersion,
+            "hw_11111111222243338444555555555555", "baseline", 1, HarnessCoverage.Partial, [], [], [], [], null, []);
         var hits = Enumerable.Range(0, 1024).Select(i => new IndexSearchHit($"symbol-{i:D4}", 1, "fts")).ToArray();
-        var baseline = new OracleObservation(new(graph, [], [], [], []), new() { ["Service"] = hits }, new(), 1);
+        var baseline = new OracleObservation(new(graph, [], [], []), new() { ["Service"] = hits }, new(), 1);
         var changedHits = hits.ToArray();
         var changed = baseline with { Fts = new() { ["Service"] = changedHits } };
         Assert.Empty(FullBuildOracle.Differences(baseline, changed));

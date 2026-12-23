@@ -192,6 +192,12 @@ try {
         $counting = Test-CountedCalls $allCalls
         Add-Check "query-counting-$tool" $counting.ok $counting.detail
     }
+    $indexed = Get-Content -LiteralPath (Join-Path $runOutputDir 'setup-sharpdeps-index.stdout.txt') -Raw | ConvertFrom-Json
+    $status = Get-Content -LiteralPath (Join-Path $runOutputDir 'setup-sharpdeps-status.stdout.txt') -Raw | ConvertFrom-Json
+    $consistent = $status.freshness -eq 'fresh' -and $status.epoch -gt 0 -and $status.files -gt 0 -and
+        $status.workspaceId -and $status.snapshotId -and $status.workspaceId -ceq $indexed.workspaceId -and
+        $status.snapshotId -ceq $indexed.snapshotId -and $status.epoch -eq $indexed.epoch -and $status.files -eq $indexed.files
+    Add-Check 'sync-check-same-generation' $consistent "epoch=$($status.epoch) files=$($status.files) freshness=$($status.freshness)"
     $fqOverloads = $runSummary.questions | Where-Object { $_.id -eq 'fq-overloads' }
     $fqCap = $runSummary.questions | Where-Object { $_.id -eq 'fq-cap' }
     Add-Check 'stop-sufficiency-sharpdeps' ($fqOverloads.tools.sharpdeps.stopReason -eq 'sufficiency') "actual=$($fqOverloads.tools.sharpdeps.stopReason)"

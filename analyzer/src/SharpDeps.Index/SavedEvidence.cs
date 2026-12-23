@@ -1,11 +1,9 @@
 namespace SharpDeps.Index;
 
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-
 internal static class SavedEvidence
 {
+    private const int EmptyList = 1;
+
     internal static byte[] Encode(IndexSnapshot snapshot, CancellationToken token,
         IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, IReadOnlyList<HarnessNode>? lookupNodes = null)
         => IndexDatabase.CompressCache(Serialize(snapshot, token, referenceTable, lookupNodes).Span, quality: 3);
@@ -18,10 +16,8 @@ internal static class SavedEvidence
         using var w = new SnapshotEncoder(output);
         var g = snapshot.Graph;
         var workspace = Guid.ParseExact(g.WorkspaceId[3..], "N");
-        var tails = lookupNodes == null && snapshot.Documents.Count != 0;
-        var localKeys = tails && snapshot.Documents is [{ LocalKeys: true }];
         Dictionary<string, int>? owners = null;
-        if (!tails && lookupNodes == null && g.SymbolOccurrences.Count >= 512)
+        if (lookupNodes == null && g.SymbolOccurrences.Count >= 512)
         {
             var variants = g.Variants.Index().ToDictionary(pair => pair.Item.Id, pair => pair.Index + 1);
             owners = new(g.SymbolOccurrences.Count, StringComparer.Ordinal);
@@ -31,7 +27,8 @@ internal static class SavedEvidence
                 if (variants.TryGetValue(occurrence.VariantId, out var number)) owners.TryAdd(occurrence.LogicalSymbolId, number);
             }
         }
-        w.Write((byte)(owners != null ? 12 : localKeys ? 11 : tails ? 10 : lookupNodes is null ? 2 : 3));
+        var format = owners != null ? 12 : lookupNodes is null ? 2 : 3;
+        w.Write((byte)(format | 16));
         w.Text(g.WorkspaceId); w.Text(g.SnapshotId); w.Write(g.Generation); w.Write((int)g.Coverage);
         w.Items(g.Variants, v =>
         {
@@ -43,6 +40,7 @@ internal static class SavedEvidence
             if (owners == null) w.Text(n.Id);
             w.Write7BitEncodedInt((int)n.Kind); w.Text(n.Name); w.Text(n.ParentId);
             Location(n.Location); w.Text(n.Signature); w.Text(n.SymbolKind); w.Text(n.Outline);
+            if (n.Kind == HarnessNodeKind.Section) w.Text(n.Anchor);
             if (owners == null) return;
             if (owners.TryGetValue(n.Id, out var ordinal) &&
                 n.Id == DerivedSymbol(workspace, g.Variants[ordinal - 1], n.Kind, n.SymbolKind, n.Signature) && w.TryIntern(n.Id))
@@ -58,7 +56,7 @@ internal static class SavedEvidence
             w.Text(o.LogicalSymbolId); w.Text(o.VariantId); Location(o.Location); w.Items(o.Declarations, Location);
         });
         var occurrences = new Dictionary<string, int>(StringComparer.Ordinal);
-        if (g.Edges.Count != 0 || g.LegacyReferences.Count != 0)
+        if (g.Edges.Count != 0)
         {
             var table = referenceTable ?? g.SymbolOccurrences;
             occurrences.EnsureCapacity(table.Count);
@@ -72,7 +70,6 @@ internal static class SavedEvidence
             if (e.SourceOccurrenceId is null) w.Text(e.VariantId);
             w.Text(e.Kind); w.Write7BitEncodedInt((int)e.Certainty); w.Text(e.Producer); Location(e.Evidence);
             w.Text(e.Origin); w.Binding(e.ExtensionBinding); w.Http(e.HttpGetDeclaration);
-            if (localKeys && e.Producer == "markdown-symbol-resolver") return;
             var derived = derivedIds && e is
                 { Producer: "roslyn-operation" or "roslyn-declaration", SourceOccurrenceId: not null,
                     TargetOccurrenceId: not null, Evidence.ContentHash: not null }
@@ -81,13 +78,10 @@ internal static class SavedEvidence
             if (e.Evidence != null) customEvidence?.Add(e.Evidence.SourceId);
             w.Write(e.Id);
         });
-        w.Items(g.LegacyReferences, l =>
-        {
-            w.Text(l.LegacyId); Endpoint(l.NodeId, l.OccurrenceId);
-        });
+        w.Write7BitEncodedInt(EmptyList);
         if (w.Present(g.Markdown) && g.Markdown is { } m)
         {
-            w.Text(m.ComponentVersion); w.Text(m.CanonicalSourceHash); w.Text(m.ParserVersion);
+            w.Text(m.ParserVersion);
             w.Text(m.ContractVersion); w.Text(m.ProfileId); w.Text(m.OptionsHash);
         }
         w.Items(g.Diagnostics, d => { w.Text(d.Code); w.Write7BitEncodedInt(d.Count); });
@@ -98,31 +92,12 @@ internal static class SavedEvidence
             w.Items(d.Sections, s =>
             {
                 w.Text(s.LocalKey); w.Text(s.Token); w.Text(s.HeadingKey); w.Text(s.BodyHash);
-                if (tails) w.Write(s.WasAppendable);
             });
             w.Items(d.Diagnostics, w.Text);
-            if (tails)
-            {
-                w.Write7BitEncodedInt((d.TailStart ?? -1) + 1);
-                w.Items(d.BindingNames, w.Text);
-                w.Text(d.BindingHash);
-                w.Write7BitEncodedInt((d.MentionCount ?? -1) + 1);
-                w.Write7BitEncodedInt((d.HeadingStart ?? -1) + 1);
-                w.Items(d.Paragraphs, p =>
-                {
-                    w.Write7BitEncodedInt(p.Section);
-                    w.Write7BitEncodedInt(p.Start);
-                    w.Write7BitEncodedInt(p.Length);
-                    w.Write7BitEncodedInt(p.Offset);
-                    w.Write7BitEncodedInt(p.BodyStart);
-                    w.Write7BitEncodedInt(p.BodyEnd);
-                });
-            }
+            w.Items(d.BindingNames, w.Text);
+            w.Text(d.BindingHash);
         });
-        w.Items(snapshot.Aliases, a =>
-        {
-            w.Text(a.Kind); w.Text(a.OldId); w.Text(a.NewId); w.Text(a.Reason); w.Write7BitEncodedInt((int)a.Certainty);
-        });
+        w.Write7BitEncodedInt(EmptyList);
         var ordinals = lookupNodes?.Select((node, index) => (node.Id, index)).ToDictionary(pair => pair.Id, pair => pair.index);
         w.Items(snapshot.SearchText, t =>
         {
@@ -171,7 +146,7 @@ internal static class SavedEvidence
             _ => null
         };
         return string.IsNullOrWhiteSpace(seed) || seed.Length > 128 || variant.ProjectId.Length != 68 ||
-            string.IsNullOrWhiteSpace(signature) || signature.Length > IndexSnapshotValidator.MaximumSearchFieldUtf16 ? null
+            string.IsNullOrWhiteSpace(signature) || signature.Length > MaximumSearchFieldUtf16 ? null
             : HarnessIdentity.LogicalSymbolId(workspace, variant.ProjectId, seed, signature);
     }
 
@@ -186,19 +161,17 @@ internal static class SavedEvidence
 
     internal static IndexSnapshot Decode(byte[] bytes, CancellationToken token,
         IReadOnlyList<HarnessSymbolOccurrence>? referenceTable = null, IReadOnlyDictionary<string, string>? rebound = null,
-        IReadOnlyList<HarnessNode>? lookupNodes = null, string? partitionKey = null, bool documentPart = false)
+        IReadOnlyList<HarnessNode>? lookupNodes = null, string? partitionKey = null)
     {
         try
         {
             var data = IndexDatabase.Expand(bytes, 1L << 30);
             if (partitionKey != null && RelationChunk.KeyFor(data) != partitionKey) throw new InvalidDataException();
-            if (data.Length > 0 && data[0] == '{')
-                return JsonSerializer.Deserialize<IndexSnapshot>(data, IndexStage.Json) ?? throw new InvalidDataException();
-            using var input = new MemoryStream(data);
-            using var r = new SnapshotDecoder(input, token);
-            var format = r.ReadByte();
-            var localKeys = format is 9 or 11 && documentPart;
-            if (lookupNodes is null ? !localKeys && format is not (2 or 4 or 5 or 6 or 7 or 8 or 10 or 12) : format != 3)
+            using var r = new SnapshotDecoder(data, token);
+            var version = r.ReadByte();
+            var anchors = (version & 16) != 0;
+            var format = version & ~16;
+            if (lookupNodes is null ? format is not (2 or 12) : format != 3)
                 throw new InvalidDataException();
             var id = r.Required();
             var workspace = Guid.ParseExact(id[3..], "N");
@@ -217,6 +190,7 @@ internal static class SavedEvidence
                 var signature = r.Text();
                 var symbolKind = r.Text();
                 var outline = r.Text();
+                var anchor = anchors && kind == HarnessNodeKind.Section ? r.Text() : null;
                 if (node == null)
                 {
                     var ordinal = r.Read7BitEncodedInt();
@@ -228,7 +202,7 @@ internal static class SavedEvidence
                         r.Intern(node);
                     }
                 }
-                return new HarnessNode(node, kind, name, parent, location, signature, symbolKind, outline);
+                return new HarnessNode(node, kind, name, parent, location, signature, symbolKind, outline, anchor);
             });
             var occurrences = r.RequiredItems(() =>
             {
@@ -245,40 +219,47 @@ internal static class SavedEvidence
                 var variant = source is null ? r.Text() : source.VariantId;
                 var edge = new HarnessEdge("", from, to, source?.Id, target?.Id, variant, r.Required(),
                     (HarnessCertainty)r.Read7BitEncodedInt(), r.Required(), Location(), r.Text(), r.Binding(), r.Http());
-                if (localKeys && edge.Producer == "markdown-symbol-resolver") return edge;
                 return edge with { Id = r.ReadBoolean() ? r.ReadString() : EdgeId(workspace, edge) ?? throw new InvalidDataException() };
             });
-            var legacy = r.RequiredItems(() =>
+            var references = r.Read7BitEncodedInt() - 1;
+            if ((uint)references > MaximumCollectionItems) throw new InvalidDataException();
+            if (references > 0)
             {
-                var key = r.Required();
-                var occurrence = Endpoint(out var node);
-                return new HarnessLegacyReference(2, key, node, occurrence?.Id);
-            });
-            var markdown = r.ReadBoolean() ? new HarnessMarkdownIdentity(r.Required(), r.Required(), r.Required(),
-                r.Required(), r.Required(), r.Required()) : null;
+                var seen = new HashSet<(string, string)>();
+                for (var i = 0; i < references; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var key = r.Required();
+                    Identifier(key, "Legacy ID");
+                    if (Endpoint(out _) is not { } site || !seen.Add((key, site.Id))) throw new InvalidDataException();
+                }
+            }
+            HarnessMarkdownIdentity? markdown = null;
+            if (r.ReadBoolean())
+            {
+                if (!anchors)
+                {
+                    r.Required();
+                    r.Required();
+                }
+                markdown = new(r.Required(), r.Required(), r.Required(), r.Required());
+            }
             var diagnostics = r.Items(() => new HarnessGraphDiagnostic(r.Required(), r.Read7BitEncodedInt()));
             var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
                 HarnessGraphContract.IdentityVersion, id, snapshot, generation, coverage, variants, nodes, occurrences,
-                edges, legacy, markdown, diagnostics);
+                edges, markdown, diagnostics);
             var documents = r.RequiredItems(() => new IndexDocumentIdentity(new Guid(r.ReadBytes(16)), r.Required(),
                 r.Text(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(), r.Required(),
-                r.RequiredItems(() => new IndexSectionIdentity(r.Required(), r.Required(), r.Text(), r.Text())
-                {
-                    WasAppendable = format >= 10 && r.ReadBoolean()
-                }))
+                r.RequiredItems(() => new IndexSectionIdentity(r.Required(), r.Required(), r.Text(), r.Text())))
                 {
                     Diagnostics = r.RequiredItems(r.Required),
-                    LocalKeys = localKeys,
-                    TailStart = format >= 4 && r.Read7BitEncodedInt() is > 0 and var tail ? tail - 1 : null,
-                    BindingNames = format >= 5 ? r.Items(r.Required) : null,
-                    BindingHash = format >= 5 ? r.Text() : null,
-                    MentionCount = format >= 6 && r.Read7BitEncodedInt() is > 0 and var count ? count - 1 : null,
-                    HeadingStart = format >= 8 && r.Read7BitEncodedInt() is > 0 and var heading ? heading - 1 : null,
-                    Paragraphs = format >= 7 ? r.Items(() => new ParagraphProof(r.Read7BitEncodedInt(), r.Read7BitEncodedInt(),
-                        r.Read7BitEncodedInt(), r.Read7BitEncodedInt(), r.Read7BitEncodedInt(), r.Read7BitEncodedInt())) : null
+                    BindingNames = r.Items(r.Required),
+                    BindingHash = r.Text()
                 });
-            var aliases = r.RequiredItems(() => new IndexAlias(r.Required(), r.Required(), r.Required(),
-                r.Required(), (HarnessCertainty)r.Read7BitEncodedInt()));
+            var aliases = r.Read7BitEncodedInt();
+            if (aliases < EmptyList || aliases > MaximumCollectionItems + 1) throw new InvalidDataException();
+            if (aliases != EmptyList)
+                throw new IndexStoreException("INDEX_SCHEMA_UPGRADE_REQUIRED", "Retain the previous alias index and rebuild using --index <new-path>.");
             var search = r.RequiredItems(() =>
             {
                 var node = lookupNodes?[r.Read7BitEncodedInt()];
@@ -289,8 +270,8 @@ internal static class SavedEvidence
             var catalog = r.RequiredItems(() => new IndexReuseSymbol(r.Required(), r.Required(), r.Required(),
                 r.Text(), r.Text(), r.Text(), r.Text(), r.Text()));
             var options = r.Text();
-            if (input.Position != input.Length) throw new InvalidDataException();
-            return new(graph, [], documents, aliases, search) { Catalog = catalog, OptionsHash = options };
+            if (!r.AtEnd) throw new InvalidDataException();
+            return new(graph, [], documents, search) { Catalog = catalog, OptionsHash = options };
 
             HarnessLocation? Location()
             {
@@ -309,10 +290,9 @@ internal static class SavedEvidence
                 return occurrence;
             }
         }
-        catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or OverflowException
-            or IndexOutOfRangeException or FormatException or JsonException)
+        catch (Exception error) when (SnapshotDecoder.Malformed(error))
         {
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid saved evidence.", error);
+            throw InvalidSnapshot("Invalid saved evidence.", error);
         }
     }
 }

@@ -1,24 +1,14 @@
-using System.Text.Json;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using Xunit;
+using SharpDeps.Index;
 
 namespace SharpDeps.Analysis.Tests;
 
 public sealed class HarnessGraphProjectorTests : IDisposable
 {
     private static readonly Guid Workspace = Guid.Parse("11111111-2222-4333-8444-555555555555");
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "sharpdeps-harness-" + Guid.NewGuid().ToString("N"));
+    private readonly TestSources _sources = new();
 
-    public void Dispose()
-    {
-        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
-    }
+    public void Dispose() => _sources.Dispose();
 
     [Fact]
     public void ProjectsActualMemberEvidenceWithSeparateVariantsAndStableLogicalIds()
@@ -31,7 +21,8 @@ public sealed class HarnessGraphProjectorTests : IDisposable
                 public int Run() { Value = 1; Value += 2; return Value; }
             }
             """, twoVariants: true);
-        var graph = Project(sample);
+        var sites = new HashSet<(string Key, HarnessSymbolOccurrence Site)>();
+        var graph = Project(sample, symbolSites: sites);
         var value = Assert.Single(graph.Nodes, n => n.Kind == HarnessNodeKind.Member && n.Name == "Value");
         var run = Assert.Single(graph.Nodes, n => n.Kind == HarnessNodeKind.Member && n.Name == "Run");
         Assert.NotEmpty(value.Signature!);
@@ -53,7 +44,7 @@ public sealed class HarnessGraphProjectorTests : IDisposable
             Assert.Equal(e.VariantId, target.VariantId);
         });
         Assert.All(graph.SymbolOccurrences.Where(o => o.LogicalSymbolId == run.Id), o => Assert.NotEmpty(o.Declarations!));
-        Assert.Contains(graph.LegacyReferences, r => r.NodeId == value.Id && r.LegacyId.StartsWith("mb_", StringComparison.Ordinal));
+        Assert.Contains(sites, r => r.Site.LogicalSymbolId == value.Id && r.Key.StartsWith("mb_", StringComparison.Ordinal));
         var json = JsonSerializer.Serialize(graph, HarnessGraphJsonContext.Default.HarnessGraphEnvelope);
         var restored = HarnessGraphContract.Read(json);
         Assert.Equal(graph.Edges.Count, restored.Edges.Count);
@@ -73,14 +64,15 @@ public sealed class HarnessGraphProjectorTests : IDisposable
             Evidence = call.Evidence with { PhysicalSpan = call.Evidence.PhysicalSpan! with { Start = i } }
         }).ToArray();
         var conflict = sites[0] with { Evidence = sites[0].Evidence with { Confidence = "candidate" } };
-        var graph = Project(sample with { Evidence = [.. sites, conflict] });
+        var projected = new HashSet<(string Key, HarnessSymbolOccurrence Site)>();
+        var graph = Project(sample with { Evidence = [.. sites, conflict] }, symbolSites: projected);
         Assert.Equal(sites.Length, graph.Edges.Count);
         Assert.Equal(Enumerable.Range(0, sites.Length), graph.Edges.Select(edge => edge.Evidence!.RawSpan!.Value.Start).Order());
         Assert.Equal(graph.Edges.Select(e => e.Id).Order(StringComparer.Ordinal), graph.Edges.Select(e => e.Id));
         var occurrenceId = Assert.Single(graph.Edges.Select(e => e.TargetOccurrenceId).Distinct());
         var target = Assert.Single(graph.SymbolOccurrences, o => o.Id == occurrenceId);
         Assert.Contains(graph.Nodes, n => n.Id == target.LogicalSymbolId && n.Name == "WriteLine");
-        Assert.Equal(call.TargetSymbol!.LegacyMemberId, Assert.Single(graph.LegacyReferences, r => r.OccurrenceId == occurrenceId).LegacyId);
+        Assert.Equal(call.TargetSymbol!.LegacyMemberId, Assert.Single(projected, r => r.Site.Id == occurrenceId).Key);
         Assert.Equal(0, Assert.Single(graph.Edges, e => e.Certainty == HarnessCertainty.Candidate).Evidence!.RawSpan!.Value.Start);
         Assert.Contains(graph.Diagnostics!, d => d.Code == "roslyn.nonResolvedEvidence" && d.Count == 1);
     }
@@ -116,7 +108,7 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         Assert.Contains(localGraph.Diagnostics!, d => d.Code == "roslyn.missingTarget" && d.Count == 1);
         Assert.Equal(HarnessCoverage.Partial, localGraph.Coverage);
         Assert.Throws<ArgumentException>(() => HarnessGraphProjector.Project(Workspace, "snapshot", 1,
-            HarnessCoverage.Partial, [], sample.Index, sample.Evidence, sample.Stats));
+            HarnessCoverage.Partial, [], sample.Index, sample.Evidence, sample.Stats, TestContext.Current.CancellationToken));
         Assert.Throws<OperationCanceledException>(() => HarnessGraphProjector.Project(Workspace, "snapshot", 1,
             HarnessCoverage.Partial, [], sample.Index with { Namespaces = [], Types = [], Members = [] }, [],
             new(0, 0, 0, 0), new CancellationToken(canceled: true)));
@@ -463,6 +455,92 @@ public sealed class HarnessGraphProjectorTests : IDisposable
     }
 
     [Fact]
+    public void ProjectsFactoryImplementationsOpenGenericsAndNestedRegistrationSites()
+    {
+        const string source = """
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection.Extensions;
+            public interface IService { }
+            public class Controller : IService { }
+            public class Other : IService { }
+            public interface IRepository<T> { }
+            public class EfRepository<T> : IRepository<T> { }
+            public static class Services
+            {
+                static IService Create(System.IServiceProvider sp) => sp.GetRequiredService<Controller>();
+                public static void AddApp(this IServiceCollection services)
+                {
+                    services.AddScoped<IService>(sp => sp.GetRequiredService<Controller>());
+                    services.TryAddScoped<IService>(sp => sp.GetService<Controller>()!);
+                    services.AddSingleton<IService>(sp => new Controller());
+                    services.AddTransient<IService>(sp => ActivatorUtilities.CreateInstance<Controller>(sp));
+                    services.AddKeyedScoped<IService>("a", (sp, key) => sp.GetKeyedService<Controller>(key)!);
+                    services.AddKeyedSingleton<IService>("b", (sp, key) => sp.GetRequiredKeyedService<Controller>(key));
+                    services.AddKeyedTransient<IService>("c", (sp, key) => new Controller());
+                    services.AddScoped<IService>(Create);
+                    services.TryAddSingleton<IService>(sp => { var controller = sp.GetRequiredService<Controller>(); return controller; });
+                    services.AddTransient<IService>(sp => { _ = new Other(); return new Controller(); });
+                    services.AddScoped<IService>(sp => sp == null ? new Controller() : new Other());
+                    services.AddScoped(typeof(IRepository<>), typeof(EfRepository<>));
+                }
+                public static void AddAll(this IServiceCollection services) => services.AddApp();
+                public static void Configure(IServiceCollection services) => services.AddAll();
+            }
+            """;
+        var graph = Project(Collect(source, includeDeclarations: true, includeDi: true));
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var direct = graph.Edges.Where(e => e.Producer == "roslyn-di-registration").ToArray();
+        var factories = direct.Where(e => nodes[e.SourceNodeId].Name == "IService").ToArray();
+        var expected = source.Split('\n').Where(line => line.TrimStart().StartsWith("services.", StringComparison.Ordinal)
+            && line.Contains("<IService>", StringComparison.Ordinal)).Select(line => line.Trim().TrimEnd(';')).Order();
+        Assert.Equal(expected, factories.Where(e => nodes[e.TargetNodeId].Name == "Controller").Select(Site).Order());
+        Assert.All(factories, edge => Assert.Equal(Site(edge).Contains("Scoped", StringComparison.Ordinal)
+            ? "registers_scoped" : Site(edge).Contains("Singleton", StringComparison.Ordinal)
+                ? "registers_singleton" : "registers_transient", edge.Kind));
+        Assert.Contains("new Controller() : new Other()", Site(Assert.Single(factories, e => nodes[e.TargetNodeId].Name == "Other")));
+        Assert.Contains(direct, e => nodes[e.SourceNodeId].Name == "IRepository<T>" && nodes[e.TargetNodeId].Name == "EfRepository<T>");
+        Assert.Equal(["services.AddAll()", "services.AddApp()"], graph.Edges
+            .Where(e => e.Kind == "registers_scoped" && e.Producer == "roslyn-di-summary").Select(Site).Distinct().Order());
+        Assert.Contains(graph.Edges, e => e.Kind == "implements" && nodes[e.SourceNodeId].Name == "Controller" &&
+            nodes[e.TargetNodeId].Name == "IService");
+
+        string Site(HarnessEdge edge) => source.Substring(edge.Evidence!.RawSpan!.Value.Start, edge.Evidence.RawSpan.Value.Length);
+    }
+
+    [Fact]
+    public void LinksConfigurationValidatorsAndInjectedOptionsToTheirType()
+    {
+        const string source = """
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.Configuration;
+            using Microsoft.Extensions.Options;
+            public class Settings { }
+            [OptionsValidator]
+            public partial class Validator : IValidateOptions<Settings>
+            {
+                public ValidateOptionsResult Validate(string name, Settings settings) => ValidateOptionsResult.Success;
+            }
+            public class Primary(IOptions<Settings> settings) { }
+            public class Consumer
+            {
+                public Consumer(IOptionsMonitor<Settings> settings) { }
+                public void Configure(IServiceCollection services, IConfiguration config)
+                {
+                    services.Configure<Settings>(config.GetSection("Site:Default"));
+                    services.AddOptions<Settings>().BindConfiguration("Site:Next");
+                }
+            }
+            """;
+        var graph = Project(Collect(source, includeDeclarations: true, includeDi: true));
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var bindings = graph.Edges.Where(e => e.Kind == "binds_options" && nodes[e.TargetNodeId].Name == "Settings").ToArray();
+        Assert.Equal(["Configure", "Configure", "Consumer", "Primary", "Validator"],
+            bindings.Select(e => nodes[e.SourceNodeId].Name).Order());
+        Assert.Equal(["Site:Default", "Site:Next"], bindings.Where(e => nodes[e.SourceNodeId].Name == "Configure")
+            .Select(e => source.Substring(e.Evidence!.RawSpan!.Value.Start, e.Evidence.RawSpan.Value.Length).Trim('"')).Order());
+    }
+
+    [Fact]
     public void InheritedImplementationUsesDeclaringProject()
     {
         var sample = Collect("public interface IService { void Save(); } public class Service : Base, IService { }",
@@ -562,6 +640,242 @@ public sealed class HarnessGraphProjectorTests : IDisposable
             Assert.Equal(3, graph.Edges.Count(e => e.Kind == "registers_" + lifetime));
         Assert.Single(graph.Edges, e => e.Kind == "registers_http_client");
         Assert.Single(graph.Edges, e => e.Kind == "registers_hosted");
+    }
+
+    [Fact]
+    public void JavaScriptImportsAndCallsPreserveModuleIdentity()
+    {
+        var sample = Collect("""
+            using Microsoft.JSInterop;
+            public class Viewer
+            {
+                public async System.Threading.Tasks.Task Render(IJSRuntime js, string dynamicName)
+                {
+                    var module = await js.InvokeAsync<IJSObjectReference>("import", "./modules/player.js?version=2");
+                    await module.InvokeVoidAsync("play");
+                    await module.InvokeAsync<bool>("stop");
+                    await js.InvokeVoidAsync("dashboard.refresh");
+                    await js.InvokeAsync<string>("format");
+                    await js.InvokeVoidAsync("play");
+                    await js.InvokeVoidAsync("wrong");
+                    await js.InvokeVoidAsync(dynamicName);
+                }
+            }
+            """);
+        var documents = _sources.Registry();
+        var token = TestContext.Current.CancellationToken;
+        var graph = HarnessGraphProjector.Project(Workspace, "snapshot", 1, HarnessCoverage.CompleteWithinScope,
+            sample.Projects, sample.Index, sample.Evidence, sample.Stats, token, javaScript:
+            [
+                Script("Client/wwwroot/modules/player.js", """
+                    export async function play() { }
+                    export const stop = async () => true;
+                    const text = "export function wrong() {}";
+                    """),
+                Script("wwwroot/other.js", "export function play() {} export function format() {}"),
+                Script("wwwroot/global.js", "window.dashboard.refresh = function () {};")
+            ]);
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var targets = graph.Edges.Where(e => e.Kind == "calls_js").Select(e => nodes[e.TargetNodeId]).ToArray();
+        Assert.Equal(["Client/wwwroot/modules/player.js", "dashboard.refresh", "format", "play", "stop"],
+            targets.Select(n => n.Name).Order(StringComparer.Ordinal));
+        Assert.Equal("Client/wwwroot/modules/player.js", nodes[targets.Single(n => n.Name == "play").ParentId!].Name);
+        Assert.DoesNotContain(graph.Nodes, n => n.Name == "wrong");
+
+        var path = Path.Combine(_sources.Root, ".sharpdeps", "index.sqlite");
+        var files = sample.Index.Documents.Concat(documents.Documents).Select(d => new IndexFile(
+            d.Id, d.RelativePath, "source", d.ContentHash, d.ByteLength!.Value, File.ReadAllText(Path.Combine(_sources.Root, d.RelativePath)).Length));
+        using (var writer = IndexWriter.Open(_sources.Root, path, Workspace, true))
+            writer.WriteFull(new(graph, files.ToArray(), [], []), token);
+        var rows = IndexTools.Query(_sources.Root, path, "relations", JsonSerializer.SerializeToElement(new
+        {
+            workspaceUuid = Workspace, symbol = "Viewer.Render", edgeKinds = new[] { "calls_js" }
+        }), cancellationToken: token);
+        Assert.Contains("calls_js Client/wwwroot/modules/player.js.stop", rows, StringComparison.Ordinal);
+        var location = IndexTools.Query(_sources.Root, path, "locate", JsonSerializer.SerializeToElement(new
+        {
+            workspaceUuid = Workspace, queries = new[] { "stop" }
+        }), cancellationToken: token);
+        Assert.Contains("Client/wwwroot/modules/player.js:2", location, StringComparison.Ordinal);
+        Assert.DoesNotContain("wwwroot/other.js.play", rows, StringComparison.Ordinal);
+
+        JavaScriptSource Script(string path, string text)
+        {
+            var document = documents.Register(_sources.Write(path, text));
+            return new(document.Id, path, document.ContentHash, text);
+        }
+    }
+
+    [Fact]
+    public void DynamicComponentsAndNavigationMatchPageRoutes()
+    {
+        const string markup = """
+            @page "/start"
+            <DynamicComponent Type="typeof(Details)" />
+            <NavLink href="/items/7" />
+            <MudNavLink Href="/items/9" />
+            """;
+        var sample = Collect("""
+            #pragma checksum "Page.razor" "{8829d00f-11b8-4213-878b-770e8597ac16}" "01"
+            using Microsoft.AspNetCore.Components;
+            using Microsoft.AspNetCore.Components.Rendering;
+            using Microsoft.AspNetCore.Components.Routing;
+            public interface IDialogService
+            {
+                void ShowAsync<T>() where T : IComponent;
+                void Ignore<T>();
+            }
+            public sealed class Dialog : ComponentBase { }
+            public sealed class MudNavLink : ComponentBase { }
+            [Route("/items/{id:int}")]
+            public sealed class Details : ComponentBase { }
+            [Route("/start")]
+            public partial class Page : ComponentBase
+            {
+                void Open(IDialogService dialogs, NavigationManager navigation, int id)
+                {
+                    dialogs.ShowAsync<Dialog>();
+                    dialogs.Ignore<Dialog>();
+                    navigation.NavigateTo($"/items/{id}?sort=asc");
+                    navigation.NavigateTo("/missing");
+                }
+                protected override void BuildRenderTree(RenderTreeBuilder b)
+                {
+                    b.OpenComponent<DynamicComponent>(0);
+                    b.AddComponentParameter(1, "Type", typeof(Details));
+                    b.CloseComponent();
+                    b.OpenComponent<NavLink>(2);
+                    b.AddAttribute(3, "href", "/items/7");
+                    b.CloseComponent();
+                    b.OpenComponent<MudNavLink>(4);
+                    b.AddComponentParameter(5, "Href", "/items/9");
+                    b.CloseComponent();
+                    b.OpenElement(6, "a");
+                    b.AddAttribute(7, "href", "/items/7");
+                    b.CloseElement();
+                }
+            }
+            """, includeDeclarations: true, razor: markup);
+        var graph = Project(sample);
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var source = sample.Index.Documents.Single(d => d.RelativePath == "Page.razor").Id;
+        Assert.Equal(["Details", "Dialog", "MudNavLink"], graph.Edges.Where(e => e.Kind == "renders_component")
+            .Select(e => nodes[e.TargetNodeId].Name).Order());
+        var links = graph.Edges.Where(e => e.Kind == "calls_endpoint").ToArray();
+        Assert.Equal(3, links.Length);
+        Assert.All(links, e => Assert.Equal("GET /items/{id:int}", nodes[e.TargetNodeId].Name));
+        Assert.Equal([markup.IndexOf("<NavLink", StringComparison.Ordinal), markup.IndexOf("<MudNavLink", StringComparison.Ordinal)],
+            links.Where(e => e.Evidence!.SourceId == source).Select(e => e.Evidence!.RawSpan!.Value.Start).Order());
+    }
+
+    [Fact]
+    public void TypedHttpClientsComposeOnlyRelativeUrisWithTheirOwnBaseAddress()
+    {
+        var graph = Project(Collect("""
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.AspNetCore.Builder;
+            using Microsoft.AspNetCore.Routing;
+            using System.Net.Http;
+            public static class ApiRoutes { public const string Prefix = "/api/v1"; }
+            public class Orders(HttpClient client)
+            {
+                public void Read(int id) => client.GetAsync($"orders/{id}");
+                public void Health() => client.GetAsync("/health");
+            }
+            public interface IProducts { }
+            public class Products(HttpClient client) : IProducts
+            {
+                public void List() => client.GetAsync("products");
+            }
+            public class Setup
+            {
+                public void Bind(IServiceCollection services, IEndpointRouteBuilder app)
+                {
+                    services.AddHttpClient<Orders>(c => c.BaseAddress = new System.Uri("https://example.test" + ApiRoutes.Prefix + "/"));
+                    services.AddHttpClient<IProducts, Products>().ConfigureHttpClient(c =>
+                    {
+                        c.BaseAddress = new System.Uri("https://example.test/store/old");
+                    });
+                    app.MapGet(ApiRoutes.Prefix + "/orders/{id:int}", () => 1);
+                    app.MapGet("/orders/{id:int}", () => 2);
+                    app.MapGet("/store/products", () => 3);
+                    app.MapGet("/health", () => 4);
+                    app.MapGet(ApiRoutes.Prefix + "/health", () => 5);
+                }
+                public void Constant(HttpClient http, int id) => http.GetAsync($"{ApiRoutes.Prefix}/orders/{id}");
+            }
+            """, includeDeclarations: true, includeDi: true));
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        Assert.Equal(["Constant GET /api/v1/orders/{id:int}", "Health GET /health", "List GET /store/products",
+            "Read GET /api/v1/orders/{id:int}"], graph.Edges.Where(e => e.Kind == "calls_endpoint")
+            .Select(e => nodes[e.SourceNodeId].Name + " " + nodes[e.TargetNodeId].Name).Order());
+    }
+
+    [Fact]
+    public void ConnectsHubAndClientMethodsByDirectionAndRejectsAmbiguousNames()
+    {
+        var graph = Project(Collect("""
+            using Microsoft.AspNetCore.SignalR;
+            using Microsoft.AspNetCore.SignalR.Client;
+            public interface INotifications { void Changed(); }
+            public class Updates : Hub<INotifications>
+            {
+                public void Save() { }
+                [HubMethodName("ping")] public void SendPing() { }
+                public void Duplicate() { }
+            }
+            public class Other : Hub { public void Duplicate() { } }
+            public class Connection
+            {
+                public void Listen(HubConnection hub)
+                {
+                    hub.InvokeAsync("Save");
+                    hub.InvokeAsync("ping");
+                    hub.InvokeAsync("Duplicate");
+                    hub.On("Changed", () => { });
+                    hub.On("Save", () => { });
+                }
+            }
+            namespace Microsoft.AspNetCore.SignalR.Client
+            {
+                public class HubConnection { }
+                public static class HubConnectionExtensions
+                {
+                    public static void InvokeAsync(this HubConnection hub, string methodName) { }
+                    public static void On(this HubConnection hub, string methodName, System.Action action) { }
+                }
+            }
+            """, includeDeclarations: true));
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        Assert.Equal(["INotifications.Changed", "Updates.Save", "Updates.SendPing"], graph.Edges
+            .Where(e => e.Kind == "calls_endpoint")
+            .Select(e => nodes[nodes[e.TargetNodeId].ParentId!].Name + "." + nodes[e.TargetNodeId].Name).Order());
+    }
+
+    [Fact]
+    public void LinksPolymorphicDtosDbSetsAndEntityConfigurations()
+    {
+        var graph = Project(Collect("""
+            using Microsoft.EntityFrameworkCore;
+            using System.Text.Json.Serialization;
+            [JsonDerivedType(typeof(Order), "order")]
+            public abstract class Message { }
+            public class Order : Message { }
+            public class Database : DbContext { public DbSet<Order> Orders { get; set; } }
+            public class Unrelated { public DbSet<Order> Orders { get; set; } }
+            public class Mapping : IEntityTypeConfiguration<Order> { }
+            namespace Microsoft.EntityFrameworkCore
+            {
+                public class DbContext { }
+                public class DbSet<T> { }
+                public interface IEntityTypeConfiguration<T> { }
+            }
+            """, includeDeclarations: true));
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var dto = Assert.Single(graph.Edges, e => e.Kind == "serializes_polymorphic");
+        Assert.Equal(("Message", "Order"), (nodes[dto.SourceNodeId].Name, nodes[dto.TargetNodeId].Name));
+        Assert.Equal(["Database", "Mapping"], graph.Edges.Where(e => e.Kind == "persists_entity"
+            && nodes[e.TargetNodeId].Name == "Order").Select(e => nodes[e.SourceNodeId].Name).Order());
     }
 
     [Fact(DisplayName = "Razor partials and injected and rendered dependencies retain markup positions")]
@@ -677,49 +991,50 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         }
     }
 
+    [Fact]
+    public void MarksAttributedTestsWithoutChangingMethodIdentity()
+    {
+        var graph = Project(Collect("""
+            public sealed class Cases
+            {
+                [Xunit.Fact] public void Direct() { }
+                [Xunit.TheoryAttribute] public void Parameterized(int x) { }
+                [NUnit.Framework.Test] public void Integration() { }
+                public void Helper() { }
+            }
+            namespace NUnit.Framework { public class TestAttribute : System.Attribute { } }
+            """, includeDeclarations: true));
+        Assert.Equal(["Direct", "Integration", "Parameterized"],
+            graph.Nodes.Where(n => n.SymbolKind == "test_method").Select(n => n.Name).Order());
+        Assert.Contains(graph.Nodes, n => n.Name == "Helper" && n.SymbolKind == "method");
+    }
+
     private sealed record Sample(SymbolIndex Index, IReadOnlyList<CollectedEvidence> Evidence,
         OperationCollectionStats Stats, IReadOnlyList<HarnessProjectVariant> Projects);
 
-    private HarnessGraphEnvelope Project(Sample sample, long generation = 1)
+    private HarnessGraphEnvelope Project(Sample sample, long generation = 1,
+        ISet<(string Key, HarnessSymbolOccurrence Site)>? symbolSites = null)
         => HarnessGraphProjector.Project(Workspace, "snapshot", generation, HarnessCoverage.CompleteWithinScope,
-            sample.Projects, sample.Index, sample.Evidence, sample.Stats);
+            sample.Projects, sample.Index, sample.Evidence, sample.Stats, symbolSites: symbolSites);
 
     private Sample Collect(string text, bool twoVariants = false, bool includeDeclarations = false,
         string? referencedSource = null, bool includeDi = false, string? razor = null)
     {
-        Directory.CreateDirectory(_root);
-        var path = Path.Combine(_root, "Sample.cs");
-        File.WriteAllText(path, text);
-        var tree = CSharpSyntaxTree.ParseText(text, path: path);
-        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Concat(includeDi ? new[] { typeof(Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions).Assembly.Location } : [])
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p)).ToArray();
-        CSharpCompilation? library = null;
-        if (referencedSource is not null)
-        {
-            var libraryPath = Path.Combine(_root, "Library.cs");
-            File.WriteAllText(libraryPath, referencedSource);
-            library = CSharpCompilation.Create("Library", [CSharpSyntaxTree.ParseText(referencedSource, path: libraryPath)],
-                references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-            Assert.DoesNotContain(library.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
-        }
-        var compilation = CSharpCompilation.Create("Sample", [tree],
-            library is null ? references : references.Append(library.ToMetadataReference()),
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
-        Assert.True(errors.Length == 0, string.Join(Environment.NewLine, errors.Select(e => e.ToString())));
+        var tree = _sources.Parse("Sample.cs", text);
+        var references = TestSources.PlatformReferences(includeDi);
+        var library = referencedSource is null ? null
+            : TestSources.Compile([_sources.Parse("Library.cs", referencedSource)], references, "Library");
+        var compilation = TestSources.Compile([tree],
+            library is null ? references : references.Append(library.ToMetadataReference()));
         var sampleInputs = twoVariants
             ? new[] { new SymbolIndexInput("sample10", "Sample", compilation), new SymbolIndexInput("sample9", "Sample", compilation) }
             : new[] { new SymbolIndexInput("sample10", "Sample", compilation) };
         var inputs = library is null ? sampleInputs : sampleInputs.Append(new("library10", "Library", library)).ToArray();
-        var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(_root), _root);
+        var documents = _sources.Registry();
         if (razor is not null)
         {
-            var markup = Path.Combine(_root, "Page.razor");
-            File.WriteAllText(markup, razor);
-            documents.Register(markup);
-            documents.RegisterGenerated("sample10", "Sample", "Razor", "Page_razor.g.cs", path, "sample-hash", text.Length);
+            documents.Register(_sources.Write("Page.razor", razor));
+            documents.RegisterGenerated("sample10", "Sample", "Razor", "Page_razor.g.cs", tree.FilePath, "sample-hash", text.Length);
         }
         var index = SymbolIndexBuilder.Build(documents, inputs);
         var resolver = new SymbolResolver(inputs.ToDictionary(i => i.VariantId, i =>
@@ -733,11 +1048,11 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         var projects = inputs.Select(i => new HarnessProjectVariant(i.VariantId,
             HarnessIdentity.ProjectId(Workspace, i.ProjectName + ".csproj"), i.ProjectName,
             i.VariantId == "sample9" ? "net9.0" : "net10.0", "Debug")).ToArray();
-        var evidence = collected.HarnessEvidence ?? collected.Evidence;
+        var evidence = collected.Evidence;
         if (includeDeclarations)
         {
-            var declaration = new DeclarationDependencyCollector(resolver, documents, index, "fixture").CollectWithHarness(inputs);
-            evidence = (declaration.HarnessEvidence ?? declaration.Evidence).Concat(evidence).ToArray();
+            var declaration = new DeclarationDependencyCollector(resolver, documents, index, "fixture").Collect(inputs);
+            evidence = declaration.Concat(evidence).ToArray();
         }
         return new(index, evidence, collected.Stats, projects);
     }

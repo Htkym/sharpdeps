@@ -1,22 +1,9 @@
-// A collected record carries the v2 evidence (ids, span, confidence, public surface)
-// plus the classification for aggregation: which project variant and
-// namespace the two ends belong to, and whether the target is external. Relations are
-// never built here; the aggregator groups evidence into relations so the counting
-// rules stay in one place (docs/analysis-semantics.md).
-
 namespace SharpDeps.Analysis.Roslyn.Evidence;
-
-using Microsoft.CodeAnalysis;
-using SharpDeps.Analysis.Core.Graph;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Contracts.Harness;
 
 public sealed record CollectedEvidence(
     EvidenceRecord Evidence,
     string SourceVariantId,
-    string? SourceNamespaceId,
     string? TargetVariantId,
-    string? TargetNamespaceId,
     bool TargetIsExternal,
     string? CanonicalSourceMemberId = null,
     string? CanonicalTargetMemberId = null,
@@ -26,42 +13,8 @@ public sealed record CollectedEvidence(
     IReadOnlyList<HarnessDeclarationOwner>? HarnessDeclarationOwners = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] HarnessExtensionBinding? ExtensionBinding = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] HarnessHttpGetDeclaration? HttpGetDeclaration = null,
-    string? Route = null)
-{
-    /// <summary>A type that depends on itself must not be reported as a cycle.</summary>
-    public bool IsSelfReference => Evidence.SourceEntityId == Evidence.TargetEntityId;
+    string? Route = null);
 
-    /// <summary>Same namespace: aggregation must not turn this into a namespace self-edge.</summary>
-    public bool SameNamespace
-        => SourceNamespaceId is not null && SourceNamespaceId == TargetNamespaceId;
-
-    /// <summary>Same project variant: aggregation must not turn this into a project self-edge.</summary>
-    public bool SameProjectVariant
-        => SourceVariantId == TargetVariantId;
-
-    /// <summary>
-    /// Projects the collected record onto the shared graph model. One
-    /// evidence record is one occurrence; the aggregator groups them into relations.
-    /// </summary>
-    public GraphEvidence ToGraphEvidence(string basis = "symbolResolved")
-        => new(
-            Basis: basis,
-            SourceEntityId: Evidence.SourceEntityId,
-            TargetEntityId: Evidence.TargetEntityId,
-            Kind: Evidence.Kind,
-            SourceMemberId: Evidence.SourceMemberId,
-            DocumentId: Evidence.DocumentId,
-            PublicSurface: Evidence.PublicSurface,
-            Generated: string.Equals(Evidence.Origin, "generatedSource", StringComparison.Ordinal),
-            Confidence: Evidence.Confidence,
-            SourceNamespaceId: SourceNamespaceId,
-            TargetNamespaceId: TargetNamespaceId,
-            SourceProjectId: SourceVariantId,
-            TargetProjectId: TargetVariantId,
-            TargetIsExternal: TargetIsExternal);
-}
-
-/// <summary>Owner-specific declaration provenance, separate from legacy type aggregation.</summary>
 public sealed record HarnessDeclarationOwner(string? SourceMemberId, bool PublicSurface);
 
 /// <summary>Normalized external identity inputs; legacy hashes are lookup keys, not signatures.</summary>
@@ -80,49 +33,127 @@ public sealed record HarnessTargetSymbol(
 
 /// <summary>Effective accessibility, including the containing types.</summary>
 public static class PublicSurface
-{    public static bool IsExternallyVisible(ISymbol? symbol)
+{
+    public static bool IsExternallyVisible(ISymbol? symbol)
     {
         for (var current = symbol; current is not null; current = current.ContainingType)
-        {
-            if (!IsExternallyVisibleAccessibility(current))
-            {
+            if (current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal))
                 return false;
-            }
-        }
-
         return symbol is not null;
     }
-
-    private static bool IsExternallyVisibleAccessibility(ISymbol symbol) => symbol.DeclaredAccessibility switch
-    {
-        Microsoft.CodeAnalysis.Accessibility.Public => true,
-        Microsoft.CodeAnalysis.Accessibility.Protected => true,
-        Microsoft.CodeAnalysis.Accessibility.ProtectedOrInternal => true,
-        // A file-local type reports NotApplicable; everything else here is internal,
-        // private, or private-protected and therefore not external surface.
-        _ => false
-    };
 }
 
-internal sealed class EvidenceTree
+internal static class EvidenceMetadata
 {
-    private SyntaxTree? _tree;
-    private SourceDocument? _document;
-    private bool? _hasErrors;
-
-    internal void Begin(SyntaxTree tree, bool errorFree)
+    internal static string? TemplateIssue(string template, int literalLength, int used = 0)
     {
-        _tree = tree;
-        _document = null;
-        _hasErrors = errorFree ? false : null;
+        if (literalLength > HarnessHttpGetDeclaration.MaximumLiteralSpanUtf16
+            || template.Length > HarnessHttpGetDeclaration.MaximumTemplateUtf16
+            || template.Length > HarnessHttpGetDeclaration.MaximumSnapshotTemplateUtf16 - used) return "metadata-budget";
+        return template.Any(char.IsControl) || !System.Text.Unicode.Utf16.IsValid(template) ? "semantic-unavailable" : null;
     }
 
-    internal SourceDocument? Resolve(Symbols.SourceDocumentRegistry documents, string key, SyntaxTree tree)
-        => tree == _tree ? _document ??= documents.ResolveTreeDocument(key, tree) : documents.ResolveTreeDocument(key, tree);
-
-    internal bool HasErrors(SemanticModel model, SyntaxNode node, CancellationToken token)
+    internal static bool TryCount(HarnessExtensionBinding binding, ref int used)
     {
-        _hasErrors ??= model.GetDiagnostics(cancellationToken: token).Any(d => d.Severity == DiagnosticSeverity.Error);
-        return _hasErrors.Value && model.GetDiagnostics(node.Span, token).Any(d => d.Severity == DiagnosticSeverity.Error);
+        var length = (long)(binding.ReceiverTypeDisplay?.Length ?? 0) + (binding.ConstructedMethodDisplay?.Length ?? 0);
+        if (length > HarnessExtensionBinding.MaximumSnapshotDisplayUtf16 - used) return false;
+        used += (int)length;
+        return true;
+    }
+
+    internal static HarnessHttpGetDeclaration OmittedHttpGet(string reason)
+        => new(HarnessHttpGetDeclarationState.Omitted, OmissionReason: reason);
+
+    internal static HarnessExtensionBinding OmittedBinding(string reason)
+        => new(HarnessExtensionBindingState.Omitted, OmissionReason: reason);
+}
+
+internal sealed partial class EvidenceTree(SymbolResolver resolver, SourceDocumentRegistry documents,
+    SymbolResolver.EvidenceIndex index, string profileHash)
+{
+    internal static ReadOnlySpan<byte> AspNetKeyToken => [0xad, 0xb9, 0x79, 0x38, 0x29, 0xdd, 0xae, 0x60];
+    internal SymbolResolver Resolver => resolver;
+    internal SourceDocumentRegistry Documents => documents;
+    internal SymbolResolver.EvidenceIndex Index => index;
+    internal string ProfileHash => profileHash;
+    internal EvidenceTree Fork() => new(resolver, documents, index, profileHash);
+
+    private readonly Dictionary<(string Source, string Target), string> _relations = [];
+    private SourceDocument? _document;
+    private bool? _hasErrors;
+    internal SemanticModel Model { get; private set; } = null!;
+    internal string Variant { get; private set; } = null!;
+    internal CancellationToken Token { get; private set; }
+    internal bool ErrorFree { get; private set; }
+
+    internal void Begin(SymbolIndexInput input, SyntaxTree tree, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Model = input.Compilation.GetSemanticModel(tree);
+        Variant = input.VariantId;
+        Token = token;
+        ErrorFree = resolver.ErrorFreeVariants?.Contains(Variant) == true;
+        _hasErrors = ErrorFree ? false : null;
+        _document = null;
+        _relations.Clear();
+    }
+
+    internal SourceDocument Document(string variant, SyntaxTree tree)
+    {
+        var document = tree == Model.SyntaxTree && variant == Variant
+            ? _document ??= documents.ResolveTreeDocument(variant, tree)
+            : documents.ResolveTreeDocument(variant, tree);
+        return document ?? throw new InvalidOperationException("An evidence tree with a file path must resolve to a document.");
+    }
+
+    internal static PhysicalSpan Position(TextSpan span, FileLinePositionSpan lines)
+        => new(span.Start, span.Length, lines.StartLinePosition.Line, lines.StartLinePosition.Character,
+            lines.EndLinePosition.Line, lines.EndLinePosition.Character);
+
+    internal static string EvidenceId(string relation, string kind, string document, PhysicalSpan span, bool endpoint = false) =>
+        Identity.EvidenceId(relation, kind, document, endpoint ? $"{span.Start}:{span.Length}"
+            : $"{span.StartLine}:{span.StartCharacter}:{span.Length}");
+
+    internal string Relation(string source, string target) =>
+        _relations.TryGetValue((source, target), out var id) ? id
+            : _relations[(source, target)] = Identity.RelationId("symbolResolved", source, target, profileHash);
+
+    internal readonly record struct Owner(string TypeId, string? MemberId, string? CanonicalId, bool PublicSurface);
+
+    internal CollectedEvidence? TypeReference(Owner source, ITypeSymbol target, SyntaxNode syntax, string kind,
+        bool declaration, ISymbol? member = null, string? access = null)
+    {
+        var variant = Variant;
+        var tree = syntax.SyntaxTree;
+        if (string.IsNullOrEmpty(tree.FilePath) || resolver.ResolveTypeId(target, variant) is not { } targetId) return null;
+        var document = Document(variant, tree);
+        var lines = tree.GetLineSpan(syntax.Span, Token);
+        var span = Position(syntax.Span, lines);
+        var mapped = documents.MappedLocationFor(syntax, lines);
+        if (document.Origin == "generatedSource" && mapped != null && documents.RazorExpression(mapped, syntax) is { } razor)
+        {
+            (document, span) = razor;
+            mapped = null;
+        }
+        var relation = Relation(source.TypeId, targetId);
+        var id = EvidenceId(relation, kind, document.Id, span);
+        var external = !index.Types.TryGetValue(targetId, out var targetType);
+        var hash = declaration ? index.Hashes.GetValueOrDefault(document.Id, document.ContentHash) : document.ContentHash;
+
+        return new CollectedEvidence(
+            new(id, relation, source.TypeId, targetId, source.MemberId, resolver.ResolveMemberId(member, variant),
+                kind, document.Origin, document.Id, span, mapped, hash, "resolved", source.PublicSurface),
+            variant, targetType?.ProjectVariantId, external,
+            CanonicalSourceMemberId: source.CanonicalId,
+            CanonicalTargetMemberId: resolver.ResolveCanonicalTargetMemberId(member, variant),
+            Access: access,
+            TargetSymbol: external ? resolver.DescribeHarnessTarget(target, member, variant) : null,
+            Producer: declaration ? "roslyn-declaration" : "roslyn-operation");
+    }
+
+    internal bool HasErrors(SyntaxNode node)
+    {
+        _hasErrors ??= Model.GetDiagnostics(cancellationToken: Token).Any(d => d.Severity == DiagnosticSeverity.Error);
+        return _hasErrors.Value && Model.GetDiagnostics(node.Span, Token).Any(d => d.Severity == DiagnosticSeverity.Error);
     }
 }

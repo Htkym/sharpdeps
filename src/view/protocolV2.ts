@@ -6,7 +6,24 @@
 // The webview never sends file paths or byte offsets: it sends opaque ids and
 // cursors that the host resolves against the registered analysis result.
 
-import type { Granularity, RelationKind } from '../analyzer/reportV2';
+export type UsageRelationKind =
+  | 'inherits'
+  | 'implements'
+  | 'signature'
+  | 'constraint'
+  | 'constructs'
+  | 'calls'
+  | 'memberAccess'
+  | 'attribute'
+  | 'typeUse'
+  | 'compileTimeName';
+
+export type DeclaredRelationKind =
+  'projectDeclared' | 'projectEvaluated' | 'usingInferred' | 'typeReferenceInferred';
+
+export type RelationKind = UsageRelationKind | DeclaredRelationKind;
+
+export type Granularity = 'project' | 'namespace' | 'type';
 
 export const PROTOCOL_VERSION = 2;
 

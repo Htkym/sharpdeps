@@ -270,17 +270,16 @@ export function createViewerApp(root: HTMLElement, options: ViewerAppOptions = {
     format: 'mermaid' | 'svg' | 'png' | 'json',
     copy?: boolean
   ): Promise<void> {
-    if (state.queryMetadata) {
-      if (format === 'json' && state.projection && state.projectionRequestId)
-        options.onExport?.(format, undefined, copy);
-      else
-        dispatch({
-          type: 'errorRaised',
-          code: 'query.unsupportedOperation',
-          message: tr('This operation is unavailable for saved index.')
-        });
+    if (state.queryMetadata && (!state.projection || !state.projectionRequestId)) {
+      dispatch({
+        type: 'errorRaised',
+        code: 'query.unsupportedOperation',
+        message: tr('This operation is unavailable for saved index.')
+      });
       return;
     }
+    const projection = state.projection;
+    const pin = state.projectionRequestId;
     try {
       if (format === 'svg' || format === 'png') {
         const view = graphView();
@@ -292,11 +291,13 @@ export function createViewerApp(root: HTMLElement, options: ViewerAppOptions = {
           { ...state.projection, nodes: visible.nodes, edges: visible.edges },
           scopeLabel(state)
         );
+        if (projection !== state.projection || pin !== state.projectionRequestId) return;
         const notes = imageMetadata(state);
         const data = format === 'svg' ? view.exportSvg(notes) : await view.exportPng(notes);
         if (!data)
           throw new Error(tr('The layout is not ready. Try again after the graph appears.'));
-        options.onExport?.(format, data);
+        if (projection === state.projection && pin === state.projectionRequestId)
+          options.onExport?.(format, data);
       } else options.onExport?.(format, undefined, copy);
     } catch (error) {
       dispatch({ type: 'errorRaised', code: 'export.failed', message: String(error) });
@@ -744,17 +745,12 @@ function renderTopBar(elements: ShellElements, state: ViewState): void {
     typeOption.title = state.capabilities.typeGraph ? '' : tr('Type analysis requires Semantic');
     typeOption.textContent = tr(state.queryMetadata ? 'Symbols' : 'Type');
   }
-  for (const option of elements.granularitySelect.querySelectorAll<HTMLOptionElement>('option'))
-    if (option.value !== 'type') option.disabled = !!state.queryMetadata;
   const savedExportPending =
     !!state.queryMetadata && (!state.projection || !state.projectionRequestId);
   elements.exportButton.disabled = elements.copyButton.disabled = savedExportPending;
   elements.exportButton.title = elements.copyButton.title = savedExportPending
     ? tr('This operation is unavailable for saved index.')
     : '';
-  for (const item of elements.exportMenu.querySelectorAll<HTMLButtonElement>('button'))
-    item.hidden = !!state.queryMetadata && item.id !== 'sd-export-json';
-  elements.imageTools.hidden = !!state.queryMetadata;
   const controls = elements.filterControls;
   const saved = !!state.queryMetadata;
   controls.resultKinds.parentElement!.hidden = !saved;

@@ -1,0 +1,3405 @@
+{
+  "product_commit": "b68b6dfedc78d629b4c202b72436f243d1cb12f0",
+  "packages": {
+    "cli": {
+      "file": "SharpDeps.2.0.0.nupkg",
+      "bytes": 9652401,
+      "sha256": "82c9159dfaa4b93dfa094af7b18ebb401875b516590cd92cdb56db80f11458ce",
+      "version": "2.0.0"
+    },
+    "vsix": {
+      "file": "sharpdeps-2.0.0.vsix",
+      "bytes": 11070322,
+      "sha256": "d1cdf17862fc389773a81c02050145b4e096234c8782f8ad02c1358f377d0cb7",
+      "version": "2.0.0"
+    },
+    "shared_files": 32,
+    "syntamark_version": "3.0.0",
+    "syntamark_dll_sha256": "b48739f3753eb4e98827a49c21913957e57c1cac50be159df834cb6407b17c6a",
+    "syntamark_source_package_sha256": "31e4fbdd15c364ca8cabef56a0c97cd0c89dcc491f3e70464979a9b2a75d5a6a",
+    "syntamark_package_sha256": "f140c7857d5b4975599dbe36fbe7c3d67a9a72d94eedcceb6839aadf6fcb0350"
+  },
+  "windows": {
+    "fixture": {
+      "files": 2029,
+      "nodes": 40109,
+      "edges": 152705
+    },
+    "full_ms": 7715.13,
+    "standalone_body_ms": [303.79, 310.76, 857.54, 775.05, 806.04],
+    "standalone_edges": [152705, 152705, 152705, 152706, 152706, 152705],
+    "standalone_markdown_ms": [438.32, 441.68, 425.07, 446.57],
+    "worktree": {
+      "files": 2030,
+      "nodes": 38696,
+      "edges": 118084,
+      "ms": 1013.63,
+      "bytes": 159744,
+      "main_symbols": 38694,
+      "main_edges": 118082,
+      "main": "563238ac9d07b234ee9104995e5c87481a7ec0174fae03bd02505ca0f1eb0e82"
+    },
+    "mcp": [
+      {
+        "rebuilt": true,
+        "initial_sync_ms": 7894.5039,
+        "first_impact_ms": 18.0726,
+        "watcher_joins": 0,
+        "warmup_ms": {
+          "markdown": [25.0744, 24.7551, 18.4284, 23.1608, 22.1084],
+          "bindings": [100.1784, 21.0023, 20.7604, 40.0917, 34.2198],
+          "two_documents": [29.3331, 26.2937, 34.6777, 37.7045, 30.3205],
+          "body": [240.9799, 169.4477, 137.1271, 114.8779, 118.9443],
+          "impact": [1.2151, 1.4331, 0.8451, 0.7384, 0.9673]
+        },
+        "samples_ms": {
+          "markdown": [
+            28.2438, 25.6917, 24.8452, 24.479, 36.3732, 20.112, 19.1029, 20.005, 23.4096, 18.3126,
+            22.8882, 26.8305, 18.8635, 35.3461, 24.3438, 19.872, 19.0361, 20.8912, 22.1482, 20.3789
+          ],
+          "bindings": [
+            33.2991, 21.9932, 22.7121, 27.0996, 26.3349, 21.1531, 25.1697, 22.3312, 23.6188,
+            24.4937, 24.7066, 20.1039, 23.224, 20.7906, 23.0135, 24.1875, 24.0495, 20.126, 19.6499,
+            22.9628
+          ],
+          "two_documents": [
+            29.5965, 20.8495, 21.4899, 23.2633, 27.7777, 21.7608, 26.8254, 33.5976, 29.2494,
+            34.0855, 23.7656, 24.8454, 22.4504, 21.8356, 24.4516, 25.6527, 28.3027, 23.4194,
+            22.6164, 29.6476
+          ],
+          "body": [
+            113.748, 138.35, 114.3199, 142.3655, 129.1785, 139.0445, 140.0718, 106.8098, 143.954,
+            122.4911, 129.1184, 132.916, 149.6248, 115.5169, 136.8569, 117.2591, 113.0585, 129.708,
+            118.7565, 117.3387
+          ],
+          "impact": [
+            1.0819, 1.2763, 0.7632, 1.1245, 0.9128, 1.3881, 0.8053, 0.7094, 0.7684, 0.7532, 0.7736,
+            1.0366, 1.3509, 0.6832, 0.6696, 0.8117, 1.0252, 0.7803, 0.7363, 0.7746
+          ]
+        }
+      },
+      {
+        "rebuilt": false,
+        "initial_sync_ms": 201.5048,
+        "first_impact_ms": 43.1614,
+        "watcher_joins": 0,
+        "warmup_ms": {
+          "markdown": [44.3395, 26.4123, 37.1244, 22.2681, 35.7464],
+          "bindings": [237.0305, 25.5527, 33.061, 24.0501, 33.6618],
+          "two_documents": [40.4042, 32.3739, 31.2793, 20.7421, 25.965],
+          "body": [664.1547, 200.1137, 135.6297, 180.9087, 103.9989],
+          "impact": [2.2994, 0.7391, 0.7963, 0.9804, 0.7259]
+        },
+        "samples_ms": {
+          "markdown": [
+            26.52, 20.3258, 18.5747, 23.7542, 31.5914, 29.4288, 24.1415, 28.8202, 29.4843, 26.4185,
+            19.3948, 29.7709, 21.0123, 25.6788, 25.5764, 28.8495, 30.8413, 22.7879, 23.1856, 24.4182
+          ],
+          "bindings": [
+            24.3775, 23.2968, 25.8067, 34.4546, 21.0031, 23.4545, 28.6462, 30.5655, 27.2686,
+            76.7428, 24.7529, 28.6669, 22.7526, 30.18, 23.5537, 24.8878, 32.8277, 24.6557, 27.2823,
+            27.048
+          ],
+          "two_documents": [
+            28.7964, 27.975, 20.3598, 22.2287, 22.2481, 26.7453, 23.1941, 24.5022, 33.6044, 24.1204,
+            25.93, 24.88, 30.0665, 30.3361, 27.1437, 38.8375, 28.1211, 32.1505, 19.4257, 20.9344
+          ],
+          "body": [
+            147.5784, 158.9451, 109.9443, 136.9514, 109.2869, 119.3107, 142.8948, 131.688, 133.5614,
+            153.1136, 135.9985, 126.4125, 145.2697, 113.0378, 115.4471, 145.9294, 138.9779,
+            147.1666, 118.7377, 139.6871
+          ],
+          "impact": [
+            1.2469, 1.0829, 1.6025, 1.5638, 0.7324, 0.7185, 0.7375, 0.6517, 0.6378, 0.6093, 0.8947,
+            2.2837, 0.5899, 1.1607, 0.7374, 0.6165, 0.8604, 2.6201, 0.5553, 0.8774
+          ]
+        }
+      }
+    ],
+    "automatic": [
+      {
+        "path": "Guide0.md",
+        "warmup_ms": [363.744, 66.1419, 65.1942, 53.9375, 68.1752],
+        "samples_ms": [
+          72.0473, 61.2975, 54.8234, 43.0177, 52.4229, 48.917, 50.3444, 50.7382, 49.6242, 52.4259,
+          54.1534, 49.9522, 44.5041, 42.6294, 44.8389, 53.6218, 45.5291, 57.8642, 60.3409, 49.6334
+        ]
+      },
+      {
+        "path": "Area25/Device25.cs",
+        "warmup_ms": [764.9134, 241.0236, 239.9253, 212.8003, 225.2146],
+        "samples_ms": [
+          234.6038, 216.9943, 211.791, 200.8284, 214.4928, 199.3204, 204.489, 191.5812, 186.8326,
+          186.6399, 200.7506, 185.4709, 184.7358, 187.4698, 205.0751, 190.6564, 198.7969, 220.4165,
+          209.994, 175.7131
+        ]
+      }
+    ],
+    "dirty": {
+      "tools_and_instructions_bytes": 4562,
+      "impact_bytes": 470,
+      "impact": {
+        "epoch": 1,
+        "mode": "local",
+        "affectedTests": ["Area25.DashboardTests"],
+        "affectedEndpoints": ["GET /dashboard"],
+        "affectedDocs": [
+          "Guide5.md",
+          "Guide19.md",
+          "Guide13.md",
+          "Guide12.md",
+          "Guide22.md",
+          "Guide2.md",
+          "Guide21.md",
+          "Guide25.md",
+          "Guide10.md",
+          "Guide24.md",
+          "Guide16.md",
+          "Guide3.md",
+          "Guide14.md",
+          "Guide0.md",
+          "Guide23.md",
+          "Guide18.md",
+          "Guide4.md",
+          "Guide1.md",
+          "Guide15.md",
+          "Guide9.md",
+          "Guide7.md",
+          "Guide17.md",
+          "Guide6.md",
+          "Guide11.md",
+          "Guide8.md",
+          "Guide20.md"
+        ],
+        "truncated": false
+      },
+      "first_impact_ms": 117.9528,
+      "warmup_edits": 4,
+      "measured_edits": 20,
+      "samples_ms": {
+        "read": [
+          0.8778, 0.6437, 0.7574, 0.5953, 1.393, 0.5984, 3.7252, 1.2729, 1.9505, 1.2389, 1.7385,
+          0.6384, 0.7379, 0.7356, 2.1286, 0.6145, 1.2746, 0.8267, 0.943, 0.6554
+        ],
+        "inspect": [
+          0.8108, 0.9856, 0.7001, 0.729, 0.764, 0.982, 2.2519, 1.9194, 0.8847, 0.9023, 0.8307,
+          1.503, 0.7538, 0.9568, 1.6402, 1.0351, 0.7074, 1.122, 0.8005, 0.9125
+        ],
+        "impact_symbol": [
+          1.138, 0.422, 0.4662, 0.4412, 0.4512, 2.3556, 1.0553, 0.4831, 1.0142, 0.3726, 0.4318,
+          0.3739, 0.495, 0.7231, 1.2315, 0.7999, 0.4875, 1.147, 0.4876, 0.4435
+        ],
+        "impact_file": [
+          0.6022, 0.92, 0.5788, 0.469, 0.3915, 2.3379, 1.0036, 1.1474, 0.6065, 0.8241, 0.3901,
+          0.4874, 0.6271, 2.2892, 0.955, 0.9669, 0.4122, 0.522, 0.3688, 0.5474
+        ]
+      }
+    },
+    "full_stack_edge_counts": [214, 213, 214],
+    "windows-check": {
+      "file": "SharpDeps.2.0.0.nupkg",
+      "bytes": 9652401,
+      "sha256": "82c9159dfaa4b93dfa094af7b18ebb401875b516590cd92cdb56db80f11458ce",
+      "version": "2.0.0",
+      "installedBytes": 39820688,
+      "initializeMs": 323.4495,
+      "toolsListMs": 324.7136,
+      "schemaBytes": 4562,
+      "cold": "tier2-full (epoch: 1) 6 files, 12 symbols, 1 edges",
+      "syncResult": "tier1a-local (epoch: 2) 6 files, 12 symbols, 1 edges",
+      "concurrentReads": 20,
+      "crossRead": {
+        "fromMcpEpoch": 1,
+        "fromCliEpoch": 5,
+        "tools": ["locate", "inspect", "relations", "read"]
+      },
+      "toolsListLimitMs": 180,
+      "passed": false
+    },
+    "vsix": {
+      "version": "1.149.0",
+      "saved-source": [
+        "loads the installed VSIX",
+        "opens the CLI generation without re-indexing",
+        "switches between project, namespace and type views within one generation",
+        "opens the verified Utf8 declaration",
+        "opens the verified Utf8Bom declaration",
+        "opens the verified Utf16Le declaration",
+        "opens the verified Utf16Be declaration",
+        "marks the saved generation stale and refreshes after a CLI change"
+      ],
+      "trust": [
+        "loads the installed VSIX",
+        "untrusted workspace blocks project evaluation and index creation"
+      ]
+    },
+    "self_impact": {
+      "default": [
+        {
+          "symbol": "SharpDeps.Index.IndexSnapshot",
+          "ms": 0.4219,
+          "tests": 15,
+          "bytes": 1300,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Index.IndexStoreException..ctor",
+          "ms": 0.62,
+          "tests": 14,
+          "bytes": 1430,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessEdge",
+          "ms": 0.4496,
+          "tests": 23,
+          "bytes": 1884,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessNode",
+          "ms": 0.6139,
+          "tests": 23,
+          "bytes": 1914,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Cli.CliFailure..ctor",
+          "ms": 3.5547,
+          "tests": 7,
+          "bytes": 874,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphEnvelope",
+          "ms": 0.6875,
+          "tests": 23,
+          "bytes": 1997,
+          "truncated": true
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessLocation",
+          "ms": 0.5812,
+          "tests": 22,
+          "bytes": 1805,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Index.IndexSnapshot.Graph",
+          "ms": 0.4339,
+          "tests": 15,
+          "bytes": 1300,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessSymbolOccurrence",
+          "ms": 0.3763,
+          "tests": 18,
+          "bytes": 1624,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphEnvelope.Nodes",
+          "ms": 0.3935,
+          "tests": 23,
+          "bytes": 1869,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphEnvelope.WorkspaceId",
+          "ms": 0.3672,
+          "tests": 21,
+          "bytes": 1750,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Roslyn.Symbols.SymbolIndexInput",
+          "ms": 0.3386,
+          "tests": 13,
+          "bytes": 1087,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessVariant",
+          "ms": 0.4362,
+          "tests": 17,
+          "bytes": 1525,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphEnvelope.Generation",
+          "ms": 0.4903,
+          "tests": 22,
+          "bytes": 1793,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphJsonContext.TryGetTypeInfoForRuntimeCustomConverter",
+          "ms": 0.3464,
+          "tests": 0,
+          "bytes": 137,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphEnvelope.SymbolOccurrences",
+          "ms": 0.4411,
+          "tests": 23,
+          "bytes": 1852,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessExtensionBinding",
+          "ms": 0.4169,
+          "tests": 15,
+          "bytes": 1167,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessHttpGetDeclaration",
+          "ms": 0.3945,
+          "tests": 16,
+          "bytes": 1230,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphEnvelope.Edges",
+          "ms": 0.3975,
+          "tests": 23,
+          "bytes": 1909,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessNode.Id",
+          "ms": 0.5932,
+          "tests": 19,
+          "bytes": 1699,
+          "truncated": false
+        }
+      ],
+      "limit_256": [
+        {
+          "symbol": "SharpDeps.Index.IndexSnapshot",
+          "ms": 0.3783,
+          "tests": 15,
+          "bytes": 1300,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Index.IndexStoreException..ctor",
+          "ms": 0.3498,
+          "tests": 14,
+          "bytes": 1430,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessEdge",
+          "ms": 0.3729,
+          "tests": 23,
+          "bytes": 1884,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessNode",
+          "ms": 0.3453,
+          "tests": 23,
+          "bytes": 1914,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Cli.CliFailure..ctor",
+          "ms": 0.299,
+          "tests": 7,
+          "bytes": 874,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphEnvelope",
+          "ms": 0.3276,
+          "tests": 23,
+          "bytes": 2181,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessLocation",
+          "ms": 0.2964,
+          "tests": 22,
+          "bytes": 1805,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Index.IndexSnapshot.Graph",
+          "ms": 0.2747,
+          "tests": 15,
+          "bytes": 1300,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessSymbolOccurrence",
+          "ms": 0.4394,
+          "tests": 18,
+          "bytes": 1624,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphEnvelope.Nodes",
+          "ms": 1.3973,
+          "tests": 23,
+          "bytes": 1869,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphEnvelope.WorkspaceId",
+          "ms": 1.4229,
+          "tests": 21,
+          "bytes": 1750,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Roslyn.Symbols.SymbolIndexInput",
+          "ms": 1.1656,
+          "tests": 13,
+          "bytes": 1087,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessVariant",
+          "ms": 1.0655,
+          "tests": 17,
+          "bytes": 1525,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphEnvelope.Generation",
+          "ms": 0.6513,
+          "tests": 22,
+          "bytes": 1793,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphJsonContext.TryGetTypeInfoForRuntimeCustomConverter",
+          "ms": 0.4204,
+          "tests": 0,
+          "bytes": 137,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphEnvelope.SymbolOccurrences",
+          "ms": 0.5006,
+          "tests": 23,
+          "bytes": 1852,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessExtensionBinding",
+          "ms": 0.4003,
+          "tests": 15,
+          "bytes": 1167,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessHttpGetDeclaration",
+          "ms": 0.4071,
+          "tests": 16,
+          "bytes": 1230,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessGraphEnvelope.Edges",
+          "ms": 0.4028,
+          "tests": 23,
+          "bytes": 1909,
+          "truncated": false
+        },
+        {
+          "symbol": "SharpDeps.Analysis.Contracts.Harness.HarnessNode.Id",
+          "ms": 0.3608,
+          "tests": 19,
+          "bytes": 1699,
+          "truncated": false
+        }
+      ]
+    },
+    "self_fixture": {
+      "files": 361,
+      "nodes": 10361,
+      "edges": 75338
+    },
+    "self_named": {
+      "ProjectVariantResolver.ResolveReferenceTarget": {
+        "ms": 64.993,
+        "tests": 12,
+        "bytes": 706,
+        "truncated": false
+      },
+      "CoordinatorWatch.Committed": {
+        "ms": 2.6299,
+        "tests": 5,
+        "bytes": 511,
+        "truncated": false
+      },
+      "CliProjectReuse.Rebind": {
+        "ms": 0.5558,
+        "tests": 6,
+        "bytes": 543,
+        "truncated": false
+      },
+      "IndexReader.ReadSnapshot": {
+        "ms": 0.5073,
+        "tests": 11,
+        "bytes": 840,
+        "truncated": false
+      },
+      "analyzer/src/SharpDeps.Index/SearchTokenizer.cs": {
+        "ms": 0.4777,
+        "tests": 12,
+        "bytes": 1242,
+        "truncated": false
+      },
+      "analyzer/src/SharpDeps.Cli/CliSemanticSession.cs": {
+        "ms": 0.4235,
+        "tests": 6,
+        "bytes": 933,
+        "truncated": false
+      },
+      "analyzer/src/SharpDeps.Analysis.Roslyn/ProjectVariantResolver.cs": {
+        "ms": 0.3502,
+        "tests": 13,
+        "bytes": 949,
+        "truncated": false
+      },
+      "SharpDeps.Index.IndexReader.ReadSnapshot": {
+        "ms": 0.33,
+        "tests": 11,
+        "bytes": 840,
+        "truncated": false
+      }
+    },
+    "secondary_thresholds": {
+      "Markdown after build": {
+        "n": 20,
+        "median_ms": 22.5182,
+        "p95_ms": 35.3461,
+        "max_ms": 36.3732,
+        "limit_ms": 50,
+        "exceeded": 0
+      },
+      "Markdown with metadata after build": {
+        "n": 20,
+        "median_ms": 23.11875,
+        "p95_ms": 27.0996,
+        "max_ms": 33.2991,
+        "limit_ms": 50,
+        "exceeded": 0
+      },
+      "Impact on edited C# after build": {
+        "n": 20,
+        "median_ms": 0.7928,
+        "p95_ms": 1.3509,
+        "max_ms": 1.3881,
+        "limit_ms": 3,
+        "exceeded": 0
+      },
+      "Markdown after restart": {
+        "n": 20,
+        "median_ms": 25.6276,
+        "p95_ms": 30.8413,
+        "max_ms": 31.5914,
+        "limit_ms": 50,
+        "exceeded": 0
+      },
+      "Markdown with metadata after restart": {
+        "n": 20,
+        "median_ms": 26.42735,
+        "p95_ms": 34.4546,
+        "max_ms": 76.7428,
+        "limit_ms": 50,
+        "exceeded": 1
+      },
+      "Impact on edited C# after restart": {
+        "n": 20,
+        "median_ms": 0.79895,
+        "p95_ms": 2.2837,
+        "max_ms": 2.6201,
+        "limit_ms": 3,
+        "exceeded": 0
+      },
+      "Automatic Markdown": {
+        "n": 20,
+        "median_ms": 50.5413,
+        "p95_ms": 61.2975,
+        "max_ms": 72.0473,
+        "limit_ms": 50,
+        "exceeded": 11
+      },
+      "Dirty read": {
+        "n": 20,
+        "median_ms": 0.85225,
+        "p95_ms": 2.1286,
+        "max_ms": 3.7252,
+        "limit_ms": 3,
+        "exceeded": 1
+      },
+      "Dirty inspect": {
+        "n": 20,
+        "median_ms": 0.9074,
+        "p95_ms": 1.9194,
+        "max_ms": 2.2519,
+        "limit_ms": 3,
+        "exceeded": 0
+      },
+      "Impact from symbol": {
+        "n": 20,
+        "median_ms": 0.48755,
+        "p95_ms": 1.2315,
+        "max_ms": 2.3556,
+        "limit_ms": 3,
+        "exceeded": 0
+      },
+      "Impact from file": {
+        "n": 20,
+        "median_ms": 0.60435,
+        "p95_ms": 2.2892,
+        "max_ms": 2.3379,
+        "limit_ms": 3,
+        "exceeded": 0
+      }
+    },
+    "routing": {
+      "client": "codex-cli 0.179.0",
+      "server_instructions": false,
+      "project_instructions": false,
+      "actions": [
+        {
+          "tool": "locate",
+          "status": "completed",
+          "arguments": {
+            "queries": ["取り込み設定"],
+            "limit": 5
+          }
+        },
+        {
+          "tool": "shell",
+          "status": "failed"
+        },
+        {
+          "tool": "locate",
+          "status": "completed",
+          "arguments": {
+            "queries": ["機器管理"],
+            "limit": 3
+          }
+        },
+        {
+          "tool": "read",
+          "status": "failed",
+          "arguments": {
+            "targets": ["Guide4.md", "#35759"],
+            "endLine": 26,
+            "maxChars": 1300
+          }
+        },
+        {
+          "tool": "read",
+          "status": "completed",
+          "arguments": {
+            "targets": ["#4084", "#35759"],
+            "endLine": 26,
+            "maxChars": 1600
+          }
+        }
+      ],
+      "first_result": [
+        "section 取り込み設定 5 [#4108] at Guide4.md:23-26",
+        "  -> class Area9.Device9 [#35759] at Area9/Device9.cs:2-21"
+      ],
+      "verified_answer": ["Guide4.md:23-26", "Area9/Device9.cs:2-21"],
+      "failures": [
+        "Read-only shell approval was unavailable",
+        "SYMBOL_AMBIGUOUS for Guide4.md resolved by document ID"
+      ]
+    }
+  },
+  "linux": {
+    "fixture": {
+      "files": 2029,
+      "nodes": 40109,
+      "edges": 152705
+    },
+    "full_ms": 6469.83,
+    "standalone_body_ms": [232.18, 228.51, 782.14, 731.14, 793.11],
+    "standalone_edges": [152705, 152705, 152705, 152706, 152706, 152705],
+    "standalone_markdown_ms": [364.25, 371.92, 390.92, 334.35],
+    "worktree": {
+      "files": 2030,
+      "nodes": 38696,
+      "edges": 118084,
+      "ms": 605.42,
+      "bytes": 159744,
+      "main_symbols": 38694,
+      "main_edges": 118082,
+      "main": "c9499da42c624b63c51090455068b09b6ddf83caf171a1099bde07bfbe21c014"
+    },
+    "mcp": [
+      {
+        "rebuilt": true,
+        "initial_sync_ms": 12902.364898,
+        "first_impact_ms": 13.843489,
+        "watcher_joins": 0,
+        "warmup_ms": {
+          "markdown": [19.275425, 17.332747, 22.165789, 15.735391, 13.188866],
+          "bindings": [95.106819, 13.497061, 16.144396, 23.458451, 19.040508],
+          "two_documents": [24.645999, 18.20586, 24.370375, 24.284205, 15.921529],
+          "body": [235.040297, 78.473326, 76.682396, 96.390765, 65.443187],
+          "impact": [1.400964, 1.813544, 0.83606, 0.685934, 1.00391]
+        },
+        "samples_ms": {
+          "markdown": [
+            12.570775, 20.092925, 11.771417, 14.616788, 15.938347, 15.355303, 14.725021, 13.250641,
+            11.673662, 15.275034, 12.818324, 13.020968, 11.5488, 15.775107, 12.466698, 11.092801,
+            13.556794, 13.663664, 16.314339, 21.049347
+          ],
+          "bindings": [
+            14.03616, 18.78165, 17.268897, 15.934324, 14.696865, 13.026881, 17.540972, 15.083445,
+            19.072425, 22.04273, 11.216395, 11.630776, 18.426575, 13.519201, 16.329614, 12.575097,
+            12.030396, 13.495394, 16.564451, 18.777881
+          ],
+          "two_documents": [
+            12.999428, 20.985118, 15.545055, 14.686908, 13.553178, 18.118491, 18.061165, 16.358841,
+            17.496937, 18.118415, 13.07502, 14.014124, 15.260363, 13.711088, 15.111728, 17.043942,
+            13.418178, 13.373178, 12.873, 14.91653
+          ],
+          "body": [
+            84.643854, 74.715693, 65.904662, 68.277297, 78.159159, 61.832092, 77.760653, 67.603045,
+            88.702398, 67.821789, 111.183837, 89.894614, 112.186149, 73.448866, 101.662335,
+            72.747415, 81.641863, 63.390136, 83.687379, 86.609706
+          ],
+          "impact": [
+            0.623341, 1.095756, 1.617697, 0.975944, 1.111518, 0.740204, 1.845938, 1.238252,
+            0.904061, 1.40112, 1.038064, 1.233231, 1.14086, 0.705339, 0.724329, 0.845845, 0.721826,
+            1.17388, 1.299251, 0.911708
+          ]
+        }
+      },
+      {
+        "rebuilt": false,
+        "initial_sync_ms": 124.651816,
+        "first_impact_ms": 28.74127,
+        "watcher_joins": 1,
+        "warmup_ms": {
+          "markdown": [17.992565, 14.328263, 26.089564, 18.372767, 11.923288],
+          "bindings": [232.660692, 20.581445, 17.057416, 14.176096, 16.821242],
+          "two_documents": [26.831911, 23.879001, 39.206136, 19.167888, 13.730017],
+          "body": [712.347259, 285.28808, 236.960487, 79.355864, 102.373273],
+          "impact": [2.955758, 1.506178, 1.40509, 1.511758, 1.426202]
+        },
+        "samples_ms": {
+          "markdown": [
+            11.762001, 26.630368, 12.048908, 19.427632, 18.522098, 32.625332, 23.700463, 18.903417,
+            11.988596, 17.181903, 23.997148, 10.143625, 17.517747, 11.590366, 11.893612, 22.727169,
+            19.901942, 11.787129, 13.843519, 18.399789
+          ],
+          "bindings": [
+            17.092612, 12.916823, 17.949187, 15.342951, 15.533861, 17.839856, 21.423327, 17.82533,
+            18.573121, 16.194386, 19.631363, 15.21397, 36.48705, 10.616681, 25.468403, 11.781539,
+            14.299858, 14.181573, 32.281201, 19.521526
+          ],
+          "two_documents": [
+            14.949342, 21.73574, 16.208542, 19.263019, 15.107653, 12.693218, 16.787329, 15.345764,
+            12.45071, 15.401766, 14.449857, 24.799987, 12.913065, 16.30874, 12.312468, 14.495651,
+            15.542594, 28.923399, 28.377102, 14.880816
+          ],
+          "body": [
+            210.150122, 227.839394, 234.330759, 120.866957, 82.327537, 76.952822, 87.376052,
+            76.347164, 76.917671, 80.465972, 82.436842, 67.661257, 72.185229, 64.158569, 65.100785,
+            71.168134, 71.671111, 66.159688, 77.140333, 77.464286
+          ],
+          "impact": [
+            1.283975, 0.751352, 3.34468, 0.716221, 0.829756, 0.762505, 0.806849, 0.753287, 0.660749,
+            2.507947, 0.636522, 0.759576, 0.65864, 0.532381, 0.89612, 0.567391, 1.515809, 0.772064,
+            1.117334, 0.665551
+          ]
+        }
+      }
+    ],
+    "automatic": [
+      {
+        "path": "Guide0.md",
+        "warmup_ms": [244.123607, 53.34126, 51.970799, 44.514503, 52.081229],
+        "samples_ms": [
+          44.168072, 40.731023, 68.173387, 29.502403, 39.101029, 34.301177, 44.439962, 39.741494,
+          34.710466, 35.819317, 33.914111, 36.746816, 43.576069, 32.51042, 33.483477, 42.735318,
+          26.981822, 35.746414, 28.028072, 34.251603
+        ]
+      },
+      {
+        "path": "Area25/Device25.cs",
+        "warmup_ms": [807.609079, 199.221104, 189.830944, 171.581529, 157.775392],
+        "samples_ms": [
+          165.497482, 160.72372, 164.313803, 148.73514, 204.259946, 173.484237, 169.992417,
+          169.647295, 168.465959, 169.441397, 175.800313, 147.08561, 183.719008, 148.614106,
+          161.558581, 173.740462, 191.75288, 156.097477, 152.93531, 148.006831
+        ]
+      }
+    ],
+    "dirty": {
+      "tools_and_instructions_bytes": 4562,
+      "impact_bytes": 470,
+      "impact": {
+        "epoch": 1,
+        "mode": "local",
+        "affectedTests": ["Area25.DashboardTests"],
+        "affectedEndpoints": ["GET /dashboard"],
+        "affectedDocs": [
+          "Guide2.md",
+          "Guide1.md",
+          "Guide14.md",
+          "Guide0.md",
+          "Guide12.md",
+          "Guide15.md",
+          "Guide18.md",
+          "Guide10.md",
+          "Guide3.md",
+          "Guide16.md",
+          "Guide25.md",
+          "Guide22.md",
+          "Guide5.md",
+          "Guide4.md",
+          "Guide13.md",
+          "Guide24.md",
+          "Guide23.md",
+          "Guide17.md",
+          "Guide7.md",
+          "Guide20.md",
+          "Guide21.md",
+          "Guide8.md",
+          "Guide6.md",
+          "Guide9.md",
+          "Guide19.md",
+          "Guide11.md"
+        ],
+        "truncated": false
+      },
+      "first_impact_ms": 133.126856,
+      "warmup_edits": 4,
+      "measured_edits": 20,
+      "samples_ms": {
+        "read": [
+          0.920629, 0.674003, 1.127509, 0.753184, 1.191831, 0.634322, 1.143527, 0.831836, 1.069639,
+          0.802026, 1.194143, 0.965087, 0.987248, 0.853531, 0.894351, 0.647089, 1.053909, 0.768057,
+          1.25823, 1.146651
+        ],
+        "inspect": [
+          1.000667, 1.011405, 0.765114, 0.868812, 0.716102, 0.865511, 0.952096, 1.520204, 1.199718,
+          1.19998, 2.33485, 1.232019, 1.2566, 1.059349, 1.120331, 0.912342, 1.037148, 1.057816,
+          1.036916, 1.764821
+        ],
+        "impact_symbol": [
+          0.788616, 0.668172, 0.451775, 0.699469, 0.617825, 0.562889, 0.827746, 0.579245, 0.80151,
+          0.670346, 0.869074, 0.934369, 0.747105, 0.647981, 0.863906, 0.533592, 0.656775, 0.629867,
+          0.686013, 1.449303
+        ],
+        "impact_file": [
+          0.540789, 0.52686, 0.635405, 0.708407, 0.606637, 0.87535, 2.040513, 0.708665, 0.846608,
+          0.786164, 0.928352, 1.011656, 0.743081, 0.831602, 0.701526, 0.621972, 0.666399, 0.893128,
+          0.732936, 0.996951
+        ]
+      }
+    },
+    "full_stack_edge_counts": [214, 213, 214],
+    "linux-check": {
+      "file": "SharpDeps.2.0.0.nupkg",
+      "bytes": 9652401,
+      "sha256": "82c9159dfaa4b93dfa094af7b18ebb401875b516590cd92cdb56db80f11458ce",
+      "version": "2.0.0",
+      "installedBytes": 39778178,
+      "initializeMs": 36.785947,
+      "toolsListMs": 38.650561,
+      "schemaBytes": 4562,
+      "cold": "tier2-full (epoch: 1) 6 files, 12 symbols, 1 edges",
+      "syncResult": "tier1a-local (epoch: 2) 6 files, 12 symbols, 1 edges",
+      "concurrentReads": 20,
+      "crossRead": {
+        "fromMcpEpoch": 1,
+        "fromCliEpoch": 5,
+        "tools": ["locate", "inspect", "relations", "read"]
+      },
+      "freshIdleRss": 35942400,
+      "loadedRss": 328773632,
+      "toolsListLimitMs": 180,
+      "passed": true
+    },
+    "secondary_thresholds": {
+      "Markdown after build": {
+        "n": 20,
+        "median_ms": 13.610229,
+        "p95_ms": 20.092925,
+        "max_ms": 21.049347,
+        "limit_ms": 50,
+        "exceeded": 0
+      },
+      "Markdown with metadata after build": {
+        "n": 20,
+        "median_ms": 15.508885,
+        "p95_ms": 19.072425,
+        "max_ms": 22.04273,
+        "limit_ms": 50,
+        "exceeded": 0
+      },
+      "Impact on edited C# after build": {
+        "n": 20,
+        "median_ms": 1.06691,
+        "p95_ms": 1.617697,
+        "max_ms": 1.845938,
+        "limit_ms": 3,
+        "exceeded": 0
+      },
+      "Markdown after restart": {
+        "n": 20,
+        "median_ms": 17.958768,
+        "p95_ms": 26.630368,
+        "max_ms": 32.625332,
+        "limit_ms": 50,
+        "exceeded": 0
+      },
+      "Markdown with metadata after restart": {
+        "n": 20,
+        "median_ms": 17.458971,
+        "p95_ms": 32.281201,
+        "max_ms": 36.48705,
+        "limit_ms": 50,
+        "exceeded": 0
+      },
+      "Impact on edited C# after restart": {
+        "n": 20,
+        "median_ms": 0.761041,
+        "p95_ms": 2.507947,
+        "max_ms": 3.34468,
+        "limit_ms": 3,
+        "exceeded": 1
+      },
+      "Automatic Markdown": {
+        "n": 20,
+        "median_ms": 35.782865,
+        "p95_ms": 44.439962,
+        "max_ms": 68.173387,
+        "limit_ms": 50,
+        "exceeded": 1
+      },
+      "Dirty read": {
+        "n": 20,
+        "median_ms": 0.942858,
+        "p95_ms": 1.194143,
+        "max_ms": 1.25823,
+        "limit_ms": 3,
+        "exceeded": 0
+      },
+      "Dirty inspect": {
+        "n": 20,
+        "median_ms": 1.047482,
+        "p95_ms": 1.764821,
+        "max_ms": 2.33485,
+        "limit_ms": 3,
+        "exceeded": 0
+      },
+      "Impact from symbol": {
+        "n": 20,
+        "median_ms": 0.678179,
+        "p95_ms": 0.934369,
+        "max_ms": 1.449303,
+        "limit_ms": 3,
+        "exceeded": 0
+      },
+      "Impact from file": {
+        "n": 20,
+        "median_ms": 0.738009,
+        "p95_ms": 1.011656,
+        "max_ms": 2.040513,
+        "limit_ms": 3,
+        "exceeded": 0
+      }
+    }
+  },
+  "jellyfin": {
+    "commit": "83d0d0e7f76e23e2e085c8ff67d28b772d35967d",
+    "projects": 41,
+    "fixture": {
+      "files": 2404,
+      "nodes": 31105,
+      "edges": 283692
+    },
+    "full_ms": 25293.2,
+    "standalone_body_ms": [440.66, 400.29, 359.88, 394.11, 409.09, 367.07],
+    "warmup_ms": [219.8322, 151.4593, 155.5568, 201.0517],
+    "samples_ms": [
+      170.6863, 140.8004, 130.6623, 155.9003, 156.8237, 173.8641, 181.5095, 165.9244, 155.9604,
+      141.407, 153.9778, 133.9815, 122.167, 135.7611, 130.7395, 115.3142, 139.5702, 110.9635,
+      118.7832, 118.7539
+    ],
+    "restore_ms": 109.2488,
+    "impact": {
+      "warmup_ms": [19.7255, 2.7218, 1.2401, 0.5843],
+      "queries": [
+        {
+          "symbol": "MediaBrowser.Controller.Entities.BaseItem",
+          "ms": 1.8859,
+          "bytes": 1992,
+          "truncated": true,
+          "limit_256_ms": 2.2272,
+          "limit_256_truncated": false,
+          "affectedTests": 129,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 220,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "Jellyfin.Database.Implementations.Entities.User",
+          "ms": 1.9996,
+          "bytes": 1999,
+          "truncated": true,
+          "limit_256_ms": 3.1649,
+          "limit_256_truncated": true,
+          "affectedTests": 135,
+          "shown_affectedTests": 20,
+          "affectedEndpoints": 256,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.BaseItem.Id",
+          "ms": 1.8427,
+          "bytes": 1982,
+          "truncated": true,
+          "limit_256_ms": 2.2148,
+          "limit_256_truncated": false,
+          "affectedTests": 121,
+          "shown_affectedTests": 17,
+          "affectedEndpoints": 219,
+          "shown_affectedEndpoints": 16,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Library.ILibraryManager",
+          "ms": 1.7998,
+          "bytes": 1983,
+          "truncated": true,
+          "limit_256_ms": 2.06,
+          "limit_256_truncated": false,
+          "affectedTests": 117,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 220,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "Jellyfin.Database.Implementations.JellyfinDbContext",
+          "ms": 2.0185,
+          "bytes": 1985,
+          "truncated": true,
+          "limit_256_ms": 1.9579,
+          "limit_256_truncated": false,
+          "affectedTests": 127,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 254,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.InternalItemsQuery",
+          "ms": 1.7962,
+          "bytes": 1995,
+          "truncated": true,
+          "limit_256_ms": 1.7512,
+          "limit_256_truncated": false,
+          "affectedTests": 115,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 175,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Model.IO.IFileSystem",
+          "ms": 2.0259,
+          "bytes": 1997,
+          "truncated": true,
+          "limit_256_ms": 1.8929,
+          "limit_256_truncated": false,
+          "affectedTests": 120,
+          "shown_affectedTests": 17,
+          "affectedEndpoints": 201,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.BaseItem.Path",
+          "ms": 1.9211,
+          "bytes": 1985,
+          "truncated": true,
+          "limit_256_ms": 1.529,
+          "limit_256_truncated": false,
+          "affectedTests": 114,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 206,
+          "shown_affectedEndpoints": 21,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Configuration.IServerConfigurationManager",
+          "ms": 1.7503,
+          "bytes": 1991,
+          "truncated": true,
+          "limit_256_ms": 1.9822,
+          "limit_256_truncated": false,
+          "affectedTests": 131,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 226,
+          "shown_affectedEndpoints": 21,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "MediaBrowser.Model.Entities.ImageType",
+          "ms": 1.5242,
+          "bytes": 2001,
+          "truncated": true,
+          "limit_256_ms": 2.2539,
+          "limit_256_truncated": false,
+          "affectedTests": 109,
+          "shown_affectedTests": 16,
+          "affectedEndpoints": 160,
+          "shown_affectedEndpoints": 16,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.BaseItem.Name",
+          "ms": 1.7106,
+          "bytes": 1973,
+          "truncated": true,
+          "limit_256_ms": 1.6597,
+          "limit_256_truncated": false,
+          "affectedTests": 119,
+          "shown_affectedTests": 17,
+          "affectedEndpoints": 208,
+          "shown_affectedEndpoints": 17,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.Folder",
+          "ms": 1.9763,
+          "bytes": 1984,
+          "truncated": true,
+          "limit_256_ms": 1.6541,
+          "limit_256_truncated": false,
+          "affectedTests": 113,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 202,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Model.Dto.MediaSourceInfo",
+          "ms": 1.7445,
+          "bytes": 1954,
+          "truncated": true,
+          "limit_256_ms": 1.9504,
+          "limit_256_truncated": false,
+          "affectedTests": 125,
+          "shown_affectedTests": 17,
+          "affectedEndpoints": 161,
+          "shown_affectedEndpoints": 16,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Session.SessionInfo",
+          "ms": 0.7446,
+          "bytes": 1995,
+          "truncated": true,
+          "limit_256_ms": 0.6079,
+          "limit_256_truncated": false,
+          "affectedTests": 21,
+          "shown_affectedTests": 17,
+          "affectedEndpoints": 61,
+          "shown_affectedEndpoints": 17,
+          "affectedDocs": 2,
+          "shown_affectedDocs": 2
+        },
+        {
+          "symbol": "MediaBrowser.Model.Querying.QueryResult<T>",
+          "ms": 1.4787,
+          "bytes": 1980,
+          "truncated": true,
+          "limit_256_ms": 1.4147,
+          "limit_256_truncated": false,
+          "affectedTests": 97,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 155,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Model.Dto.BaseItemDto",
+          "ms": 1.5289,
+          "bytes": 1991,
+          "truncated": true,
+          "limit_256_ms": 1.8531,
+          "limit_256_truncated": false,
+          "affectedTests": 122,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 166,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Library.IUserManager",
+          "ms": 1.2815,
+          "bytes": 1997,
+          "truncated": true,
+          "limit_256_ms": 1.0971,
+          "limit_256_truncated": false,
+          "affectedTests": 43,
+          "shown_affectedTests": 20,
+          "affectedEndpoints": 227,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 1,
+          "shown_affectedDocs": 1
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.Video",
+          "ms": 1.6327,
+          "bytes": 2000,
+          "truncated": true,
+          "limit_256_ms": 1.5747,
+          "limit_256_truncated": false,
+          "affectedTests": 112,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 198,
+          "shown_affectedEndpoints": 17,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Model.IO.FileSystemMetadata",
+          "ms": 1.6299,
+          "bytes": 2000,
+          "truncated": true,
+          "limit_256_ms": 1.6467,
+          "limit_256_truncated": false,
+          "affectedTests": 120,
+          "shown_affectedTests": 20,
+          "affectedEndpoints": 173,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Providers.IDirectoryService",
+          "ms": 1.5243,
+          "bytes": 1999,
+          "truncated": true,
+          "limit_256_ms": 1.7068,
+          "limit_256_truncated": false,
+          "affectedTests": 111,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 168,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Model.Entities.MediaStream",
+          "ms": 1.5593,
+          "bytes": 1981,
+          "truncated": true,
+          "limit_256_ms": 1.3968,
+          "limit_256_truncated": false,
+          "affectedTests": 122,
+          "shown_affectedTests": 17,
+          "affectedEndpoints": 136,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Library.IUserManager.GetUserById",
+          "ms": 1.0267,
+          "bytes": 1999,
+          "truncated": true,
+          "limit_256_ms": 0.8242,
+          "limit_256_truncated": false,
+          "affectedTests": 41,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 227,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 1,
+          "shown_affectedDocs": 1
+        },
+        {
+          "symbol": "MediaBrowser.Model.Globalization.ILocalizationManager",
+          "ms": 1.9783,
+          "bytes": 1998,
+          "truncated": true,
+          "limit_256_ms": 1.4493,
+          "limit_256_truncated": false,
+          "affectedTests": 122,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 154,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "Jellyfin.Extensions.GuidExtensions.IsEmpty",
+          "ms": 2.6134,
+          "bytes": 2000,
+          "truncated": true,
+          "limit_256_ms": 1.6545,
+          "limit_256_truncated": true,
+          "affectedTests": 129,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 256,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Providers.IProviderManager",
+          "ms": 1.6814,
+          "bytes": 1993,
+          "truncated": true,
+          "limit_256_ms": 1.3816,
+          "limit_256_truncated": false,
+          "affectedTests": 111,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 180,
+          "shown_affectedEndpoints": 17,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.InternalItemsQuery.IncludeItemTypes",
+          "ms": 1.5756,
+          "bytes": 1992,
+          "truncated": true,
+          "limit_256_ms": 1.3972,
+          "limit_256_truncated": false,
+          "affectedTests": 114,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 157,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "Jellyfin.Data.Enums.BaseItemKind",
+          "ms": 1.7827,
+          "bytes": 1997,
+          "truncated": true,
+          "limit_256_ms": 1.5895,
+          "limit_256_truncated": false,
+          "affectedTests": 110,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 157,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "Jellyfin.Database.Implementations.Entities.BaseItemEntity",
+          "ms": 2.0005,
+          "bytes": 1991,
+          "truncated": true,
+          "limit_256_ms": 1.9296,
+          "limit_256_truncated": false,
+          "affectedTests": 122,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 248,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.SyncPlay.IGroupStateContext",
+          "ms": 0.6003,
+          "bytes": 746,
+          "truncated": false,
+          "limit_256_ms": 0.5632,
+          "limit_256_truncated": false,
+          "affectedTests": 3,
+          "shown_affectedTests": 3,
+          "affectedEndpoints": 23,
+          "shown_affectedEndpoints": 23,
+          "affectedDocs": 2,
+          "shown_affectedDocs": 2
+        },
+        {
+          "symbol": "MediaBrowser.Common.Configuration.IApplicationPaths",
+          "ms": 1.9225,
+          "bytes": 1977,
+          "truncated": true,
+          "limit_256_ms": 2.1226,
+          "limit_256_truncated": false,
+          "affectedTests": 146,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 236,
+          "shown_affectedEndpoints": 17,
+          "affectedDocs": 5,
+          "shown_affectedDocs": 5
+        },
+        {
+          "symbol": "MediaBrowser.Model.SyncPlay.GroupStateType",
+          "ms": 0.5705,
+          "bytes": 389,
+          "truncated": false,
+          "limit_256_ms": 0.4897,
+          "limit_256_truncated": false,
+          "affectedTests": 3,
+          "shown_affectedTests": 3,
+          "affectedEndpoints": 3,
+          "shown_affectedEndpoints": 3,
+          "affectedDocs": 2,
+          "shown_affectedDocs": 2
+        },
+        {
+          "symbol": "Jellyfin.Database.Implementations.Entities.BaseItemEntity.Id",
+          "ms": 1.7041,
+          "bytes": 1988,
+          "truncated": true,
+          "limit_256_ms": 1.5925,
+          "limit_256_truncated": false,
+          "affectedTests": 119,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 188,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.TV.Episode",
+          "ms": 1.5434,
+          "bytes": 1989,
+          "truncated": true,
+          "limit_256_ms": 1.4936,
+          "limit_256_truncated": false,
+          "affectedTests": 112,
+          "shown_affectedTests": 20,
+          "affectedEndpoints": 175,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.BaseItem.LibraryManager",
+          "ms": 1.5237,
+          "bytes": 1982,
+          "truncated": true,
+          "limit_256_ms": 1.5213,
+          "limit_256_truncated": false,
+          "affectedTests": 114,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 192,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.MediaEncoding.EncodingJobInfo",
+          "ms": 0.5803,
+          "bytes": 755,
+          "truncated": false,
+          "limit_256_ms": 0.4931,
+          "limit_256_truncated": false,
+          "affectedTests": 4,
+          "shown_affectedTests": 4,
+          "affectedEndpoints": 10,
+          "shown_affectedEndpoints": 10,
+          "affectedDocs": 1,
+          "shown_affectedDocs": 1
+        },
+        {
+          "symbol": "Jellyfin.Extensions.EnumerableExtensions.Contains",
+          "ms": 1.6105,
+          "bytes": 1991,
+          "truncated": true,
+          "limit_256_ms": 1.6888,
+          "limit_256_truncated": false,
+          "affectedTests": 145,
+          "shown_affectedTests": 21,
+          "affectedEndpoints": 170,
+          "shown_affectedEndpoints": 22,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "Jellyfin.Data.Enums.CollectionType",
+          "ms": 1.5756,
+          "bytes": 1993,
+          "truncated": true,
+          "limit_256_ms": 1.4272,
+          "limit_256_truncated": false,
+          "affectedTests": 111,
+          "shown_affectedTests": 20,
+          "affectedEndpoints": 149,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Providers.MetadataResult<T>",
+          "ms": 0.7772,
+          "bytes": 1998,
+          "truncated": true,
+          "limit_256_ms": 0.7287,
+          "limit_256_truncated": false,
+          "affectedTests": 37,
+          "shown_affectedTests": 24,
+          "affectedEndpoints": 10,
+          "shown_affectedEndpoints": 10,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.InternalItemsQuery.DtoOptions",
+          "ms": 1.6967,
+          "bytes": 1990,
+          "truncated": true,
+          "limit_256_ms": 1.557,
+          "limit_256_truncated": false,
+          "affectedTests": 114,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 161,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Configuration.IServerConfigurationManager.Configuration",
+          "ms": 1.8643,
+          "bytes": 2001,
+          "truncated": true,
+          "limit_256_ms": 1.7687,
+          "limit_256_truncated": false,
+          "affectedTests": 131,
+          "shown_affectedTests": 20,
+          "affectedEndpoints": 217,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "Jellyfin.Database.Implementations.JellyfinDbContext.BaseItems",
+          "ms": 1.2322,
+          "bytes": 1977,
+          "truncated": true,
+          "limit_256_ms": 1.4002,
+          "limit_256_truncated": false,
+          "affectedTests": 94,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 70,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Library.ItemUpdateType",
+          "ms": 1.4223,
+          "bytes": 1945,
+          "truncated": true,
+          "limit_256_ms": 1.5783,
+          "limit_256_truncated": false,
+          "affectedTests": 109,
+          "shown_affectedTests": 16,
+          "affectedEndpoints": 148,
+          "shown_affectedEndpoints": 15,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.BaseItem.IndexNumber",
+          "ms": 1.5271,
+          "bytes": 1980,
+          "truncated": true,
+          "limit_256_ms": 1.7705,
+          "limit_256_truncated": false,
+          "affectedTests": 119,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 188,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Providers.MetadataRefreshOptions",
+          "ms": 1.7772,
+          "bytes": 1985,
+          "truncated": true,
+          "limit_256_ms": 1.4858,
+          "limit_256_truncated": false,
+          "affectedTests": 110,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 149,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Dto.DtoOptions",
+          "ms": 1.8363,
+          "bytes": 1997,
+          "truncated": true,
+          "limit_256_ms": 1.4748,
+          "limit_256_truncated": false,
+          "affectedTests": 116,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 180,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.TV.Series",
+          "ms": 2.4222,
+          "bytes": 2000,
+          "truncated": true,
+          "limit_256_ms": 1.4445,
+          "limit_256_truncated": false,
+          "affectedTests": 111,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 163,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "Jellyfin.Api.Helpers.RequestHelpers.GetUserId",
+          "ms": 0.6958,
+          "bytes": 1989,
+          "truncated": true,
+          "limit_256_ms": 0.4552,
+          "limit_256_truncated": false,
+          "affectedTests": 4,
+          "shown_affectedTests": 4,
+          "affectedEndpoints": 100,
+          "shown_affectedEndpoints": 62,
+          "affectedDocs": 0,
+          "shown_affectedDocs": 0
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.Audio.Audio",
+          "ms": 1.7462,
+          "bytes": 1982,
+          "truncated": true,
+          "limit_256_ms": 1.3952,
+          "limit_256_truncated": false,
+          "affectedTests": 111,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 171,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Library.ILibraryManager.GetItemById",
+          "ms": 1.9182,
+          "bytes": 1970,
+          "truncated": true,
+          "limit_256_ms": 1.6799,
+          "limit_256_truncated": false,
+          "affectedTests": 116,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 218,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Dto.DtoOptions..ctor",
+          "ms": 2.8417,
+          "bytes": 1993,
+          "truncated": true,
+          "limit_256_ms": 1.5767,
+          "limit_256_truncated": false,
+          "affectedTests": 116,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 176,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Model.Entities.MediaStream.Codec",
+          "ms": 1.2423,
+          "bytes": 1946,
+          "truncated": true,
+          "limit_256_ms": 0.8586,
+          "limit_256_truncated": false,
+          "affectedTests": 50,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 17,
+          "shown_affectedEndpoints": 17,
+          "affectedDocs": 1,
+          "shown_affectedDocs": 1
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Library.ILibraryManager.GetItemList",
+          "ms": 1.7388,
+          "bytes": 1989,
+          "truncated": true,
+          "limit_256_ms": 1.5334,
+          "limit_256_truncated": false,
+          "affectedTests": 115,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 211,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Model.Entities.ImageType.Primary",
+          "ms": 1.6121,
+          "bytes": 1984,
+          "truncated": true,
+          "limit_256_ms": 1.3316,
+          "limit_256_truncated": false,
+          "affectedTests": 109,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 153,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Common.Configuration.IConfigurationManager",
+          "ms": 1.8082,
+          "bytes": 1983,
+          "truncated": true,
+          "limit_256_ms": 1.8671,
+          "limit_256_truncated": false,
+          "affectedTests": 137,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 238,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 5,
+          "shown_affectedDocs": 5
+        },
+        {
+          "symbol": "Emby.Naming.Common.NamingOptions",
+          "ms": 1.1578,
+          "bytes": 1982,
+          "truncated": true,
+          "limit_256_ms": 1.1502,
+          "limit_256_truncated": false,
+          "affectedTests": 92,
+          "shown_affectedTests": 22,
+          "affectedEndpoints": 40,
+          "shown_affectedEndpoints": 23,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Library.IUserDataManager",
+          "ms": 1.5701,
+          "bytes": 1987,
+          "truncated": true,
+          "limit_256_ms": 1.3504,
+          "limit_256_truncated": false,
+          "affectedTests": 112,
+          "shown_affectedTests": 17,
+          "affectedEndpoints": 167,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.InternalItemsQuery..ctor",
+          "ms": 1.6817,
+          "bytes": 1992,
+          "truncated": true,
+          "limit_256_ms": 1.3913,
+          "limit_256_truncated": false,
+          "affectedTests": 115,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 172,
+          "shown_affectedEndpoints": 21,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Model.IO.FileSystemMetadata.FullName",
+          "ms": 1.6576,
+          "bytes": 1984,
+          "truncated": true,
+          "limit_256_ms": 1.4088,
+          "limit_256_truncated": false,
+          "affectedTests": 119,
+          "shown_affectedTests": 20,
+          "affectedEndpoints": 162,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.InternalItemsQuery..ctor",
+          "ms": 3.5931,
+          "bytes": 1989,
+          "truncated": true,
+          "limit_256_ms": 1.3605,
+          "limit_256_truncated": false,
+          "affectedTests": 110,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 153,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "Jellyfin.Database.Implementations.Entities.User.Id",
+          "ms": 2.6133,
+          "bytes": 1963,
+          "truncated": true,
+          "limit_256_ms": 1.9804,
+          "limit_256_truncated": true,
+          "affectedTests": 133,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 256,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.MediaEncoding.EncodingJobInfo.VideoStream",
+          "ms": 0.7652,
+          "bytes": 617,
+          "truncated": false,
+          "limit_256_ms": 0.6257,
+          "limit_256_truncated": false,
+          "affectedTests": 2,
+          "shown_affectedTests": 2,
+          "affectedEndpoints": 10,
+          "shown_affectedEndpoints": 10,
+          "affectedDocs": 0,
+          "shown_affectedDocs": 0
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.Audio.MusicAlbum",
+          "ms": 1.9361,
+          "bytes": 1974,
+          "truncated": true,
+          "limit_256_ms": 1.8066,
+          "limit_256_truncated": false,
+          "affectedTests": 110,
+          "shown_affectedTests": 20,
+          "affectedEndpoints": 162,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.InternalItemsQuery.Limit",
+          "ms": 1.5768,
+          "bytes": 1978,
+          "truncated": true,
+          "limit_256_ms": 2.6536,
+          "limit_256_truncated": false,
+          "affectedTests": 94,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 139,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.Audio.MusicArtist",
+          "ms": 1.8034,
+          "bytes": 1987,
+          "truncated": true,
+          "limit_256_ms": 1.7134,
+          "limit_256_truncated": false,
+          "affectedTests": 110,
+          "shown_affectedTests": 20,
+          "affectedEndpoints": 170,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Model.Configuration.EncodingOptions",
+          "ms": 0.9054,
+          "bytes": 1994,
+          "truncated": true,
+          "limit_256_ms": 0.7376,
+          "limit_256_truncated": false,
+          "affectedTests": 31,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 39,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "Jellyfin.Api.Extensions.ClaimsPrincipalExtensions.GetUserId",
+          "ms": 0.7162,
+          "bytes": 1986,
+          "truncated": true,
+          "limit_256_ms": 0.5077,
+          "limit_256_truncated": false,
+          "affectedTests": 5,
+          "shown_affectedTests": 5,
+          "affectedEndpoints": 210,
+          "shown_affectedEndpoints": 41,
+          "affectedDocs": 0,
+          "shown_affectedDocs": 0
+        },
+        {
+          "symbol": "MediaBrowser.Controller.IServerApplicationHost",
+          "ms": 1.7651,
+          "bytes": 1998,
+          "truncated": true,
+          "limit_256_ms": 1.4916,
+          "limit_256_truncated": false,
+          "affectedTests": 110,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 154,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.TV.Season",
+          "ms": 3.4701,
+          "bytes": 1983,
+          "truncated": true,
+          "limit_256_ms": 1.629,
+          "limit_256_truncated": false,
+          "affectedTests": 112,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 167,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.MediaEncoding.IMediaEncoder",
+          "ms": 2.5651,
+          "bytes": 1951,
+          "truncated": true,
+          "limit_256_ms": 1.311,
+          "limit_256_truncated": false,
+          "affectedTests": 112,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 96,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Model.Configuration.LibraryOptions",
+          "ms": 1.6506,
+          "bytes": 1985,
+          "truncated": true,
+          "limit_256_ms": 1.7162,
+          "limit_256_truncated": false,
+          "affectedTests": 108,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 163,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.InternalItemsQuery.Recursive",
+          "ms": 1.5464,
+          "bytes": 1981,
+          "truncated": true,
+          "limit_256_ms": 1.7813,
+          "limit_256_truncated": false,
+          "affectedTests": 109,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 132,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.MediaEncoding.EncodingJobInfo.BaseRequest",
+          "ms": 0.5079,
+          "bytes": 755,
+          "truncated": false,
+          "limit_256_ms": 0.529,
+          "limit_256_truncated": false,
+          "affectedTests": 4,
+          "shown_affectedTests": 4,
+          "affectedEndpoints": 10,
+          "shown_affectedEndpoints": 10,
+          "affectedDocs": 1,
+          "shown_affectedDocs": 1
+        },
+        {
+          "symbol": "MediaBrowser.Model.Globalization.ILocalizationManager.GetLocalizedString",
+          "ms": 1.1662,
+          "bytes": 1984,
+          "truncated": true,
+          "limit_256_ms": 0.9853,
+          "limit_256_truncated": false,
+          "affectedTests": 66,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 27,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "MediaBrowser.Model.Session.SessionMessageType",
+          "ms": 0.6335,
+          "bytes": 2001,
+          "truncated": true,
+          "limit_256_ms": 0.6275,
+          "limit_256_truncated": false,
+          "affectedTests": 16,
+          "shown_affectedTests": 16,
+          "affectedEndpoints": 33,
+          "shown_affectedEndpoints": 29,
+          "affectedDocs": 1,
+          "shown_affectedDocs": 1
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.ItemImageInfo",
+          "ms": 1.6114,
+          "bytes": 1994,
+          "truncated": true,
+          "limit_256_ms": 1.4126,
+          "limit_256_truncated": false,
+          "affectedTests": 109,
+          "shown_affectedTests": 15,
+          "affectedEndpoints": 157,
+          "shown_affectedEndpoints": 16,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "Jellyfin.Api.BaseJellyfinApiController",
+          "ms": 0.8137,
+          "bytes": 1988,
+          "truncated": true,
+          "limit_256_ms": 0.7114,
+          "limit_256_truncated": true,
+          "affectedTests": 22,
+          "shown_affectedTests": 21,
+          "affectedEndpoints": 256,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 1,
+          "shown_affectedDocs": 1
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.InternalItemsQuery.User",
+          "ms": 1.5253,
+          "bytes": 1991,
+          "truncated": true,
+          "limit_256_ms": 1.4949,
+          "limit_256_truncated": false,
+          "affectedTests": 111,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 137,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Configuration.IServerConfigurationManager.ApplicationPaths",
+          "ms": 1.6552,
+          "bytes": 1982,
+          "truncated": true,
+          "limit_256_ms": 1.9721,
+          "limit_256_truncated": false,
+          "affectedTests": 128,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 213,
+          "shown_affectedEndpoints": 17,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Providers.MetadataResult<T>.Item",
+          "ms": 0.9181,
+          "bytes": 1948,
+          "truncated": true,
+          "limit_256_ms": 1.0173,
+          "limit_256_truncated": false,
+          "affectedTests": 36,
+          "shown_affectedTests": 23,
+          "affectedEndpoints": 10,
+          "shown_affectedEndpoints": 10,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "Jellyfin.Extensions.GuidExtensions.IsNullOrEmpty",
+          "ms": 1.3672,
+          "bytes": 1998,
+          "truncated": true,
+          "limit_256_ms": 1.3446,
+          "limit_256_truncated": false,
+          "affectedTests": 78,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 178,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Session.ISessionManager",
+          "ms": 0.9016,
+          "bytes": 1977,
+          "truncated": true,
+          "limit_256_ms": 0.7213,
+          "limit_256_truncated": false,
+          "affectedTests": 22,
+          "shown_affectedTests": 17,
+          "affectedEndpoints": 70,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 1,
+          "shown_affectedDocs": 1
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Persistence.IItemRepository",
+          "ms": 1.8188,
+          "bytes": 2001,
+          "truncated": true,
+          "limit_256_ms": 1.6703,
+          "limit_256_truncated": false,
+          "affectedTests": 112,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 199,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.BaseItem.ProductionYear",
+          "ms": 1.697,
+          "bytes": 1968,
+          "truncated": true,
+          "limit_256_ms": 1.6233,
+          "limit_256_truncated": false,
+          "affectedTests": 115,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 184,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Model.Providers.RemoteSearchResult",
+          "ms": 0.9783,
+          "bytes": 1998,
+          "truncated": true,
+          "limit_256_ms": 0.9505,
+          "limit_256_truncated": false,
+          "affectedTests": 55,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 21,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 1,
+          "shown_affectedDocs": 1
+        },
+        {
+          "symbol": "Jellyfin.Data.Enums.ItemSortBy",
+          "ms": 1.5838,
+          "bytes": 1963,
+          "truncated": true,
+          "limit_256_ms": 2.4644,
+          "limit_256_truncated": false,
+          "affectedTests": 112,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 151,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.BaseItem.ParentIndexNumber",
+          "ms": 1.9583,
+          "bytes": 1995,
+          "truncated": true,
+          "limit_256_ms": 1.6908,
+          "limit_256_truncated": false,
+          "affectedTests": 119,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 188,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.IServerApplicationPaths",
+          "ms": 1.8621,
+          "bytes": 1975,
+          "truncated": true,
+          "limit_256_ms": 1.7429,
+          "limit_256_truncated": false,
+          "affectedTests": 120,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 186,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.LiveTv.TimerInfo",
+          "ms": 1.1272,
+          "bytes": 1982,
+          "truncated": true,
+          "limit_256_ms": 1.5641,
+          "limit_256_truncated": false,
+          "affectedTests": 60,
+          "shown_affectedTests": 20,
+          "affectedEndpoints": 73,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "MediaBrowser.Model.Entities.MediaStream.Type",
+          "ms": 1.3625,
+          "bytes": 2000,
+          "truncated": true,
+          "limit_256_ms": 1.3427,
+          "limit_256_truncated": false,
+          "affectedTests": 78,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 96,
+          "shown_affectedEndpoints": 18,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.InternalItemsQuery.OrderBy",
+          "ms": 1.8659,
+          "bytes": 1978,
+          "truncated": true,
+          "limit_256_ms": 1.4317,
+          "limit_256_truncated": false,
+          "affectedTests": 115,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 160,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Library.IMediaSourceManager",
+          "ms": 3.3999,
+          "bytes": 1987,
+          "truncated": true,
+          "limit_256_ms": 1.5134,
+          "limit_256_truncated": false,
+          "affectedTests": 115,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 164,
+          "shown_affectedEndpoints": 17,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "Jellyfin.Data.Events.GenericEventArgs<T>",
+          "ms": 1.5361,
+          "bytes": 1991,
+          "truncated": true,
+          "limit_256_ms": 1.5562,
+          "limit_256_truncated": false,
+          "affectedTests": 100,
+          "shown_affectedTests": 19,
+          "affectedEndpoints": 90,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "MediaBrowser.Model.Entities.IHasProviderIds",
+          "ms": 2.5278,
+          "bytes": 1993,
+          "truncated": true,
+          "limit_256_ms": 2.3091,
+          "limit_256_truncated": false,
+          "affectedTests": 129,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 217,
+          "shown_affectedEndpoints": 21,
+          "affectedDocs": 4,
+          "shown_affectedDocs": 4
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Entities.BaseItem.IsFileProtocol",
+          "ms": 2.0598,
+          "bytes": 1994,
+          "truncated": true,
+          "limit_256_ms": 1.7798,
+          "limit_256_truncated": false,
+          "affectedTests": 113,
+          "shown_affectedTests": 20,
+          "affectedEndpoints": 187,
+          "shown_affectedEndpoints": 20,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "MediaBrowser.Controller.MediaEncoding.EncodingHelper._mediaEncoder",
+          "ms": 0.6925,
+          "bytes": 770,
+          "truncated": false,
+          "limit_256_ms": 0.4974,
+          "limit_256_truncated": false,
+          "affectedTests": 4,
+          "shown_affectedTests": 4,
+          "affectedEndpoints": 10,
+          "shown_affectedEndpoints": 10,
+          "affectedDocs": 0,
+          "shown_affectedDocs": 0
+        },
+        {
+          "symbol": "MediaBrowser.Controller.LiveTv.ChannelInfo",
+          "ms": 0.4999,
+          "bytes": 355,
+          "truncated": false,
+          "limit_256_ms": 0.3466,
+          "limit_256_truncated": false,
+          "affectedTests": 3,
+          "shown_affectedTests": 3,
+          "affectedEndpoints": 4,
+          "shown_affectedEndpoints": 4,
+          "affectedDocs": 1,
+          "shown_affectedDocs": 1
+        },
+        {
+          "symbol": "MediaBrowser.Model.Dto.ItemCounts",
+          "ms": 0.6293,
+          "bytes": 1997,
+          "truncated": true,
+          "limit_256_ms": 0.4576,
+          "limit_256_truncated": false,
+          "affectedTests": 11,
+          "shown_affectedTests": 11,
+          "affectedEndpoints": 71,
+          "shown_affectedEndpoints": 41,
+          "affectedDocs": 1,
+          "shown_affectedDocs": 1
+        },
+        {
+          "symbol": "MediaBrowser.Controller.Dto.DtoOptions..ctor",
+          "ms": 1.6203,
+          "bytes": 1980,
+          "truncated": true,
+          "limit_256_ms": 1.5413,
+          "limit_256_truncated": false,
+          "affectedTests": 102,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 171,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        },
+        {
+          "symbol": "Jellyfin.Server.Migrations.JellyfinMigrationAttribute",
+          "ms": 0.4526,
+          "bytes": 285,
+          "truncated": false,
+          "limit_256_ms": 0.4532,
+          "limit_256_truncated": false,
+          "affectedTests": 3,
+          "shown_affectedTests": 3,
+          "affectedEndpoints": 0,
+          "shown_affectedEndpoints": 0,
+          "affectedDocs": 1,
+          "shown_affectedDocs": 1
+        },
+        {
+          "symbol": "MediaBrowser.Model.Querying.ItemFields",
+          "ms": 1.4666,
+          "bytes": 1976,
+          "truncated": true,
+          "limit_256_ms": 1.5106,
+          "limit_256_truncated": false,
+          "affectedTests": 113,
+          "shown_affectedTests": 18,
+          "affectedEndpoints": 158,
+          "shown_affectedEndpoints": 19,
+          "affectedDocs": 3,
+          "shown_affectedDocs": 3
+        }
+      ]
+    }
+  },
+  "statistics": {
+    "windows": [
+      {
+        "mode": "first",
+        "operation": "Initialize via installed MCP",
+        "n": 1,
+        "median_ms": 323.4495,
+        "p95_ms": 323.4495,
+        "max_ms": 323.4495,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "first",
+        "operation": "Initialize and list tools",
+        "n": 1,
+        "median_ms": 324.7136,
+        "p95_ms": 324.7136,
+        "max_ms": 324.7136,
+        "limit_ms": 180,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "Full build via CLI",
+        "n": 1,
+        "median_ms": 7715.13,
+        "p95_ms": 7715.13,
+        "max_ms": 7715.13,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "first",
+        "operation": "First MCP full build",
+        "n": 1,
+        "median_ms": 7894.5039,
+        "p95_ms": 7894.5039,
+        "max_ms": 7894.5039,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "first",
+        "operation": "First MCP sync on restart (unchanged)",
+        "n": 1,
+        "median_ms": 201.5048,
+        "p95_ms": 201.5048,
+        "max_ms": 201.5048,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "first",
+        "operation": "Impact after handshake",
+        "n": 1,
+        "median_ms": 117.9528,
+        "p95_ms": 117.9528,
+        "max_ms": 117.9528,
+        "limit_ms": 5,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "Impact after build",
+        "n": 1,
+        "median_ms": 18.0726,
+        "p95_ms": 18.0726,
+        "max_ms": 18.0726,
+        "limit_ms": 5,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "First Markdown edit with metadata after build",
+        "n": 1,
+        "median_ms": 100.1784,
+        "p95_ms": 100.1784,
+        "max_ms": 100.1784,
+        "limit_ms": 80,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "First plain Markdown edit after build",
+        "n": 1,
+        "median_ms": 25.0744,
+        "p95_ms": 25.0744,
+        "max_ms": 25.0744,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "first",
+        "operation": "First two-document edit after build",
+        "n": 1,
+        "median_ms": 29.3331,
+        "p95_ms": 29.3331,
+        "max_ms": 29.3331,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "first",
+        "operation": "First C# body edit after build",
+        "n": 1,
+        "median_ms": 240.9799,
+        "p95_ms": 240.9799,
+        "max_ms": 240.9799,
+        "limit_ms": 400,
+        "exceeded": 0
+      },
+      {
+        "mode": "first",
+        "operation": "Impact after restart",
+        "n": 1,
+        "median_ms": 43.1614,
+        "p95_ms": 43.1614,
+        "max_ms": 43.1614,
+        "limit_ms": 5,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "First Markdown edit with metadata after restart",
+        "n": 1,
+        "median_ms": 237.0305,
+        "p95_ms": 237.0305,
+        "max_ms": 237.0305,
+        "limit_ms": 80,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "First plain Markdown edit after restart",
+        "n": 1,
+        "median_ms": 44.3395,
+        "p95_ms": 44.3395,
+        "max_ms": 44.3395,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "first",
+        "operation": "First two-document edit after restart",
+        "n": 1,
+        "median_ms": 40.4042,
+        "p95_ms": 40.4042,
+        "max_ms": 40.4042,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "first",
+        "operation": "First C# body edit after restart",
+        "n": 1,
+        "median_ms": 664.1547,
+        "p95_ms": 664.1547,
+        "max_ms": 664.1547,
+        "limit_ms": 400,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "First Markdown save",
+        "n": 1,
+        "median_ms": 363.744,
+        "p95_ms": 363.744,
+        "max_ms": 363.744,
+        "limit_ms": 80,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "First C# save",
+        "n": 1,
+        "median_ms": 764.9134,
+        "p95_ms": 764.9134,
+        "max_ms": 764.9134,
+        "limit_ms": 400,
+        "exceeded": 1
+      },
+      {
+        "mode": "standalone",
+        "operation": "C# method body",
+        "n": 5,
+        "median_ms": 775.05,
+        "p95_ms": 857.54,
+        "max_ms": 857.54,
+        "limit_ms": 1200,
+        "exceeded": 0
+      },
+      {
+        "mode": "standalone",
+        "operation": "Markdown",
+        "n": 4,
+        "median_ms": 440.0,
+        "p95_ms": 446.57,
+        "max_ms": 446.57,
+        "limit_ms": 80,
+        "exceeded": 4
+      },
+      {
+        "mode": "standalone",
+        "operation": "New class in worktree",
+        "n": 1,
+        "median_ms": 1013.63,
+        "p95_ms": 1013.63,
+        "max_ms": 1013.63,
+        "limit_ms": 2000,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "C# method body after build",
+        "n": 20,
+        "median_ms": 129.14845,
+        "p95_ms": 143.954,
+        "max_ms": 149.6248,
+        "limit_ms": 400,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Markdown after build",
+        "n": 20,
+        "median_ms": 22.5182,
+        "p95_ms": 35.3461,
+        "max_ms": 36.3732,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Markdown with metadata after build",
+        "n": 20,
+        "median_ms": 23.11875,
+        "p95_ms": 27.0996,
+        "max_ms": 33.2991,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Two documents after build",
+        "n": 20,
+        "median_ms": 24.6485,
+        "p95_ms": 33.5976,
+        "max_ms": 34.0855,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "warm",
+        "operation": "Impact on edited C# after build",
+        "n": 20,
+        "median_ms": 0.7928,
+        "p95_ms": 1.3509,
+        "max_ms": 1.3881,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "C# method body after restart",
+        "n": 20,
+        "median_ms": 136.47495,
+        "p95_ms": 153.1136,
+        "max_ms": 158.9451,
+        "limit_ms": 400,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Markdown after restart",
+        "n": 20,
+        "median_ms": 25.6276,
+        "p95_ms": 30.8413,
+        "max_ms": 31.5914,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Markdown with metadata after restart",
+        "n": 20,
+        "median_ms": 26.42735,
+        "p95_ms": 34.4546,
+        "max_ms": 76.7428,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Two documents after restart",
+        "n": 20,
+        "median_ms": 26.33765,
+        "p95_ms": 33.6044,
+        "max_ms": 38.8375,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "warm",
+        "operation": "Impact on edited C# after restart",
+        "n": 20,
+        "median_ms": 0.79895,
+        "p95_ms": 2.2837,
+        "max_ms": 2.6201,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Automatic Markdown",
+        "n": 20,
+        "median_ms": 50.5413,
+        "p95_ms": 61.2975,
+        "max_ms": 72.0473,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Automatic C#",
+        "n": 20,
+        "median_ms": 200.0355,
+        "p95_ms": 220.4165,
+        "max_ms": 234.6038,
+        "limit_ms": 400,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Dirty read",
+        "n": 20,
+        "median_ms": 0.85225,
+        "p95_ms": 2.1286,
+        "max_ms": 3.7252,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Dirty inspect",
+        "n": 20,
+        "median_ms": 0.9074,
+        "p95_ms": 1.9194,
+        "max_ms": 2.2519,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Impact from symbol",
+        "n": 20,
+        "median_ms": 0.48755,
+        "p95_ms": 1.2315,
+        "max_ms": 2.3556,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Impact from file",
+        "n": 20,
+        "median_ms": 0.60435,
+        "p95_ms": 2.2892,
+        "max_ms": 2.3379,
+        "limit_ms": 5,
+        "exceeded": 0
+      }
+    ],
+    "linux": [
+      {
+        "mode": "first",
+        "operation": "Initialize via installed MCP",
+        "n": 1,
+        "median_ms": 36.785947,
+        "p95_ms": 36.785947,
+        "max_ms": 36.785947,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "first",
+        "operation": "Initialize and list tools",
+        "n": 1,
+        "median_ms": 38.650561,
+        "p95_ms": 38.650561,
+        "max_ms": 38.650561,
+        "limit_ms": 180,
+        "exceeded": 0
+      },
+      {
+        "mode": "first",
+        "operation": "Full build via CLI",
+        "n": 1,
+        "median_ms": 6469.83,
+        "p95_ms": 6469.83,
+        "max_ms": 6469.83,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "first",
+        "operation": "First MCP full build",
+        "n": 1,
+        "median_ms": 12902.364898,
+        "p95_ms": 12902.364898,
+        "max_ms": 12902.364898,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "first",
+        "operation": "First MCP sync on restart (unchanged)",
+        "n": 1,
+        "median_ms": 124.651816,
+        "p95_ms": 124.651816,
+        "max_ms": 124.651816,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "first",
+        "operation": "Impact after handshake",
+        "n": 1,
+        "median_ms": 133.126856,
+        "p95_ms": 133.126856,
+        "max_ms": 133.126856,
+        "limit_ms": 5,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "Impact after build",
+        "n": 1,
+        "median_ms": 13.843489,
+        "p95_ms": 13.843489,
+        "max_ms": 13.843489,
+        "limit_ms": 5,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "First Markdown edit with metadata after build",
+        "n": 1,
+        "median_ms": 95.106819,
+        "p95_ms": 95.106819,
+        "max_ms": 95.106819,
+        "limit_ms": 80,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "First plain Markdown edit after build",
+        "n": 1,
+        "median_ms": 19.275425,
+        "p95_ms": 19.275425,
+        "max_ms": 19.275425,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "first",
+        "operation": "First two-document edit after build",
+        "n": 1,
+        "median_ms": 24.645999,
+        "p95_ms": 24.645999,
+        "max_ms": 24.645999,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "first",
+        "operation": "First C# body edit after build",
+        "n": 1,
+        "median_ms": 235.040297,
+        "p95_ms": 235.040297,
+        "max_ms": 235.040297,
+        "limit_ms": 400,
+        "exceeded": 0
+      },
+      {
+        "mode": "first",
+        "operation": "Impact after restart",
+        "n": 1,
+        "median_ms": 28.74127,
+        "p95_ms": 28.74127,
+        "max_ms": 28.74127,
+        "limit_ms": 5,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "First Markdown edit with metadata after restart",
+        "n": 1,
+        "median_ms": 232.660692,
+        "p95_ms": 232.660692,
+        "max_ms": 232.660692,
+        "limit_ms": 80,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "First plain Markdown edit after restart",
+        "n": 1,
+        "median_ms": 17.992565,
+        "p95_ms": 17.992565,
+        "max_ms": 17.992565,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "first",
+        "operation": "First two-document edit after restart",
+        "n": 1,
+        "median_ms": 26.831911,
+        "p95_ms": 26.831911,
+        "max_ms": 26.831911,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "first",
+        "operation": "First C# body edit after restart",
+        "n": 1,
+        "median_ms": 712.347259,
+        "p95_ms": 712.347259,
+        "max_ms": 712.347259,
+        "limit_ms": 400,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "First Markdown save",
+        "n": 1,
+        "median_ms": 244.123607,
+        "p95_ms": 244.123607,
+        "max_ms": 244.123607,
+        "limit_ms": 80,
+        "exceeded": 1
+      },
+      {
+        "mode": "first",
+        "operation": "First C# save",
+        "n": 1,
+        "median_ms": 807.609079,
+        "p95_ms": 807.609079,
+        "max_ms": 807.609079,
+        "limit_ms": 400,
+        "exceeded": 1
+      },
+      {
+        "mode": "standalone",
+        "operation": "C# method body",
+        "n": 5,
+        "median_ms": 731.14,
+        "p95_ms": 793.11,
+        "max_ms": 793.11,
+        "limit_ms": 1200,
+        "exceeded": 0
+      },
+      {
+        "mode": "standalone",
+        "operation": "Markdown",
+        "n": 4,
+        "median_ms": 368.085,
+        "p95_ms": 390.92,
+        "max_ms": 390.92,
+        "limit_ms": 80,
+        "exceeded": 4
+      },
+      {
+        "mode": "standalone",
+        "operation": "New class in worktree",
+        "n": 1,
+        "median_ms": 605.42,
+        "p95_ms": 605.42,
+        "max_ms": 605.42,
+        "limit_ms": 2000,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "C# method body after build",
+        "n": 20,
+        "median_ms": 77.959906,
+        "p95_ms": 111.183837,
+        "max_ms": 112.186149,
+        "limit_ms": 400,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Markdown after build",
+        "n": 20,
+        "median_ms": 13.610229,
+        "p95_ms": 20.092925,
+        "max_ms": 21.049347,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Markdown with metadata after build",
+        "n": 20,
+        "median_ms": 15.508885,
+        "p95_ms": 19.072425,
+        "max_ms": 22.04273,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Two documents after build",
+        "n": 20,
+        "median_ms": 15.014129,
+        "p95_ms": 18.118491,
+        "max_ms": 20.985118,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "warm",
+        "operation": "Impact on edited C# after build",
+        "n": 20,
+        "median_ms": 1.06691,
+        "p95_ms": 1.617697,
+        "max_ms": 1.845938,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "C# method body after restart",
+        "n": 20,
+        "median_ms": 77.046577,
+        "p95_ms": 227.839394,
+        "max_ms": 234.330759,
+        "limit_ms": 400,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Markdown after restart",
+        "n": 20,
+        "median_ms": 17.958768,
+        "p95_ms": 26.630368,
+        "max_ms": 32.625332,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Markdown with metadata after restart",
+        "n": 20,
+        "median_ms": 17.458971,
+        "p95_ms": 32.281201,
+        "max_ms": 36.48705,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Two documents after restart",
+        "n": 20,
+        "median_ms": 15.373765,
+        "p95_ms": 28.377102,
+        "max_ms": 28.923399,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "mode": "warm",
+        "operation": "Impact on edited C# after restart",
+        "n": 20,
+        "median_ms": 0.761041,
+        "p95_ms": 2.507947,
+        "max_ms": 3.34468,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Automatic Markdown",
+        "n": 20,
+        "median_ms": 35.782865,
+        "p95_ms": 44.439962,
+        "max_ms": 68.173387,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Automatic C#",
+        "n": 20,
+        "median_ms": 166.98172,
+        "p95_ms": 191.75288,
+        "max_ms": 204.259946,
+        "limit_ms": 400,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Dirty read",
+        "n": 20,
+        "median_ms": 0.942858,
+        "p95_ms": 1.194143,
+        "max_ms": 1.25823,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Dirty inspect",
+        "n": 20,
+        "median_ms": 1.047482,
+        "p95_ms": 1.764821,
+        "max_ms": 2.33485,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Impact from symbol",
+        "n": 20,
+        "median_ms": 0.678179,
+        "p95_ms": 0.934369,
+        "max_ms": 1.449303,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "mode": "warm",
+        "operation": "Impact from file",
+        "n": 20,
+        "median_ms": 0.738009,
+        "p95_ms": 1.011656,
+        "max_ms": 2.040513,
+        "limit_ms": 5,
+        "exceeded": 0
+      }
+    ],
+    "public_and_self": [
+      {
+        "workspace": "Jellyfin",
+        "operation": "Full build",
+        "n": 1,
+        "median_ms": 25293.2,
+        "p95_ms": 25293.2,
+        "max_ms": 25293.2,
+        "limit_ms": null,
+        "exceeded": null
+      },
+      {
+        "workspace": "Jellyfin",
+        "operation": "First resident edit",
+        "n": 1,
+        "median_ms": 219.8322,
+        "p95_ms": 219.8322,
+        "max_ms": 219.8322,
+        "limit_ms": 400,
+        "exceeded": 0
+      },
+      {
+        "workspace": "Jellyfin",
+        "operation": "Standalone edits and restore",
+        "n": 6,
+        "median_ms": 397.2,
+        "p95_ms": 440.66,
+        "max_ms": 440.66,
+        "limit_ms": 1200,
+        "exceeded": 0
+      },
+      {
+        "workspace": "Jellyfin",
+        "operation": "Warm edits",
+        "n": 20,
+        "median_ms": 140.1853,
+        "p95_ms": 173.8641,
+        "max_ms": 181.5095,
+        "limit_ms": 400,
+        "exceeded": 0
+      },
+      {
+        "workspace": "Jellyfin",
+        "operation": "Resident restore",
+        "n": 1,
+        "median_ms": 109.2488,
+        "p95_ms": 109.2488,
+        "max_ms": 109.2488,
+        "limit_ms": 400,
+        "exceeded": 0
+      },
+      {
+        "workspace": "Jellyfin",
+        "operation": "First impact",
+        "n": 1,
+        "median_ms": 19.7255,
+        "p95_ms": 19.7255,
+        "max_ms": 19.7255,
+        "limit_ms": 5,
+        "exceeded": 1
+      },
+      {
+        "workspace": "Jellyfin",
+        "operation": "Warm impact",
+        "n": 100,
+        "median_ms": 1.6251,
+        "p95_ms": 2.6133,
+        "max_ms": 3.5931,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "workspace": "Jellyfin",
+        "operation": "Warm impact, limit 256",
+        "n": 100,
+        "median_ms": 1.51735,
+        "p95_ms": 2.2272,
+        "max_ms": 3.1649,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "workspace": "SharpDeps",
+        "operation": "First impact",
+        "n": 1,
+        "median_ms": 64.993,
+        "p95_ms": 64.993,
+        "max_ms": 64.993,
+        "limit_ms": 5,
+        "exceeded": 1
+      },
+      {
+        "workspace": "SharpDeps",
+        "operation": "Other named queries",
+        "n": 7,
+        "median_ms": 0.4777,
+        "p95_ms": 2.6299,
+        "max_ms": 2.6299,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "workspace": "SharpDeps",
+        "operation": "Warm impact",
+        "n": 20,
+        "median_ms": 0.43505,
+        "p95_ms": 0.6875,
+        "max_ms": 3.5547,
+        "limit_ms": 5,
+        "exceeded": 0
+      },
+      {
+        "workspace": "SharpDeps",
+        "operation": "Warm impact, limit 256",
+        "n": 20,
+        "median_ms": 0.40155,
+        "p95_ms": 1.3973,
+        "max_ms": 1.4229,
+        "limit_ms": 5,
+        "exceeded": 0
+      }
+    ]
+  },
+  "comparison_base": "b1f6d24bd8ecfab5669507e44cf40e394680377d",
+  "source_size": {
+    "product": {
+      "old_bytes": 1716711,
+      "bytes": 1185184,
+      "old_lines": 32694,
+      "lines": 21820
+    },
+    "engine": {
+      "old_bytes": 946877,
+      "bytes": 644827,
+      "old_lines": 18524,
+      "lines": 11893
+    },
+    "all_cs": {
+      "old_bytes": 3084321,
+      "bytes": 2282171,
+      "old_lines": 57826,
+      "lines": 42223
+    }
+  },
+  "diagnostics": {
+    "before": {
+      "markdown": {
+        "n": 200,
+        "median_ms": 15.5879,
+        "p95_ms": 20.3035,
+        "max_ms": 112.8699,
+        "limit_ms": 80,
+        "exceeded": 2
+      },
+      "bindings": {
+        "n": 200,
+        "median_ms": 15.7833,
+        "p95_ms": 20.2715,
+        "max_ms": 125.8095,
+        "limit_ms": 80,
+        "exceeded": 1
+      },
+      "two_documents": {
+        "n": 200,
+        "median_ms": 16.6649,
+        "p95_ms": 21.0694,
+        "max_ms": 121.2614,
+        "limit_ms": 80,
+        "exceeded": 1
+      },
+      "combined": {
+        "n": 600,
+        "median_ms": 16.0466,
+        "p95_ms": 20.4228,
+        "max_ms": 125.8095,
+        "limit_ms": 80,
+        "exceeded": 4
+      }
+    },
+    "after": {
+      "markdown": {
+        "n": 200,
+        "median_ms": 16.1017,
+        "p95_ms": 20.037,
+        "max_ms": 25.0026,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      "bindings": {
+        "n": 200,
+        "median_ms": 16.32685,
+        "p95_ms": 21.3982,
+        "max_ms": 45.2818,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      "two_documents": {
+        "n": 200,
+        "median_ms": 16.7793,
+        "p95_ms": 21.1229,
+        "max_ms": 30.0676,
+        "limit_ms": 80,
+        "exceeded": 0
+      },
+      "combined": {
+        "n": 600,
+        "median_ms": 16.3292,
+        "p95_ms": 20.7837,
+        "max_ms": 45.2818,
+        "limit_ms": 80,
+        "exceeded": 0
+      }
+    },
+    "scope": "Windows pre-freeze, one instrumented 200-round replay per condition. The 80 ms per-file limit is a reference for two-document edits."
+  }
+}

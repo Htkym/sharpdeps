@@ -3,12 +3,7 @@ namespace SharpDeps.Analysis.Roslyn;
 using System.Collections.Immutable;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
-using Microsoft.CodeAnalysis.Text;
-using SharpDeps.Analysis.Core.Diagnostics;
 
 internal sealed partial class ProjectBuildRecipeCache
 {
@@ -70,9 +65,9 @@ internal sealed partial class ProjectBuildRecipeCache
         var generators = paths.Select(path => new AnalyzerFileReference(path, loader))
             .Append(new AnalyzerFileReference(shared.Compiler, shared.Loader))
             .SelectMany(reference => reference.GetGenerators(LanguageNames.CSharp))
-            .Where(g => KnownSdkGenerator(g) || g.GetGeneratorType().FullName == "Microsoft.NET.Sdk.Razor.SourceGenerators.RazorSourceGenerator")
+            .Where(g => KnownSdkGenerator(g) || g.GetGeneratorType().FullName == ProjectBuildRecipe.RazorGenerator)
             .ToArray();
-        var references = assemblies.Select(path => metadata.GetOrAdd(path, static p => MetadataReference.CreateFromFile(p))).ToArray();
+        var references = assemblies.Select(Reference).ToArray();
         var parse = CSharpParseOptions.Default;
         const string source = """
             using Microsoft.AspNetCore.Builder;

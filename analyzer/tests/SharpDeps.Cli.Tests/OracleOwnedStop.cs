@@ -1,7 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Text.Json;
-
 internal sealed record OracleOwnedStopBinding(string RequestPath, string Nonce);
 
 internal static class OracleOwnedStop

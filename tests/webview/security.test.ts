@@ -6,8 +6,7 @@ import { isInsideRoot, isOutsideRoot, sanitizeSingleLine } from '../../src/secur
 import { trustDecision } from '../../src/security/trust';
 import { buildWebviewCsp } from '../../src/view/csp';
 import { MAX_QUERY_LENGTH, validateWebviewMessage } from '../../src/view/protocolV2';
-import { buildContextExport, buildExportJson, buildMermaid } from '../../src/export/contextExport';
-import type { ContextExportInput } from '../../src/export/contextExport';
+import { buildMermaid } from '../../src/export/contextExport';
 
 describe('trust decision', () => {
   it('refuses analyzer work in an untrusted workspace', () => {
@@ -80,15 +79,8 @@ describe('bounded search query', () => {
 describe('hostile names in exports', () => {
   const hostileName = '<script>alert(1)</script>\n`${x}` "quoted" "';
 
-  function input(): ContextExportInput {
+  function input(): Parameters<typeof buildMermaid>[0] {
     return {
-      analysisId: 'an_0123456789abcdef',
-      mode: 'semantic',
-      target: { name: 'Sample.sln', relativePath: 'src/Sample.sln' },
-      completeness: 'completeWithinScope',
-      limitations: [],
-      granularity: 'type',
-      scopeLabel: 'whole analysis',
       nodes: [
         { id: 'ty_1111111111111111', name: hostileName, granularity: 'type' },
         { id: 'ty_2222222222222222', name: 'B', granularity: 'type' }
@@ -103,17 +95,11 @@ describe('hostile names in exports', () => {
           evidenceCount: 1,
           inCycle: false
         }
-      ],
-      totalNodeCount: 2,
-      totalEdgeCount: 1,
-      truncated: false,
-      cycles: [],
-      evidenceByRelation: {},
-      includeSnippets: false
+      ]
     };
   }
 
-  it('keeps markup inert in Mermaid and JSON', () => {
+  it('keeps markup inert in Mermaid', () => {
     const mermaid = buildMermaid(input());
     // One line per declaration and no raw quote/backtick inside the label.
     const labelLine = mermaid.split('\n').find((line) => line.includes('script')) ?? '';
@@ -121,15 +107,7 @@ describe('hostile names in exports', () => {
     expect(labelLine).not.toContain('`');
     expect(labelLine.match(/"/g)?.length).toBe(2);
 
-    const parsed = JSON.parse(buildExportJson(input())) as {
-      selection: { nodes: Array<{ name: string }> };
-    };
-    expect(parsed.selection.nodes[0].name).toBe(hostileName);
-  });
-
-  it('keeps the context text readable without executing anything', () => {
-    const text = buildContextExport(input());
-    expect(text).toContain('script');
-    expect(text).not.toContain('<script>alert(1)</script>\n');
+    expect(labelLine).not.toContain('<script>');
+    expect(mermaid).toContain('-->|calls|');
   });
 });

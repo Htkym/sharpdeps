@@ -1,48 +1,22 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Security.Cryptography;
-using System.Diagnostics;
 using System.IO.Pipes;
-using System.Text;
-using System.Text.Json;
-using Microsoft.Data.Sqlite;
-using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Markdown;
-using SharpDeps.Index;
-using SharpDeps.Query;
-using Xunit;
 
 public sealed partial class CliTests
 {
     [Fact]
-    public void LinuxWatchIgnoresItsOwnWritesAndResumesForDiscoveryAndNestedSources()
+    public void WatchIgnoresIndexWritesAndGitMetadataButNotNestedSources()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux retirement uses inotify.");
         using var fixture = new Fixture(seed: false);
-        var path = Path.Combine(fixture.Root, "custom.sqlite");
-        var nested = Directory.CreateDirectory(Path.Combine(fixture.Root, "src"));
-        var ignored = Directory.CreateDirectory(Path.Combine(fixture.Root, ".git"));
-        var id = Guid.NewGuid();
-        var owner = new CoordinatorOwner(CoordinatorProtocol.Version, id, fixture.Uuid, fixture.Root, path,
-            "sharpdeps-" + id.ToString("N"), Environment.ProcessId, DateTime.UtcNow.ToString("O"));
-        CoordinatorProtocol.Publish(owner);
-        var token = TestContext.Current.CancellationToken;
-        using var changes = LinuxWatch.CreateMonitor();
-        var monitor = new LinuxWatch(changes);
-        Assert.True(monitor.Arm(owner, token));
-        File.WriteAllText(Path.Combine(nested.FullName, "Pending.md"), "# Save");
-        monitor.Disarm();
-        Assert.True(monitor.Arm(owner, token));
-        File.WriteAllText(path + "-wal", "commit");
-        File.WriteAllText(Path.Combine(ignored.FullName, "ignore.cs"), "");
-        Assert.False(LinuxWatch.Wait(changes, TimeSpan.FromMilliseconds(50), token));
-        Assert.Equal(owner, CoordinatorProtocol.Discover(fixture.Root, path, fixture.Uuid));
-        Assert.True(LinuxWatch.Wait(changes, TimeSpan.FromSeconds(2), token));
-        using var resumed = LinuxWatch.CreateMonitor();
-        Assert.True(new LinuxWatch(resumed).Arm(owner, token));
-        File.WriteAllText(Path.Combine(nested.FullName, "Change.cs"), "class C;");
-        Assert.True(LinuxWatch.Wait(resumed, TimeSpan.FromSeconds(2), token));
+        var options = new CliIndexOptions(fixture.Root, "App.csproj", fixture.IndexPath, fixture.Uuid);
+        bool Relevant(string name) => CoordinatorWatch.Relevant(options,
+            new FileSystemEventArgs(WatcherChangeTypes.Created, fixture.Root, name));
+        Assert.False(Relevant(".sharpdeps/index.sqlite-wal"));
+        Assert.False(Relevant(".git/ignore.cs"));
+        Assert.True(Relevant("src/Change.cs"));
+        Assert.True(Relevant("src/Guide.md"));
     }
 
     [Fact]
@@ -89,7 +63,7 @@ public sealed partial class CliTests
     }
 
     [Fact]
-    public void MarkdownContainmentReachesCandidatesWithoutExpandingThemOrBridgingVariants()
+    public async Task ReadOnlyMapKeepsCandidateAndScopedVariantIdentityWithoutSourceBodies()
     {
         using var fixture = new Fixture();
         using var original = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
@@ -136,75 +110,63 @@ public sealed partial class CliTests
                 projection.Sections.Select(s => new IndexSectionIdentity(s.Source.LocalKey,
                     tokens[s.Source.LocalKey], null, null)).ToArray())] };
         using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true);
-        writer.Commit(IndexStage.Create(snapshot));
-        using var reader = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
-        var query = new QueryService(new PinnedQueryIndex(reader));
-        var document = HarnessIdentity.DocumentId(fixture.Uuid, documentUuid);
-        var section = Assert.Single(resolution.Mentions, m => m.Origin == MarkdownMentionOrigin.BodyText
-            && m.Token == "Service.Run").OwnerNodeId;
-        var budget = new QueryBudget(100, 100, 8, 10000, 100000, 400000);
-        foreach (var seed in new[] { document, section })
+        writer.WriteFull(snapshot, TestContext.Current.CancellationToken);
+        var result = await Run("relations", "--map", "--root", fixture.Root);
+        Assert.True(result.Exit == 0, result.Json);
+        Assert.DoesNotContain(fixture.Root, result.Json);
+        Assert.DoesNotContain("public class Service", result.Json);
+        Assert.DoesNotContain("sharpdeps:", result.Json);
+        Assert.DoesNotContain("cursorKey", result.Json);
+        var map = JsonElement.Parse(result.Json);
+        Assert.Equal(2, map.GetProperty("generation").GetInt64());
+        Assert.Equal("markdown-connectivity", map.GetProperty("snapshotId").GetString());
+        Assert.Equal(saved.Graph.WorkspaceId, map.GetProperty("workspaceId").GetString());
+        Assert.Equal(2, map.GetProperty("variants").GetArrayLength());
+        Assert.Equal(2, map.GetProperty("files").EnumerateArray().Count(f=>f.TryGetProperty("relativePath", out _)));
+        var nodes = map.GetProperty("nodes");
+        var bindings = map.GetProperty("edges").EnumerateArray()
+            .Where(e => nodes[e.GetProperty("target").GetInt32()].GetProperty("id").GetString() == target).ToArray();
+        Assert.Equal(resolution.Mentions.Where(m => m.CandidateNodeIds.Contains(target)).Select(m => m.Id).Order(),
+            bindings.Select(e => nodes[e.GetProperty("source").GetInt32()].GetProperty("id").GetString()).Order());
+        Assert.Equal(2, bindings.Length);
+        Assert.All(bindings, edge =>
         {
-            var queryRequest = new QueryRequest("candidate", QueryKind.Impact, NodeId: seed,
-                Scope: new(VariantIds: [primary.Id, alternate]), Dependents: false,
-                IncludeCandidates: true, Budget: budget);
-            var reply = query.Execute(queryRequest).Envelope;
-            Assert.Empty(reply.Errors);
-            Assert.False(reply.Truncated);
-            Assert.Contains(reply.Items, i => i.Node?.Kind == HarnessNodeKind.SymbolMention);
-            Assert.Contains(reply.Candidates, i => i.Node?.Id == target);
-            var bindings = reply.Candidates.Where(i => i.Edge?.TargetNodeId == target).ToArray();
-            Assert.Equal(seed == document ? 2 : 1, bindings.Length);
-            Assert.Equal(resolution.Mentions.Where(m => m.CandidateNodeIds.Contains(target)
-                && (seed == document || m.OwnerNodeId == seed)).Select(m => m.Id).Order(),
-                bindings.Select(i => i.Edge!.SourceNodeId).Order());
-            var binding = Assert.Single(reply.Candidates, i => i.Edge?.TargetNodeId == target
-                && i.Edge.Kind == (seed == document ? "documents_symbol" : "mentions_symbol"));
-            Assert.Equal(HarnessCertainty.Candidate, binding.Edge!.Certainty);
-            Assert.Null(binding.Edge.VariantId);
-            Assert.Null(binding.Edge.SourceOccurrenceId);
-            Assert.Null(binding.Edge.TargetOccurrenceId);
-            Assert.DoesNotContain(reply.Items.Concat(reply.Candidates), i => i.Edge?.Kind == "calls" || i.Node?.Id == tail);
-            var strict = query.Execute(queryRequest with { IncludeCandidates = false }).Envelope;
-            Assert.Contains(strict.Items, i => i.Node?.Kind == HarnessNodeKind.SymbolMention);
-            Assert.Empty(strict.Candidates);
-            Assert.DoesNotContain(strict.Items, i => i.Node?.Id == target);
-        }
-        // Only a separately complete catalog and an explicit variant may bind an occurrence.
+            Assert.Equal("Candidate", edge.GetProperty("certainty").GetString());
+            Assert.False(edge.TryGetProperty("targetOccurrence", out _));
+            Assert.False(edge.TryGetProperty("variant", out _));
+        });
+        Assert.Equal("ARGUMENT_INVALID", Code((await Run("relations", "--map", "--symbol", "Service")).Json));
         var scoped = MarkdownSymbolResolver.Resolve(projection, raw,
             catalog with { Graph = graph with { Coverage = HarnessCoverage.CompleteWithinScope } },
             new(VariantId: primary.Id));
         var scopedGraph = MarkdownSymbolResolver.ProjectGraph(graph, scoped);
-        writer.Commit(IndexStage.Create(snapshot with { Graph = scopedGraph with { Generation = 3, SnapshotId = "scoped" } }));
-        using var scopedReader = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
-        var scopedQuery = new QueryService(new PinnedQueryIndex(scopedReader));
-        var selected = new QueryRequest("selected", QueryKind.Impact, NodeId: document, Dependents: false,
-            IncludeCandidates: true, Scope: new(VariantIds: [primary.Id, alternate]), Budget: budget);
-        var selectedReply = scopedQuery.Execute(selected).Envelope;
-        Assert.Empty(selectedReply.Errors);
-        Assert.Contains(selectedReply.Items, i => i.Edge?.Id == "calls-" + primary.Id);
-        Assert.DoesNotContain(selectedReply.Items.Concat(selectedReply.Candidates), i => i.Edge?.Id == "calls-" + alternate);
-        var other = scopedQuery.Execute(selected with { Scope = new(VariantIds: [alternate]) }).Envelope;
-        Assert.Empty(other.Errors);
-        Assert.DoesNotContain(other.Items.Concat(other.Candidates), i => i.Node?.Id == target || i.Node?.Id == tail);
+        writer.WriteFull(snapshot with { Graph = scopedGraph with { Generation = 3, SnapshotId = "scoped" } }, TestContext.Current.CancellationToken);
+        var selected = await Run("relations", "--map", "--root", fixture.Root);
+        Assert.True(selected.Exit == 0, selected.Json);
+        var updated = JsonElement.Parse(selected.Json);
+        Assert.Equal(3, updated.GetProperty("generation").GetInt64());
+        var bound = Assert.Single(updated.GetProperty("edges").EnumerateArray(), e =>
+            e.GetProperty("kind").GetString() == "documents_symbol" && updated.GetProperty("nodes")[e.GetProperty("target").GetInt32()].GetProperty("id").GetString() == target);
+        Assert.Equal(Occurrence(target, primary.Id), updated.GetProperty("occurrences")[bound.GetProperty("targetOccurrence").GetInt32()].GetProperty("id").GetString());
+        Assert.Equal(primary.Id, updated.GetProperty("variants")[bound.GetProperty("variant").GetInt32()].GetProperty("id").GetString());
     }
 
     [Fact]
     public async Task TrustAndArgumentFailuresHappenBeforeAnyWorkspaceCreation()
     {
         using var fixture = new Fixture(seed: false);
-        foreach (var retired in new[] { "explore", "search", "symbol", "callers", "callees", "context", "impact", "query" })
+        foreach (var retired in new[] { "explore", "search", "symbol", "callers", "callees", "context", "impact", "query", "status", "coordinator-status", "agent-export", "agent-remove", "install", "uninstall", "prompt-context", "mutation-entry" })
             Assert.Equal("COMMAND_UNKNOWN", Code((await Run(retired, "--root",fixture.Root)).Json));
         Assert.Equal("WORKSPACE_UNTRUSTED", Code((await Run("sync","--root",fixture.Root,"--target","App.csproj")).Json));
-        var network = await Run("status", "--root", "//invalid.invalid/sharpdeps");
+        var network = await Run("sync", "--check", "--root", "//invalid.invalid/sharpdeps");
         Assert.Equal(5, network.Exit);
         Assert.Equal("ROOT_INVALID", Code(network.Json));
-        var duplicate = await Run("status", "--root", fixture.Root, "--root", fixture.Root);
+        var duplicate = await Run("sync", "--check", "--root", fixture.Root, "--root", fixture.Root);
         Assert.Equal(2, duplicate.Exit);
         Assert.Equal("ARGUMENT_DUPLICATE", Code(duplicate.Json));
         var badBudget = await Run("search", "--root", fixture.Root, "--term", "Service", "--max-nodes", "0");
         Assert.Equal(2, badBudget.Exit);
-        var outside = await Run("status", "--root", fixture.Root, "--index", "../outside.sqlite");
+        var outside = await Run("sync", "--check", "--root", fixture.Root, "--index", "../outside.sqlite");
         Assert.Equal(5, outside.Exit);
         Assert.Equal("PATH_OUTSIDE_ROOT", Code(outside.Json));
         var invalidWatchTarget = await Run("watch", "--root", fixture.Root, "--trusted", "--target", "absent.csproj");
@@ -220,11 +182,11 @@ public sealed partial class CliTests
         cancelled.Cancel();
         var output = new StringWriter();
         var errors = new StringWriter();
-        Assert.Equal(130, await CliApplication.RunAsync(["status", "--json", "--root", fixture.Root], output, errors, cancelled.Token));
+        Assert.Equal(130, await CliApplication.RunAsync(["sync", "--check", "--json", "--root", fixture.Root], output, errors, cancelled.Token));
         Assert.Equal("CANCELLED", Code(output.ToString()));
         Assert.Empty(errors.ToString());
         File.WriteAllText(Path.Combine(fixture.Root, ".sharpdeps/workspace.json"), "{\"schemaVersion\":99}");
-        var invalid = await Run("status", "--root", fixture.Root);
+        var invalid = await Run("sync", "--check", "--root", fixture.Root);
         Assert.Equal(6, invalid.Exit);
         Assert.Equal("WORKSPACE_STATE_INVALID", Code(invalid.Json));
         Assert.DoesNotContain(fixture.Root, invalid.Json, StringComparison.Ordinal);
@@ -665,9 +627,15 @@ public sealed partial class CliTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true);
         await using var owner = new CliCoordinator(writer, (_, _) => throw new InvalidOperationException("Must not extract"));
-        var denied = await CoordinatorProtocol.TrySendAsync(owner.Owner, new(CoordinatorProtocol.Version, owner.Owner.Instance,
-            fixture.Uuid, "denied", "update", fixture.Root, fixture.IndexPath, false, []), deadline.Token);
-        Assert.Equal("WORKSPACE_UNTRUSTED", denied!.ErrorCode);
+        foreach (var operation in new[] { "update", "refresh" })
+        {
+            var denied = await CoordinatorProtocol.TrySendAsync(owner.Owner, new(CoordinatorProtocol.Version, owner.Owner.Instance,
+                fixture.Uuid, "denied", operation, fixture.Root, fixture.IndexPath, false, []), deadline.Token);
+            Assert.Equal("WORKSPACE_UNTRUSTED", denied!.ErrorCode);
+        }
+        var inactive = await CoordinatorProtocol.TrySendAsync(owner.Owner, new(CoordinatorProtocol.Version, owner.Owner.Instance,
+            fixture.Uuid, "docs", "refresh", fixture.Root, fixture.IndexPath, true, []), deadline.Token);
+        Assert.Equal("INDEX_BUSY", inactive!.ErrorCode);
         var mismatch = await CoordinatorProtocol.TrySendAsync(owner.Owner, new(99, owner.Owner.Instance,
             fixture.Uuid, "mismatch", "status", fixture.Root, fixture.IndexPath, false, []), deadline.Token);
         Assert.Equal("COORDINATOR_PROTOCOL_MISMATCH", mismatch!.ErrorCode);
@@ -688,6 +656,8 @@ public sealed partial class CliTests
             IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true)).Code);
         Assert.Throws<CliFailure>(() => CoordinatorProtocol.Decode<CoordinatorRequest>(
             Encoding.UTF8.GetBytes("{\"protocol\":1,\"protocol\":99}")));
+        Assert.Throws<CliFailure>(() => CoordinatorProtocol.Decode<CoordinatorReply>(
+            """{"result":{"files":2,"f\u0069les":1}}"""u8.ToArray()));
         Assert.Throws<CliFailure>(() => CoordinatorProtocol.Decode<CoordinatorRequest>([0xff, 0xfe]));
         using var tooLarge = new MemoryStream([0xff, 0xff, 0xff, 0x7f]);
         await Assert.ThrowsAsync<CliFailure>(() => CoordinatorProtocol.ReadAsync<CoordinatorRequest>(tooLarge, deadline.Token));
@@ -720,7 +690,6 @@ public sealed partial class CliTests
         var previous = pinned.Snapshot();
         var next = previous with { Graph = previous.Graph with { Generation = previous.Graph.Generation + 1,
             SnapshotId = Guid.NewGuid().ToString("N") } };
-        var stage = IndexStage.Create(next);
         using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true);
         var buildGuardCalled = false;
         var guard = CoordinatorExecutor.PublicationGuard(sdk, fixture.Root, () => buildGuardCalled = true);
@@ -728,7 +697,7 @@ public sealed partial class CliTests
         File.WriteAllText(Path.Combine(fixture.Root, "global.json"),
             "{\"sdk\":{\"version\":\"99.0.999\",\"rollForward\":\"disable\"}}");
         Assert.Equal("CLI_SDK_UNAVAILABLE", Assert.Throws<CliFailure>(() => CliSdkSelection.Capture(fixture.Root)).Code);
-        var failure = Assert.Throws<CliFailure>(() => writer.Commit(stage, verifySelection: guard));
+        var failure = Assert.Throws<CliFailure>(() => writer.WriteFull(next, TestContext.Current.CancellationToken, guard));
         Assert.Equal("COORDINATOR_SDK_RESTART_REQUIRED", failure.Code);
         Assert.Equal(6, failure.ExitCode);
         Assert.False(buildGuardCalled);
@@ -820,7 +789,7 @@ public sealed partial class CliTests
         // A custom index with an input-like suffix must never become a Markdown input or an event loop.
         var customIndex = Path.Combine(fixture.Root, "state", "index.mdx");
         using var writer = IndexWriter.Open(fixture.Root, customIndex, fixture.Uuid, true);
-        writer.Commit(IndexStage.Create(original));
+        writer.WriteFull(original, TestContext.Current.CancellationToken);
         var neighbor = customIndex + ".owner.json.notes.md";
         File.WriteAllText(neighbor, "# User source\n");
         Assert.False(CliIndexer.IsIndexOutput(neighbor, customIndex));
@@ -888,7 +857,7 @@ public sealed partial class CliTests
         await Task.Delay(200, deadline.Token);
         using var afterStop = IndexReader.Open(customIndex, fixture.Uuid);
         Assert.Equal(stoppedGeneration, afterStop.Snapshot().Graph.Generation);
-        var saved = await Run("status", "--root", fixture.Root, "--index", customIndex);
+        var saved = await Run("sync", "--check", "--root", fixture.Root, "--index", customIndex);
         Assert.Equal(0, saved.Exit);
         Assert.Contains("freshness", saved.Json, StringComparison.Ordinal);
     }
@@ -998,7 +967,7 @@ public sealed partial class CliTests
                 Assert.Contains("class OrderFactory", body.Body, StringComparison.Ordinal);
             });
 
-            writer.Commit(IndexStage.Create(snapshot), deadline.Token);
+            writer.WriteFull(snapshot, deadline.Token);
             using var reader = IndexReader.Open(indexPath, workspace);
             var saved = reader.Snapshot();
             Assert.Equal(generated.OrderBy(file => file.SourceId, StringComparer.Ordinal),
@@ -1040,7 +1009,7 @@ public sealed partial class CliTests
             var options = new CliIndexOptions(root, target, indexPath, workspace);
             var first = await CliIndexer.BuildAsync(options, null, deadline.Token);
             Assert.Equal(2, first.Files.Count(file => file.Kind == IndexFileKinds.GeneratedSource));
-            writer.Commit(IndexStage.Create(first), deadline.Token);
+            writer.WriteFull(first, deadline.Token);
 
             // The marker makes the generator emit a document over the retained-content
             // budget, so the build must fail before publishing anything.
@@ -1133,7 +1102,7 @@ public sealed partial class CliTests
         Assert.Contains("Read", linked);
 
         Write(".nuget/used.props", "<Project />");
-        var fresh = await Run("status", "--root", root, "--trusted");
+        var fresh = await Run("sync", "--check", "--root", root, "--trusted");
         Assert.Contains("stale", fresh.Json);
         var updated = await Run(["sync", .. scope]);
         Assert.True(updated.Exit == 0, updated.Json);
@@ -1149,7 +1118,9 @@ public sealed partial class CliTests
         Assert.Equal("compilation-errors", detail.GetProperty("reason").GetString());
         Assert.Equal("Services.csproj", detail.GetProperty("project").GetString());
         Assert.Equal("net11.0", detail.GetProperty("targetFramework").GetString());
-        Assert.False(string.IsNullOrEmpty(detail.GetProperty("sdkVersion").GetString()));
+        var sdkVersion = detail.GetProperty("sdkVersion").GetString();
+        Assert.False(string.IsNullOrEmpty(sdkVersion));
+        Assert.Equal(SharpDeps.Analysis.Roslyn.SemanticEnvironment.RegisteredSdkVersion, sdkVersion);
         Assert.Equal("CS1029", detail.GetProperty("representativeDiagnostic").GetString());
         Assert.DoesNotContain("PRIVATE_DIAGNOSTIC_TEXT", failed.Json);
         Assert.DoesNotContain(Path.GetFileName(root), failed.Json);
@@ -1202,12 +1173,14 @@ public sealed partial class CliTests
             previous = reader.Snapshot();
         var build = await CliIndexer.BuildForPublicationAsync(new(root, project, fixture.IndexPath, fixture.Uuid,
             ProjectPaths: [project]), previous, deadline.Token);
-        Assert.Contains(build.Snapshot.Files, f => f.Kind == "reference" && f.RelativePath == ".nuget/SharpDeps.Analysis.Contracts.dll");
+        Assert.DoesNotContain(build.Snapshot.Files, f => f.Kind == "reference");
+        Assert.Contains(build.Snapshot.Projects.SelectMany(p => p.References),
+            r => r.Path == ".nuget/SharpDeps.Analysis.Contracts.dll" && r.ContentHash.Length == 64);
         var replacement = Path.Combine(root, "replacement.dll");
         File.Copy(typeof(IndexReader).Assembly.Location, replacement);
         File.Move(replacement, reference, overwrite: true);
         var failure = Assert.Throws<IndexStoreException>(() =>
-            writer.Commit(IndexStage.Create(build.Snapshot), deadline.Token, build.VerifySelection));
+            writer.WriteFull(build.Snapshot, deadline.Token, build.VerifySelection));
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", failure.Code);
         using var saved = IndexReader.Open(fixture.IndexPath, fixture.Uuid);
         Assert.Equal(previous.Graph.SnapshotId, saved.Snapshot().Graph.SnapshotId);
@@ -1259,7 +1232,7 @@ public sealed partial class CliTests
     internal static void PinRegisteredSdk(string root)
     {
         Assert.True(SharpDeps.Analysis.Roslyn.SemanticEnvironment.TryRegister(AppContext.BaseDirectory, out var reason), reason);
-        var sdk = SharpDeps.Analysis.Roslyn.SemanticEnvironment.Describe(root).SdkVersion;
+        var sdk = SharpDeps.Analysis.Roslyn.SemanticEnvironment.RegisteredSdkVersion;
         Assert.NotNull(sdk);
         File.WriteAllText(Path.Combine(root, "global.json"), JsonSerializer.Serialize(new
         { sdk = new { version = sdk, rollForward = "disable" } }));
@@ -1371,15 +1344,15 @@ public sealed partial class CliTests
             var nodes = new[] { new HarnessNode(Symbol("Service"), HarnessNodeKind.Type, "Service", Project, location),
                 new HarnessNode(Symbol("ServiceExtra"), HarnessNodeKind.Type, "ServiceExtra", Project, location) };
             var workspace = HarnessIdentity.WorkspaceId(uuid);
-            var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, 1, HarnessGraphContract.IdentityVersion, workspace, "cli-fixture", 1,
+            var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion, HarnessGraphContract.IdentityVersion, workspace, "cli-fixture", 1,
                 HarnessCoverage.Partial, [new(Variant, Project, "net10.0", "Debug", null, null, null)],
                 [new(workspace, HarnessNodeKind.Workspace, "Fixture", null, null), new(Project, HarnessNodeKind.Project, "App", workspace, null), .. nodes],
                 nodes.Select(n => new HarnessSymbolOccurrence(HarnessIdentity.SymbolOccurrenceId(uuid, n.Id, Variant), n.Id, Variant, location, [location])).ToArray(),
-                [], [], null);
-            var snapshot = new IndexSnapshot(graph, [new("src", "Service.cs", "code", hash, bytes.Length, Text.Length)], [], [],
+                [], null);
+            var snapshot = new IndexSnapshot(graph, [new("src", "Service.cs", "code", hash, bytes.Length, Text.Length)], [],
                 nodes.Select(n => new IndexSearchText(n.Id, n.Name, "", "", "", "Service.cs")).ToArray());
             using var writer = IndexWriter.Open(Root, IndexPath, uuid, true);
-            writer.Commit(IndexStage.Create(snapshot));
+            writer.WriteFull(snapshot);
         }
         public void Dispose()
         {

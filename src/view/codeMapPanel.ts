@@ -1,14 +1,5 @@
-// The panel owns the webview and the message plumbing; everything that needs the
-// analysis result is answered by the report bridge, and everything that needs extension
-// work (starting or stopping an analysis) is delegated to the host callbacks. A message
-// type the bridge does not implement is answered with an explicit error, never ignored.
-
+import type { Granularity } from './protocolV2';
 import * as vscode from 'vscode';
-import type { ReportBridge } from '../analyzer/reportBridge';
-import type { ReportStore } from '../analyzer/reportStore';
-import { openDeclarationLocation, openEvidenceLocation } from '../commands/openLocation';
-import { buildContextExport, buildExportJson, buildMermaid } from '../export/contextExport';
-import type { ContextEvidence, ContextExportInput } from '../export/contextExport';
 import {
   buildSavedContextExport,
   serializeSavedQueryExport,
@@ -19,34 +10,26 @@ import { QueryClientError } from '../analyzer/queryClient';
 import { getWebviewHtml } from './html';
 import { PROTOCOL_VERSION, validateWebviewMessage } from './protocolV2';
 import type { ExportFormat, HostToWebviewMessage, Scope, WebviewToHostMessage } from './protocolV2';
-import type { Granularity } from '../analyzer/reportV2';
-import type { AnalysisProgressEvent } from '../analyzer/analysisController';
-import type { ProfileRequest, Filters } from './protocolV2';
 import { restoreViewState, serializeViewState } from '../../media/app/serializer';
 import { INITIAL_STATE } from '../../media/app/state';
 
 export interface CodeMapPanelHost {
-  store: ReportStore;
-  bridge: ReportBridge;
+  bridge: { handle(message: unknown): Promise<HostToWebviewMessage> };
   output: vscode.OutputChannel;
-  /** Directory the analysed paths are relative to, for opening locations. */
-  rootDirectory: (analysisId?: string) => string | undefined;
   /** Target name for export file names. */
   targetName: () => string;
   /** Persists the small view state (SD-021). Never starts an analysis. */
   saveViewState: (state: Record<string, unknown>) => void;
   /** Reads the last small view state, if any (SD-021). */
   loadViewState: () => Record<string, unknown> | undefined;
-  /** Starts an analysis for the current target in the requested mode. */
-  onAnalyze: (mode: 'quick' | 'semantic', profile?: ProfileRequest) => void;
+  onAnalyze: () => void;
   /** Stops the running analysis. */
   onCancel: (analysisId?: string) => void;
   onUpdateSavedIndex?: (analysisId: string) => void;
   savedUpdateState?: () => Extract<HostToWebviewMessage, { type: 'savedUpdateState' }> | undefined;
   onDispose?: () => void;
-  projectionLimits?: (granularity: Granularity) => { maxNodes: number; maxEdges: number };
-  currentAnalysisId?: () => string | undefined;
-  savedAnalysisState?: (
+  currentAnalysisId: () => string | undefined;
+  savedAnalysisState: (
     analysisId: string
   ) => Extract<HostToWebviewMessage, { type: 'analysisComplete' }> | undefined;
   savedStaleReason?: (
@@ -59,7 +42,7 @@ export interface CodeMapPanelHost {
     >,
     current?: () => boolean
   ) => Promise<void>;
-  prepareSavedExport?: (request: SavedExportRequest) => PreparedSavedExport;
+  prepareSavedExport: (request: SavedExportRequest) => PreparedSavedExport;
   dismissCandidateInvestigation?: (
     request: Extract<WebviewToHostMessage, { type: 'dismissCandidateInvestigation' }>
   ) => void;
@@ -72,7 +55,6 @@ interface SourceOpen {
   >;
   revision: number;
   readyEpoch: number;
-  provider: 'saved' | 'report';
   state?: Record<string, unknown>;
 }
 
@@ -135,7 +117,6 @@ export class CodeMapPanel {
   private ready = false;
   private disposed = false;
   private pendingAnalysisId: string | undefined;
-  private runningMessage: Extract<HostToWebviewMessage, { type: 'analysisStarted' }> | undefined;
   private viewState: Record<string, unknown> | undefined;
   private sourceReturn: SourceOpen | undefined;
   private pendingSourceOpen: SourceOpen | undefined;
@@ -177,24 +158,11 @@ export class CodeMapPanel {
    * so nothing is pushed that the view did not request.
    */
   notifyAnalysis(analysisId: string): void {
-    this.runningMessage = undefined;
     this.pendingAnalysisId = analysisId;
     this.postAnalysisState(analysisId);
   }
 
-  notifyStarted(
-    analysisId: string,
-    mode: 'quick' | 'semantic',
-    target: { name: string; relativePath: string }
-  ): void {
-    this.runningMessage = { type: 'analysisStarted', analysisId, mode, target };
-    if (this.ready) this.post(this.runningMessage);
-  }
-  notifyProgress(event: AnalysisProgressEvent): void {
-    if (this.ready) this.post({ ...event, type: 'analysisProgress' });
-  }
   notifyFailure(analysisId: string, message: string, cancelled = false): void {
-    this.runningMessage = undefined;
     this.post({ type: 'analysisFailed', analysisId, message, cancelled });
   }
   notifySavedUpdateState(
@@ -211,10 +179,7 @@ export class CodeMapPanel {
    * view requests the projection it needs; nothing is pushed unrequested.
    */
   revealEntity(entityId: string, scope: Scope, granularity?: Granularity): void {
-    const analysisId =
-      this.pendingAnalysisId ??
-      this.host.currentAnalysisId?.() ??
-      this.host.store.currentAnalysisId;
+    const analysisId = this.sourceAnalysisId();
     if (!analysisId) {
       void vscode.window.showInformationMessage(
         'SharpDeps: 解析結果がありません。先に解析してください。'
@@ -270,9 +235,7 @@ export class CodeMapPanel {
   }
 
   private sourceAnalysisId(): string | undefined {
-    return this.host.currentAnalysisId
-      ? this.host.currentAnalysisId()
-      : (this.pendingAnalysisId ?? this.host.store.currentAnalysisId);
+    return this.host.currentAnalysisId();
   }
 
   private sourceOpenCurrent(open: SourceOpen): boolean {
@@ -289,7 +252,6 @@ export class CodeMapPanel {
       request: structuredClone(request),
       revision: ++this.sourceOpenRevision,
       readyEpoch: this.readyEpoch,
-      provider: this.host.savedAnalysisState?.(request.analysisId) ? 'saved' : 'report',
       ...(request.returnUi && this.viewState ? { state: structuredClone(this.viewState) } : {})
     };
     // Only the latest waiting request is retained. Serial editor operations ensure
@@ -309,29 +271,10 @@ export class CodeMapPanel {
         try {
           const current = () => this.sourceOpenCurrent(open);
           const request = open.request;
-          let opened: boolean;
-          if (open.provider === 'saved') {
-            if (!this.host.savedAnalysisState?.(request.analysisId) || !this.host.openSavedSource)
-              throw new QueryClientError('QUERY_ANALYSIS_EXPIRED');
-            await this.host.openSavedSource(request, current);
-            opened = true;
-          } else if (request.type === 'openEvidence') {
-            opened = await openEvidenceLocation(
-              { ...this.locationOptions, isCurrent: current },
-              request.analysisId,
-              request.evidenceId
-            );
-          } else if (request.type === 'openDeclaration') {
-            opened = await openDeclarationLocation(
-              { ...this.locationOptions, isCurrent: current },
-              request.analysisId,
-              request.entityId,
-              request.declarationIndex
-            );
-          } else {
-            opened = false;
-          }
-          if (opened && current()) {
+          if (!this.host.savedAnalysisState(request.analysisId) || !this.host.openSavedSource)
+            throw new QueryClientError('QUERY_ANALYSIS_EXPIRED');
+          await this.host.openSavedSource(request, current);
+          if (current()) {
             this.sourceReturn = open;
             // A recreated webview may handshake before the asynchronous opener completes.
             if (this.ready && this.panel.visible && this.readyEpoch > open.readyEpoch)
@@ -369,8 +312,8 @@ export class CodeMapPanel {
     if (request.type === 'dismissCandidateInvestigation') {
       try {
         if (
-          !this.host.savedAnalysisState?.(request.analysisId) ||
-          request.analysisId !== this.host.currentAnalysisId?.() ||
+          !this.host.savedAnalysisState(request.analysisId) ||
+          request.analysisId !== this.host.currentAnalysisId() ||
           !this.host.dismissCandidateInvestigation
         )
           throw new QueryClientError('QUERY_ANALYSIS_EXPIRED');
@@ -399,7 +342,6 @@ export class CodeMapPanel {
     }
     if (
       (request.type === 'copyContext' || request.type === 'export') &&
-      this.host.currentAnalysisId &&
       request.analysisId !== this.host.currentAnalysisId()
     ) {
       this.post({
@@ -411,37 +353,6 @@ export class CodeMapPanel {
       });
       return;
     }
-    // Saved data never falls through to legacy source/export handlers or their store.
-    if (
-      'analysisId' in request &&
-      this.host.savedAnalysisState?.(request.analysisId) &&
-      [
-        'openEvidence',
-        'openDeclaration',
-        'openCandidateDeclaration',
-        'copyContext',
-        'export'
-      ].includes(request.type)
-    ) {
-      if (
-        (request.type === 'copyContext' || request.type === 'export') &&
-        this.host.prepareSavedExport
-      ) {
-        void this.outputSavedExport(request);
-        return;
-      }
-      if (
-        (request.type === 'openEvidence' ||
-          request.type === 'openDeclaration' ||
-          request.type === 'openCandidateDeclaration') &&
-        this.host.openSavedSource
-      ) {
-        this.queueSourceOpen(request);
-        return;
-      }
-      void this.host.bridge.handle(request).then((response) => this.post(response));
-      return;
-    }
     switch (request.type) {
       case 'ready':
         this.ready = true;
@@ -450,23 +361,12 @@ export class CodeMapPanel {
         void this.host.bridge
           .handle({ type: 'ready', protocolVersion: PROTOCOL_VERSION })
           .then((response) => this.post(response));
-        if (
-          this.pendingAnalysisId ??
-          this.host.currentAnalysisId?.() ??
-          this.host.store.currentAnalysisId
-        ) {
-          this.postAnalysisState(
-            (this.pendingAnalysisId ??
-              this.host.currentAnalysisId?.() ??
-              this.host.store.currentAnalysisId)!
-          );
-        }
-        if (this.runningMessage) this.post(this.runningMessage);
+        if (this.pendingAnalysisId) this.postAnalysisState(this.pendingAnalysisId);
         this.flushSourceReturn();
         this.flushReveal();
         return;
       case 'analyze':
-        this.host.onAnalyze(request.mode, request.profile);
+        this.host.onAnalyze();
         return;
       case 'persistViewState': {
         const restored = restoreViewState(request.viewState);
@@ -487,33 +387,15 @@ export class CodeMapPanel {
         this.host.onUpdateSavedIndex?.(request.analysisId);
         return;
       case 'openEvidence':
-        // Resolved host-side from the opaque id: the webview never sends a path.
-        this.queueSourceOpen(request);
-        return;
       case 'openDeclaration':
+      case 'openCandidateDeclaration':
         this.queueSourceOpen(request);
         return;
       case 'copyContext':
-        // Built and copied locally; nothing is sent anywhere.
-        void this.copyContext(
-          request.analysisId,
-          request.scope,
-          request.includeSnippets === true,
-          request
-        );
-        return;
       case 'export':
-        void this.exportSelection(
-          request.analysisId,
-          request.format,
-          request.scope,
-          request.data,
-          request
-        );
+        void this.outputSavedExport(request);
         return;
       default: {
-        // Everything else is answered from the store by the bridge; unimplemented host
-        // work comes back as an explicit error message.
         const analysisId = 'analysisId' in request ? request.analysisId : undefined;
         const current = () =>
           !this.disposed && (!analysisId || analysisId === this.sourceAnalysisId());
@@ -543,43 +425,50 @@ export class CodeMapPanel {
     this.post({ type: 'stale', analysisId, reason, relativePaths });
   }
 
-  /** Saved metadata only; never delegates to legacy store/source/image handlers. */
   private async outputSavedExport(request: SavedExportRequest): Promise<void> {
     try {
-      const prepared = this.host.prepareSavedExport!(request);
+      const prepared = this.host.prepareSavedExport(request);
       const assertCurrent = (): void => {
-        if (
-          this.disposed ||
-          (this.host.currentAnalysisId && this.host.currentAnalysisId() !== request.analysisId)
-        )
+        if (this.disposed || this.host.currentAnalysisId() !== request.analysisId)
           throw new QueryClientError('QUERY_ANALYSIS_EXPIRED');
         prepared.assertCurrent();
       };
+      const format = request.type === 'copyContext' ? 'context' : request.format;
+      const image =
+        request.type === 'export' && (format === 'png' || format === 'svg')
+          ? request.data
+          : undefined;
       const text =
-        request.type === 'copyContext'
+        image ??
+        (format === 'context'
           ? buildSavedContextExport(prepared.data)
-          : serializeSavedQueryExport(prepared.data);
-      if (request.type === 'copyContext' || request.copy) {
+          : format === 'mermaid'
+            ? prepared.mermaid
+            : serializeSavedQueryExport(prepared.data));
+      if (!text) throw new QueryClientError('QUERY_EXPORT_FORMAT_UNSUPPORTED');
+      if (format === 'context' || (request.type === 'export' && request.copy)) {
         assertCurrent();
         await vscode.env.clipboard.writeText(text);
-        void vscode.window.showInformationMessage(
-          'SharpDeps: 保存済みの取得結果をコピーしました。'
-        );
+        void vscode.window.showInformationMessage('SharpDeps: Copied the saved selection.');
         return;
       }
+      const extension = format === 'mermaid' ? 'mmd' : format;
       const uri = await vscode.window.showSaveDialog({
-        defaultUri: vscode.Uri.file('sharpdeps-saved-query.json'),
-        filters: { 'SharpDeps saved Query': ['json'] }
+        defaultUri: vscode.Uri.file(
+          (this.host.targetName() || 'sharpdeps') + '-selection.' + extension
+        ),
+        filters: { ['SharpDeps ' + format.toUpperCase()]: [extension] }
       });
       if (!uri) return;
       if (uri.scheme !== 'file' || uri.authority || /^[/\\]{2}/.test(uri.fsPath))
         throw new QueryClientError('QUERY_EXPORT_LOCAL_FILE_REQUIRED');
-      const bytes = Buffer.from(text, 'utf8');
+      const bytes =
+        format === 'png'
+          ? Buffer.from(text.slice('data:image/png;base64,'.length), 'base64')
+          : Buffer.from(text, 'utf8');
       assertCurrent();
       await vscode.workspace.fs.writeFile(uri, bytes);
-      void vscode.window.showInformationMessage(
-        'SharpDeps: 保存済みの取得結果をJSONで保存しました。'
-      );
+      void vscode.window.showInformationMessage('SharpDeps: Saved the current selection.');
     } catch (error) {
       this.post({
         type: 'error',
@@ -594,214 +483,8 @@ export class CodeMapPanel {
     }
   }
 
-  /** Builds the export input for the webview's current selection (SD-022). */
-  private async selectionExport(
-    analysisId: string,
-    scope: Scope,
-    includeSnippets: boolean,
-    selection: {
-      granularity?: Granularity;
-      filters?: Filters;
-      search?: string;
-      includeIds?: string[];
-    } = {}
-  ): Promise<ContextExportInput> {
-    const store = this.host.store;
-    const report = store.getReport(analysisId);
-    const granularity = selection.granularity ?? (report.mode === 'quick' ? 'project' : 'type');
-    const projection = store.getProjection(analysisId, {
-      scope,
-      ...selection,
-      granularity,
-      ...(this.host.projectionLimits?.(granularity) ?? { maxNodes: 300, maxEdges: 1000 })
-    });
-
-    const evidenceByRelation: Record<string, ContextEvidence[]> = {};
-    for (const edge of projection.edges) {
-      try {
-        const page = await store.getEvidencePage(analysisId, edge.id, { limit: 5 });
-        evidenceByRelation[edge.id] = page.items.map((item) => ({
-          kind: item.kind,
-          origin: item.origin,
-          confidence: item.confidence,
-          documentPath: report.sourceManifest.find((document) => document.id === item.documentId)
-            ?.relativePath,
-          line: item.physicalSpan ? item.physicalSpan.startLine + 1 : undefined,
-          character: item.physicalSpan ? item.physicalSpan.startCharacter + 1 : undefined,
-          snippet: includeSnippets ? (item.snippet ?? undefined) : undefined
-        }));
-      } catch {
-        evidenceByRelation[edge.id] = [];
-      }
-    }
-
-    return {
-      analysisId,
-      mode: report.mode === 'semantic' ? 'semantic' : 'quick',
-      target: { name: this.host.targetName(), relativePath: report.target.relativePath },
-      completeness: report.completeness,
-      configuration: report.profile.configuration,
-      platform: report.profile.platform,
-      projectVariants: report.projects
-        .filter((project) => project.targetFramework !== 'external')
-        .map((project) => ({
-          projectPath: project.relativePath,
-          targetFramework: project.targetFramework
-        })),
-      filters: selection.filters as Record<string, unknown> | undefined,
-      search: selection.search,
-      limitations: report.limitations.map((limitation) => ({
-        code: limitation.code,
-        message: limitation.message
-      })),
-      granularity,
-      scopeLabel: describeScope(scope),
-      nodes: projection.nodes.map((node) => ({
-        id: node.id,
-        name: node.name,
-        granularity: node.granularity,
-        kind: node.kind,
-        projectName: node.projectName,
-        inCycle: node.inCycle,
-        isExternal: node.isExternal
-      })),
-      edges: projection.edges.map((edge) => ({
-        id: edge.id,
-        sourceId: edge.sourceId,
-        targetId: edge.targetId,
-        basis: edge.basis,
-        kinds: edge.kinds,
-        evidenceCount: edge.evidenceCount,
-        inCycle: edge.inCycle,
-        generatedEvidenceCount: edge.generatedEvidenceCount,
-        publicSurfaceEvidenceCount: edge.publicSurfaceEvidenceCount,
-        underlyingRelationIds: edge.underlyingRelationIds,
-        underlyingRelations: edge.underlyingRelations
-      })),
-      totalNodeCount: projection.totalNodeCount,
-      totalEdgeCount: projection.totalEdgeCount,
-      truncated: projection.truncated,
-      cycles: report.cycleGroups.map((group) => ({
-        id: group.id,
-        scope: group.scope,
-        basis: group.basis,
-        memberIds: group.memberIds,
-        internalRelationIds: group.internalRelationIds,
-        witness: group.witness
-          ? { memberIds: group.witness.memberIds, relationIds: group.witness.relationIds }
-          : null
-      })),
-      evidenceByRelation,
-      includeSnippets
-    };
-  }
-
-  /** Copies Mermaid for the current selection (SD-022); keeps the existing command. */
   copyMermaid(): void {
     this.requestExport('mermaid', true);
-  }
-
-  private async copyContext(
-    analysisId: string,
-    scope: Scope,
-    includeSnippets: boolean,
-    selection: {
-      granularity?: Granularity;
-      filters?: Filters;
-      search?: string;
-      includeIds?: string[];
-    } = {}
-  ): Promise<void> {
-    try {
-      const input = await this.selectionExport(analysisId, scope, includeSnippets, selection);
-      const text = buildContextExport(input);
-      await vscode.env.clipboard.writeText(text);
-      void vscode.window.showInformationMessage(
-        `SharpDeps: 解析コンテキストをコピーしました（${input.nodes.length} ノード / ${input.edges.length} 関係、根拠付き）。送信は行いません。`
-      );
-    } catch (error) {
-      void vscode.window.showErrorMessage(
-        `SharpDeps: コンテキストを作成できませんでした。${
-          error instanceof Error ? error.message : String(error)
-        }`
-      );
-    }
-  }
-
-  private async exportSelection(
-    analysisId: string,
-    format: ExportFormat,
-    scope: Scope,
-    data: string | undefined,
-    selection: {
-      granularity?: Granularity;
-      filters?: Filters;
-      search?: string;
-      includeIds?: string[];
-      copy?: boolean;
-    } = {}
-  ): Promise<void> {
-    try {
-      if ((format === 'svg' || format === 'png') && data) {
-        // The webview rendered the same selection, so image and text agree. The SVG is
-        // standalone (no scripts, no external references) and the PNG is embedded base64.
-        const uri = await vscode.window.showSaveDialog({
-          defaultUri: vscode.Uri.file(
-            `${this.host.targetName() || 'sharpdeps'}-selection.${format}`
-          ),
-          filters: format === 'svg' ? { 'SVG image': ['svg'] } : { 'PNG image': ['png'] }
-        });
-        if (!uri) {
-          return;
-        }
-
-        const bytes =
-          format === 'svg'
-            ? Buffer.from(data, 'utf8')
-            : Buffer.from(data.replace(/^data:image\/png;base64,/, ''), 'base64');
-        await vscode.workspace.fs.writeFile(uri, bytes);
-        void vscode.window.showInformationMessage(
-          `SharpDeps: ${format.toUpperCase()} を保存しました。外部ビューアで開けます。`
-        );
-        return;
-      }
-
-      if (format === 'svg' || format === 'png')
-        throw new Error('The graph is not ready to export. Switch to Graph and wait for layout.');
-      const input = await this.selectionExport(analysisId, scope, false, selection);
-      const text = format === 'json' ? buildExportJson(input) : buildMermaid(input);
-      if (selection.copy) {
-        await vscode.env.clipboard.writeText(text);
-        void vscode.window.showInformationMessage(
-          `SharpDeps: ${format.toUpperCase()} をコピーしました（${input.nodes.length} ノード / ${input.edges.length} 関係）。`
-        );
-        return;
-      }
-      const extension = format === 'json' ? 'json' : 'mmd';
-      const uri = await vscode.window.showSaveDialog({
-        defaultUri: vscode.Uri.file(
-          `${this.host.targetName() || 'sharpdeps'}-${input.granularity}.${extension}`
-        ),
-        filters:
-          format === 'json'
-            ? { 'SharpDeps selection': ['json'] }
-            : { 'Mermaid diagram': ['mmd', 'mermaid'] }
-      });
-      if (!uri) {
-        return;
-      }
-
-      await vscode.workspace.fs.writeFile(uri, Buffer.from(text, 'utf8'));
-      void vscode.window.showInformationMessage(
-        `SharpDeps: ${format.toUpperCase()} を保存しました（${input.nodes.length} ノード / ${input.edges.length} 関係）。`
-      );
-    } catch (error) {
-      void vscode.window.showErrorMessage(
-        `SharpDeps: エクスポートに失敗しました。${
-          error instanceof Error ? error.message : String(error)
-        }`
-      );
-    }
   }
 
   /** Restores the last small state when the webview asks (SD-021). */
@@ -818,7 +501,7 @@ export class CodeMapPanel {
     }
 
     try {
-      const saved = this.host.savedAnalysisState?.(analysisId);
+      const saved = this.host.savedAnalysisState(analysisId);
       if (saved) {
         this.post(saved);
         const reason = this.host.savedStaleReason?.(analysisId);
@@ -827,28 +510,7 @@ export class CodeMapPanel {
         if (updateState?.analysisId === analysisId) this.post(updateState);
         return;
       }
-      const report = this.host.store.getReport(analysisId);
-      this.post({
-        type: 'analysisComplete',
-        analysisId,
-        completeness: report.completeness,
-        coverage: report.coverage,
-        mode: report.mode === 'semantic' ? 'semantic' : 'quick',
-        limitations: report.limitations,
-        capabilities: report.capabilities,
-        target: { name: this.host.targetName(), relativePath: report.target.relativePath },
-        profile: { configuration: report.profile.configuration, platform: report.profile.platform },
-        variantOptions: report.profile.projectVariants
-          .filter((variant) => variant.targetFramework !== 'external')
-          .map((variant) => ({
-            projectLogicalId: variant.projectLogicalId,
-            targetFramework: variant.targetFramework,
-            projectPath:
-              report.projects.find((project) => project.variantId === variant.variantId)
-                ?.relativePath ?? variant.projectLogicalId
-          }))
-      });
-      if (this.host.store.isStale(analysisId)) this.notifyStale(analysisId, 'unknown');
+      this.notifyStale(analysisId, 'unknown');
     } catch (error) {
       this.host.output.appendLine(
         `The result of ${analysisId} is no longer available: ${
@@ -862,13 +524,6 @@ export class CodeMapPanel {
       });
     }
   }
-
-  /** Stable options object for opening locations (SD-019). */
-  private readonly locationOptions = {
-    store: this.host.store,
-    output: this.host.output,
-    rootDirectory: (analysisId?: string) => this.host.rootDirectory(analysisId)
-  };
 
   private post(message: HostToWebviewMessage): void {
     void this.panel.webview.postMessage(message);
@@ -894,18 +549,6 @@ export class CodeMapPanel {
       }
     }
   }
-}
-
-function describeScope(scope: Scope): string {
-  if (!scope || scope.kind === 'root') {
-    return 'whole analysis';
-  }
-
-  const depth =
-    scope.kind === 'dependencies' || scope.kind === 'dependents'
-      ? ` (depth ${scope.depth ?? 1})`
-      : '';
-  return `${scope.kind}: ${scope.id ?? '?'}${depth}`;
 }
 
 function setPanelActiveContext(active: boolean): void {

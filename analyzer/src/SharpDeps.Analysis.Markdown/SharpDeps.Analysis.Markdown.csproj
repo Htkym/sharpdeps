@@ -2,15 +2,11 @@
   <PropertyGroup>
     <RootNamespace>SharpDeps.Analysis.Markdown</RootNamespace>
     <AssemblyName>SharpDeps.Analysis.Markdown</AssemblyName>
-    <Description>Opt-in Markdown graph projection from the fixed shared runtime package.</Description>
+    <Description>Markdown graph projection from Syntamark documentation facts.</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\SharpDeps.Analysis.Contracts\SharpDeps.Analysis.Contracts.csproj" />
     <ProjectReference Include="..\SharpDeps.Analysis.Core\SharpDeps.Analysis.Core.csproj" />
-    <PackageReference Include="Syntamark" VersionOverride="[3.0.0]" />
-    <PackageReference Include="Syntamark.Source" VersionOverride="[3.0.0]" PrivateAssets="all" IncludeAssets="none" />
-  </ItemGroup>
-  <ItemGroup Condition="'$(SharpDepsUseMarkdownSessions)' != 'true'">
-    <Compile Remove="LithoSharpMarkdownAdapter.Session.cs" />
+    <PackageReference Include="Syntamark" VersionOverride="[4.0.1]" />
   </ItemGroup>
 </Project>

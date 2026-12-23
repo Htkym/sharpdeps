@@ -1,7 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using Xunit;
-
 public sealed class OracleOwnedStopTests
 {
     private const string OwnerRoot = @"D:\gitroot\owned-stop-synthetic";

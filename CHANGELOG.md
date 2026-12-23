@@ -1,4 +1,26 @@
-# Change Log
+# SharpDeps release notes
+
+## 2.0.0
+
+### English
+
+**Migration required.** The CLI, MCP server and VS Code map share SQLite schema 6. Stop older owners, keep the old database with its sidecars and build a fresh index. `--full` cannot convert an older schema. The Quick, Semantic and Query report hosts have been retired. [Migration guide](docs/mcp.md#upgrade-to-sharpdeps-20)
+
+- Install `SharpDeps` with the .NET 11 SDK. Windows x64 and Linux x64 with glibc have a native launcher for standalone Markdown updates. [Offline package list](docs/mcp.md#create-a-saved-index)
+- Use `sync --check` for freshness and `sync --trusted` for creation and incremental updates. Linked Git worktrees can store changes in an overlay. Trusted MCP sessions can update a compatible index after saves.
+- Start with `locate` for C# name fragments, routes or Japanese terms. Inspect up to eight symbols and trace DI factories, options, Blazor navigation, JS interop, SignalR and EF Core. Use `relations --impact` to select test classes, endpoints and documentation for review.
+- Verify moved declarations with trusted `read` or `inspect`. Sync before relying on changed callers. Syntamark 4.0.1 supplies heading IDs and inline code spans. Sync a schema 6 preview index created with Syntamark 3 once, then run `check-docs` for case-sensitive links.
+- Review [measured limits](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/carbon-final.md) for Windows standalone saves, first calls and high-degree impact queries.
+
+### 日本語
+
+**移行が必要です。** CLI、MCP サーバー、VS Code のマップは SQLite のスキーマ 6 を共有します。旧版の監視を停止し、従来のデータベースと付随ファイルを保管してから新しい索引を作成します。`--full` では旧スキーマを変換できません。Quick、Semantic、Query の各レポート用ホストは廃止しました。[移行手順](docs/mcp.ja.md#旧版からの移行)
+
+- .NET 11 SDK で `SharpDeps` を導入します。Windows x64 と Linux x64（glibc）では単独の Markdown 更新にネイティブの起動プログラムを使います。[オフラインで必要なパッケージ](docs/mcp.ja.md)
+- 索引の鮮度は `sync --check`、作成と差分更新は `sync --trusted` で行います。Git のリンクされた作業ツリーには差分を保存できます。信頼済みの MCP サーバーは、条件の合う既存の索引を保存時に自動で更新します。
+- `locate` で C# の名前の一部、ルート、日本語の用語を検索できます。`inspect` で一度に 8 件まで調べ、DI ファクトリ、Options、Blazor の画面遷移、JS 連携、SignalR、EF Core の関係をたどれます。テスト、ルート、文書への影響は `relations --impact` で確認します。
+- 宣言の移動は信頼済みの `read` や `inspect` で確認できます。呼び出し関係の変更は同期後に確認してください。見出し ID とインラインコードの取得には Syntamark 4.0.1 を使います。Syntamark 3 で作ったプレビュー版のスキーマ 6 は、一度同期してから `check-docs` でリンクの大文字と小文字を確認します。
+- Windows の単独同期、初回の照会、参照元が多いシンボルの影響調査については、[実測値と未達項目](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/carbon-final.md)を参照してください。
 
 ## 1.0.1
 
@@ -64,7 +86,7 @@ SharpDeps 1.0 では、C# のコード検索、差分同期、MCP サーバー�
 
 ### Known issues
 
-- On Windows without the .NET 11 runtime, the .NET Install Tool can fail with `Cannot connect to C: resolve failed` if Git for Windows tar comes before System32 tar on `PATH`. [Install the runtime manually or change the `PATH` order](docs/guide.md#windows-automatic-net-11-runtime-installation-fails).
+- On Windows without the .NET 11 runtime, the .NET Install Tool can fail with `Cannot connect to C: resolve failed` if Git for Windows tar comes before System32 tar on `PATH`. [Install the runtime manually or change the `PATH` order](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/guide.md#windows-automatic-net-11-runtime-installation-fails).
 
 ### 日本語
 
@@ -73,7 +95,7 @@ SharpDeps 1.0 では、C# のコード検索、差分同期、MCP サーバー�
 - クイックとセマンティックで C# 15 の名前付きユニオンを認識します。セマンティックはユニオンのケース型への依存を記録し、拡張インデクサーの読み書きを宣言へ関連付けます。クイックとセマンティックは、宣言と関係の根拠を UTF-8 の JSON Lines でストリーム出力する report v3 を出力します。古い report v2 を置き換えるには、元の対象を再解析してください。
 - SQLite 索引のスキーマ互換性を維持しています。既存の 0.5.1 索引は引き続き読み取れますが、新しい解析結果を集めるには更新または再構築が必要です。差分更新は入力とツールチェーンの検査を通過した場合のみ解析を再利用し、それ以外は再解析します。更新に失敗しても直前の世代を保持します。
 - Markdown 解析を Syntamark 3.0.0 へ、stdio サーバーを MCP SDK 2.4.0 へ更新しました。保存済み索引の検証、カーソルの署名検証、Unicode 補助面の文字を含む名前の検索トークン化を改善しています。ツールと拡張機能を更新する前に[移行手順](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/mcp.ja.md#051-からの移行)を確認してください。
-- 既知の問題（Windows）: .NET 11 ランタイムがない環境で `PATH` 上に System32 の `tar` より Git for Windows の `tar` が先にあると、.NET Install Tool が `Cannot connect to C: resolve failed` で失敗することがあります（上流の `dotnet/install-scripts#750`）。[ランタイムの手動インストールまたは `PATH` の順序変更](docs/guide.ja.md#windows-net-11-ランタイムの自動インストールに失敗する)で回避できます。
+- 既知の問題（Windows）: .NET 11 ランタイムがない環境で `PATH` 上に System32 の `tar` より Git for Windows の `tar` が先にあると、.NET Install Tool が `Cannot connect to C: resolve failed` で失敗することがあります（上流の `dotnet/install-scripts#750`）。[ランタイムの手動インストールまたは `PATH` の順序変更](https://github.com/Htkym/sharpdeps/blob/v0.6.0/docs/guide.ja.md#windows-net-11-ランタイムの自動インストールに失敗する)で回避できます。
 
 ## 0.5.1
 

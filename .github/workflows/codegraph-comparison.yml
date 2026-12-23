@@ -136,8 +136,8 @@ jobs:
             $tool = Join-Path $root 't/cli'
             Run-SmokeStep build @('build', 'analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj', '-c', 'Release', '-o', $tool) $PWD.Path 600
             Run-SmokeStep restore @('restore', $spec.sharpdepsTarget, '--disable-parallel', '--nologo', '-p:Configuration=Release') $copy 600
-            Run-SmokeStep index @('exec', (Join-Path $tool 'SharpDeps.Cli.dll'), 'sync', '--root', $copy, '--target', $spec.sharpdepsTarget, '--configuration', 'Release', '--index', '.sharpdeps/smoke.sqlite', '--timeout-seconds', '180', '--trusted') $copy 210
-            Run-SmokeStep status @('exec', (Join-Path $tool 'SharpDeps.Cli.dll'), 'status', '--root', $copy, '--index', '.sharpdeps/smoke.sqlite', '--quiet') $copy 30
+            Run-SmokeStep index @('exec', (Join-Path $tool 'SharpDeps.Cli.dll'), 'sync', '--root', $copy, '--target', $spec.sharpdepsTarget, '--configuration', 'Release', '--index', '.sharpdeps/smoke.sqlite', '--timeout-seconds', '180', '--trusted', '--quiet', '--json') $copy 210
+            Run-SmokeStep status @('exec', (Join-Path $tool 'SharpDeps.Cli.dll'), 'sync', '--check', '--root', $copy, '--index', '.sharpdeps/smoke.sqlite', '--quiet', '--json') $copy 30
             $summary.indexAndStatusSucceeded = $true
           }
           finally {
@@ -148,7 +148,7 @@ jobs:
         with:
           node-version: 26.14.0
           package-manager-cache: false
-      - name: Verify Schema 5 and retained package and generated bodies
+      - name: Verify schema 6 tracked inputs and retained package and generated bodies
         env:
           SMOKE_ROOT: ${{ runner.temp }}/small-index-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
@@ -163,10 +163,24 @@ jobs:
           const out = join(root, 'o/index-smoke');
           const db = new DatabaseSync(join(root, 'i/small-sharpdeps/.sharpdeps/smoke.sqlite'), { readOnly: true });
           const meta = Object.fromEntries(db.prepare('select key,value from meta').all().map(r => [r.key, r.value]));
-          assert.equal(meta.schema_version, '5');
+          assert.equal(meta.schema_version, '6');
+          assert.equal(db.prepare('pragma user_version').get().user_version, 6);
           const generation = Number(meta.state_epoch);
           assert(generation > 0);
-          const rows = db.prepare('select f.path, hex(f.sha256) hash, f.size, b.body_compressed body from files f left join generated_bodies b on b.content_hash=f.sha256 where f.kind=4');
+          const indexed = JSON.parse(readFileSync(join(out, 'index.stdout.txt'), 'utf8'));
+          const checked = JSON.parse(readFileSync(join(out, 'status.stdout.txt'), 'utf8'));
+          const tracked = db.prepare('select count(*) n from files').get().n;
+          assert(tracked > 0);
+          assert.equal(checked.freshness, 'fresh');
+          for (const reply of [indexed, checked]) {
+            assert.equal(reply.epoch, generation);
+            assert.equal(reply.snapshotId, meta.snapshot_id);
+            assert.equal(reply.workspaceId, meta.workspace_id);
+            assert.equal(reply.files, tracked);
+          }
+          assert.equal(db.prepare("select count(*) n from files where kind=4 or path like '%.dll'").get().n, 0);
+          assert.equal(db.prepare('select count(*) n from stored_files where kind<>4').get().n, 0);
+          const rows = db.prepare('select f.path, hex(f.sha256) hash, f.size, b.body_compressed body from stored_files f left join generated_bodies b on b.content_hash=f.sha256');
           const sources = [];
           for (const row of rows.iterate()) {
             const data = brotliDecompressSync(row.body);
@@ -178,7 +192,7 @@ jobs:
           db.close();
           assert(sources.some(s => s.path.startsWith('generated/')));
           assert(sources.some(s => s.path.endsWith('/Microsoft.NET.Test.Sdk.Program.cs')));
-          writeFileSync(join(out, 'stored-source-evidence.json'), JSON.stringify({ generation, sources }, null, 2));
+          writeFileSync(join(out, 'stored-source-evidence.json'), JSON.stringify({ generation, tracked, sources }, null, 2));
           const summaryPath = join(out, 'summary.json');
           const summary = JSON.parse(readFileSync(summaryPath, 'utf8'));
           assert(summary.indexAndStatusSucceeded);

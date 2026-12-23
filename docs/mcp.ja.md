@@ -1,4 +1,4 @@
-# SharpDeps CLI と MCP
+# SharpDeps 2.0 CLI と MCP
 
 [English](mcp.md) · [旧版からの移行](#旧版からの移行) · [スキルの手動導入](#skills-over-mcp-に未対応の場合) · [照会の例](#照会の例)
 
@@ -8,27 +8,33 @@
 
 C# と Razor の索引作成には、.NET 11 SDK に含まれる `dotnet-format` の Roslyn を使います。対象プロジェクトが別の SDK に固定されている場合も、同じ `dotnet` から .NET 11 SDK を利用できるようにしてください。対応環境は Windows、Linux（musl を含む）、macOS の x64 と Arm64 です。
 
+インストール時に `SharpDeps` を指定すると、SDK が実行環境に合うパッケージを選びます。Windows x64 と Linux x64（glibc）のリリース版では、単独で Markdown を更新するときにネイティブの起動プログラムを使います。Linux x64（musl）など、その他の対応環境では .NET 上で動く CLI を使います。VS Code 拡張機能には汎用版の CLI が付属します。どの環境でも索引の形式は共通です。
+
+オフラインでインストールする場合は、同じバージョンの `SharpDeps`、`SharpDeps.win-x64`、`SharpDeps.linux-x64`、`SharpDeps.linux-musl-x64`、`SharpDeps.any` の 5 パッケージを同じディレクトリに置きます。インストールコマンドに `--source <ディレクトリ>` を追加してください。
+
 ```sh
-dotnet tool install --global SharpDeps --version 1.0.1
+dotnet tool install --global SharpDeps --version 2.0.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps locate OrderStore 保存
 sharpdeps inspect IOrderStore
 sharpdeps relations OrderStore --to SharedLog
-sharpdeps status
+sharpdeps sync --check
 ```
 
 `inspect` では、インターフェイスの実装先、DI の登録箇所、呼び出し元をまとめて確認できます。同名の候補が複数ある場合は、`sharpdeps read "#42" --trusted` のように `locate` の結果にある ID を引用符で囲んで指定します。同期で世代が変わったら、名前から ID を引き直してください。
 
 ### MCP サーバーを接続する
 
-索引を作成したディレクトリでクライアントを起動します。[Codex](https://developers.openai.com/codex/mcp/) では `codex mcp add sharpdeps -- sharpdeps mcp` を一度実行してください。`mcpServers` を使うクライアントでは、次の設定を追加します。
+`/path/to/workspace` は、同期時の `--root` と同じ絶対パスに置き換えます。Windows の JSON では `"D:/src/Shop"` のように書けます。
+
+[Codex](https://developers.openai.com/codex/mcp/) では `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"` を一度実行してください。`mcpServers` を使うクライアントでは、次の設定を追加します。
 
 ```json
-{"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
+{"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp","--root","/path/to/workspace"]}}}
 ```
 
-NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。1.0.1 からこの起動設定を同梱しています。グローバルにインストールせずに起動する場合は `dnx SharpDeps@1.0.1 --yes -- mcp --root "/path/to/workspace"` を使ってください。
+NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.0.0 --yes -- mcp --root "/path/to/workspace"` を使ってください。
 
 [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) に対応するクライアントでは、`sharpdeps-query` を個別にインストールする必要はありません。上の設定を使うと、Claude Code では `/sharpdeps:sharpdeps-query IDraftService の実装と呼び出し元を調べて` と入力できます。
 
@@ -36,7 +42,13 @@ NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作�
 
 概念やルートを探すには `locate` を使います。インターフェイスを `inspect` に渡すと、`impl_bridge` に実装先が表示されます。最短経路を調べるには `relations` に `{"symbol":"OrderStore","to":"SharedLog"}` を渡してください。
 
-ソースの読み取りと Markdown の自動更新を許可する場合は、サーバーの引数に `--trusted` を加えます。ビルドも許可する場合は `--allow-mutations` を追加してください。
+| 起動引数 | 許可する操作 |
+| --- | --- |
+| `mcp` | ツールとスキルの取得、保存済み索引の検索、鮮度の確認 |
+| `mcp --trusted` | 上記に加え、ソースの読み取りと Markdown の更新。自動で選んだ対象と既存の解析条件が一致すると、サーバーが保存を監視し、必要に応じて MSBuild やソースジェネレーターを実行します。 |
+| `mcp --trusted --allow-mutations` | 上記に加え、クライアントから `sync` を明示的に呼び出して索引を作成、更新、再構築できます。 |
+
+サーバーは接続中、コンパイラーとグラフのデータを同じプロセスに保持します。別のクライアントが文書を検索した場合は、監視中のプロセスに更新を依頼できます。`--trusted` は対象のビルド処理を確認してから指定してください。
 
 ## Skills over MCP に未対応の場合
 
@@ -48,7 +60,7 @@ NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作�
 
 **ローカルの Agent Skills を読み込める場合**は、サーバーが配信する手順と同じものを手動で導入できます。
 
-1. [SharpDeps v1.0.1](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.1) から `sharpdeps-query-1.0.1.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v1.0.1/skills/sharpdeps-query)をコピーしても構いません。
+1. [SharpDeps v2.0.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.0.0) から `sharpdeps-query-2.0.0.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v2.0.0/skills/sharpdeps-query)をコピーしても構いません。
 2. 中身を確認して、クライアントのスキル用フォルダーに ZIP を展開します。`SKILL.md` と同じ階層に `references/` を残してください。既に同名のスキルがある場合は、上書きする前に退避します。
 3. 索引を作成したプロジェクトでクライアントを開き直し、スキル一覧に `sharpdeps-query` があることを確認します。
 
@@ -72,46 +84,54 @@ sharpdeps relations LayoutEditor --to DisplayHub --root "$PWD"
 
 ## 旧版からの移行
 
-旧版の監視プロセスと MCP サーバーを停止し、`dotnet tool list --global` で導入済みのツールを確認してください。`SharpDeps.Cli` が登録するコマンド名は新版と同じ `sharpdeps` です。一覧にあれば、`dotnet tool uninstall --global SharpDeps.Cli` を実行してから `SharpDeps` をインストールします。
+対象のワークスペースで動いている旧版の監視と MCP サーバーを停止し、CLI と拡張機能を合わせて更新してください。Schema 6 では旧版の索引を開くと `INDEX_SCHEMA_UPGRADE_REQUIRED` を返します。`--full` を指定しても旧版の索引は変換しません。旧版に戻せるようにデータベースと付随ファイルを残してください。
 
-クライアントの起動コマンドを `sharpdeps-mcp` から `sharpdeps` に変更し、引数の先頭に `mcp` を加えます。すべての接続を切り替えたら、旧版の `SharpDeps.Mcp` をアンインストールできます。
+SharpDeps 2.0 の開発版で Syntamark 3 と Schema 6 を使っていた場合は、以前と同じ対象と設定で `sharpdeps sync --trusted` を実行してください。初回の同期で Syntamark 4.0.1 用に索引を作り直します。Markdown を含む旧形式の索引は、ファイルに変更がなくても再構築前の `sync --check` で `stale` と表示されます。
 
-Schema 5 の索引は新規に作成します。同じ索引を共有するプロセスでは SharpDeps のビルドをそろえてください。旧 DB を残すには、同期、検索、MCP サーバーの起動時に同じ新しいパスを指定します。
+再構築後に `sharpdeps check-docs` でリンク先を確認してください。見出し ID は大文字と小文字を区別します。見出しが `# Setup` の場合、`[開始](#setup)` は一致し、`[開始](#Setup)` はリンク切れになります。同名の見出しを区別する番号も索引に保存します。パーセント符号化した日本語のリンク先にも対応しています。
 
 ```sh
-sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v5.sqlite
-sharpdeps status --index .sharpdeps/v5.sqlite
-sharpdeps mcp --index .sharpdeps/v5.sqlite
+dotnet tool update --global SharpDeps --version 2.0.0
+dotnet restore Shop.slnx
+sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v6.sqlite
+sharpdeps sync --check --index .sharpdeps/v6.sqlite
+sharpdeps mcp --index .sharpdeps/v6.sqlite
 ```
 
-この例ではクライアントの `args` を `["mcp","--index",".sharpdeps/v5.sqlite"]` にします。[VS Code の保存済み索引](guide.ja.md#保存済み索引を使う)は既定の `.sharpdeps/index.sqlite` だけを読みます。旧索引を残して VS Code でも試す場合は、別の作業コピーを使ってください。
+以降のコマンドとクライアントには同じ `--index` を指定します。旧版の作業ディレクトリを残して VS Code と索引を共有するには、別のチェックアウトで `--index` を省いて実行します。0.x の個別ツールを使っていた場合は、`SharpDeps` の導入前に `dotnet tool list --global` で `sharpdeps` コマンドの重複を確認してください。
 
-| 旧コマンドやツール | SharpDeps 1.0 |
+| 旧版のコマンド | 2.0 での操作 |
 | --- | --- |
+| `status`、`sync --check-only` | `sync --check` |
+| `index`、`update` | `sync --trusted`。すべて再解析する場合は `--full` を追加 |
 | `sharpdeps-mcp` | `sharpdeps mcp` |
-| `index`、`update` | 初回も更新も `sync` |
-| `lookup`、`find-symbols` | `locate` で候補を探し、`inspect` で詳細を確認 |
-| `read-symbols` | `--trusted` を指定して `read` |
+| `lookup`、`find-symbols`、`read-symbols` | `locate`、`inspect`、`read` |
+| `install`、`agent-export` とそれぞれの削除コマンド | MCP を直接設定するか、スキルを手動で導入します。旧設定は該当のクライアントで管理します。 |
 
-## 差分更新の性能
-
-[README の測定値](../README.ja.md#net-ソリューションの解析にかかる時間)は、復元済みの .NET ソリューションで CLI の同期を操作ごとに 2 回ずつ実行した結果です。開発版の圧縮設定は 1.0 の採用時と同じです。パッケージの復元、検索、VS Code の描画にかかる時間は含みません。
-
-編集後に `sharpdeps sync --trusted --target Shop.slnx --json` を実行すると、`syncMode` で処理の種類を確認できます。変更がない場合は `noop`、Markdown だけを更新した場合は `markdown-delta` です。公開 API のハッシュが同じなら `tier1a-local` で参照元の再解析を省けます。API の変更は `tier1b-cascade`、ビルド設定の変更やキャッシュを再利用できない場合は `tier2-full` になることがあります。全件を解析し直すには `--full` を指定します。
-
-別の測定では、戻り値の式に同じファイルで解決済みの `string.Replace` を追加しました。参照先を再利用して位置を補正する改修により、同期時間の中央値は 3,711 ms から 789 ms に短縮しました（各 3 回）。初めて使うオーバーロードでは再コンパイルが必要になる場合があります。連続編集の測定では、公開プロパティの追加に 17.59 秒、削除に 18.47 秒かかりました。
+更新プロセスの状態を調べる `coordinator-status` と、プロンプトや更新処理の内部コマンドを廃止しました。実行環境の確認には `doctor` を使えます。
 
 ## 索引の同期
 
-編集後は初回と同じ条件で `sync` を実行します。全体を解析し直すには `--full` を指定してください。`sync --check-only` と `status` で索引内のファイルの変更を確認できます。保存のたびに更新するには `watch --trusted` を使います。CLI は既定でテキストを返します。JSON で受け取るには `--json` を指定します。
+最初と同じ解析対象と設定で `sync --trusted` を実行してください。`sync --check --json` はビルドや索引の更新をせずに、追跡中のファイルを読み、保存済みのハッシュと照合します。サイズと更新時刻が同じでも、内容の変更を検出できます。
 
-`--root` を省略すると、親ディレクトリをたどって索引、Git の管理情報、ソリューションを探します。Git の作業ツリーに索引がない場合、メインの索引を読み取り専用で参照します。作業ツリー専用の索引を作るには `sharpdeps sync --trusted --local-index` を実行してください。
+対象を自動で選べない場合や構成を指定したい場合は、`watch --trusted --target Shop.slnx` で監視できます。監視中のプロセスがあれば、CLI はローカル IPC で同期を依頼します。`--timeout-seconds 0` の場合は書き込み権限を単独で取得する必要があります。
+
+同期結果には、変更なしの `noop`、文書だけを更新する `markdown-delta`、対象内の変更に対する `tier1a-local`、依存先の変更が他のプロジェクトに及ぶ `tier1b-cascade`、全体を再解析する `tier2-full` があります。`files` はワークスペース内の追跡対象の件数です。外部アセンブリへの参照はプロジェクトごとに保存します。[測定条件と再現手順](https://github.com/Htkym/sharpdeps/tree/main/comparison/v2)
+
+### リンクされた Git 作業ツリー
+
+専用の索引がない場合、参照先はメインの索引です。作業ツリーで `sharpdeps sync --trusted` を実行すると、その配下の `.sharpdeps/overlay.sqlite` に変更したシンボルと参照を保存します。削除・置換したファイルの古い情報は検索結果から除きます。メインの索引は変更しません。
+
+`worktree-overlay` の `nodes` と `edges` は、差分を重ねた後に検索できるシンボルと、集約した関係の件数です。通常の同期では、解析で得たノードと個々の参照を数えます。作業ツリー間で入力ファイル数を比べるときは `files` を使います。
+
+メイン側の索引が更新され、`WORKTREE_BASE_CHANGED` が返ったときは、作業ツリーでもう一度同期します。作業ツリーで独立した索引を使う場合や常時監視する場合は、先に `sync --trusted --local-index` を実行してください。入れ子のソリューションを指定する場合は `--root` に絶対パスを渡します。
 
 ## 照会の例
 
 ```sh
 sharpdeps locate 保存 --scope docs
 sharpdeps relations IOrderStore --direction incoming --edge-kind calls --include-tests
+sharpdeps relations --impact OrderStore.Save src/Orders.cs
 sharpdeps read "#42" --trusted --start-line 6 --end-line 12
 sharpdeps check-docs --path-prefix docs/
 sharpdeps sync --check-only --json
@@ -119,6 +139,23 @@ sharpdeps sync --check-only --json
 
 CLI の `check-docs` は MCP の `check_docs` に対応します。MCP の `sync` に `{"checkOnly":true}` を渡すと、ビルドせずに索引の状態を確認できます。
 
-検索結果は既定でテストを除外します。対象プロジェクトの選択や動的に構築されるルートによっては、依存関係の一部が表示されません。
+`inspect` には名前や ID を 8 件まで渡せます。`impl_bridge` には実装先を最大 4 件と、残りの件数を表示します。ほかの実装先を調べるには `relations` に `edgeKinds:["implements"]` を指定してください。
+
+`[stale-lines]` が付いた行番号は引用前に確認してください。信頼済みの作業ディレクトリでは、`read` と `inspect` が編集後の C# や Razor の宣言を探します。`dirty-remapped` が表示された場合、ソースの行番号は現在のものですが、呼び出し元の情報は再同期するまで変わりません。
+
+### 変更後に実行するテストを選ぶ
+
+CLI の `relations --impact` に対応する MCP の引数は `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` です。変更したシンボルやファイルを起点に、最大 8 ホップまで依存関係を逆にたどります。
+
+`affectedTests` には変更箇所に近い順にテストクラスの完全修飾名が並びます。`--filter-class` に対応するテストランナーでは、この名前を指定してください。確認するルートは `affectedEndpoints`、見直す文書は `affectedDocs` で分かります。既定の応答は 2 KB 以内です。ルートが多いときもテストや文書を確認できるように、テスト、ルート、文書の順に 1 件ずつ選びます。`truncated` が `true` なら起点を絞るか、`limit` で項目ごとの件数を 256 件まで指定してください。
+
+ほかの検索では既定でテストを除外します。対象プロジェクトの選択や動的に構築されるルートによっては、依存関係の一部が表示されません。
 
 [MCP の引数](contracts/mcp-stdio-v2.ja.md) · [差分同期](contracts/incremental-update-v2.ja.md) · [保存形式](contracts/index-storage-v2.ja.md)
+
+## 検索結果を確認する
+
+- **日本語の機能名しか分からないとき**は、まず `locate` に `{"queries":["保存"]}` を渡します。見つかった節から宣言へ移り、`inspect` で実装や登録を確認します。名前が重複する場合は、同じ世代の `#ID` で絞ります。
+- **CLI とエディターで結果が違うとき**は、ルート、索引のパス、世代、対象プロジェクトを照合します。`sharpdeps sync --check --json` で保存済みファイルの変更を確認し、同期後はマップを再読み込みします。`sharpdeps doctor` で実行環境を確認できます。
+- **経路を報告するとき**は矢印と関係の種類を併記します。サンプルの `LayoutEditor` から `DisplayHub` までの 7 ホップには、DI や包含関係も含まれます。経路の長さから実行時の呼び出し回数は分かりません。
+- **文書を更新したとき**は `sharpdeps check-docs` を実行します。MCP のツール名は `check_docs` です。修正後にもう一度同期して結果を確認します。

@@ -1,94 +1,64 @@
 namespace SharpDeps.Index;
 
 using System.Globalization;
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using SQLitePCL;
 
 internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Generation, HarnessCoverage Coverage,
     int NodeCount, int EdgeCount, string OptionsHash, IReadOnlyList<IndexFile> Files,
     IReadOnlyDictionary<string,long> ExternalInputs, string? TrackedKey)
 {
-    internal string? PreparedPath { get; init; }
-    internal Task<IndexSnapshot?>? PendingDocument { get; init; }
-    internal IndexSnapshot? DocumentState => PendingDocument?.GetAwaiter().GetResult();
-
-    static SyncInputs() => Batteries_V2.Init();
-
-    internal static SyncInputs Load(string indexPath, Guid workspace) => Load(indexPath, Task.FromResult(workspace));
-
-    internal static SyncInputs Load(string indexPath, Task<Guid> workspace,
-        Func<SyncInputs, string?>? loadDocuments = null, CancellationToken token = default)
+    internal static string ComputeManifestHash(IReadOnlyList<IndexFile> files)
     {
-        var path = IndexPaths.Absolute(indexPath);
-        IndexDatabase.InspectHeader(path);
-        IndexPaths.RejectLinks(path + "-wal");
-        IndexPaths.RejectLinks(path + "-shm");
-        var result = raw.sqlite3_open_v2(path, out var db, raw.SQLITE_OPEN_READONLY, null);
-        var transferred = false;
-        try
+        using var hash = SHA256.Create();
+        using var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
+        using (var json = new Utf8JsonWriter(stream))
         {
-            if (result != raw.SQLITE_OK) throw new IndexStoreException("INDEX_OPEN_FAILED","Cannot open the saved index.");
-            var saved = ReadInputs(db, workspace);
-            if (loadDocuments?.Invoke(saved) is not { } relative) return saved;
-            var pending = Task.Run(() =>
+            json.WriteStartArray();
+            var ordered = files.ToArray();
+            Array.Sort(ordered, static (a,b) => string.CompareOrdinal(a.SourceId, b.SourceId));
+            foreach (var file in ordered)
             {
-                using var connection = db;
-                try { return MarkdownTransaction.Read(connection, saved, relative, [], token); }
-                catch (IndexStoreException) { return null; }
-            });
-            transferred = true;
-            return saved with { PreparedPath = relative, PendingDocument = pending };
+                json.WriteStartObject();
+                json.WriteString("sourceId"u8, file.SourceId);
+                json.WriteString("relativePath"u8, file.RelativePath);
+                json.WriteString("kind"u8, file.Kind);
+                json.WriteString("contentHash"u8, file.ContentHash);
+                json.WriteNumber("byteLength"u8, file.ByteLength);
+                if (file.Utf16Length is int length) json.WriteNumber("utf16Length"u8, length);
+                else json.WriteNull("utf16Length"u8);
+                json.WriteBoolean("deleted"u8, file.Deleted);
+                json.WriteNumber("mtimeNs"u8, 0);
+                json.WriteEndObject();
+                if (json.BytesPending >= 4096) json.Flush();
+            }
+            json.WriteEndArray();
         }
-        finally { if (!transferred) db.Dispose(); }
+        stream.FlushFinalBlock();
+        return Convert.ToHexStringLower(hash.Hash!);
     }
 
-    private static SyncInputs ReadInputs(sqlite3 db, Task<Guid> workspace)
+    internal static SyncInputs Load(string indexPath, Guid workspace, CancellationToken token = default)
     {
-        if (raw.sqlite3_busy_timeout(db, 5000) != raw.SQLITE_OK ||
-            raw.sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;") != raw.SQLITE_OK)
-            throw new IndexStoreException("INDEX_OPEN_FAILED", "Cannot configure the saved index.");
-        const string query = $"""
-            SELECT (SELECT user_version FROM pragma_user_version),
-                (SELECT application_id FROM pragma_application_id),
-                (SELECT value FROM meta WHERE key='schema_version'),
-                (SELECT value FROM meta WHERE key='workspace_id'),
-                (SELECT value FROM meta WHERE key='state_epoch'),
-                (SELECT value FROM meta WHERE key='snapshot_id'),
-                (SELECT value FROM meta WHERE key='coverage'),
-                (SELECT value FROM meta WHERE key='node_count'),
-                (SELECT value FROM meta WHERE key='edge_count'),
-                (SELECT value FROM meta WHERE key='options_hash'),
-                (SELECT value FROM meta WHERE key='manifest_files'),
-                (SELECT value FROM meta WHERE key='inputs'),
-                ({IndexDatabase.DocumentCatalogValid}),
-                (SELECT value FROM meta WHERE key='tracked_inputs'),
-                (SELECT value FROM meta WHERE key='manifest_documents')
-            """;
-        var result = raw.sqlite3_prepare_v2(db,query,out var statement);
-        using var command = statement;
-        if (result != raw.SQLITE_OK || raw.sqlite3_step(statement) != raw.SQLITE_ROW)
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Cannot read sync inputs.");
-        int Number(int column) => raw.sqlite3_column_int(statement,column);
-        string Text(int column) => raw.sqlite3_column_type(statement, column) == raw.SQLITE_TEXT
-            ? raw.sqlite3_column_text(statement,column).utf8_to_string()
-            : throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Missing sync metadata.");
-        if (Number(0) != IndexDatabase.CurrentSchemaVersion || Number(1) != IndexDatabase.ApplicationId || Text(2) != "5")
-            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED","Unsupported index schema.");
-        var uuid = HarnessIdentity.WorkspaceId(workspace.GetAwaiter().GetResult());
-        if (Text(3) != uuid) throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH","The persisted workspace UUID differs.");
-        if (!long.TryParse(Text(4), CultureInfo.InvariantCulture, out var generation) || generation < 0)
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Invalid generation.");
-        if (generation == 0) throw new IndexStoreException("INDEX_NO_SNAPSHOT","No committed snapshot.");
-        if (Number(12) != 1 || !int.TryParse(Text(6), CultureInfo.InvariantCulture, out var coverage) || !Enum.IsDefined((HarnessCoverage)coverage) ||
-            !int.TryParse(Text(7), CultureInfo.InvariantCulture, out var nodes) || nodes is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
-            !int.TryParse(Text(8), CultureInfo.InvariantCulture, out var edges) || edges is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
-            string.IsNullOrWhiteSpace(Text(5)))
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT","Invalid sync metadata.");
-        return new SyncInputs(uuid,Text(5),generation,(HarnessCoverage)coverage,nodes,edges,Text(9),
-            Manifest(raw.sqlite3_column_blob(statement,10).ToArray(), () => raw.sqlite3_column_blob(statement,14).ToArray()),External(raw.sqlite3_column_blob(statement,11).ToArray()),
-            raw.sqlite3_column_type(statement, 13) == raw.SQLITE_TEXT ? Text(13) : null);
+        using var reader = IndexReader.Open(indexPath, workspace, token);
+        return Read(reader, token);
+    }
+
+    internal static SyncInputs Read(IndexReader reader, CancellationToken token)
+    {
+        var coverage = Count("coverage");
+        var nodes = Count("node_count");
+        var edges = Count("edge_count");
+        if (!Enum.IsDefined((HarnessCoverage)coverage) ||
+            nodes is < 0 or > MaximumCollectionItems ||
+            edges is < 0 or > MaximumCollectionItems ||
+            reader.Meta("snapshot_id") is not string snapshot || string.IsNullOrWhiteSpace(snapshot) ||
+            reader.Meta("options_hash") is not string options)
+            throw Invalid();
+        return new((string)reader.Meta("workspace_id"), snapshot, reader.Generation, (HarnessCoverage)coverage,
+            nodes, edges, options, reader.Files(token), reader.ExternalInputs, reader.TrackedKey);
+
+        int Count(string key) => reader.Meta(key) is string value && int.TryParse(value, CultureInfo.InvariantCulture, out var number)
+            ? number : throw Invalid();
+        static IndexStoreException Invalid() => InvalidSnapshot("Invalid sync metadata.");
     }
 
     internal static byte[] DocumentManifest(IReadOnlyList<IndexFile> files)
@@ -122,67 +92,80 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         return output.ToArray();
     }
 
-    internal static IReadOnlyList<IndexFile> Manifest(byte[] bytes, Func<byte[]>? documents = null)
+    private sealed class Cached<T>(string key, Func<byte[],T> decode)
     {
-        var data = IndexDatabase.Expand(bytes);
-        if (data.Length == 0 || data[0] is not (1 or 2 or 3 or 4)) return LegacyManifest(data);
-        try
-        {
-            using var stream = new MemoryStream(data);
-            using var reader = new SnapshotDecoder(stream, CancellationToken.None);
-            var version = reader.ReadByte();
-            var docs = version >= 3 ? Manifest(documents?.Invoke() ?? throw new InvalidDataException()) : [];
-            var doc = 0;
-            var files = reader.RequiredItems(() =>
-            {
-                var key = version >= 3 ? reader.ReadByte() : 0;
-                if (key > 2 || key == 2 && version < 4) throw new InvalidDataException();
-                if (key == 1)
-                {
-                    if (doc >= docs.Count || docs[doc].Kind != "markdown") throw new InvalidDataException();
-                    return docs[doc++];
-                }
-                var sourceId = key == 2 ? null : reader.ReadString();
-                var path = reader.ReadString();
-                sourceId ??= SourcePrefix + path;
-                var kind = reader.Required();
-                var hash = version == 1 ? reader.ReadString() : ReadHash();
-                var length = reader.ReadInt64();
-                var utf16 = reader.ReadInt32();
-                if (utf16 < -1) throw new InvalidDataException();
-                return new IndexFile(sourceId, path, kind, hash, length, utf16 == -1 ? null : utf16, reader.ReadBoolean())
-                    { MtimeNs = reader.ReadInt64() };
-            });
-            if (stream.Position != stream.Length || doc != docs.Count) throw new InvalidDataException();
-            return files;
+        private sealed record Entry(byte[] Source, T Value);
+        private volatile Entry? recent;
 
-            string ReadHash()
-            {
-                Span<byte> buffer = stackalloc byte[32];
-                stream.ReadExactly(buffer);
-                return Convert.ToHexStringLower(buffer);
-            }
-        }
-        catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or OverflowException or FormatException)
+        internal T Read(IndexReader database, bool overlay = false)
         {
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid input manifest.", error);
+            var table = overlay ? "delta.meta" : "main.meta";
+            using var command = database.Command($"SELECT value FROM {table} WHERE key=$key", ("$key", key));
+            using var row = command.ExecuteReader();
+            if (!row.Read() || SQLitePCL.raw.sqlite3_column_type(row.Handle, 0) != SQLitePCL.raw.SQLITE_BLOB)
+                throw InvalidSnapshot($"Invalid {key}.");
+            var data = SQLitePCL.raw.sqlite3_column_blob(row.Handle, 0);
+            if (recent is { } hit && data.SequenceEqual(hit.Source)) return hit.Value;
+            var source = data.ToArray();
+            var value = decode(source);
+            recent = new(source, value);
+            return value;
         }
     }
 
-    private static IReadOnlyList<IndexFile> LegacyManifest(byte[] data)
+    private static readonly Cached<IndexFile?[]> manifest = new("manifest_files", data => DecodeManifest(data, true));
+    private static readonly Cached<IReadOnlyDictionary<string,long>> external = new("inputs", DecodeExternal);
+
+    internal static IReadOnlyDictionary<string,long> External(IndexReader reader) => external.Read(reader);
+
+    internal static IndexFile[] Manifest(IndexReader reader, byte[] documents, bool overlay = false)
     {
-        using var doc = JsonDocument.Parse(data);
-        var files = new List<IndexFile>(doc.RootElement.GetArrayLength());
-        foreach (var file in doc.RootElement.EnumerateArray())
+        var entries = manifest.Read(reader, overlay);
+        var docs = DecodeManifest(documents, false);
+        var files = new IndexFile[entries.Length];
+        var index = 0;
+        for (var i = 0; i < files.Length; ++i)
         {
-            var length = file.GetProperty("Utf16Length");
-            files.Add(new(file.GetProperty("SourceId").GetString()!, file.GetProperty("RelativePath").GetString()!,
-                file.GetProperty("Kind").GetString()!,file.GetProperty("ContentHash").GetString()!,
-                file.GetProperty("ByteLength").GetInt64(),length.ValueKind == JsonValueKind.Null ? null : length.GetInt32(),
-                file.GetProperty("Deleted").GetBoolean()) { MtimeNs = file.GetProperty("MtimeNs").GetInt64() });
+            if (entries[i] is { } file) files[i] = file;
+            else if (index < docs.Length && docs[index++] is { Kind: "markdown" } doc) files[i] = doc;
+            else throw InvalidSnapshot("Missing document.");
         }
+        if (index != docs.Length) throw InvalidSnapshot("Unexpected document.");
         return files;
     }
+
+    private static T Decode<T>(byte[] bytes, int version, string message, Func<SnapshotDecoder,T> decode)
+    {
+        try
+        {
+            using var reader = new SnapshotDecoder(IndexDatabase.Expand(bytes));
+            if (reader.ReadByte() != version) throw new InvalidDataException();
+            var result = decode(reader);
+            if (!reader.AtEnd) throw new InvalidDataException();
+            return result;
+        }
+        catch (Exception error) when (SnapshotDecoder.Malformed(error) || error is InvalidOperationException)
+        {
+            throw InvalidSnapshot(message, error);
+        }
+    }
+
+    private static IndexFile?[] DecodeManifest(byte[] bytes, bool split)
+        => Decode(bytes, split ? 4 : 2, "Invalid input manifest.", reader => reader.RequiredItems<IndexFile?>(() =>
+        {
+            var key = split ? reader.ReadByte() : 0;
+            if (key > 2) throw new InvalidDataException();
+            if (key == 1) return null;
+            var sourceId = key == 2 ? null : reader.ReadString();
+            var path = reader.ReadString();
+            var kind = reader.Required();
+            var hash = Convert.ToHexStringLower(reader.Slice(32).AsSpan());
+            var length = reader.ReadInt64();
+            var utf16 = reader.ReadInt32();
+            if (utf16 < -1 || split == (kind == "markdown")) throw new InvalidDataException();
+            return new IndexFile(sourceId ?? SourcePrefix + path, path, kind, hash, length,
+                utf16 == -1 ? null : utf16, reader.ReadBoolean()) { MtimeNs = reader.ReadInt64() };
+        }));
 
     internal static byte[] EncodeExternal(IReadOnlyDictionary<string,long> paths)
     {
@@ -198,33 +181,13 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         return IndexDatabase.Compress(output.GetBuffer().AsSpan(0, (int)output.Length));
     }
 
-    internal static IReadOnlyDictionary<string,long> External(byte[] bytes)
-    {
-        try
+    private static IReadOnlyDictionary<string,long> DecodeExternal(byte[] bytes)
+        => Decode(bytes, 1, "Invalid external inputs.", reader =>
         {
-            var data = IndexDatabase.Expand(bytes);
+            var count = reader.Read7BitEncodedInt();
+            if (count is < 0 or > MaximumCollectionItems) throw new InvalidDataException();
             var paths = new Dictionary<string,long>();
-            if (data.Length > 0 && data[0] == 1)
-            {
-                using var stream = new MemoryStream(data);
-                using var reader = new SnapshotDecoder(stream, CancellationToken.None);
-                reader.ReadByte();
-                var count = reader.Read7BitEncodedInt();
-                if (count is < 0 or > IndexSnapshotValidator.MaximumCollectionItems) throw new InvalidDataException();
-                for (var i = 0; i < count; i++) paths.Add(reader.ReadString(), reader.ReadInt64());
-                if (stream.Position != stream.Length) throw new InvalidDataException();
-            }
-            else
-            {
-                using var doc = JsonDocument.Parse(data);
-                foreach (var pair in doc.RootElement.EnumerateObject()) paths.Add(pair.Name,pair.Value.GetInt64());
-            }
-            return paths;
-        }
-        catch (Exception error) when (error is ArgumentException or InvalidDataException or IOException or FormatException
-            or JsonException or InvalidOperationException or OverflowException)
-        {
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Invalid external inputs.", error);
-        }
-    }
+            for (var i = 0; i < count; i++) paths.Add(reader.ReadString(), reader.ReadInt64());
+            return paths.AsReadOnly();
+        });
 }

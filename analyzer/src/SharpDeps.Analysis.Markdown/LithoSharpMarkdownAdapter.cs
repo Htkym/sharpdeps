@@ -3,12 +3,10 @@ namespace SharpDeps.Analysis.Markdown;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using Syntamark;
-using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 
 /// <summary>Supplied text -> shared immutable facts -> harness graph. No link traversal, rendering or code execution.</summary>
-public sealed partial class LithoSharpMarkdownAdapter
+public sealed class LithoSharpMarkdownAdapter
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
@@ -16,14 +14,14 @@ public sealed partial class LithoSharpMarkdownAdapter
     {
         var options = ValidateRequest(request, isTrusted, cancellationToken);
         var tokens = CopyTokens(request);
-        var prepared = PrepareCore(request, options, includeSyntax: false, cancellationToken);
+        var prepared = PrepareCore(request, options, cancellationToken);
         return ProjectCore(request, prepared, tokens, cancellationToken);
     }
 
     public MarkdownPreparedInput Prepare(MarkdownGraphRequest request, bool isTrusted, CancellationToken cancellationToken = default)
     {
         var options = ValidateRequest(request, isTrusted, cancellationToken);
-        return PrepareCore(request, options, includeSyntax: true, cancellationToken);
+        return PrepareCore(request, options, cancellationToken);
     }
 
     public MarkdownGraphProjection Project(MarkdownGraphRequest request, MarkdownPreparedInput prepared, bool isTrusted,
@@ -31,7 +29,8 @@ public sealed partial class LithoSharpMarkdownAdapter
     {
         var options = ValidateRequest(request, isTrusted, cancellationToken);
         ArgumentNullException.ThrowIfNull(prepared);
-        prepared.RequireMatches(request, options);
+        if (!prepared.Matches(request, options))
+            throw new ArgumentException("Prepared Markdown must match the requested source and options.", nameof(request));
         return ProjectCore(request, prepared, CopyTokens(request), cancellationToken);
     }
 
@@ -46,9 +45,11 @@ public sealed partial class LithoSharpMarkdownAdapter
             throw new ArgumentOutOfRangeException(nameof(request.Generation));
         _ = HarnessIdentity.WorkspaceId(request.WorkspaceUuid);
         _ = HarnessIdentity.DocumentId(request.WorkspaceUuid, request.DocumentUuid);
-        var options = request.Options ?? new MarkdownParseOptions();
+        if (request.ExpectedParserVersion != MarkdownRuntimePin.ParserVersion)
+            throw new InvalidOperationException("The requested Markdown parser version does not match Syntamark.");
+        var options = request.Options ?? MarkdownRuntimePin.Options;
         if (options.ProfileId != MarkdownRuntimePin.ProfileId)
-            throw new ArgumentException("Only the pinned Markdown profile is supported.");
+            throw new ArgumentException("Markdown indexing requires the Documentation profile.");
         return options;
     }
 
@@ -57,38 +58,14 @@ public sealed partial class LithoSharpMarkdownAdapter
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : request.SectionTokens.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
 
-    private static MarkdownPreparedInput PrepareCore(MarkdownGraphRequest request, MarkdownParseOptions options,
-        bool includeSyntax, CancellationToken cancellationToken)
+    internal static MarkdownPreparedInput PrepareCore(MarkdownGraphRequest request, MarkdownParseOptions options,
+        CancellationToken cancellationToken)
     {
-        MarkdownRuntimePin.RequireLoaded(request.ExpectedParserVersion);
-        MarkdownDocument facts;
-        MarkdownSyntaxNode? syntaxRoot = null;
-        if (includeSyntax)
-        {
-            var syntax = MarkdownParser.ParseWithSyntax(request.RawText, request.ScopeId, request.SourceId,
-                request.SourceVersion, options, cancellationToken);
-            facts = syntax.Facts;
-            syntaxRoot = syntax.Root;
-            facts = CanonicalFacts(request, options, facts, cancellationToken);
-        }
-        else
-            facts = MarkdownParser.Parse(request.RawText, request.ScopeId, request.SourceId, request.SourceVersion, options, cancellationToken);
-        return PrepareParsed(request, options, facts, syntaxRoot, cancellationToken);
-    }
-
-    private static MarkdownDocument CanonicalFacts(MarkdownGraphRequest request, MarkdownParseOptions options,
-        MarkdownDocument facts, CancellationToken cancellationToken)
-        => facts.Diagnostics.Any(diagnostic => diagnostic.Id == "LMD003" && diagnostic.Origin == "resource")
-            ? MarkdownParser.Parse(request.RawText, request.ScopeId, request.SourceId, request.SourceVersion, options, cancellationToken)
-            : facts;
-
-    private static MarkdownPreparedInput PrepareParsed(MarkdownGraphRequest request, MarkdownParseOptions options,
-        MarkdownDocument facts, MarkdownSyntaxNode? syntaxRoot, CancellationToken cancellationToken)
-    {
-        MarkdownRuntimePin.RequireFacts(facts);
+        var facts = MarkdownParser.Analyze(request.RawText, MarkdownAnalysisParts.AllFacts, request.ScopeId,
+            request.SourceId, request.SourceVersion, options, cancellationToken).Document;
         var (attributes, ignored) = Metadata(facts.FrontMatter);
         cancellationToken.ThrowIfCancellationRequested();
-        return new(request, options, facts, attributes, ignored, syntaxRoot);
+        return new(request, options, facts, attributes, ignored);
     }
 
     private static MarkdownGraphProjection ProjectCore(MarkdownGraphRequest request, MarkdownPreparedInput prepared,
@@ -113,11 +90,11 @@ public sealed partial class LithoSharpMarkdownAdapter
         var reasons = new List<string>();
         var attributes = prepared.Attributes;
         var ignored = prepared.IgnoredMetadataKeys;
-        var title = attributes.FirstOrDefault(a => a.Key == "title" && a.Source.Kind == MarkdownYamlKind.Scalar)?.Source.Scalar.Text
+        var title = attributes.FirstOrDefault(a => a.Key == "title" && a.Source.Kind == MarkdownYamlKind.Scalar)?.Source.Value
             ?? facts.Headings.FirstOrDefault()?.Text.Text ?? request.SourceId;
         nodes.Add(new(workspaceId, HarnessNodeKind.Workspace, "workspace", null, null));
-        nodes.Add(new(documentId, HarnessNodeKind.Document, title, workspaceId, Location(new RawSpan(0, request.RawText.Length))));
-        AddEdge(workspaceId, documentId, "contains", new RawSpan(0, request.RawText.Length), HarnessCertainty.Resolved);
+        nodes.Add(new(documentId, HarnessNodeKind.Document, title, workspaceId, Location(new SourceSpan(0, request.RawText.Length))));
+        AddEdge(workspaceId, documentId, "contains", new SourceSpan(0, request.RawText.Length), HarnessCertainty.Resolved);
 
         var headingByKey = facts.Headings.ToDictionary(h => h.LocalKey, StringComparer.Ordinal);
         var sectionIds = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -135,17 +112,13 @@ public sealed partial class LithoSharpMarkdownAdapter
             if (!durable) reasons.Add("section-identity-pending");
             if (heading is not null) search.Add(new(id, "heading", heading.Text));
         }
-        var ownerRanges = sections.Where(s => s.Source.SubtreeSpan is { Length: > 0 })
-            .OrderBy(s => s.Source.SubtreeSpan!.Value.Start)
-            .ThenByDescending(s => s.Source.SubtreeSpan!.Value.Length).ToArray();
-        var ownerByKey = sections.ToDictionary(s => s.Source.LocalKey, StringComparer.Ordinal);
         foreach (var binding in sections)
         {
             var parent = binding.Source.ParentLocalKey is null ? documentId
                 : sectionIds.GetValueOrDefault(binding.Source.ParentLocalKey);
             if (parent is null) reasons.Add("section-parent-unavailable");
             nodes.Add(new(binding.NodeId, HarnessNodeKind.Section, binding.Heading?.Text.Text ?? "preamble",
-                parent, Location(binding.Source.SubtreeSpan)));
+                parent, Location(binding.Source.SubtreeSpan), Anchor: binding.Heading?.Slug));
             if (parent is not null) AddEdge(parent, binding.NodeId, "contains", binding.Source.SubtreeSpan,
                 binding.Source.SubtreeSpan is null ? HarnessCertainty.Unresolved : HarnessCertainty.Resolved);
         }
@@ -163,22 +136,30 @@ public sealed partial class LithoSharpMarkdownAdapter
             cancellationToken.ThrowIfCancellationRequested();
             var source = facts.Links[i];
             var id = LocalId("link-target", i.ToString(CultureInfo.InvariantCulture));
-            var owner = Owner(source.RawSpan);
+            var owner = sectionIds.GetValueOrDefault(source.SectionLocalKey, documentId);
             nodes.Add(new(id, HarnessNodeKind.LinkTarget, source.Target ?? source.ReferenceLabel ?? "unresolved",
                 null, Location(source.TargetRawSpan)));
             // ResolvedReference means only Markdown definition resolution, never a resolved file/symbol target.
-            var certainty = source.Target is null ? HarnessCertainty.Unresolved : HarnessCertainty.Candidate;
+            var certainty = source.Target switch
+            {
+                null => HarnessCertainty.Unresolved,
+                { Length: > 1 } target when target[0] == '#' => facts.ResolveAnchor(target) != null
+                    ? HarnessCertainty.Resolved : HarnessCertainty.Unresolved,
+                _ => HarnessCertainty.Candidate
+            };
             var edgeId = AddEdge(owner, id, "markdown-link", source.RawSpan, certainty);
             links.Add(new(id, edgeId, owner, source));
             search.Add(new(owner, "link-label", source.Label));
-            reasons.Add(source.Target is null ? "reference-target-unresolved" : "link-target-resolution-pending");
+            if (certainty != HarnessCertainty.Resolved)
+                reasons.Add(source.Target is null ? "reference-target-unresolved" : certainty == HarnessCertainty.Unresolved
+                    ? "missing-heading" : "link-target-resolution-pending");
         }
         for (var i = 0; i < facts.Fences.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var source = facts.Fences[i];
             var id = LocalId("code-fence", i.ToString(CultureInfo.InvariantCulture));
-            var owner = Owner(source.RawSpan);
+            var owner = sectionIds.GetValueOrDefault(source.SectionLocalKey, documentId);
             var rawContent = request.RawText.Substring(source.ContentSpan.Start, source.ContentSpan.Length);
             var rawHash = Convert.ToHexStringLower(SHA256.HashData(StrictUtf8.GetBytes(rawContent)));
             nodes.Add(new(id, HarnessNodeKind.CodeFence, source.Info ?? "plain", owner, Location(source.RawSpan)));
@@ -189,7 +170,7 @@ public sealed partial class LithoSharpMarkdownAdapter
         foreach (var region in facts.TextRegions.Where(r => r.Kind is "paragraph" or "tableCell"))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            search.Add(new(region.RawSpan is { } span ? Owner(span) : documentId, region.Kind, region.Content));
+            search.Add(new(sectionIds.GetValueOrDefault(region.SectionLocalKey, documentId), region.Kind, region.Content));
         }
         if (facts.Status != MarkdownParseStatus.Complete) reasons.Add("parser-" + facts.Status.ToString().ToLowerInvariant());
         if (facts.Coverage.RawPositions != MarkdownCoverageState.Complete) reasons.Add("raw-positions-incomplete");
@@ -202,35 +183,15 @@ public sealed partial class LithoSharpMarkdownAdapter
         var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
             HarnessGraphContract.IdentityVersion, workspaceId, request.SnapshotId, request.Generation, coverage,
             Array.Empty<HarnessVariant>(), Freeze(nodes), Array.Empty<HarnessSymbolOccurrence>(), Freeze(edges),
-            Array.Empty<HarnessLegacyReference>(), new(MarkdownRuntimePin.ComponentVersion, MarkdownRuntimePin.CanonicalSourceHash,
-                facts.ParserVersion, facts.ContractVersion, facts.ProfileId, facts.OptionsHash));
+            new(facts.ParserVersion, facts.ContractVersion, facts.ProfileId, facts.OptionsHash));
         HarnessGraphContract.ValidateHeader(graph);
         cancellationToken.ThrowIfCancellationRequested();
         return new(graph, facts, Freeze(sections), Freeze(links), Freeze(fences), attributes, ignored,
             Freeze(search), Freeze(reasons.Distinct(StringComparer.Ordinal)));
 
-        HarnessLocation Location(RawSpan? span) => new(facts.SourceId, facts.SourceVersion, facts.TextHash,
+        HarnessLocation Location(SourceSpan? span) => new(facts.SourceId, facts.SourceVersion, facts.TextHash,
             span is { } known ? new HarnessRawSpan(known.Start, known.Length) : null);
-        string Owner(RawSpan span)
-        {
-            // Binary lookup and parent walk avoid a full section scan for every search/link/fence fact.
-            var low = 0; var high = ownerRanges.Length;
-            while (low < high)
-            {
-                var middle = low + (high - low) / 2;
-                if (ownerRanges[middle].Source.SubtreeSpan!.Value.Start <= span.Start) low = middle + 1;
-                else high = middle;
-            }
-            var candidate = low > 0 ? ownerRanges[low - 1] : null;
-            while (candidate is not null)
-            {
-                if (candidate.Source.SubtreeSpan is { } scope && scope.Start <= span.Start && scope.End >= span.End)
-                    return candidate.NodeId;
-                candidate = candidate.Source.ParentLocalKey is { } parentKey ? ownerByKey.GetValueOrDefault(parentKey) : null;
-            }
-            return documentId;
-        }
-        string AddEdge(string from, string to, string kind, RawSpan? evidence, HarnessCertainty certainty)
+        string AddEdge(string from, string to, string kind, SourceSpan? evidence, HarnessCertainty certainty)
         {
             var id = LocalId("edge", edges.Count.ToString(CultureInfo.InvariantCulture));
             edges.Add(new(id, from, to, null, null, null, kind, certainty, "sharpdeps-markdown/1", Location(evidence)));
@@ -238,12 +199,12 @@ public sealed partial class LithoSharpMarkdownAdapter
         }
         string LocalId(string kind, string key) => MarkdownIdentity.OccurrenceId(documentId, request.ScopeId, request.SourceId,
             request.SourceVersion, facts.TextHash, facts.ParserVersion, facts.OptionsHash, kind, key);
-        void AddMetadataSearch(string key, MarkdownYamlNode value)
+        void AddMetadataSearch(string key, YamlNode value)
         {
-            if (value.Kind == MarkdownYamlKind.Scalar) search.Add(new(documentId, "metadata:" + key, value.Scalar));
+            if (value.Kind == MarkdownYamlKind.Scalar) search.Add(new(documentId, "metadata:" + key, value.Projection));
             else if (key == "tags" && value.Kind == MarkdownYamlKind.Sequence)
                 foreach (var item in value.Children.Where(c => c.Kind == MarkdownYamlKind.Scalar))
-                    search.Add(new(documentId, "metadata:tags", item.Scalar));
+                    search.Add(new(documentId, "metadata:tags", item.Projection));
         }
     }
 
@@ -265,11 +226,11 @@ public sealed partial class LithoSharpMarkdownAdapter
         }
         return (values, ignored);
 
-        static IEnumerable<(string Key, MarkdownYamlNode Value)> Entries(MarkdownYamlNode mapping)
+        static IEnumerable<(string Key, YamlNode Value)> Entries(YamlNode mapping)
         {
-            for (var i = 0; i + 1 < mapping.Children.Count; i += 2)
-                if (mapping.Children[i].Scalar.Text is { } key)
-                    yield return (key, mapping.Children[i + 1]);
+            foreach (var entry in mapping.Entries)
+                if (entry.Key.Value is { } key)
+                    yield return (key, entry.Value);
         }
     }
 

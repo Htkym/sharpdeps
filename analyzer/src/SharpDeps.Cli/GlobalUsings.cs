@@ -1,0 +1,11 @@
+global using System.Runtime.InteropServices;
+global using System.Security.Cryptography;
+global using System.Text;
+global using System.Text.Json;
+global using SharpDeps.Analysis.Contracts;
+global using SharpDeps.Analysis.Contracts.Harness;
+global using SharpDeps.Analysis.Core.Diagnostics;
+global using SharpDeps.Analysis.Core.Identity;
+global using SharpDeps.Analysis.Core.Text;
+global using SharpDeps.Analysis.Markdown;
+global using SharpDeps.Index;

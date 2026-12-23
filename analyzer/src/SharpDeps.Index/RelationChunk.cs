@@ -2,8 +2,6 @@ namespace SharpDeps.Index;
 
 using System.Buffers;
 using System.IO.Compression;
-using System.Security.Cryptography;
-using SharpDeps.Analysis.Contracts.Harness;
 
 internal sealed record RelationChunk(string Key, byte[]? Data, int[] References)
 {
@@ -71,18 +69,11 @@ internal sealed record RelationChunk(string Key, byte[]? Data, int[] References)
     internal static IReadOnlyList<HarnessEdge> Read(byte[] bytes, HarnessGraphEnvelope graph, int expected,
         IReadOnlyDictionary<string, string>? rebound, Func<string, byte[]> fetch, CancellationToken token)
     {
-        if (!bytes.AsSpan().StartsWith("SDR1"u8))
-        {
-            var prior = SavedEvidence.Decode(bytes, token, graph.SymbolOccurrences, rebound).Graph;
-            if (prior.WorkspaceId != graph.WorkspaceId || prior.SnapshotId != graph.SnapshotId
-                || prior.Generation != graph.Generation || prior.Edges.Count != expected) throw Invalid();
-            return prior.Edges;
-        }
         try
         {
-            if (bytes.Length <= 36 || !bytes.AsSpan(4, 32).SequenceEqual(SHA256.HashData(bytes.AsSpan(36)))) throw Invalid();
-            using var stream = new MemoryStream(IndexDatabase.Expand(bytes[36..]));
-            using var reader = new SnapshotDecoder(stream, token);
+            if (bytes.Length <= 36 || !bytes.AsSpan().StartsWith("SDR1"u8) ||
+                !bytes.AsSpan(4, 32).SequenceEqual(SHA256.HashData(bytes.AsSpan(36)))) throw Invalid();
+            using var reader = new SnapshotDecoder(IndexDatabase.Expand(new ArraySegment<byte>(bytes).Slice(36)), token);
             if (reader.Required() != graph.WorkspaceId || reader.Required() != graph.SnapshotId ||
                 reader.ReadInt64() != graph.Generation) throw Invalid();
             var result = new List<HarnessEdge>(expected);
@@ -101,14 +92,13 @@ internal sealed record RelationChunk(string Key, byte[]? Data, int[] References)
                     segment.Edges.Any(e => (e.VariantId ?? graph.WorkspaceId) != segment.SnapshotId)) throw Invalid();
                 result.AddRange(segment.Edges);
             }
-            if (result.Count != expected || stream.Position != stream.Length) throw Invalid();
+            if (result.Count != expected || !reader.AtEnd) throw Invalid();
             return result;
         }
-        catch (Exception error) when (error is IOException or ArgumentException or IndexOutOfRangeException
-            or OverflowException or FormatException or InvalidDataException or InvalidCastException or InvalidOperationException)
+        catch (Exception error) when (SnapshotDecoder.Malformed(error) || error is InvalidCastException or InvalidOperationException)
         {
             throw Invalid();
         }
-        static IndexStoreException Invalid() => new("INDEX_INVALID_SNAPSHOT", "Invalid relation partition.");
+        static IndexStoreException Invalid() => InvalidSnapshot("Invalid relation partition.");
     }
 }

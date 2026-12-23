@@ -1,46 +1,15 @@
-using System.Text.Json;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using SharpDeps.Analysis.Core.Graph;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using Xunit;
-
 namespace SharpDeps.Analysis.Tests;
 
 [Collection("semantic")]
-public sealed class DeclarationDependencyCollectorTests : IDisposable
+public sealed class DeclarationDependencyCollectorTests
 {
     private const string ProfileHash = "0123456789abcdef";
-    private readonly List<string> _temporaryDirectories = [];
 
-    static DeclarationDependencyCollectorTests()
-    {
-        Assert.True(
-            SemanticEnvironment.TryRegister(TestPaths.RepositoryRoot, out var reason),
-            reason ?? "MSBuild registration failed.");
-    }
-
-    public void Dispose()
-    {
-        foreach (var directory in _temporaryDirectories)
-        {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
-        }
-    }
+    static DeclarationDependencyCollectorTests() => SemanticFixture.RegisterMSBuild();
 
     private sealed record Collected(
         SymbolIndex Index,
-        SourceDocumentRegistry Documents,
-        IReadOnlyList<CollectedEvidence> Evidence,
-        IReadOnlyList<CollectedEvidence> HarnessEvidence,
-        IReadOnlyDictionary<string, string> ExternalTypes)
+        IReadOnlyList<CollectedEvidence> Evidence)
     {
         public IndexedType Type(string fullNameOrSimpleName)
             => Index.Types.First(type =>
@@ -54,61 +23,27 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
         }
     }
 
-    private Collected Collect(params (string Path, string Text)[] files)
+    private static Collected Collect(params (string Path, string Text)[] files)
         => Collect(false, false, files);
 
-    private Collected Collect(bool allowErrors, bool verifyRepeat, params (string Path, string Text)[] files)
+    private static Collected Collect(bool allowErrors, bool verifyRepeat, params (string Path, string Text)[] files)
     {
-        var root = CreateTemporaryDirectory();
-        var trees = new List<SyntaxTree>();
-        foreach (var (relativePath, text) in files)
-        {
-            var fullPath = Path.Combine(root, relativePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-            File.WriteAllText(fullPath, text);
-            trees.Add(CSharpSyntaxTree.ParseText(text, path: fullPath));
-        }
-
-        var compilation = CSharpCompilation.Create(
-            "Sample",
-            trees,
-            PlatformReferences(),
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-
-        var errors = compilation.GetDiagnostics()
-            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-            .ToArray();
-        if (!allowErrors)
-            Assert.True(errors.Length == 0, string.Join(Environment.NewLine, errors.Select(error => error.ToString())));
-
-        var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(root), root);
-        var input = new SymbolIndexInput("var_sample", "Sample", compilation);
-        var index = SymbolIndexBuilder.Build(documents, [input]);
-        var resolver = new SymbolResolver(new Dictionary<string, IReadOnlyDictionary<string, string>>
-        {
-            ["var_sample"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Sample"] = "var_sample"
-            }
-        });
-
-        var external = new ExternalTypeRegistry();
-        var collector = new DeclarationDependencyCollector(resolver, documents, index, ProfileHash, external);
-        var firstLegacy = verifyRepeat ? collector.Collect([input]) : null;
-        var legacyExternal = verifyRepeat ? JsonSerializer.Serialize(external.Entries) : null;
-        var result = collector.CollectWithHarness([input]);
+        using var sources = new TestSources();
+        var (input, documents, index, resolver) = sources.Analyze(files, allowErrors);
+        var collector = new DeclarationDependencyCollector(resolver, documents, index, ProfileHash);
+        var result = collector.Collect([input], TestContext.Current.CancellationToken);
         if (verifyRepeat)
         {
-            Assert.Equal(JsonSerializer.Serialize(firstLegacy), JsonSerializer.Serialize(result.Evidence));
-            Assert.Equal(legacyExternal, JsonSerializer.Serialize(external.Entries));
-            var repeated = collector.CollectWithHarness([input]);
-            Assert.Equal(JsonSerializer.Serialize(result), JsonSerializer.Serialize(repeated));
+            var expected = JsonSerializer.Serialize(result);
+            var repeated = collector.Collect([input], TestContext.Current.CancellationToken);
+            Assert.Equal(expected, JsonSerializer.Serialize(repeated));
+            Assert.Equal(expected, JsonSerializer.Serialize(result));
         }
-        return new(index, documents, result.Evidence, result.HarnessEvidence ?? result.Evidence, external.Entries);
+        return new(index, result);
     }
 
     [Fact]
-    public void KeepsResolvedMemberDeclarationsInHarnessWithoutChangingLegacyEvidence()
+    public void KeepsResolvedOverridesAndExplicitImplementationsAtTheirDeclarationSpans()
     {
         const string text = """
             public interface IContract<T>
@@ -140,10 +75,11 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
             }
             """;
         var collected = Collect(false, true, ("Members.cs", text));
-        var facts = collected.HarnessEvidence.Except(collected.Evidence).ToArray();
+        var facts = collected.Evidence.Where(e => e.CanonicalTargetMemberId is not null).ToArray();
         Assert.Equal(6, facts.Count(e => e.Evidence.Kind == "overrides"));
         Assert.Equal(4, facts.Count(e => e.Evidence.Kind == "implements_explicitly"));
-        Assert.DoesNotContain(collected.Evidence, e => e.Evidence.Kind is "overrides" or "implements_explicitly");
+        Assert.All(collected.Evidence.Where(e => e.Evidence.Kind is "overrides" or "implements_explicitly"),
+            e => Assert.NotNull(e.CanonicalTargetMemberId));
         var members = collected.Index.Members.ToDictionary(m => m.Id, StringComparer.Ordinal);
         Assert.All(facts, entry =>
         {
@@ -188,14 +124,14 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
                 void MissingContract.Gone() { }
             }
             """));
-        var facts = collected.HarnessEvidence.Except(collected.Evidence).ToArray();
+        var facts = collected.Evidence.Where(e => e.CanonicalTargetMemberId is not null).ToArray();
         Assert.Equal(3, facts.Length);
         var implementation = Assert.Single(facts, entry => entry.Evidence.Kind == "implements");
-        Assert.Equal(collected.Type("Hiding").Id, implementation.Evidence.SourceTypeId);
-        Assert.Equal(collected.Type("IContract").Id, implementation.Evidence.TargetTypeId);
+        Assert.Equal(collected.Type("Hiding").Id, implementation.Evidence.SourceEntityId);
+        Assert.Equal(collected.Type("IContract").Id, implementation.Evidence.TargetEntityId);
         Assert.All(facts.Except([implementation]), entry =>
         {
-            Assert.Equal(collected.Type("Outside").Id, entry.Evidence.SourceTypeId);
+            Assert.Equal(collected.Type("Outside").Id, entry.Evidence.SourceEntityId);
             Assert.True(entry.TargetIsExternal);
             Assert.Null(entry.TargetVariantId);
             var target = Assert.IsType<HarnessTargetSymbol>(entry.TargetSymbol);
@@ -206,7 +142,8 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
         });
         var objectOverride = Assert.Single(facts, entry => entry.Evidence.Kind == "overrides");
         Assert.Equal("ToString", objectOverride.TargetSymbol!.Name);
-        Assert.DoesNotContain(objectOverride.Evidence.TargetTypeId!, collected.ExternalTypes.Keys);
+        Assert.DoesNotContain(collected.Evidence, entry => entry.CanonicalTargetMemberId == null &&
+            entry.Evidence.TargetEntityId == objectOverride.Evidence.TargetEntityId);
         Assert.Equal("Dispose", Assert.Single(facts, entry => entry.Evidence.Kind == "implements_explicitly").TargetSymbol!.Name);
     }
 
@@ -218,36 +155,28 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
             """
             namespace Sample;
 
-            public class Base
-            {
-            }
-
-            public interface IContract
-            {
-            }
-
-            public sealed class Derived : Base, IContract
-            {
-            }
+            public class Base<T> { }
+            public interface IContract<T> { }
+            public interface IView { }
+            public sealed class Derived : Base<IView>, IContract<Plain> { }
 
             public sealed class Plain
             {
             }
             """));
 
-        var inherits = Assert.Single(collected.For("Sample.Derived", "Sample.Base"));
+        var inherits = Assert.Single(collected.For("Sample.Derived", "Base"));
         Assert.Equal("inherits", inherits.Evidence.Kind);
         Assert.Matches("^rel_[0-9a-f]{16}$", inherits.Evidence.RelationId);
         Assert.False(inherits.TargetIsExternal);
 
-        var implements = Assert.Single(collected.For("Sample.Derived", "Sample.IContract"));
+        var implements = Assert.Single(collected.For("Sample.Derived", "IContract"));
         Assert.Equal("implements", implements.Evidence.Kind);
+        Assert.Equal("signature", Assert.Single(collected.For("Sample.Derived", "Sample.IView")).Evidence.Kind);
+        Assert.Equal("signature", Assert.Single(collected.For("Sample.Derived", "Sample.Plain")).Evidence.Kind);
 
-        // Implicit System.Object inheritance must not be emitted.
-        Assert.DoesNotContain(
-            collected.Evidence,
-            entry => entry.Evidence.TargetEntityId.Contains("Object", StringComparison.OrdinalIgnoreCase));
-        Assert.Empty(collected.For("Sample.Plain", "Sample.Base"));
+        Assert.Single(collected.Evidence, entry => entry.Evidence.Kind == "inherits");
+        Assert.Single(collected.Evidence, entry => entry.Evidence.Kind == "implements");
     }
 
     [Fact]
@@ -297,7 +226,7 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
         {
             var symbol = Assert.IsType<HarnessTargetSymbol>(entry.TargetSymbol);
             Assert.Equal("type", symbol.Kind);
-            Assert.Equal(entry.Evidence.TargetTypeId, symbol.LegacyTypeId);
+            Assert.Equal(entry.Evidence.TargetEntityId, symbol.LegacyTypeId);
             Assert.Null(symbol.LegacyMemberId);
             Assert.Equal(symbol.TypeCanonicalSignature, symbol.CanonicalSignature);
             Assert.Equal(symbol.TypeName, symbol.Name);
@@ -341,7 +270,7 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
     }
 
     [Fact]
-    public void PreservesLiteralHttpGetFragmentsOnlyInHarnessAttributeCopies()
+    public void PreservesLiteralHttpGetFragmentsOnTheirUniqueAttributeSites()
     {
         const string text = """
             using Microsoft.AspNetCore.Mvc;
@@ -356,13 +285,13 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
             }
             """;
         var collected = Collect(false, true, ("Endpoints.cs", text));
-        Assert.All(collected.Evidence, entry => Assert.Null(entry.HttpGetDeclaration));
-        var declarations = collected.HarnessEvidence.Where(entry => entry.HttpGetDeclaration is not null).ToArray();
+        Assert.All(collected.Evidence.Where(entry => entry.TargetSymbol?.TypeName.EndsWith(".HttpGetAttribute", StringComparison.Ordinal) != true),
+            entry => Assert.Null(entry.HttpGetDeclaration));
+        var declarations = collected.Evidence.Where(entry => entry.HttpGetDeclaration is not null).ToArray();
         Assert.Equal(5, declarations.Length);
         foreach (var entry in declarations)
         {
-            var original = Assert.Single(collected.Evidence, original => original.Evidence.Id == entry.Evidence.Id);
-            Assert.Equal(original, entry with { HttpGetDeclaration = null });
+            Assert.Single(collected.Evidence, occurrence => occurrence.Evidence.Id == entry.Evidence.Id);
             var declaration = Assert.IsType<HarnessHttpGetDeclaration>(entry.HttpGetDeclaration);
             Assert.Equal(HarnessHttpGetDeclarationState.Saved, declaration.State);
             Assert.Null(declaration.OmissionReason);
@@ -416,7 +345,7 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
             """.Replace("__LARGE__", "\"" + new string('x', HarnessHttpGetDeclaration.MaximumTemplateUtf16 + 1) + "\"", StringComparison.Ordinal)
                 .Replace("__RAW__", quotes + "short" + quotes, StringComparison.Ordinal);
         var collected = Collect(true, true, ("Unsupported.cs", text));
-        var declarations = collected.HarnessEvidence.Where(entry => entry.HttpGetDeclaration is not null).ToArray();
+        var declarations = collected.Evidence.Where(entry => entry.HttpGetDeclaration is not null).ToArray();
         Assert.DoesNotContain(declarations, entry => entry.HttpGetDeclaration!.State == HarnessHttpGetDeclarationState.Saved);
         var byName = declarations.ToLookup(entry => collected.Index.Members.First(member => member.Id == entry.CanonicalSourceMemberId).Name);
         foreach (var name in new[] { "NullValue", "NamedConstant", "Concatenated", "Interpolated" })
@@ -447,7 +376,7 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
                 }
             }
             """));
-        Assert.DoesNotContain(sameName.HarnessEvidence, entry => entry.HttpGetDeclaration is not null);
+        Assert.DoesNotContain(sameName.Evidence, entry => entry.HttpGetDeclaration is not null);
         Assert.Contains(sameName.Evidence, entry => entry.Evidence.Kind == "attribute" && !entry.TargetIsExternal);
     }
 
@@ -557,17 +486,13 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
                 }
                 """));
 
+        var order = collected.Type("Sample.First.Order");
         var self = Assert.Single(collected.For("Sample.First.Order", "Sample.First.Order"));
-        Assert.True(self.IsSelfReference);
-        Assert.True(self.SameNamespace);
-        Assert.True(self.SameProjectVariant);
-
-        var neighbour = Assert.Single(collected.For("Sample.First.Neighbour", "Sample.First.Order"));
-        Assert.True(neighbour.SameNamespace);
-        Assert.False(neighbour.IsSelfReference);
-
-        var far = Assert.Single(collected.For("Sample.Second.Far", "Sample.First.Order"));
-        Assert.False(far.SameNamespace);
+        Assert.Equal(self.SourceVariantId, self.TargetVariantId);
+        Assert.Single(collected.For("Sample.First.Neighbour", "Sample.First.Order"));
+        Assert.Equal(order.NamespaceId, collected.Type("Sample.First.Neighbour").NamespaceId);
+        Assert.Single(collected.For("Sample.Second.Far", "Sample.First.Order"));
+        Assert.NotEqual(order.NamespaceId, collected.Type("Sample.Second.Far").NamespaceId);
     }
 
     [Fact]
@@ -598,23 +523,9 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
     [Fact]
     public async Task MatchesTheGoldenFixturePositionAndKind()
     {
-        var fixtureRoot = TestPaths.Fixture("semantic-baseline");
-        var target = Path.Combine(fixtureRoot, "SemanticBaseline.sln");
-        var load = await SemanticLoader.LoadAsync(new SemanticLoadOptions(target, "Debug"));
-        var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(fixtureRoot), fixtureRoot);
-
-        var inputs = load.Report.Variants
-            .Where(variant => variant.LoadState == "loaded" && load.Compilations.ContainsKey(variant.VariantKey))
-            .Select(variant => new SymbolIndexInput(variant.VariantKey, variant.ProjectName, load.Compilations[variant.VariantKey]))
-            .ToArray();
-
-        var index = SymbolIndexBuilder.Build(documents, inputs);
-        var collector = new DeclarationDependencyCollector(
-            new SymbolResolver(load.DefiningVariantByAssembly),
-            documents,
-            index,
-            "golden0000000000");
-        var evidence = collector.Collect(inputs);
+        var (inputs, documents, index, resolver, _) = await SemanticFixture.IndexBaselineAsync();
+        var collector = new DeclarationDependencyCollector(resolver, documents, index, "golden0000000000");
+        var evidence = collector.Collect(inputs, TestContext.Current.CancellationToken);
 
         var orderStore = index.Types.First(type =>
             type.Name == "OrderStore" && type.ProjectVariantId.Contains("Infrastructure", StringComparison.OrdinalIgnoreCase));
@@ -625,13 +536,13 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
 
         var implementation = Assert.Single(
             evidence,
-            entry => entry.Evidence.SourceEntityId == orderStore.Id
+            entry => entry.Evidence.SourceEntityId == orderStore.Id && entry.Evidence.SourceMemberId is null
                 && storeContract.Contains(entry.Evidence.TargetEntityId));
 
         Assert.Equal("implements", implementation.Evidence.Kind);
         Assert.Equal("resolved", implementation.Evidence.Confidence);
         Assert.True(implementation.Evidence.PublicSurface);
-        Assert.False(implementation.SameNamespace);
+        Assert.NotEqual(orderStore.NamespaceId, index.Types.Single(t => t.Id == implementation.Evidence.TargetEntityId).NamespaceId);
         Assert.False(implementation.TargetIsExternal);
         // Infrastructure/OrderStore.cs: "public sealed class OrderStore : IOrderStore"
         // is the fifth line, so the interface token is on 0-based line 4.
@@ -641,7 +552,7 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
     }
 
     [Fact]
-    public void KeepsEveryFieldAndEventOwnerWithoutIncreasingLegacyEvidenceCounts()
+    public void KeepsEveryFieldAndEventOwnerAtOneSitePerDeclaration()
     {
         var collected = Collect(("Multiple.cs", """
             public delegate void D();
@@ -651,47 +562,22 @@ public sealed class DeclarationDependencyCollectorTests : IDisposable
                 public event D Changed, Other;
             }
             """));
-        var legacy = collected.For("C", "D").ToArray();
-        Assert.Equal(2, legacy.Length); // One shared type token per declaration in report v2.
+        var sites = collected.For("C", "D").ToArray();
+        Assert.Equal(2, sites.Length);
         var members = collected.Index.Members.ToDictionary(m => m.Id, m => m.Name);
-        Assert.Equal(new[] { "a", "Changed" }, legacy.Select(e => members[e.Evidence.SourceMemberId!]).ToArray());
-        Assert.Equal(new[] { "Changed", "Other", "a", "b" }, legacy
+        Assert.Equal(new[] { "a", "Changed" }, sites.Select(e => members[e.Evidence.SourceMemberId!]).ToArray());
+        Assert.Equal(new[] { "Changed", "Other", "a", "b" }, sites
             .SelectMany(e => e.HarnessDeclarationOwners!)
             .Select(o => members[o.SourceMemberId!]).OrderBy(n => n, StringComparer.Ordinal).ToArray());
-        var relation = Assert.Single(AnalysisGraphBuilder.Build(legacy.Select(e => e.ToGraphEvidence()).ToArray(),
-            GraphGranularity.Type).Relations);
-        Assert.Equal(2, relation.EvidenceCount);
-        Assert.Equal(2, relation.DistinctSourceMemberCount);
-        Assert.Equal(2, relation.PublicSurfaceEvidenceCount);
-        Assert.Equal(new[] { "signature" }, relation.Kinds);
-        Assert.All(legacy, entry =>
+        Assert.All(sites, entry =>
         {
             Assert.Equal(2, entry.HarnessDeclarationOwners!.Count);
             Assert.All(entry.HarnessDeclarationOwners, owner => Assert.True(owner.PublicSurface));
-            Assert.Equal(entry.Evidence.SourceMemberId, entry.ToGraphEvidence().SourceMemberId);
+            Assert.Equal("signature", entry.Evidence.Kind);
+            Assert.True(entry.Evidence.PublicSurface);
             var span = entry.Evidence.PhysicalSpan!;
             Assert.Equal(Identity.EvidenceId(entry.Evidence.RelationId, "signature", entry.Evidence.DocumentId,
                 $"{span.StartLine}:{span.StartCharacter}:{span.Length}"), entry.Evidence.Id);
         });
-    }
-
-    private static MetadataReference[] PlatformReferences()
-    {
-        var trustedPlatformAssemblies =
-            (string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? string.Empty;
-        return trustedPlatformAssemblies
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-            .Select(path => MetadataReference.CreateFromFile(path))
-            .ToArray();
-    }
-
-    private string CreateTemporaryDirectory()
-    {
-        var directory = Path.Combine(
-            Path.GetTempPath(),
-            "sharpdeps-declarations-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        _temporaryDirectories.Add(directory);
-        return directory;
     }
 }

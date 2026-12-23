@@ -1,9 +1,6 @@
 namespace SharpDeps.Mcp.Tests;
 
-using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
-using Xunit;
 
 public sealed class FixedQueryReplayTests(ITestOutputHelper output)
 {
@@ -21,11 +18,11 @@ public sealed class FixedQueryReplayTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData("different", "SharpDeps.Query.dll")]
+    [InlineData("different", "SharpDeps.Index.dll")]
     [InlineData("missing-cli", "SharpDeps.Analysis.Markdown.dll")]
     [InlineData("missing-mcp", "SharpDeps.Analysis.Markdown.dll")]
     [InlineData("missing-both", "SharpDeps.Analysis.Core.dll")]
-    public async Task SharedEngineMismatchOrMissingDllRejectsBeforeStartingQueryHosts(string fault, string name)
+    public async Task SharedEngineMismatchOrMissingDllRejectsBeforeStartingHosts(string fault, string name)
     {
         using var fixture = new ReplayFixture();
         var input = Input(fixture, [Case("must-not-run","read",new {targets=new[]{"Run"}})]);
@@ -34,7 +31,7 @@ public sealed class FixedQueryReplayTests(ITestOutputHelper output)
         foreach (var payload in new[] { cliDirectory, mcpDirectory })
         {
             Directory.CreateDirectory(payload);
-            foreach (var file in new[] { "SharpDeps.Cli.dll", "SharpDeps.Index.dll", "SharpDeps.Query.dll",
+            foreach (var file in new[] { "SharpDeps.Cli.dll", "SharpDeps.Index.dll",
                 "SharpDeps.Analysis.Contracts.dll", "SharpDeps.Analysis.Core.dll", "SharpDeps.Analysis.Markdown.dll" })
                 File.WriteAllBytes(Path.Combine(payload, file), [1, 2, 3]);
         }
@@ -77,6 +74,23 @@ public sealed class FixedQueryReplayTests(ITestOutputHelper output)
         Assert.Equal(FixedQueryReplay.Hash(identityBytes), retainedIdentity.GetProperty("sha256").GetString());
         Assert.False(File.Exists(Path.Combine(directory, "mcp-argv.json")));
         Assert.False(Directory.Exists(Path.Combine(directory, "must-not-run")));
+    }
+
+    [Fact]
+    public async Task MarkdownLocationsAndLinkTargetsAgreeAcrossCliAndMcp()
+    {
+        using var fixture = new ReplayFixture(documents: true);
+        var results = await RunAsync(fixture, "markdown-v4", [
+            Case("heading", "locate", new { queries = new[] { "設置" } }),
+            Case("read", "read", new { targets = new[] { "Setup" } }),
+            Case("check", "check_docs", new { })]);
+        Assert.All(results, result => Assert.Equal(0, result.ExitCode));
+        Assert.Contains("設置 & 😀", results[0].Payload);
+        Assert.Contains("docs/usage.md:1-", results[0].Payload);
+        Assert.Contains("docs/usage.md:8-", results[1].Payload);
+        Assert.Contains("[missing](#Setup)", results[1].Payload);
+        Assert.Contains("broken_link docs/usage.md:9 #Setup", results[2].Payload);
+        Assert.Contains("issues: 1", results[2].Payload);
     }
 
     [Fact]

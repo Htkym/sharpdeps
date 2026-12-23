@@ -1,7 +1,5 @@
 namespace SharpDeps.Cli;
 
-using SharpDeps.Analysis.Core.Diagnostics;
-
 /// <summary>Input hints and periodic reconciliation owned by the existing OS writer lease.</summary>
 internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate selection, TimeSpan resyncPeriod) : IAsyncDisposable
 {
@@ -11,10 +9,14 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     private FileSystemWatcher? native;
     private Task worker = Task.CompletedTask;
     private long revision;
+    private long reconciled = -1;
+    private readonly HashSet<string> modified = new(StringComparer.Ordinal);
+    private long? rescanRevision = 0;
     private int sourceChanged;
     private int nativeAvailable;
     private int ending;
     private bool notificationsEnabled = true;
+    internal CoordinatorUpdate Selection => selection;
     internal bool NativeAvailable => Volatile.Read(ref nativeAvailable) != 0;
 
     internal void Start() => worker = Task.Run(RunAsync);
@@ -24,7 +26,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         if (!Relevant(selection.Options, change)) return;
         if (IsSource(change.FullPath) || change is RenamedEventArgs moved && IsSource(moved.OldFullPath))
             Interlocked.Exchange(ref sourceChanged, 1);
-        Invalidate();
+        Invalidate(change);
 
         static bool IsSource(string path) => CliIndexer.IsInput(path) && !CliIndexer.IsMarkdown(path);
     }
@@ -40,15 +42,62 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         Invalidate(); // overflow and root loss have the same bounded resync path
     }
 
-    private void Invalidate()
+    private void Invalidate(FileSystemEventArgs? change = null)
     {
         // Advance before taking the owner gate: transaction guards can see an event while admission is locked.
         if (Volatile.Read(ref ending) != 0) return;
-        Interlocked.Increment(ref revision);
+        lock (modified)
+        {
+            Interlocked.Increment(ref revision);
+            if (change is { ChangeType: WatcherChangeTypes.Changed } && modified.Count < 256)
+                modified.Add(Path.GetRelativePath(selection.Options.Root, change.FullPath).Replace('\\', '/'));
+            else rescanRevision = revision;
+        }
         owner.WatchDirty(this);
         lock (nativeGate)
         {
             if (Volatile.Read(ref ending) == 0 && wake.CurrentCount == 0) wake.Release();
+        }
+    }
+
+    internal long Revision => Volatile.Read(ref revision);
+    internal bool NeedsReconciliation { get { lock (modified) return rescanRevision.HasValue || !NativeAvailable; } }
+
+    internal CoordinatorUpdate? Plan(CoordinatorUpdate update, long captured, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        string[] paths;
+        lock (modified)
+        {
+            if (rescanRevision.HasValue || !NativeAvailable || captured != revision || modified.Count == 0 ||
+                update.Options.RecheckContentHashes || !modified.All(CliIndexer.IsMarkdown) ||
+                update.Options.Plan is { } prior && !prior.Changed.All(modified.Contains)) return null;
+            paths = modified.Order(StringComparer.Ordinal).ToArray();
+        }
+        var options = update.Options;
+        using var saved = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        if (saved.OptionsHash != IncrementalSyncPlanner.OptionsHash(options, options.Root, options.Target)) return null;
+        foreach (var path in paths)
+        {
+            using var query = saved.Command("SELECT 1 FROM files WHERE path=$path AND kind=3", ("$path",path));
+            if (query.ExecuteScalar() == null) return null;
+        }
+        var inputs = paths.Select(p => CliPaths.InRoot(options.Root, p)).ToArray();
+        if (inputs.Any(path => !File.Exists(path))) return null;
+        var plan = new SyncPlan(saved.Generation, inputs, paths, false, saved.TrackedKey)
+            { VerifyChanges = () => VerifyRevision(captured) };
+        return update with { Options = options with { Plan = plan } };
+    }
+
+    internal void Committed(long captured, bool checkedInputs)
+    {
+        lock (modified)
+        {
+            if (checkedInputs && rescanRevision <= captured) rescanRevision = null;
+            if (revision != captured || rescanRevision.HasValue) return;
+            modified.Clear();
+            if (!NativeAvailable) rescanRevision = captured;
+            reconciled = captured;
         }
     }
 
@@ -100,8 +149,15 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         var delay = 12;
         do
         {
-            if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = 250;
+            if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = 75;
         } while (await wake.WaitAsync(TimeSpan.FromMilliseconds(delay), stopped.Token));
+    }
+
+    private async Task<bool> WaitForChangeAsync()
+    {
+        if (await wake.WaitAsync(resyncPeriod, stopped.Token)) return false;
+        Invalidate();
+        return true;
     }
 
     private async Task RunAsync()
@@ -121,17 +177,26 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                 {
                     if (!first || wake.CurrentCount != 0)
                         await SettleAsync();
-                    var retiring = owner.Window is { Expired: true } windowToClose && windowToClose.PrepareRetirement(stopped.Token);
-                    var captured = Volatile.Read(ref revision);
+                    var captured = Revision;
+                    if (captured == Volatile.Read(ref reconciled))
+                    {
+                        periodic = await WaitForChangeAsync();
+                        continue;
+                    }
                     var update = selection with
                     {
                         Full = false,
-                        Options = selection.Options with { AllowSemanticReuse = true, RecheckContentHashes = first && !retiring }
+                        Options = selection.Options with { AllowSemanticReuse = true, RecheckContentHashes = periodic }
                     };
                     CoordinatorReply reply;
                     using (PhaseMetrics.Measure("watch.update-wait"))
                     {
-                        reply = await owner.UpdateAsync(update, "watch", stopped.Token, _ => VerifyRevision(captured));
+                        reply = await owner.UpdateAsync(update, "watch", stopped.Token, _ =>
+                        {
+                            VerifyRevision(captured);
+                            if (captured == Volatile.Read(ref reconciled))
+                                throw new CliFailure("COORDINATOR_SUPERSEDED", 3);
+                        });
                     }
                     if (reply.ErrorCode == "COORDINATOR_SUPERSEDED")
                     {
@@ -142,12 +207,6 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                     {
                         metrics?.Fail(code == "CANCELLED");
                         owner.WatchFailed(this, code);
-                    }
-                    else if (retiring && reply.Result?.UpdateMode == "noop" && owner.Window!.Expired)
-                    {
-                        metrics?.Complete();
-                        owner.Window.Retire.TrySetResult();
-                        return;
                     }
                     else
                     {
@@ -166,16 +225,10 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                     metrics?.Fail(error is OperationCanceledException);
                     owner.WatchFailed(this, CliCoordinator.ErrorCode(error));
                 }
-                finally
-                {
-                    if (owner.Window is { } window && !window.Retire.Task.IsCompleted) window.CancelRetirement();
-                }
-
                 try
                 {
-                    var delay = succeeded && owner.Window is { } window ? window.Next(resyncPeriod) : resyncPeriod;
                     using (PhaseMetrics.Measure("watch.idle-wait"))
-                        periodic = !await wake.WaitAsync(delay, stopped.Token);
+                        periodic = await WaitForChangeAsync();
                     PhaseMetrics.Decision("watch.wakeup", periodic ? "periodic-resync" : "notification");
                     if (succeeded)
                         metrics?.Complete();
@@ -186,7 +239,6 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
                         metrics?.Fail(cancelled: true);
                     throw;
                 }
-                if (periodic) owner.WatchDirty(this);
             }
         }
         catch (OperationCanceledException) when (stopped.IsCancellationRequested) { }
@@ -195,7 +247,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     private void VerifyRevision(long captured)
     {
         if (Volatile.Read(ref ending) != 0 || captured != Volatile.Read(ref revision))
-            throw new CliFailure("WATCH_INPUT_CHANGED", 3);
+            throw new CliFailure("COORDINATOR_SUPERSEDED", 3);
     }
 
     public async ValueTask DisposeAsync()

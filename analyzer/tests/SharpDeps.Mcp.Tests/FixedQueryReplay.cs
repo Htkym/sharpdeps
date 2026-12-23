@@ -3,13 +3,11 @@ namespace SharpDeps.Mcp.Tests;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Text;
 using SharpDeps.Index;
-using SharpDeps.Query;
+using SharpDeps.Cli;
 using Xunit.Runner.InProc.SystemConsole;
 
 internal sealed record ReplayCase(string Id, string Operation, JsonElement Arguments);
@@ -111,7 +109,7 @@ internal static class FixedQueryReplay
             snapshot = reader.Snapshot();
         }
         var originalIndexHash = Hash(File.ReadAllBytes(indexPath));
-        var snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, QueryJson.Options);
+        var snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, CliApplication.Json);
         File.WriteAllBytes(Path.Combine(directory, "snapshot.json"), snapshotBytes);
         var git = await ReplayProcess.RunAsync(input.RepositoryRoot, "git", ["rev-parse", "HEAD", "HEAD^{tree}"], token);
         var status = await ReplayProcess.RunAsync(input.RepositoryRoot, "git", ["status", "--porcelain=v1"], token);
@@ -134,7 +132,7 @@ internal static class FixedQueryReplay
                     sha256 = Hash(File.ReadAllBytes(file))
                 }).ToArray()
         }).ToArray();
-        var requiredEngine = new[] { "SharpDeps.Cli.dll", "SharpDeps.Index.dll", "SharpDeps.Query.dll",
+        var requiredEngine = new[] { "SharpDeps.Cli.dll", "SharpDeps.Index.dll",
             "SharpDeps.Analysis.Contracts.dll", "SharpDeps.Analysis.Core.dll" };
         var sharedEngine = requiredEngine.Concat(payloads.SelectMany(payload => payload.files)
                 .Select(file => file.path).Where(path => Path.GetFileName(path) == path

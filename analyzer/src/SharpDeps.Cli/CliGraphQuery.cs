@@ -1,8 +1,5 @@
 namespace SharpDeps.Cli;
 
-using System.Diagnostics;
-using System.Text.Json;
-using SharpDeps.Index;
 using SharpDeps.Mcp;
 using Microsoft.Data.Sqlite;
 
@@ -11,7 +8,13 @@ internal sealed partial class CliArguments
     internal JsonElement GraphRequest()
     {
         var input = new Dictionary<string, object>();
-        foreach (var (option, property) in new[] { ("scope", "scope"), ("symbol", "symbol"),
+        if (Has("impact"))
+        {
+            input["mode"] = "impact";
+            if (Many("symbol") is { } symbols) input["symbols"] = symbols;
+        }
+        else if (Get("symbol") is { } symbol) input["symbol"] = symbol;
+        foreach (var (option, property) in new[] { ("scope", "scope"),
             ("path-prefix", "pathPrefix"), ("direction", "direction"), ("to", "to") })
             if (Get(option) is { } value) input[property] = value;
         foreach (var (option, property) in new[] { ("query", "queries"), ("target", "targets"), ("edge-kind", "edgeKinds") })
@@ -23,7 +26,7 @@ internal sealed partial class CliArguments
             ("include-generated", "includeGenerated"), ("check-unlinked-public-types", "checkUnlinkedPublicTypes") })
             if (Has(option)) input[property] = true;
         var result = JsonSerializer.SerializeToElement(input);
-        if (Command is not ("status" or "sync"))
+        if (Command != "sync" && !Has("map"))
             McpQueryAdapter.ValidateArguments(Command.Replace('-', '_'), result);
         return result;
     }
@@ -31,22 +34,31 @@ internal sealed partial class CliArguments
 
 public static partial class CliApplication
 {
-    internal static async Task<int> McpAsync(string[] args, TextWriter error, CancellationToken token,
-        string? expectedIndex = null, bool modern = false, int parent = 0)
+    internal static async Task<int> McpAsync(string[] args, TextWriter error, CancellationToken token, ReadOnlyMemory<byte> prefix = default)
     {
         try
         {
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
-            if (expectedIndex == null)
+            using var session = new IndexToolSession(workspace.IndexPath, workspace.OverlayPath);
+            var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace, session), token));
+            try
             {
-                var direct = OperatingSystem.IsLinux() && Console.IsInputRedirected;
-                ProcessStartInfo Launch(bool mode) => QueryProcess(host, workspace, mode, direct ? Environment.ProcessId : 0);
-                return direct ? LinuxMcpSession.Run(Launch, token) : await McpHost.RunAsync(null, token, Launch);
+                if (host.Has("trusted") && File.Exists(workspace.IndexPath))
+                {
+                    try { session.Prepare(CliWorkspaceState.Open(workspace.BaseRoot,false).WorkspaceUuid,token); }
+                    catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
+                    { PhaseMetrics.Decision("query.prepare","deferred"); }
+                    if (!workspace.WorktreeReadonly) _ = pending.Value;
+                }
+                await using var adapter = new McpQueryAdapter((tool, input, ct) =>
+                    CallAsync(host, workspace, tool, input, ct, session, pending));
+                return await McpHost.RunAsync(adapter, token, prefix);
             }
-            if (!CliPaths.SamePath(workspace.IndexPath, expectedIndex) || workspace.WorktreeReadonly == host.Has("index"))
-                throw new CliFailure("WORKSPACE_STATE_INVALID", 6);
-            return await RunQueriesAsync(host, workspace, modern, parent, token);
+            finally
+            {
+                if (pending.IsValueCreated && await pending.Value is { } owner) await owner.DisposeAsync();
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return 130; }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -57,156 +69,131 @@ public static partial class CliApplication
         }
     }
 
-    private static async Task<int> RunQueriesAsync(CliArguments host, CliWorkspace workspace, bool modern, int parent, CancellationToken token)
+    private static CliCoordinator? StartMcpOwner(CliArguments host, CliWorkspace workspace, IndexToolSession session)
     {
-        using var session = new IndexToolSession(workspace.IndexPath);
-        await using var adapter = new McpQueryAdapter((tool, input, ct) => CallAsync(host, workspace, tool, input, ct, session));
-        return await McpHost.RunAsync(adapter, token, null, workerMode: modern, parent: parent);
+        if (!host.Has("trusted") || workspace.WorktreeReadonly ||
+            !host.Has("allow-mutations") && !File.Exists(workspace.IndexPath)) return null;
+        try
+        {
+            var update = McpSelection(workspace, false);
+            if (File.Exists(workspace.IndexPath))
+            {
+                var id = CliWorkspaceState.Open(workspace.Root, false).WorkspaceUuid;
+                try
+                {
+                    using var saved = IndexReader.Open(workspace.IndexPath, id);
+                    if (saved.OptionsHash != IncrementalSyncPlanner.OptionsHash(update.Options with { WorkspaceUuid = id },
+                        workspace.Root, update.Options.Target)) return null;
+                }
+                catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT" && host.Has("allow-mutations")) { }
+            }
+            var writer = OpenWriter(update.Options);
+            CliCoordinator owner;
+            try { owner = new CliCoordinator(writer, queries: session); }
+            catch { writer.Dispose(); throw; }
+            if (writer.CanReadSnapshot) owner.StartWatch(WithWorkspace(update, writer.WorkspaceUuid), WatchResync);
+            return owner;
+        }
+        catch (CliFailure error) when (error.Code is "TARGET_INVALID" or "TARGET_AMBIGUOUS") { return null; }
+        catch (IndexStoreException error) when (error.Code is "INDEX_BUSY" or "INDEX_NO_SNAPSHOT") { return null; }
     }
 
-    private static ProcessStartInfo QueryProcess(CliArguments host, CliWorkspace workspace, bool modern, int parent)
+    private static CoordinatorUpdate McpSelection(CliWorkspace workspace, bool full)
     {
-        var start = CreateChild(workspace);
-        if (OperatingSystem.IsWindows() && Console.IsOutputRedirected && !host.Has("allow-mutations"))
-        {
-            start.RedirectStandardOutput = false;
-            start.KillOnParentExit = true;
-        }
-        if (OperatingSystem.IsLinux() && parent > 0) start.KillOnParentExit = true;
-        start.ArgumentList.Add("--mcp-query-helper");
-        start.ArgumentList.Add(workspace.IndexPath);
-        start.ArgumentList.Add(modern ? "modern" : "legacy");
-        start.ArgumentList.Add(parent.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        start.ArgumentList.Add("mcp");
-        start.ArgumentList.Add("--root");
-        start.ArgumentList.Add(workspace.Root);
-        if (!workspace.WorktreeReadonly)
-        {
-            start.ArgumentList.Add("--index");
-            start.ArgumentList.Add(workspace.IndexPath);
-        }
-        if (host.Has("trusted")) start.ArgumentList.Add("--trusted");
-        if (host.Has("allow-mutations")) start.ArgumentList.Add("--allow-mutations");
-        return start;
+        var update = CoordinatorUpdate.Parse(CliArguments.Parse(["sync", "--trusted"]),
+            workspace.Root, workspace.IndexPath, Guid.Empty);
+        return update with { Full = full };
+    }
+
+    private static async Task<string> UpdateResidentAsync(CliCoordinator owner, CliWorkspace workspace,
+        bool full, CancellationToken token)
+    {
+        var update = WithWorkspace(McpSelection(workspace, full), owner.Owner.WorkspaceUuid);
+        var reply = await owner.UpdateAsync(update, "mcp", token);
+        if (reply.ErrorCode is { } code) throw new CliFailure(code, ExitFor(code));
+        if (owner.Watch == null) owner.StartWatch(update with { Full = false }, WatchResync);
+        return SyncText(reply.Result!);
     }
 
     internal static async Task<(string Text, bool Error)> CallAsync(CliArguments host, CliWorkspace workspace,
-        string tool, JsonElement input, CancellationToken token, IndexToolSession? session = null)
+        string tool, JsonElement input, CancellationToken token, IndexToolSession? session = null, Lazy<Task<CliCoordinator?>>? pending = null)
     {
         try
         {
             token.ThrowIfCancellationRequested();
+            if (ToolError(host, workspace, tool, input) is { } blocked) throw blocked;
             if (tool == "sync")
             {
                 if (input.TryGetProperty("checkOnly", out var check) && check.GetBoolean()) tool = "status";
                 else
                 {
-                    if (workspace.WorktreeReadonly) throw new CliFailure("WORKTREE_READONLY", 5);
-                    if (!host.Has("trusted") || !host.Has("allow-mutations"))
-                        throw new CliFailure("MCP_MUTATIONS_DISABLED", 5);
-                    return await SyncChildAsync(workspace, input.TryGetProperty("full", out var full) && full.GetBoolean(), token);
+                    var full = input.TryGetProperty("full", out var value) && value.GetBoolean();
+                    if (pending != null && await pending.Value is { } writer)
+                        return (await UpdateResidentAsync(writer, workspace, full, token), false);
+                    using var output = new StringWriter();
+                    var exit = await RunAsync(["sync", "--root", workspace.Root,
+                        .. workspace.WorktreeReadonly ? Array.Empty<string>() : new[] { "--index", workspace.IndexPath },
+                        "--trusted", "--quiet", .. full ? new[] { "--full" } : Array.Empty<string>()], output, TextWriter.Null, token);
+                    return (output.ToString().Trim(), exit != 0);
                 }
             }
-            return (await QueryAsync(host, workspace, tool, input, token, session), false);
+            var trusted = host.Has("trusted");
+            if (trusted && !workspace.WorktreeReadonly && (tool == "check_docs"
+                || tool == "locate" && input.TryGetProperty("scope", out var scope) && scope.GetString() == "docs"))
+            {
+                if (pending?.IsValueCreated == true && await pending.Value is { } owner)
+                    await UpdateResidentAsync(owner, workspace, false, token);
+                else await IncrementalSyncPlanner.SyncMarkdownAsync(workspace.Root, workspace.IndexPath, token);
+            }
+            var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
+            if (host.Has("map"))
+            {
+                using var reader = IndexReader.Open(workspace.IndexPath, uuid, token);
+                return (Map(reader.MapSnapshot(workspace.OverlayPath, token)), false);
+            }
+            var request = new QueryRequest(uuid,input,trusted,workspace.WorktreeReadonly);
+            var text = session is null
+                ? IndexTools.Query(workspace.Root, workspace.IndexPath, tool, request, host.Has("json"), token, workspace.OverlayPath)
+                : session.Query(workspace.Root, tool, request, host.Has("json"), token);
+            return (text, false);
         }
-        catch (Exception error) when (error is not OutOfMemoryException and not OperationCanceledException)
+        catch (Exception error) when (host.Command == "mcp" && error is not OutOfMemoryException and not OperationCanceledException)
         {
             return (Message(GraphFailure(error).Code, error), true);
         }
     }
 
-    private static async Task<string> QueryAsync(CliArguments options, CliWorkspace workspace, string tool,
-        JsonElement input, CancellationToken token, IndexToolSession? session = null)
+    private static string Map(IndexSnapshot snapshot)
     {
-        var trusted = options.Has("trusted");
-        if (tool == "read" && !trusted) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
-        if (!File.Exists(workspace.IndexPath)) throw new CliFailure("INDEX_MISSING", 3);
-        if (trusted && !workspace.WorktreeReadonly && (tool == "check_docs"
-            || tool == "locate" && input.TryGetProperty("scope", out var scope) && scope.GetString() == "docs"))
-            await IncrementalSyncPlanner.SyncMarkdownAsync(workspace.Root, workspace.IndexPath, token);
-        var indexRoot = workspace.WorktreeReadonly ? Path.GetDirectoryName(Path.GetDirectoryName(workspace.IndexPath)!)! : workspace.Root;
-        var uuid = CliWorkspaceState.Open(indexRoot, false).WorkspaceUuid;
-        var arguments = input.EnumerateObject().ToDictionary(item => item.Name, item => item.Value);
-        arguments["workspaceUuid"] = JsonSerializer.SerializeToElement(uuid);
-        arguments["trusted"] = JsonSerializer.SerializeToElement(trusted);
-        arguments["worktreeReadonly"] = JsonSerializer.SerializeToElement(workspace.WorktreeReadonly);
-        var request = JsonSerializer.SerializeToElement(arguments);
-        return session is null
-            ? IndexTools.Query(workspace.Root, workspace.IndexPath, tool, request, options.Has("json"), token)
-            : session.Query(workspace.Root, tool, request, options.Has("json"), token);
-    }
+        var graph = snapshot.Graph;
+        var nodes = graph.Nodes.Index().ToDictionary(x => x.Item.Id, x => x.Index);
+        var occurrences = graph.SymbolOccurrences.Index().ToDictionary(x => x.Item.Id, x => x.Index);
+        var variants = graph.Variants.Index().ToDictionary(x => x.Item.Id, x => x.Index);
+        var files = snapshot.Files.Where(f => !f.Deleted).ToArray();
+        var paths = files.Index().ToDictionary(x => x.Item.SourceId, x => x.Index);
+        object? Location(HarnessLocation? value)
+            => value is { RawSpan: { } span } && paths.TryGetValue(value.SourceId, out var file)
+                && value.ContentHash == files[file].ContentHash ? new { file, span.Start, span.Length } : null;
 
-    private static ProcessStartInfo CreateChild(CliWorkspace workspace)
-    {
-        var start = new ProcessStartInfo(Environment.ProcessPath ?? throw new CliFailure("SYNC_START_FAILED", 6))
+        return JsonSerializer.Serialize(new
         {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-            RedirectStandardError = true, RedirectStandardInput = true, WorkingDirectory = workspace.Root
-        };
-        if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, Path.GetFileName(typeof(CliApplication).Assembly.Location)));
-        return start;
-    }
-
-    private static async Task<(string, bool)> SyncChildAsync(CliWorkspace workspace, bool full, CancellationToken token)
-    {
-        var start = CreateChild(workspace);
-        foreach (var argument in new[] { "sync", "--root", workspace.Root, "--index", workspace.IndexPath, "--trusted", "--quiet" })
-            start.ArgumentList.Add(argument);
-        if (full) start.ArgumentList.Add("--full");
-        using var process = Process.Start(start) ?? throw new CliFailure("SYNC_START_FAILED", 6);
-        process.StandardInput.Close();
-        var stdout = ReadReplyAsync();
-        var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
-        try
-        {
-            await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(token));
-            var reply = await stdout;
-            if (reply.Length is 0 or > 8192 || string.IsNullOrWhiteSpace(reply)) throw new CliFailure("SYNC_OUTPUT_INVALID", 6);
-            return (reply.Trim(), process.ExitCode != 0);
-        }
-        finally
-        {
-            if (!process.HasExited)
+            graph.WorkspaceId, graph.SnapshotId, graph.Generation, graph.Coverage,
+            variants = graph.Variants.Select(v => new { v.Id, v.ProjectId, v.TargetFramework, v.Configuration }),
+            files = files.Select(f => new { f.SourceId, relativePath = f.IsStored ? null : f.RelativePath, f.ContentHash }),
+            nodes = graph.Nodes.Select(n => new { n.Id, n.Kind, n.Name, n.ParentId, n.Signature, location = Location(n.Location) }),
+            occurrences = graph.SymbolOccurrences.Select(o => new
             {
-                process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync(CancellationToken.None);
-            }
-        }
-
-        async Task<string> ReadReplyAsync()
-        {
-            var buffer = new char[8193];
-            var count = await process.StandardOutput.ReadBlockAsync(buffer.AsMemory(), token);
-            if (count == buffer.Length)
-                await process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, token);
-            return new string(buffer, 0, count);
-        }
+                o.Id, symbol = nodes[o.LogicalSymbolId], variant = variants[o.VariantId],
+                declarations = (o.Declarations ?? (o.Location == null ? [] : [o.Location])).Select(Location).OfType<object>()
+            }),
+            edges = graph.Edges.Select(e => new
+            {
+                e.Id, source = nodes[e.SourceNodeId], target = nodes[e.TargetNodeId],
+                sourceOccurrence = e.SourceOccurrenceId is { } source ? occurrences[source] : (int?)null,
+                targetOccurrence = e.TargetOccurrenceId is { } target ? occurrences[target] : (int?)null,
+                variant = e.VariantId is { } variant ? variants[variant] : (int?)null,
+                e.Kind, e.Certainty, e.Producer, evidence = Location(e.Evidence)
+            })
+        }, Json);
     }
-
-    private static (string Code, int ExitCode) GraphFailure(Exception error) => error switch
-    {
-        CliFailure failure => (failure.Code, failure.ExitCode),
-        IndexStoreException failure => (failure.Code, ExitFor(failure.Code)),
-        OperationCanceledException => ("CANCELLED", 130),
-        ArgumentException => ("ARGUMENT_INVALID", 2),
-        SqliteException { SqliteErrorCode: SQLitePCL.raw.SQLITE_CANTOPEN } => ("INDEX_OPEN_FAILED", 5),
-        IOException or UnauthorizedAccessException => ("ROOT_ACCESS_DENIED", 5),
-        _ => ("INTERNAL_ERROR", 7)
-    };
-
-    internal static int ExitFor(string code) => code switch
-    {
-        "CANCELLED" => 130,
-        "WORKSPACE_UNTRUSTED" or "INDEX_UNTRUSTED" or "ROOT_ACCESS_DENIED" or "INDEX_OPEN_FAILED" or "INVALID_SOURCE_ENCODING" => 5,
-        "UPDATE_REQUIRED" or "FRESHNESS_UNVERIFIED" or "FRESHNESS_REQUIREMENT_NOT_MET" or "SOURCE_CHANGED_SINCE_SNAPSHOT"
-            or "INDEX_NO_SNAPSHOT" or "INDEX_NOT_FOUND" => 3,
-        "SYMBOL_NOT_FOUND" or "SYMBOL_AMBIGUOUS" or "QUERY_ARGUMENT_INVALID" or "HTTP_GET_DECLARATION_NOT_FOUND" => 2,
-        "QUERY_TIMEOUT" or "PREPARATION_TIMEOUT" or "REQUEST_TIMEOUT" or "INDEX_PREPARATION_BUSY" or "INCOMPLETE_RESULT" or "OUTPUT_BUDGET_TOO_SMALL" => 4,
-        "COORDINATOR_SUPERSEDED" => 3,
-        _ when code.StartsWith("COORDINATOR_", StringComparison.Ordinal) => 6,
-        _ when code.Contains("CURSOR", StringComparison.Ordinal) || code.StartsWith("INDEX_", StringComparison.Ordinal) => 6,
-        _ => 4
-    };
-
 }

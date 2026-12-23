@@ -1,20 +1,10 @@
 namespace SharpDeps.Cli.Tests;
 
 using System.IO.Compression;
-using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
-using Microsoft.CodeAnalysis.CSharp;
-using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Identity;
 using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Index;
-using SharpDeps.Query;
-using Xunit;
 
 public sealed class PackageSourceTests
 {
@@ -38,12 +28,12 @@ public sealed class PackageSourceTests
         var options = new CliIndexOptions(fixture.Root, fixture.ProjectPath, index, workspace, AllowSemanticReuse: true);
         using var writer = IndexWriter.Open(fixture.Root, index, workspace, true);
         var first = await CliIndexer.BuildForPublicationAsync(options, null, deadline.Token);
-        var package = Assert.Single(first.Snapshot.Files, QueryWorkspace.IsPackage);
+        var package = Assert.Single(first.Snapshot.Files, file => file.Kind == IndexFileKinds.PackageSource);
         Assert.Contains("PackageType", Assert.Single(first.Snapshot.StoredPackageBodies).Body, StringComparison.Ordinal);
         var type = Assert.Single(first.Snapshot.Graph.Nodes, n => n.Name == "PackageType");
         var occurrence = Assert.Single(first.Snapshot.Graph.SymbolOccurrences,
             o => o.LogicalSymbolId == type.Id && o.Location?.SourceId == package.SourceId);
-        writer.Commit(IndexStage.Create(first.Snapshot), deadline.Token, first.VerifySelection);
+        writer.WriteFull(first.Snapshot, deadline.Token, first.VerifySelection);
         var savedBody = Assert.Single(first.Snapshot.StoredPackageBodies).Body;
         var location = Assert.IsType<HarnessLocation>(occurrence.Location);
         var span = Assert.IsType<HarnessRawSpan>(location.RawSpan);
@@ -55,8 +45,8 @@ public sealed class PackageSourceTests
         Assert.Equal("items/{id}", httpGet.HttpGetDeclaration!.Template);
         var templateSpan = Assert.IsType<HarnessRawSpan>(httpGet.HttpGetDeclaration!.TemplateSpan);
         Assert.Equal("\"items/{id}\"", savedBody.Substring(templateSpan.Start, templateSpan.Length));
-        var workspaceReader = new QueryWorkspace(fixture.Root);
-        Assert.Equal(savedBody, Encoding.UTF8.GetString(workspaceReader.ReadStored(package, savedBody)));
+        using (var pinned = IndexReader.Open(index, workspace))
+            Assert.Equal(savedBody, Assert.Single(pinned.Snapshot().StoredPackageBodies).Body);
 
         var update = new CoordinatorUpdate(options, false);
         Assert.NotNull(IncrementalSyncPlanner.Plan(update, deadline.Token).Noop);
@@ -70,13 +60,13 @@ public sealed class PackageSourceTests
         var originalAssets = File.ReadAllText(assetsPath);
         File.AppendAllText(assetsPath, "\n");
         Assert.Null(IncrementalSyncPlanner.Plan(update, deadline.Token).Noop);
-        var changed = Assert.Throws<CliIndexException>(() => writer.Commit(IndexStage.Create(pending.Snapshot),
+        var changed = Assert.Throws<CliIndexException>(() => writer.WriteFull(pending.Snapshot,
             deadline.Token, pending.VerifySelection));
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", changed.Code);
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<CliIndexException>(cold.VerifySelection).Code);
         File.WriteAllText(assetsPath, originalAssets);
         File.WriteAllText(fixture.SourcePath, PackageFixture.Text + "// changed after staging");
-        changed = Assert.Throws<CliIndexException>(() => writer.Commit(IndexStage.Create(pending.Snapshot),
+        changed = Assert.Throws<CliIndexException>(() => writer.WriteFull(pending.Snapshot,
             deadline.Token, pending.VerifySelection));
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", changed.Code);
         Assert.Equal("SOURCE_CHANGED_SINCE_STAGING", Assert.Throws<CliIndexException>(cold.VerifySelection).Code);
@@ -86,6 +76,48 @@ public sealed class PackageSourceTests
         Assert.Equal(first.Snapshot.StoredPackageBodies, reader.Snapshot().StoredPackageBodies);
         Assert.Equal(httpGet.HttpGetDeclaration,
             Assert.Single(reader.Snapshot().Graph.Edges, e => e.Id == httpGet.Id).HttpGetDeclaration);
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(11)]
+    public async Task CliVerifiesNuGetSourcesWithTheProjectSdk(int sdk)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var dir = Directory.CreateTempSubdirectory("sd-package-sdk-");
+        try
+        {
+            var root = dir.CreateSubdirectory("workspace").FullName;
+            var feed = dir.CreateSubdirectory("feed").FullName;
+            var cache = dir.CreateSubdirectory("packages").FullName;
+            File.WriteAllText(Path.Combine(root, "global.json"),
+                JsonSerializer.Serialize(new { sdk = new { version = $"{sdk}.0.100", rollForward = "latestFeature" } }));
+            File.WriteAllText(Path.Combine(root, "App.csproj"), $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net{sdk}.0</TargetFramework></PropertyGroup>
+                  <ItemGroup><PackageReference Include="Fixture" Version="1.0.0" /></ItemGroup>
+                </Project>
+                """);
+            const string source = "public class RestoredFromArchive { }";
+            using (var zip = ZipFile.Open(Path.Combine(feed, "Fixture.1.0.0.nupkg"), ZipArchiveMode.Create))
+            {
+                Write("Fixture.nuspec", "<package><metadata><id>Fixture</id><version>1.0.0</version><authors>Test</authors><description>Source</description></metadata></package>");
+                Write("build/Fixture.targets", """<Project><ItemGroup><Compile Include="$(MSBuildThisFileDirectory)Source.cs" /></ItemGroup></Project>""");
+                Write("build/Source.cs", source);
+
+                void Write(string name, string text)
+                {
+                    using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                    writer.Write(text);
+                }
+            }
+            await OracleProcess.ExecuteAsync(root, ["restore", "App.csproj", "--source", feed, "-p:NuGetAudit=false"], token, cache);
+            await OracleProcess.ExecuteAsync(root,
+                [typeof(CliIndexer).Assembly.Location, "sync", "--trusted", "--root", root, "--json", "--quiet"], token, cache);
+            using var reader = IndexReader.Open(Path.Combine(root, ".sharpdeps", "index.sqlite"), CliWorkspaceState.Open(root, false).WorkspaceUuid);
+            Assert.Equal(source, Assert.Single(reader.Snapshot(token).StoredPackageBodies).Body);
+        }
+        finally { dir.Delete(true); }
     }
 
     [Fact]
@@ -165,27 +197,22 @@ public sealed class PackageSourceTests
         var id = HarnessIdentity.WorkspaceId(workspace);
         var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
             HarnessGraphContract.IdentityVersion, id, "package-positive", 1, HarnessCoverage.Partial,
-            [], [new(id, HarnessNodeKind.Workspace, "Workspace", null, null)], [], [], [], null);
+            [], [new(id, HarnessNodeKind.Workspace, "Workspace", null, null)], [], [], null);
         var input = new IndexFile(first.Id, first.RelativePath, IndexFileKinds.PackageSource,
             info.ContentHash, info.ByteLength, info.Text.Length);
-        var snapshot = new IndexSnapshot(graph, [input], [], [], [], PackageBodies: [new(first.Id, info.Text)]);
+        var snapshot = new IndexSnapshot(graph, [input], [], [], PackageBodies: [new(first.Id, info.Text)]);
         var index = Path.Combine(fixture.Root, ".sharpdeps", "index.sqlite");
         using (var writer = IndexWriter.Open(fixture.Root, index, workspace, true))
         {
-            Assert.Equal(5, writer.SchemaVersion);
-            writer.Commit(IndexStage.Create(snapshot));
+            Assert.Equal(6, writer.SchemaVersion);
+            writer.WriteFull(snapshot, TestContext.Current.CancellationToken);
         }
         // Neither verification nor stored reads may depend on the extracted package cache.
         File.Delete(fixture.SourcePath);
         using var reader = IndexReader.Open(index, workspace);
         var saved = reader.Snapshot();
         Assert.Equal(Assert.Single(snapshot.StoredPackageBodies), Assert.Single(saved.StoredPackageBodies));
-        var query = new QueryWorkspace(fixture.Root, _ => new([], true));
-        var freshness = query.Verify(saved);
-        Assert.Equal("unverified", freshness.State);
-        Assert.Empty(freshness.DirtyPaths);
-        Assert.Equal(["PACKAGE_INPUT_UNVERIFIED:" + first.RelativePath], freshness.Unverified);
-        Assert.Equal(info.Text, Encoding.UTF8.GetString(query.ReadStored(input, saved.StoredPackageBodies[0].Body)));
+        Assert.Equal(info.Text, Assert.Single(saved.StoredPackageBodies).Body);
     }
 
     [Theory]

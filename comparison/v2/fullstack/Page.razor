@@ -1,0 +1,23 @@
+@page "/start"
+@using Microsoft.AspNetCore.Components.Routing
+@using Microsoft.JSInterop
+@using MudBlazor
+@inject IDialogService Dialogs
+@inject NavigationManager Navigation
+@inject IJSRuntime Js
+@inject DashboardApi Api
+<NavLink href="/details/3">View</NavLink>
+<MudNavLink Href="@($"/details/{Id}")">Edit</MudNavLink>
+<DynamicComponent Type="typeof(Details)" />
+@code {
+    int Id = 7;
+    async Task Open()
+    {
+        await Api.Get(Id);
+        await Dialogs.ShowAsync<Dialog>();
+        Navigation.NavigateTo($"/details/{Id}");
+        var module = await Js.InvokeAsync<IJSObjectReference>("import", "./modules/player.js");
+        await module.InvokeVoidAsync("play");
+        await Js.InvokeVoidAsync("dashboard.refresh");
+    }
+}

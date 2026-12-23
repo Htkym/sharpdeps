@@ -1,59 +1,61 @@
 namespace SharpDeps.Mcp;
 
-using System.Text;
+using System.Text.Unicode;
 
-public sealed class BoundedMcpInput(Stream inner) : Stream
+internal sealed class BoundedMcpInput(Stream input, ReadOnlyMemory<byte> prefix)
 {
-    public const int MaximumMessageBytes = 64 * 1024;
-    private readonly Decoder decoder = new UTF8Encoding(false, true).GetDecoder();
-    internal LinuxMcpSession? Session { get; set; }
-    private int lineBytes;
-    public override bool CanRead => true;
-    public override bool CanSeek => false;
-    public override bool CanWrite => false;
-    public override long Length => throw new NotSupportedException();
-    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-    public override void Flush() => throw new NotSupportedException();
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-    public override void SetLength(long value) => throw new NotSupportedException();
-    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    public override int Read(byte[] buffer, int offset, int count)
+    internal const int MaximumMessageBytes = 64 * 1024;
+    private readonly byte[] buffer = Allocate(prefix);
+    private int start, next, end = prefix.Length;
+    private bool first = true;
+
+    internal ReadOnlyMemory<byte> Pending => buffer.AsMemory(start, end - start);
+
+    private static byte[] Allocate(ReadOnlyMemory<byte> prefix)
     {
-        var read = inner.Read(buffer, offset, count);
-        Check(buffer.AsSpan(offset, read), read == 0 && count != 0);
-        return read;
+        var bytes = new byte[MaximumMessageBytes + 1];
+        prefix.CopyTo(bytes);
+        return bytes;
     }
-    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+
+    internal async ValueTask<ReadOnlyMemory<byte>?> ReadLineAsync(CancellationToken token)
     {
-        if (Session != null && !Session.WaitForInput(lineBytes == 0, token)) return 0;
-        var read = await inner.ReadAsync(buffer, token);
-        Check(buffer.Span[..read], read == 0 && !buffer.IsEmpty);
-        return read;
-    }
-    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
-        => ReadAsync(buffer.AsMemory(offset, count), token).AsTask();
-    private void Check(ReadOnlySpan<byte> bytes, bool eof)
-    {
-        foreach (var value in bytes)
+        token.ThrowIfCancellationRequested();
+        start = next;
+        var scan = start;
+        while (true)
         {
-            if (value == (byte)'\n') lineBytes = 0;
-            else if (++lineBytes > MaximumMessageBytes) throw new IOException("MCP_INPUT_BUDGET_EXCEEDED");
-        }
-        try
-        {
-            Span<char> characters = stackalloc char[256];
-            bool completed;
-            do
+            var i = buffer.AsSpan(scan, end - scan).IndexOf((byte)'\n');
+            if (i >= 0)
             {
-                decoder.Convert(bytes, characters, eof, out var used, out _, out completed);
-                bytes = bytes[used..];
-            } while (!completed);
+                next = scan + i + 1;
+                return Line(next - 1);
+            }
+            if (end - start > MaximumMessageBytes) throw new IOException("MCP_INPUT_BUDGET_EXCEEDED");
+            if (start > 0)
+            {
+                buffer.AsSpan(start, end - start).CopyTo(buffer);
+                end -= start;
+                start = 0;
+            }
+            scan = end;
+            var read = await input.ReadAsync(buffer.AsMemory(end), token).AsTask().WaitAsync(token);
+            if (read == 0)
+            {
+                next = end;
+                if (end == 0) return null;
+                return Line(end);
+            }
+            end += read;
         }
-        catch (DecoderFallbackException) { throw new IOException("MCP_INPUT_ENCODING_INVALID"); }
     }
-    protected override void Dispose(bool disposing)
+
+    private ReadOnlyMemory<byte> Line(int stop)
     {
-        if (disposing) inner.Dispose();
-        base.Dispose(disposing);
+        var line = buffer.AsMemory(start, stop - start);
+        if (first && line.Span.StartsWith("\uFEFF"u8)) line = line[3..];
+        first = false;
+        if (!Utf8.IsValid(line.Span)) throw new IOException("MCP_INPUT_ENCODING_INVALID");
+        return line;
     }
 }

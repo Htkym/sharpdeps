@@ -1,14 +1,15 @@
 ---
 name: sharpdeps-query
-description: Use SharpDeps to trace C# callers, interface implementations, DI registrations, HTTP routes and linked Markdown across .NET projects.
+description: Use SharpDeps to trace C# callers, Blazor components, DI registrations, routes and linked Markdown, and select tests for a change.
 ---
 
-# SharpDeps
+# SharpDeps 2.0
 
-- Known symbol → `inspect`. Follow `impl_bridge` to registrations. Check `calls_via_interface` before ruling out callers.
-- Keyword, route or Japanese text → `locate`. Follow document links to code. Reuse a returned `#ID` only within its index epoch.
-- Callers or paths → `relations`. Filter by `edgeKinds`. For paths, set `to` and check arrow direction. Use `includeTests` for test callers.
-- Evidence → `read` for trusted source lines, `check_docs` for broken links. Cite paths and lines.
+- Unknown name → start with `locate` before grep. Search Japanese terms, routes or filenames. Follow Markdown links to C# declarations. Reuse `#ID` only within its index epoch.
+- Known symbols → use `inspect` for up to eight names or IDs. Follow `impl_bridge` to registrations and `calls_via_interface` to indirect callers. For more implementations, use `relations` with `edgeKinds:["implements"]`.
+- Callers or paths → use `relations` with `edgeKinds` to narrow neighbors. Set `to` for a shortest path of up to eight hops. Check arrow direction. Use `includeTests` for test callers.
+- Changed code → pass `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` to `relations`. Check `truncated` before using `affectedTests` with `--filter-class`. Review `affectedEndpoints` and `affectedDocs`.
+- Evidence → cite paths and current lines from trusted `read`. A `[stale-lines]` result needs verification. After `dirty-remapped`, refresh the index before relying on saved callers. Use `check_docs` for broken links.
 
 Check freshness with `sync` and `{"checkOnly":true}`. Flag worktree differences. Ask before building.
 

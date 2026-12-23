@@ -1,4 +1,10 @@
-# MCP stdio の照会仕様
+# SharpDeps 2.0 の MCP stdio の照会仕様
+
+## 接続と入力
+
+`sharpdeps mcp` は標準入出力で JSON-RPC を扱います。各リクエストは 1 行に収め、UTF-8 で 64 KiB 以内にします。`server/discover` には `2026-07-28` を使います。`initialize` は `2025-11-25` のほか、従来の `2025-06-18`、`2025-03-26`、`2024-11-05` も扱います。
+
+クライアントは応答の ID を要求に対応付けます。ツールの一覧やスキルを取得できても、索引の有無や鮮度は分かりません。`sync` に `{"checkOnly":true}` を渡して確認します。[接続の例](../mcp.ja.md#mcp-サーバーを接続する)も参照してください。
 
 ## Skills over MCP
 
@@ -22,14 +28,23 @@
 | ツール | 必須引数 | 任意の引数 |
 | --- | --- | --- |
 | `locate` | `queries` 1～16 件 | `scope` は `all`、`code`、`docs`。`includeTests`、`limit`（既定 10） |
-| `inspect` | `queries` 1～4 件 | `includeBody`、`includeTests`、`maxChars`（既定 5000） |
-| `relations` | `symbol` | `direction`、`edgeKinds`、`depth`（1 または 2）、`to`、`includeTests`、`limit`（既定 50） |
+| `inspect` | `queries` 1～8 件 | `includeBody`、`includeTests`、`maxChars`（既定 5000） |
+| `relations` | `symbol` | `mode`、`direction`、`edgeKinds`、`depth`（1 または 2）、`to`、`includeTests`、`limit`（既定 50） |
+| `relations` による影響調査 | `mode:"impact"` と `symbol` または `symbols`（1～64 件） | `limit`（各項目 1～256 件） |
 | `read` | `targets` 1～8 件 | `startLine`、`endLine`、`includeGenerated`、`maxChars`（既定 8000） |
 | `check_docs` | なし | `pathPrefix`、`checkUnlinkedPublicTypes` |
 | `sync` | なし | `full`、`checkOnly` |
 
-`inspect` の `facets` は関係の種類ごとの件数です。実装先が 1～3 件の場合は `impl_bridge` に実装先と DI 登録を表示します。実装型から調べるときは `calls_via_interface` でインターフェイス経由の呼び出しを確認できます。`relations` の `to` に到達先を指定すると、最大 8 辺の経路を検索します。既定は双方向の探索です。
+`inspect` の `facets` は関係の種類ごとの件数です。`impl_bridge` には上位 4 件の実装先と DI 登録が表示され、5 件以上ある場合は残りの件数も分かります。実装型から調べるときは `calls_via_interface` でインターフェイス経由の呼び出しを確認できます。
+
+`relations` の既定の動作は近傍探索（`neighbors`）です。`to` に到達先を指定すると最短経路（`shortest_path`）を双方向に最大 8 ホップまで探索します。`edgeKinds` には `implements`、`binds_options`、`calls_js`、`serializes_polymorphic`、`persists_entity` などを配列で指定できます。
+
+`impact` はシンボル名、ID、作業ディレクトリからの相対パスを起点に、依存関係を最大 8 ホップまで逆にたどります。応答の JSON にはテストクラスの完全修飾名（`affectedTests`）、ルート（`affectedEndpoints`）、Markdown のパス（`affectedDocs`）が含まれます。`limit` を省略した場合の応答は 2 KB 以内です。すべての結果が収まらない場合は `truncated` が `true` になります。
+
+`locate` と `inspect` の `[stale-lines]` は保存済みの位置が古い可能性を示します。信頼済みの `read` と `inspect` で `dirty-remapped` が表示された場合、宣言の行番号は編集後の位置です。呼び出し元の位置は再同期後に確認してください。
 
 `inspect` の応答が `maxChars` に収まらない場合は、関連するメンバーの名前を `型名.メンバー名` に短縮します。照会した宣言の完全修飾名、シンボル ID、参照箇所は短縮しません。それでも収まらない場合は末尾に省略を示す案内が出ます。`#sid` を使って `read` または `relations` で続きを確認できます。
 
-ソースを読むには `--trusted` が必要です。この指定があると `check_docs` と `locate` の `scope=docs` は変更された Markdown を同期します。ビルドを伴う同期には `--allow-mutations` も必要です。メインの索引を借りている Git 作業ツリーでは更新できません。作業ツリーに専用の索引を作るには CLI で `sharpdeps sync --trusted --local-index` を実行します。
+ソースを読むには `--trusted` が必要です。この指定があると `check_docs` と `locate` の `scope=docs` は変更された Markdown を同期します。既存の索引と自動選択した解析条件が一致すれば、保存の監視も始まります。監視中はプロジェクトのビルド処理やソースジェネレーターが動く場合があります。
+
+クライアントから `sync` で更新を要求するには `--trusted --allow-mutations` を指定してください。`checkOnly: true` は更新を行いません。メインの索引を参照する Git 作業ツリーでは、明示的な同期で作業ツリー専用の `.sharpdeps/overlay.sqlite` に差分を書き込みます。独立した索引と監視が必要な場合は先に CLI で `sharpdeps sync --trusted --local-index` を実行します。

@@ -1,15 +1,16 @@
+import type { Granularity } from '../view/protocolV2';
 import {
   QueryClientError,
   type QueryItem,
   type QuerySnapshot,
   type QueryWireReply
 } from '../analyzer/queryClient';
-import type { Granularity } from '../analyzer/reportV2';
 import type { Filters, Scope, WebviewToHostMessage } from '../view/protocolV2';
 
 export type SavedExportRequest = Extract<WebviewToHostMessage, { type: 'copyContext' | 'export' }>;
 export interface PreparedSavedExport {
   data: SavedQueryExport;
+  mermaid?: string;
   /** Rechecks the host provider and projection immediately before a local output. */
   assertCurrent: () => void;
 }
@@ -48,7 +49,7 @@ export interface SavedQueryExport {
   version: 1;
   analysisId: string;
   snapshot: QuerySnapshot;
-  selectedVariantId: string;
+  selectedVariantId?: string;
   /** IDs are original saved IDs, never the webview's session-local aliases. */
   scope: Scope;
   filters?: Pick<Filters, 'resultKinds' | 'includeExternal'>;
@@ -81,7 +82,7 @@ export interface SavedQueryExport {
 export interface SavedQueryExportInput {
   analysisId: string;
   pinned: QuerySnapshot;
-  selectedVariantId: string;
+  selectedVariantId?: string;
   scope: Scope;
   filters?: Pick<Filters, 'resultKinds' | 'includeExternal'>;
   includedNodeIds: string[];
@@ -93,9 +94,11 @@ export interface SavedQueryExportInput {
 export function buildSavedQueryExport(input: SavedQueryExportInput): SavedQueryExport {
   if (!input.responses.length) throw new QueryClientError('QUERY_EXPORT_UNAVAILABLE');
   const selectedVariant = (snapshot: QuerySnapshot) =>
-    snapshot.variantCount === 1 &&
-    snapshot.variantIds.length === 1 &&
-    snapshot.variantIds[0] === input.selectedVariantId;
+    snapshot.variantCount === snapshot.variantIds.length &&
+    snapshot.variantCount === input.pinned.variantCount &&
+    snapshot.variantIds.every((id, index) => id === input.pinned.variantIds[index]) &&
+    (input.selectedVariantId === undefined ||
+      (snapshot.variantCount === 1 && snapshot.variantIds[0] === input.selectedVariantId));
   if (!selectedVariant(input.pinned)) throw new QueryClientError('QUERY_EXPORT_VARIANT_CHANGED');
   const responses = input.responses.map(({ operation, reply }) => {
     if (

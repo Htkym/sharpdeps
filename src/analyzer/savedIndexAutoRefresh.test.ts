@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SavedIndexAutoRefresh, type SavedOwnerStatus } from './savedIndexAutoRefresh';
+import { SavedIndexAutoRefresh, type SavedIndexStatus } from './savedIndexAutoRefresh';
 import { SavedQueryProvider } from './queryProvider';
 import type { QueryWireReply } from './queryClient';
 
@@ -37,12 +37,11 @@ async function provider(generation: number) {
   );
   return { value, dispose };
 }
-const status = (generation: number): SavedOwnerStatus => ({
-  ownerInstance: 'owner',
-  coordinatorState: 'idle',
-  revision: generation,
-  desiredRevision: generation,
-  result: { workspaceId: 'workspace', snapshotId: `snapshot-${generation}`, generation }
+const status = (generation: number): SavedIndexStatus => ({
+  freshness: 'fresh',
+  workspaceId: 'workspace',
+  snapshotId: 'snapshot-' + generation,
+  generation
 });
 let monitor: SavedIndexAutoRefresh | undefined;
 afterEach(() => {
@@ -51,7 +50,7 @@ afterEach(() => {
 });
 
 describe('saved committed generation following', () => {
-  it('adopts one new reader without promoting Partial/unverified and rejects owner/sample races', async () => {
+  it('adopts one new reader without promoting Partial/unverified and rejects generation changes during readback', async () => {
     const old = await provider(1),
       next = await provider(2),
       crossed = await provider(3);
@@ -66,7 +65,7 @@ describe('saved committed generation following', () => {
       .mockResolvedValueOnce(status(2))
       .mockResolvedValueOnce(status(2))
       .mockResolvedValueOnce(status(3))
-      .mockResolvedValueOnce({ ...status(3), ownerInstance: 'replacement' });
+      .mockResolvedValueOnce({ ...status(3), snapshotId: 'replacement' });
     const load = vi.fn().mockResolvedValueOnce(next.value).mockResolvedValueOnce(crossed.value);
     vi.useFakeTimers();
     monitor = new SavedIndexAutoRefresh({
@@ -93,13 +92,13 @@ describe('saved committed generation following', () => {
     selected.dispose();
   });
 
-  it('keeps the pinned reader stale on stopped or failed owner and never loads an uncommitted result', async () => {
+  it('keeps the pinned reader stale when the index is stale or unavailable and never loads an uncommitted result', async () => {
     const old = await provider(1),
       load = vi.fn(),
       adopt = vi.fn();
     const readStatus = vi
       .fn()
-      .mockResolvedValueOnce({ ...status(2), coordinatorState: 'updating' })
+      .mockResolvedValueOnce({ ...status(2), freshness: 'stale' })
       .mockRejectedValueOnce(new Error('watch failed'))
       .mockRejectedValueOnce(new Error('owner absent'));
     const unavailable = vi.fn((value: SavedQueryProvider) => value.markStale('unknown'));

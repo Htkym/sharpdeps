@@ -23,7 +23,7 @@ export class SavedUpdateError extends Error {
       code === 'SAVED_UPDATE_SELECTION_INVALID'
         ? 'Check the saved update selection and set savedIndexUpdateTimeoutSeconds to an integer from 1 to 3600.'
         : code === 'ARGUMENT_INVALID' || code === 'SAVED_UPDATE_REPLY_INVALID'
-          ? 'The selected CLI did not accept or confirm the saved update. Set savedIndexCliPath to a compatible SharpDeps.Cli.dll that supports update timeouts up to 3600 seconds, then refresh the saved view before retrying.'
+          ? 'The CLI did not confirm the index update. Check savedIndexCliPath and use a compatible SharpDeps.Cli.dll.'
           : 'The saved index update could not be confirmed. Refresh the saved view and check the SharpDeps output.'
     );
   }
@@ -51,8 +51,8 @@ export function savedUpdateArguments(selection: SavedUpdateSelection, requestId:
   selectedPath(selection.root, selection.target, ['.csproj', '.sln', '.slnx', '.slnf']);
   if (selection.project) selectedPath(selection.root, selection.project, ['.csproj']);
   const args = [
-    '--vscode-mutation-helper',
-    'update',
+    'sync',
+    '--json',
     '--root',
     selection.root,
     '--target',
@@ -119,8 +119,7 @@ export function savedUpdateReply(
       const value: unknown = JSON.parse(line);
       if (typeof value !== 'object' || !value) continue;
       const reply = value as Record<string, unknown>;
-      if (reply.apiVersion === '1' && reply.command === 'update' && reply.requestId === requestId)
-        matching.push(reply);
+      if (reply.requestId === requestId) matching.push(reply);
     } catch {
       /* SDK/generator noise is retained but is not a reply. */
     }
@@ -132,23 +131,24 @@ export function savedUpdateReply(
     if (first && typeof first.code === 'string' && /^[A-Z0-9_]{1,128}$/.test(first.code))
       throw new SavedUpdateError(first.code);
   }
-  if (!Array.isArray(reply.errors) || reply.errors.length || exit !== 0)
+  if (reply.errors !== undefined || exit !== 0)
     throw new SavedUpdateError('SAVED_UPDATE_FAILED_CHECK_STATUS');
-  const result = reply.result as Record<string, unknown> | undefined;
+  const result = reply;
   if (
-    !result ||
+    typeof result.syncMode !== 'string' ||
+    !result.syncMode ||
     typeof result.workspaceId !== 'string' ||
     !plain(result.workspaceId) ||
     typeof result.snapshotId !== 'string' ||
     !plain(result.snapshotId) ||
-    !Number.isSafeInteger(result.generation) ||
-    Number(result.generation) < 1
+    !Number.isSafeInteger(result.epoch) ||
+    Number(result.epoch) < 1
   )
     throw new SavedUpdateError('SAVED_UPDATE_REPLY_INVALID');
   return {
     workspaceId: result.workspaceId,
     snapshotId: result.snapshotId,
-    generation: Number(result.generation)
+    generation: Number(result.epoch)
   };
 }
 
@@ -181,8 +181,11 @@ export async function runSavedUpdate(options: {
     stdio: ['pipe', 'pipe', 'pipe']
   });
   let invalid = false;
+  let force: ReturnType<typeof setTimeout> | undefined;
   const cancel = () => {
-    child.stdin.end();
+    if (force || child.exitCode !== null || child.signalCode !== null) return;
+    child.kill('SIGINT');
+    force = setTimeout(() => child.kill('SIGKILL'), 5000);
   };
   child.stdin.on('error', () => {
     invalid = true;
@@ -223,13 +226,13 @@ export async function runSavedUpdate(options: {
   };
   const stdout = capture(child.stdout);
   capture(child.stderr);
-  // Continue consuming discarded output and wait for CLI DrainAsync, including on cancel.
   const exit = await new Promise<number | null>((resolve) => {
     child.on('error', () => {
       invalid = true;
     });
     child.on('close', resolve);
   });
+  clearTimeout(force);
   options.signal.removeEventListener('abort', cancel);
   if (!options.current() || options.signal.aborted)
     throw new SavedUpdateError('SAVED_UPDATE_CANCELLED_CHECK_STATUS');

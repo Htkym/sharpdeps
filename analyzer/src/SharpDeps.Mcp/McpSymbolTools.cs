@@ -9,7 +9,7 @@ public sealed partial class McpQueryAdapter
     internal static readonly JsonElement Tools = JsonElement.Parse("""
         [
             {"name": "locate", "title": "Search repository code and docs",
-             "description": "リポジトリのコードと文書をシェルなしで検索。Search the connected .NET repository by keyword, symbol, file name or URL route, including Blazor and Razor components. Japanese Markdown matches can link to C# declarations. Returns paths, lines and #IDs.",
+             "description": "名前が不明なら grep より先に使う。漢字1字、複合語、仕様用語、URL、ファイル名から Markdown と関連する C# 宣言を検索。Start here for concepts, routes or files. Returns paths, lines and #IDs.",
              "inputSchema": {"type": "object", "properties": {
                 "queries": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "scope": {"type": "string", "enum": ["all", "code", "docs"], "description": "Defaults to all. docs may refresh the trusted Markdown index."},
@@ -17,25 +17,27 @@ public sealed partial class McpQueryAdapter
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100}
             }, "additionalProperties": false, "required": ["queries"]}},
             {"name": "inspect", "title": "Inspect .NET symbols and dependencies",
-             "description": "型やメソッドの宣言、実装、呼び出し元、DI 登録を調べます。Look up a C# symbol or #ID in the connected repository without shell access. For service interfaces, check implementations, dependency injection lifetimes and registration sites with file paths and line numbers.",
+             "description": "型やメソッドの宣言、実装、呼び出し元をまとめて確認。Inspect C# symbols or #IDs for combined Blazor .razor and .razor.cs declarations, impl_bridge with DI registration sites, calls_via_interface and linked Markdown.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
-                "queries": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
+                "queries": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "includeBody": {"type": "boolean"},
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "relations", "description": "Trace the dependency graph in this repository. For a shortest path across methods, HTTP endpoints or SignalR hubs, pass symbol and to. For neighbors, use edgeKinds and depth (1 or 2).",
+            {"name": "relations", "description": "Use symbol and to for bidirectional shortest paths across methods, DI, HTTP and SignalR (up to 8 hops). Filter neighbors with edgeKinds to limit high fan-in. For affected tests, routes and docs use mode impact with symbols (names, #IDs or file paths).",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
-                "symbol": {"type": "string", "minLength": 1, "maxLength": 1024},
+                "symbol": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Required unless using symbols for impact."},
+                "mode": {"type": "string", "enum": ["neighbors", "shortest_path", "impact"]},
+                "symbols": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "direction": {"type": "string", "enum": ["both", "incoming", "outgoing"]},
-                "edgeKinds": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "enum": ["implements", "inherits", "overrides", "calls", "instantiates", "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains"]}},
+                "edgeKinds": {"type": "array", "minItems": 1, "maxItems": 26, "items": {"type": "string", "enum": ["implements", "inherits", "overrides", "calls", "instantiates", "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute", "binds_options", "calls_js", "serializes_polymorphic", "persists_entity"]}},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 2},
                 "to": {"type": "string", "minLength": 1, "maxLength": 1024},
                 "includeTests": {"type": "boolean"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 256}
-            }, "additionalProperties": false, "required": ["symbol"]}},
+            }, "additionalProperties": false}},
             {"name": "read", "description": "Read source code by symbol or #ID from the connected repository, with file paths and line numbers. Requires a trusted workspace.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
@@ -58,27 +60,45 @@ public sealed partial class McpQueryAdapter
         ]
         """u8);
 
-    private static class Schema
-    {
-        internal static readonly Dictionary<string, JsonElement> Fields = Tools.EnumerateArray()
-            .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("inputSchema"));
-    }
-
     public static void ValidateArguments(string operation, JsonElement request)
     {
-        if (!Schema.Fields.TryGetValue(operation, out var schema))
+        JsonElement schema = default;
+        foreach (var tool in Tools.EnumerateArray())
+        {
+            if (!tool.GetProperty("name").ValueEquals(operation)) continue;
+            schema = tool.GetProperty("inputSchema");
+            break;
+        }
+        if (schema.ValueKind == JsonValueKind.Undefined)
             throw Invalid("Use locate, inspect, relations, read, check_docs or sync.");
         if (request.ValueKind != JsonValueKind.Object) throw Invalid("Expected an arguments object.");
         var fields = schema.GetProperty("properties");
+        var impactFields = true;
         foreach (var argument in request.EnumerateObject())
         {
-            if (!fields.TryGetProperty(argument.Name, out var field))
+            var name = argument.Name;
+            if (name is not ("mode" or "symbol" or "symbols" or "limit")) impactFields = false;
+            if (!fields.TryGetProperty(name, out var field))
                 throw Invalid($"Allowed {operation} fields: {string.Join(", ", fields.EnumerateObject().Select(p => p.Name))}.");
             if (!Matches(argument.Value, field))
                 throw Invalid($"{operation}.{argument.Name} must match {field}.");
         }
         if (schema.TryGetProperty("required", out var required) && !request.TryGetProperty(required[0].GetString()!, out _))
             throw Invalid($"{operation} requires {required[0]}.");
+        if (operation == "relations")
+        {
+            var mode = request.TryGetProperty("mode", out var m) ? m.GetString() : null;
+            var to = request.TryGetProperty("to", out _);
+            var symbol = request.TryGetProperty("symbol", out _);
+            var symbols = request.TryGetProperty("symbols", out _);
+            if (mode == "impact")
+            {
+                if (symbol == symbols || !impactFields)
+                    throw Invalid("Impact accepts symbol or symbols and an optional limit.");
+            }
+            else if (!symbol || symbols || mode == "shortest_path" && !to || mode == "neighbors" && to)
+                throw Invalid("Use symbol for neighbors or symbol and to for shortest_path.");
+        }
         if (request.TryGetProperty("startLine", out var start) && request.TryGetProperty("endLine", out var end)
             && start.GetInt32() > end.GetInt32())
             throw Invalid("startLine must be at most endLine.");
@@ -88,19 +108,29 @@ public sealed partial class McpQueryAdapter
 
         static McpArgumentException Invalid(string message) => new(message);
 
-        static bool Matches(JsonElement value, JsonElement field) => field.GetProperty("type").GetString() switch
+        static bool Matches(JsonElement value, JsonElement field)
         {
-            "string" => value.ValueKind == JsonValueKind.String && value.GetString() is { } text &&
-                !string.IsNullOrWhiteSpace(text) && !text.Any(char.IsControl) &&
-                (!field.TryGetProperty("maxLength", out var length) || text.Length <= length.GetInt32()) &&
-                (!field.TryGetProperty("enum", out var choices) || choices.EnumerateArray().Any(choice => choice.GetString() == text)),
-            "integer" => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) &&
-                number >= field.GetProperty("minimum").GetInt32() && number <= field.GetProperty("maximum").GetInt32(),
-            "boolean" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
-            "array" => value.ValueKind == JsonValueKind.Array && value.GetArrayLength() >= 1 &&
-                value.GetArrayLength() <= field.GetProperty("maxItems").GetInt32() &&
-                value.EnumerateArray().All(item => Matches(item, field.GetProperty("items"))),
-            _ => false
-        };
+            switch (field.GetProperty("type").GetString())
+            {
+                case "string":
+                    if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } text ||
+                        string.IsNullOrWhiteSpace(text) || field.TryGetProperty("maxLength", out var length) && text.Length > length.GetInt32())
+                        return false;
+                    foreach (var ch in text) if (char.IsControl(ch)) return false;
+                    if (!field.TryGetProperty("enum", out var choices)) return true;
+                    foreach (var choice in choices.EnumerateArray()) if (choice.ValueEquals(text)) return true;
+                    return false;
+                case "integer": return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) &&
+                    number >= field.GetProperty("minimum").GetInt32() && number <= field.GetProperty("maximum").GetInt32();
+                case "boolean": return value.ValueKind is JsonValueKind.True or JsonValueKind.False;
+                case "array":
+                    if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() < 1 ||
+                        value.GetArrayLength() > field.GetProperty("maxItems").GetInt32()) return false;
+                    var items = field.GetProperty("items");
+                    foreach (var item in value.EnumerateArray()) if (!Matches(item, items)) return false;
+                    return true;
+                default: return false;
+            }
+        }
     }
 }

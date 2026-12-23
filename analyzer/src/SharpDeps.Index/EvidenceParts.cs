@@ -1,10 +1,5 @@
 namespace SharpDeps.Index;
 
-using SharpDeps.Analysis.Contracts.Harness;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text.Json;
-
 internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Markdown, int CodeEdges, byte[]? Layouts = null,
     byte[]? MarkdownInputs = null, long CodeSearchLength = 0, bool Unscoped = false, RelationChunk[]? Chunks = null)
 {
@@ -18,18 +13,15 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
     internal static string Layout(int[] starts)
         => $"{starts.Length}/" + Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes(starts.AsSpan())));
 
-    internal static bool Matches(string saved, int[] starts)
-        => saved.Length == 64 ? Layout(starts).EndsWith(saved, StringComparison.Ordinal) : saved == Layout(starts);
-
     internal static byte[] Header(IndexSnapshot snapshot, CancellationToken token)
     {
         var graph = snapshot.Graph;
         var header = graph with
         {
             Nodes = graph.Nodes.Where(n => n.Kind is HarnessNodeKind.Workspace or HarnessNodeKind.Project).ToArray(),
-            SymbolOccurrences = [], LegacyReferences = [], Edges = [], Markdown = null
+            SymbolOccurrences = [], Edges = [], Markdown = null
         };
-        return SavedEvidence.Encode(new IndexSnapshot(header, [], [], [], []) { OptionsHash = snapshot.OptionsHash }, token);
+        return SavedEvidence.Encode(new IndexSnapshot(header, [], [], []) { OptionsHash = snapshot.OptionsHash }, token);
     }
 
     internal static EvidenceParts Encode(IndexSnapshot snapshot, IReadOnlyDictionary<string,int[]> lines,
@@ -45,13 +37,13 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
         var scopedDocuments = graph.SymbolOccurrences.Any(o => docs.Contains(o.LogicalSymbolId));
         bool DocumentEdge(HarnessEdge e) => (scopedDocuments || e.SourceOccurrenceId == null || e.TargetOccurrenceId == null)
             && (docs.Contains(e.SourceNodeId) || docs.Contains(e.TargetNodeId));
-        var empty = graph with { Variants = [], SymbolOccurrences = [], LegacyReferences = [] };
+        var empty = graph with { Variants = [], SymbolOccurrences = [] };
         var documents = new IndexSnapshot(empty with
         {
             Nodes = graph.Nodes.Where(n => docs.Contains(n.Id)).ToArray(),
             Edges = graph.Edges.Where(DocumentEdge).ToArray()
-        }, [], snapshot.Documents, snapshot.Aliases, snapshot.SearchText.Where(t => docs.Contains(t.NodeId)).ToArray());
-        var unscoped = documents.Graph.Edges.All(e => e.SourceOccurrenceId == null && e.TargetOccurrenceId == null);
+        }, [], snapshot.Documents, snapshot.SearchText.Where(t => docs.Contains(t.NodeId)).ToArray());
+        var unscoped = !scopedDocuments && documents.Graph.Edges.All(e => e.SourceOccurrenceId == null);
         Dictionary<string, byte[]>? fragments = null;
         var markdown = unscoped
             ? DocumentPartition.Encode(snapshot, documents, token, out fragments)
@@ -68,17 +60,17 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
                 Nodes = graph.Nodes.Where(n => !docs.Contains(n.Id)).ToArray(),
                 Edges = [], Markdown = null, Diagnostics = null
             },
-            Documents = [], Aliases = [],
+            Documents = [],
             SearchText = snapshot.SearchText.Where(t => !docs.Contains(t.NodeId)).ToArray()
         };
         var relations = new IndexSnapshot(empty with
         {
             Nodes = [], Edges = graph.Edges.Where(e => !DocumentEdge(e)).ToArray(),
             Markdown = null, Diagnostics = null
-        }, [], [], [], []);
+        }, [], [], []);
         var derived = snapshot.ProjectedRelations != null &&
             relations.Graph.Edges.SequenceEqual(snapshot.ProjectedRelations, ReferenceEqualityComparer.Instance);
-        var lookup = semantic with { Graph = semantic.Graph with { LegacyReferences = [] }, SearchText = [] };
+        var lookup = semantic with { SearchText = [] };
         var details = semantic with
         {
             Graph = semantic.Graph with { Nodes = [], SymbolOccurrences = [], Variants = [] }, Catalog = []
@@ -89,7 +81,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
         try
         {
             Parallel.Invoke(new ParallelOptions { CancellationToken = token },
-                () => detailBytes = SavedEvidence.Encode(details, token, graph.SymbolOccurrences, lookupNodes: lookup.Graph.Nodes),
+                () => detailBytes = SavedEvidence.Encode(details, token, lookupNodes: lookup.Graph.Nodes),
                 () => lookupBytes = SavedEvidence.Encode(lookup, token),
                 () => (edges, chunks) = RelationChunk.Encode(relations, graph.SymbolOccurrences, custom, existing, derived, token));
         }
@@ -98,13 +90,13 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.Flatten().InnerExceptions[0]);
         }
         if (unicodeLines != null) custom.UnionWith(unicodeLines);
-        var limited = !SourceDelta.CanAppend(snapshot) || graph.Edges.Any(e => e.ExtensionBinding?.OmissionReason == "metadata-budget" ||
+        var limited = graph.Edges.Any(e => e.ExtensionBinding?.OmissionReason == "metadata-budget" ||
             e.HttpGetDeclaration?.OmissionReason == "metadata-budget");
         var layouts = snapshot.Files.Where(f => !limited && f.Kind == "source" && !f.Deleted &&
             !custom.Contains(f.SourceId) && lines.ContainsKey(f.SourceId))
             .ToDictionary(f => f.SourceId, f => Layout(lines[f.SourceId]));
         return new(detailBytes, edges, markdown, relations.Graph.Edges.Count,
-            IndexDatabase.CompressCache(JsonSerializer.SerializeToUtf8Bytes(layouts)),
+            IndexDatabase.CompressCache(IndexJson.Bytes(layouts)),
             lookupBytes, SearchLength(details.SearchText), unscoped, chunks) { DocumentParts = fragments };
     }
 
@@ -117,12 +109,8 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
         var details = SavedEvidence.Decode(bytes, token, graph.SymbolOccurrences, lookupNodes: graph.Nodes);
         if (details.Graph.WorkspaceId != graph.WorkspaceId || details.Graph.Generation != graph.Generation
             || details.Graph.SnapshotId != graph.SnapshotId)
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Code search data belongs to another snapshot.");
-        return lookup with
-        {
-            Graph = graph with { LegacyReferences = details.Graph.LegacyReferences },
-            SearchText = details.SearchText
-        };
+            throw InvalidSnapshot("Code search data belongs to another snapshot.");
+        return lookup with { SearchText = details.SearchText };
     }
 }
 
@@ -131,56 +119,51 @@ public sealed partial class IndexReader
     private IndexSnapshot ReadEvidence(bool forUpdate, bool markdownOnly, CancellationToken token)
     {
         var rebound = ReadMap("rebound_sources");
-        var addition = ReadInsertion(token);
-        var deltas = new List<SourceDelta>();
-        using (var command = Command("SELECT value FROM meta WHERE key GLOB 'body:*' ORDER BY key"))
+        var deltas = new List<SourcePartition>();
+        using (var command = Command("SELECT evidence FROM source_partitions"))
         using (var rows = command.ExecuteReader())
             while (ReadRow(rows, token))
             {
-                if (deltas.Count >= SourceDelta.MaxChanges || addition != null) throw Invalid();
-                deltas.Add(SourceDelta.Decode((byte[])rows[0]));
+                if (deltas.Count >= MaximumCollectionItems) throw Invalid();
+                deltas.Add(SourcePartition.Decode((byte[])rows[0]));
             }
-        var extra = addition?.EdgeChange ?? deltas.Sum(d => d.EdgeChange);
+        var extra = deltas.Sum(d => d.EdgeChange);
         IndexSnapshot code;
-        if (IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='markdown_inputs'") is byte[] inputs)
+        if (OptionalMeta("markdown_inputs") is byte[] inputs)
         {
             var lookup = SavedEvidence.Decode(inputs, token, rebound: rebound);
             if (!long.TryParse((string)Meta("code_search_length"), out var length) || length < 0 ||
-                IndexDatabase.Scalar(connection, transaction,
+                Scalar(
                     "SELECT 1 FROM meta WHERE key='evidence' AND typeof(value)='blob' AND length(value)>0") is null)
                 throw Invalid();
             code = markdownOnly ? lookup with { DeferredSearchLength = length }
                 : EvidenceParts.Merge(lookup, (byte[])Meta("evidence"), token);
-            if (!markdownOnly && EvidenceParts.SearchLength(code.SearchText) +
-                (addition?.SearchChange ?? deltas.Sum(d => d.SearchChange)) != length) throw Invalid();
+
         }
         else code = SavedEvidence.Decode((byte[])Meta("evidence"), token, rebound: rebound);
-        if (IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key='code_edge_count'") is not string count)
+        if (OptionalMeta("code_edge_count") is not string count)
         {
             if (code.DeferredSearchLength != null || code.Graph.Nodes.Count != NodeCount || code.Graph.Edges.Count != EdgeCount) throw Invalid();
             return code;
         }
         if (!int.TryParse(count, out var deferred) || deferred < 0 || deferred < extra ||
-            deferred > IndexSnapshotValidator.MaximumCollectionItems || (long)deferred - extra > IndexSnapshotValidator.MaximumCollectionItems)
+            deferred > MaximumCollectionItems || (long)deferred - extra > MaximumCollectionItems)
             throw Invalid();
         var graph = code.Graph;
-        if (forUpdate && IndexDatabase.Scalar(connection, transaction,
+        if (forUpdate && Scalar(
             "SELECT 1 FROM meta WHERE key='relations' AND typeof(value)='blob' AND length(value)>0") is null)
             throw Invalid();
         var relations = forUpdate ? null : RelationChunk.Read((byte[])Meta("relations"), graph, deferred - extra, rebound,
             key => (byte[])Meta(key), token);
-        if (addition != null)
+        if (deltas.Count > 0)
         {
-            code = addition.Apply(code, rebound, relations);
-            graph = code.Graph;
-            relations = graph.Edges;
-        }
-        foreach (var delta in deltas)
-        {
-            code = delta.Apply(code, rebound, relations);
+            var bindings = OptionalMeta("source_bindings");
+            code = SourcePartition.Apply(code, rebound, relations, deltas,
+                bindings is byte[] bytes ? ReferenceChanges.Decode(bytes) : new([],[]));
             graph = code.Graph;
             if (!forUpdate) relations = graph.Edges;
         }
+        if (!markdownOnly && EvidenceParts.SearchLength(code.SearchText) != long.Parse((string)Meta("code_search_length"))) throw Invalid();
         var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token, graph.SymbolOccurrences);
         if (docs.Graph.WorkspaceId != graph.WorkspaceId || deferred + docs.Graph.Edges.Count != EdgeCount
             || graph.Nodes.Count + docs.Graph.Nodes.Count != NodeCount) throw Invalid();
@@ -207,48 +190,49 @@ public sealed partial class IndexReader
             EditProofs = forUpdate && !markdownOnly ? EditProofs : null,
             ReboundSources = rebound,
             SourceLayouts = forUpdate && !markdownOnly ? ReadMap("source_layouts") : null,
-            Documents = docs.Documents, Aliases = docs.Aliases,
+            Documents = docs.Documents,
             SearchText = code.SearchText.Concat(docs.SearchText).OrderBy(t => t.NodeId, StringComparer.Ordinal).ToArray()
         };
     }
 
-    private MemberInsertion? ReadInsertion(CancellationToken token)
-    {
-        using var command = Command("SELECT key,value FROM meta WHERE key IN ('member_insertion','member_replacement')");
-        using var rows = command.ExecuteReader();
-        if (!ReadRow(rows, token)) return null;
-        if (rows[1] is not byte[] bytes) throw Invalid();
-        var edit = MemberInsertion.Decode(bytes);
-        if ((edit.Previous == null) != (rows.GetString(0) == "member_insertion") || ReadRow(rows, token)) throw Invalid();
-        return edit;
-    }
-
-    internal SourceEdits? EditProofs => field ??= IndexDatabase.Scalar(connection, transaction,
-        "SELECT value FROM meta WHERE key='edit_proofs'") is byte[] data
-            ? JsonSerializer.Deserialize<SourceEdits>(IndexDatabase.Expand(data)) : null;
+    internal SourceEdits? EditProofs => field ??= OptionalMeta("edit_proofs") is byte[] data
+            ? IndexJson.Expand<SourceEdits>(data) : null;
 
     internal IndexSnapshot ForSourceEdit(CancellationToken token)
         => ReadSnapshot(true, true, token, sourceOnly: true);
 
+    private (IndexSnapshot Header, IndexSnapshot Documents) ReadPartitions(CancellationToken token, IReadOnlySet<string>? changed = null)
+    {
+        var header = ReadSourceHeader(token, changed == null);
+        var docs = DocumentPartition.Decode((byte[])Meta("markdown"), key => (byte[])Meta(key), token, changed: changed);
+        var rebound = changed == null || docs.Graph.Generation < Generation ? ReadMap("rebound_sources") : null;
+        if (docs.Graph.WorkspaceId != header.Graph.WorkspaceId || docs.Graph.SnapshotId != (string)Meta("markdown_snapshot_id")
+            || docs.Graph.Generation > Generation || docs.Graph.Generation != Generation && rebound == null)
+            throw Invalid();
+        return (header with { ReboundSources = rebound }, docs);
+    }
+
     private IndexSnapshot ReadSourceHeader(CancellationToken token, bool sourceEdit = true)
     {
-        if (IndexDatabase.Scalar(connection, transaction, """
+        var nodes = NodeCount;
+        var total = EdgeCount;
+        if (Scalar("""
             SELECT count(*) FROM meta WHERE key IN ('markdown','markdown_inputs','relations','evidence')
                 AND typeof(value)='blob' AND length(value)>0
-            """) is not 4L || NodeCount is < 1 or > IndexSnapshotValidator.MaximumCollectionItems ||
-            EdgeCount is < 0 or > IndexSnapshotValidator.MaximumCollectionItems ||
-            Meta("code_edge_count") is not string count || !int.TryParse(count, out var edges) || edges < 0 || edges > EdgeCount ||
+            """) is not 4L || nodes is < 1 or > MaximumCollectionItems || total is < 0 or > MaximumCollectionItems ||
+            Meta("code_edge_count") is not string count || !int.TryParse(count, out var edges) || edges < 0 || edges > total ||
             Meta("code_search_length") is not string size || !long.TryParse(size, out var length) ||
-            length is < 0 or > IndexSnapshotValidator.MaximumSearchTextUtf16 ||
+            length is < 0 or > MaximumSearchTextUtf16 ||
             Meta("markdown_snapshot_id") is not string id || string.IsNullOrWhiteSpace(id)) throw Invalid();
         return SavedEvidence.Decode((byte[])Meta("source_header"), token) with
         {
             EditProofs = sourceEdit ? EditProofs : null, SourceLayouts = sourceEdit ? ReadMap("source_layouts") : null,
-            DeferredNodeCount = NodeCount, DeferredCodeEdges = EdgeCount
+            DeferredNodeCount = nodes, DeferredCodeEdges = sourceEdit ? total : edges,
+            DeferredSearchLength = sourceEdit ? null : length
         };
     }
 
     private Dictionary<string,string>? ReadMap(string key) =>
-        IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key=$key", ("$key", key)) is byte[] data
-            ? JsonSerializer.Deserialize<Dictionary<string,string>>(IndexDatabase.Expand(data)) : null;
+        OptionalMeta(key) is byte[] data
+            ? IndexJson.Expand<Dictionary<string,string>>(data) : null;
 }

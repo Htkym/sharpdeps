@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>SharpDeps.Cli</AssemblyName>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <RuntimeFrameworkVersion>11.0.1</RuntimeFrameworkVersion>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <OptimizationPreference Condition="'$(RuntimeIdentifier)' == 'win-x64'">Speed</OptimizationPreference>
+    <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
+    <StackTraceSupport Condition="'$(RuntimeIdentifier)' == 'win-x64'">false</StackTraceSupport>
+    <StripSymbols>true</StripSymbols>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <UseAppHost>true</UseAppHost>
+    <ToolDir Condition="'$(ToolDir)' == ''">../SharpDeps.Cli/bin/$(Configuration)/$(TargetFramework)</ToolDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler" ILCompilerPackVersion="$(RuntimeFrameworkVersion)" />
+    <KnownILLinkPack Update="Microsoft.NET.ILLink.Tasks" ILLinkPackVersion="$(RuntimeFrameworkVersion)" />
+    <Compile Include="../SharpDeps.Cli/GlobalUsings.cs;../SharpDeps.Cli/CliArguments.cs;../SharpDeps.Cli/CliPaths.cs;../SharpDeps.Cli/CliOutput.cs" />
+    <Compile Include="../SharpDeps.Cli/CliGraphAccumulator.cs;../SharpDeps.Cli/CliIndexer.cs;../SharpDeps.Cli/CliIndexDiagnostics.cs" />
+    <Compile Include="../SharpDeps.Cli/CoordinatorProtocol.cs;../SharpDeps.Cli/SyncSelection.cs;../SharpDeps.Cli/StandaloneSync.cs" />
+    <Compile Include="../SharpDeps.Cli/IncrementalSyncPlanner.cs;../SharpDeps.Cli/TrackedInputs.cs" />
+    <Reference Include="$(ToolDir)/SharpDeps.*.dll;$(ToolDir)/Syntamark.dll;$(ToolDir)/Microsoft.Data.Sqlite.dll;$(ToolDir)/SQLitePCLRaw.*.dll"
+               Exclude="$(ToolDir)/SharpDeps.Cli.dll;$(ToolDir)/SharpDeps.Analysis.Roslyn.dll" />
+  </ItemGroup>
+  <Target Name="StageLauncher" AfterTargets="Publish" Condition="'$(SharpDepsStartupDir)' != ''">
+    <PropertyGroup>
+      <_AotRuntime>$(NuGetPackageRoot)/microsoft.netcore.app.runtime.nativeaot.$(RuntimeIdentifier)/$(RuntimeFrameworkVersion)</_AotRuntime>
+      <_NativeName Condition="'$(RuntimeIdentifier)' == 'win-x64'">nethost.dll</_NativeName>
+      <_NativeName Condition="'$(RuntimeIdentifier)' == 'linux-x64'">libnethost.so</_NativeName>
+      <_Exe Condition="'$(RuntimeIdentifier)' == 'win-x64'">.exe</_Exe>
+      <_HostDir>$(NuGetPackageRoot)/microsoft.netcore.app.host.$(RuntimeIdentifier)/$(RuntimeFrameworkVersion)/runtimes/$(RuntimeIdentifier)/native/</_HostDir>
+      <_HostDir Condition="!Exists('$(_HostDir)$(_NativeName)')">$(NetCoreRoot)/packs/Microsoft.NETCore.App.Host.$(RuntimeIdentifier)/$(RuntimeFrameworkVersion)/runtimes/$(RuntimeIdentifier)/native/</_HostDir>
+    </PropertyGroup>
+    <Error Condition="'$(_NativeName)' == ''" Text="Expected the native win-x64 or linux-x64 SDK." />
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName)$(_Exe)" DestinationFiles="$(SharpDepsStartupDir)/$(RuntimeIdentifier)/sharpdeps$(_Exe)" />
+    <Copy SourceFiles="$(_AotRuntime)/LICENSE.TXT;$(_AotRuntime)/THIRD-PARTY-NOTICES.TXT" DestinationFolder="$(SharpDepsStartupDir)/$(RuntimeIdentifier)" />
+    <Copy SourceFiles="$(_HostDir)$(_NativeName)" DestinationFolder="$(SharpDepsStartupDir)/$(RuntimeIdentifier)" />
+  </Target>
+</Project>

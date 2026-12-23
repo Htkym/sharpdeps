@@ -2,41 +2,45 @@ namespace SharpDeps.Index;
 
 using System.Buffers.Binary;
 using System.IO.Compression;
-using Microsoft.Data.Sqlite;
-using System.Text.Json;
 
 internal static class IndexDatabase
 {
-    public const int CurrentSchemaVersion = 5;
+    public const int CurrentSchemaVersion = 6;
     internal const int ApplicationId = 0x53444831;
 
     public static int InspectHeader(string path)
     {
+        const string unsupported = "This index schema is not supported; retain it and rebuild into a separate index.";
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         Span<byte> header = stackalloc byte[100];
         if (file.Read(header) != 100 || !header[..16].SequenceEqual("SQLite format 3\0"u8))
-            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "This index schema is not supported; retain it and rebuild into a separate index.");
-        var version = BinaryPrimitives.ReadInt32BigEndian(header[60..64]);
-        if (version is >= 1 and < 5 && BinaryPrimitives.ReadInt32BigEndian(header[68..72]) == ApplicationId)
-            throw UpgradeRequired(version);
-        if (version != CurrentSchemaVersion
-            || BinaryPrimitives.ReadInt32BigEndian(header[68..72]) != ApplicationId)
-            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "This index schema is not supported; retain it and rebuild into a separate index.");
+            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", unsupported);
+        return CheckVersion(BinaryPrimitives.ReadInt32BigEndian(header[60..]), BinaryPrimitives.ReadInt32BigEndian(header[68..]), unsupported);
+    }
+
+    private static int CheckVersion(int version, int application, string unsupported)
+    {
+        if (application == ApplicationId && version is >= 1 and < CurrentSchemaVersion)
+            throw new IndexStoreException("INDEX_SCHEMA_UPGRADE_REQUIRED",
+                $"Index schema v{version} is incompatible with SharpDeps v2.0. Retain the old database and run 'sharpdeps sync --trusted --index <new-path>'.");
+        if (version != CurrentSchemaVersion || application != ApplicationId)
+            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", unsupported);
         return version;
     }
-    public static SqliteConnection Open(string path, bool readOnly)
+
+    public static SqliteConnection Open(string path, SqliteOpenMode mode)
     {
         IndexPaths.RejectLinks(path + "-wal");
         IndexPaths.RejectLinks(path + "-shm");
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        { DataSource=path, Mode=readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
+        { DataSource=path, Mode=mode,
             Cache=SqliteCacheMode.Private, Pooling=false, ForeignKeys=false, DefaultTimeout=5 }.ToString());
         try
         {
             connection.Open();
-            Execute(connection, null, readOnly
-                ? "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;"
-                : "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA trusted_schema=OFF;");
+            Execute(connection, null, "PRAGMA trusted_schema=OFF;");
+            if (mode == SqliteOpenMode.ReadOnly) Execute(connection, null, "PRAGMA query_only=ON;");
+            if (mode == SqliteOpenMode.ReadWriteCreate) Execute(connection, null, "PRAGMA auto_vacuum=INCREMENTAL;");
             return connection;
         }
         catch { connection.Dispose(); throw; }
@@ -57,50 +61,82 @@ internal static class IndexDatabase
     { using var command=Command(connection,transaction,sql,values);return command.ExecuteScalar(); }
     public static int CheckMetadata(SqliteConnection connection, SqliteTransaction? transaction, string? workspace)
     {
-        var version = Convert.ToInt32(Scalar(connection,transaction,"PRAGMA user_version;"));
-        if (version is >= 1 and < 5 && Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) == ApplicationId)
-            throw UpgradeRequired(version);
-        if (version != CurrentSchemaVersion
-            || Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")) != ApplicationId)
-            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The index schema is unsupported.");
-        if ((string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='schema_version'") != "5")
-            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The schema version does not match the index header.");
-        if (workspace != null && (string?)Scalar(connection,transaction,"SELECT value FROM meta WHERE key='workspace_id'") != workspace)
-            throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "The persisted workspace UUID differs.");
-        if (Scalar(connection, transaction, DocumentCatalogValid) is not 1L)
-            throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Document lookup data is incomplete.");
+        var version = CheckIdentity(connection, transaction, workspace);
+        CheckCatalog(connection, transaction);
         return version;
     }
 
-    internal const string DocumentCatalogValid = """
-        SELECT count(*) IN (0,2) AND count(*) = count(*) FILTER (WHERE typeof(value)='blob' AND length(value)>0)
-        FROM meta WHERE key IN ('document_ids','document_names')
-        """;
+    internal static int CheckIdentity(SqliteConnection connection, SqliteTransaction? transaction, string? workspace)
+    {
+        var version = CheckVersion(Convert.ToInt32(Scalar(connection,transaction,"PRAGMA user_version;")),
+            Convert.ToInt32(Scalar(connection,transaction,"PRAGMA application_id;")), "The index schema is unsupported.");
+        if ((string?)Scalar(connection,transaction,"SELECT value FROM main.meta WHERE key='schema_version'") != "6")
+            throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", "The schema version does not match the index header.");
+        if (workspace != null && (string?)Scalar(connection,transaction,"SELECT value FROM main.meta WHERE key='workspace_id'") != workspace)
+            throw new IndexStoreException("INDEX_WORKSPACE_MISMATCH", "The persisted workspace UUID differs.");
+        return version;
+    }
 
-    private static IndexStoreException UpgradeRequired(int version) => new("INDEX_SCHEMA_UPGRADE_REQUIRED",
-        $"Index schema v{version} is incompatible with SharpDeps v1.0; run 'sharpdeps sync' to rebuild.");
+    internal static void CheckCatalog(SqliteConnection connection, SqliteTransaction? transaction)
+    {
+        const string complete = "SELECT (SELECT count(*) FROM exact_catalog) = (SELECT count(*) FROM symbols)";
+        if (Scalar(connection, transaction, complete) is not 1L)
+            throw InvalidSnapshot("Document lookup data is incomplete.");
+    }
 
     public static void Create(SqliteConnection c, string workspace, int schemaVersion)
     {
         using var transaction = c.BeginTransaction();
         Execute(c, transaction, Schema);
-        Execute(c, transaction, "INSERT INTO meta VALUES('schema_version','5'),('tool_version','1.0.0'),('state_epoch','0'),('fts_storage','contentless'),('workspace_id',$workspace),('created_utc',$utc)",
+        Execute(c, transaction, "INSERT INTO meta VALUES('schema_version','6'),('tool_version','2.0.0'),('state_epoch','0'),('workspace_id',$workspace),('created_utc',$utc)",
             ("$workspace", workspace), ("$utc", DateTimeOffset.UtcNow.ToString("o")));
         Execute(c, transaction, $"PRAGMA user_version={schemaVersion}; PRAGMA application_id={ApplicationId};");
         transaction.Commit();
         Execute(c, null, "PRAGMA wal_checkpoint(FULL);");
     }
 
-    internal static Dictionary<string,int> SymbolIds(SqliteConnection connection, SqliteTransaction transaction,
-        out Dictionary<string,int>? documents)
+    internal static byte[] VerifiedBody(SqliteConnection connection, SqliteTransaction transaction, byte[] hash, long size)
     {
-        var ids = MarkdownBindings.Unpack((byte[])Scalar(connection, transaction,
-            "SELECT value FROM meta WHERE key='symbol_ids'")!);
-        var docs = Scalar(connection, transaction, "SELECT value FROM meta WHERE key='document_ids'") as byte[];
-        documents = docs == null ? null : JsonSerializer.Deserialize<Dictionary<string,int>>(Expand(docs));
-        if (documents != null)
-            foreach (var (key, id) in documents)
-                ids.Add(key, id);
+        if (size is < 0 or > MaximumInputFileBytes ||
+            Scalar(connection, transaction, "SELECT body_compressed FROM generated_bodies WHERE content_hash=$hash",
+                ("$hash",hash)) is not byte[] compressed) throw InvalidSnapshot("Missing stored source.");
+        var body = Expand(compressed, size);
+        if (body.Length != size || !SHA256.HashData(body).AsSpan().SequenceEqual(hash))
+            throw InvalidSnapshot("Stored source changed.");
+        return body;
+    }
+
+    internal static Dictionary<string,int> SymbolIds(SqliteConnection connection, SqliteTransaction transaction)
+        => Ids(connection, transaction, """
+            SELECT ':' || path, file_id FROM all_files UNION ALL SELECT node_id,sid FROM exact_catalog
+            """);
+
+    internal static Dictionary<string,int> SourceIds(SqliteConnection connection, SqliteTransaction transaction,
+        SourcePartition delta)
+    {
+        var keys = delta.Rewritten.Concat(delta.Edges.Where(e => delta.Rewritten.Contains(e.SourceNodeId))
+            .Select(e => e.TargetNodeId)).Concat(delta.Declarations.Select(d => d.LogicalSymbolId)).ToHashSet();
+        return Ids(connection, transaction,
+            "SELECT node_id,sid FROM exact_catalog WHERE node_id IN (SELECT value FROM json_each($keys))", keys);
+    }
+
+    internal static Dictionary<string,int> DocumentIds(SqliteConnection connection, SqliteTransaction transaction,
+        IReadOnlySet<string>? paths = null)
+        => Ids(connection, transaction, """
+            SELECT ':' || path, file_id FROM files WHERE kind=3
+            UNION ALL
+            SELECT c.node_id, c.sid FROM files f JOIN symbols s USING(file_id) JOIN exact_catalog c USING(sid)
+            WHERE f.kind=3
+            """ + (paths == null ? "" : " AND f.path IN (SELECT value FROM json_each($keys))"), paths);
+
+    private static Dictionary<string,int> Ids(SqliteConnection connection, SqliteTransaction transaction,
+        string sql, IReadOnlySet<string>? keys = null)
+    {
+        using var command = Command(connection, transaction, sql);
+        if (keys != null) command.Parameters.AddWithValue("$keys", IndexJson.Text(keys));
+        using var rows = command.ExecuteReader();
+        var ids = new Dictionary<string,int>();
+        while (rows.Read()) ids.Add(rows.GetString(0), rows.GetInt32(1));
         return ids;
     }
 
@@ -124,18 +160,25 @@ internal static class IndexDatabase
         return result.ToArray();
     }
 
-    internal static byte[] Expand(byte[] bytes, long limit = IndexSnapshotValidator.MaximumInputTotalBytes)
+    internal static byte[] Expand(ArraySegment<byte> bytes, long limit = MaximumInputTotalBytes)
     {
-        using var input = new MemoryStream(bytes);
+        using var input = new MemoryStream(bytes.Array!, bytes.Offset, bytes.Count, writable: false);
         using var stream = new BrotliStream(input, CompressionMode.Decompress);
         using var result = new MemoryStream();
         Span<byte> buffer = stackalloc byte[8192];
-        int count;
-        while ((count = stream.Read(buffer)) > 0)
+        try
         {
-            if (result.Length + count > limit)
-                throw new IndexStoreException("INDEX_INVALID_SNAPSHOT", "Compressed input exceeds its size limit.");
-            result.Write(buffer[..count]);
+            int count;
+            while ((count = stream.Read(buffer)) > 0)
+            {
+                if (result.Length + count > limit)
+                    throw InvalidSnapshot("Compressed input exceeds its size limit.");
+                result.Write(buffer[..count]);
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or InvalidDataException)
+        {
+            throw InvalidSnapshot("Invalid compressed data.", error);
         }
         return result.ToArray();
     }
@@ -153,7 +196,8 @@ internal static class IndexDatabase
             csproj_hash      BLOB NOT NULL,
             assets_hash      BLOB NOT NULL,
             api_hash         BLOB NOT NULL,
-            build_cache_blob BLOB NOT NULL
+            build_cache_blob BLOB NOT NULL,
+            pe_references    BLOB NOT NULL
         );
         CREATE TABLE files (
             file_id    INTEGER PRIMARY KEY,
@@ -165,6 +209,10 @@ internal static class IndexDatabase
             sha256     BLOB NOT NULL,
             is_test    INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE stored_files AS SELECT * FROM files WHERE 0;
+        CREATE UNIQUE INDEX idx_stored_id ON stored_files(file_id);
+        CREATE UNIQUE INDEX idx_stored_path ON stored_files(path);
+        CREATE VIEW all_files AS SELECT * FROM files UNION ALL SELECT * FROM stored_files;
         CREATE TABLE symbols (
             sid          INTEGER PRIMARY KEY,
             project_id   INTEGER,
@@ -181,6 +229,7 @@ internal static class IndexDatabase
             is_generated INTEGER NOT NULL DEFAULT 0,
             outline_blob BLOB
         );
+        CREATE INDEX idx_symbols_file ON symbols(file_id);
         CREATE TABLE symbol_partials (
             sid        INTEGER NOT NULL,
             file_id    INTEGER NOT NULL,
@@ -200,6 +249,19 @@ internal static class IndexDatabase
             certainty    INTEGER NOT NULL DEFAULT 1,
             PRIMARY KEY (src_sid, dst_sid, kind_id)
         ) WITHOUT ROWID;
+        CREATE INDEX idx_edges_file ON edges(site_file_id);
+        CREATE TABLE source_partitions (
+            file_id INTEGER PRIMARY KEY,
+            evidence BLOB NOT NULL
+        );
+        CREATE TABLE csr_overrides (
+            src_sid    INTEGER NOT NULL,
+            dst_sid    INTEGER NOT NULL,
+            kind_id    INTEGER NOT NULL,
+            hit_count  INTEGER NOT NULL,
+            certainty  INTEGER NOT NULL,
+            PRIMARY KEY (src_sid, dst_sid, kind_id)
+        ) WITHOUT ROWID;
         CREATE TABLE doc_links (
             doc_file_id      INTEGER NOT NULL,
             line             INTEGER NOT NULL,
@@ -216,17 +278,20 @@ internal static class IndexDatabase
             body_compressed BLOB NOT NULL
         );
         CREATE TABLE exact_catalog (
-            id   INTEGER PRIMARY KEY CHECK (id = 1),
-            blob BLOB NOT NULL
+            sid          INTEGER PRIMARY KEY,
+            name         TEXT NOT NULL,
+            full_name    TEXT,
+            node_id      TEXT NOT NULL UNIQUE
         );
+        CREATE INDEX idx_exact_name ON exact_catalog(name);
+        CREATE INDEX idx_exact_full ON exact_catalog(full_name);
         CREATE VIRTUAL TABLE search_fts USING fts5(
             sid UNINDEXED,
             file_id UNINDEXED,
             scope UNINDEXED,
             title_tokens,
             body_tokens,
-            content='',
-            tokenize='unicode61 remove_diacritics 2'
+            tokenize='unicode61 remove_diacritics 2 tokenchars '':'''
         );
         """;
 }

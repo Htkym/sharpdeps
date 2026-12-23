@@ -1,7 +1,6 @@
 namespace SharpDeps.Cli;
 
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 
 internal static class SdkRoslyn
@@ -11,7 +10,13 @@ internal static class SdkRoslyn
     [System.Runtime.CompilerServices.ModuleInitializer]
     internal static void Register() => AssemblyLoadContext.Default.Resolving += Resolve;
 
-    private static Assembly? Resolve(AssemblyLoadContext context, AssemblyName name)
+    private sealed class PackageContext : AssemblyLoadContext
+    {
+        internal static readonly PackageContext Instance = new();
+        protected override Assembly? Load(AssemblyName name) => LoadSdkLibrary(this, name);
+    }
+
+    private static Assembly? LoadSdkLibrary(AssemblyLoadContext context, AssemblyName name)
     {
         if ((name.Name is "NuGet.Frameworks" or "NuGet.Packaging" or "NuGet.Common" or "NuGet.Configuration" or "NuGet.Versioning"
                 && name.Version?.Major == 8 || name.Name == "Newtonsoft.Json" && name.Version?.Major == 13
@@ -21,6 +26,13 @@ internal static class SdkRoslyn
             var path = Path.GetFullPath("../../" + name.Name + ".dll", tools);
             return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
         }
+        return null;
+    }
+
+    private static Assembly? Resolve(AssemblyLoadContext context, AssemblyName name)
+    {
+        if (LoadSdkLibrary(name.Name == "NuGet.Packaging" ? PackageContext.Instance : context, name) is { } library)
+            return library;
         if (name.Name is not ("Humanizer" or "Microsoft.VisualStudio.SolutionPersistence"
             or "Microsoft.Extensions.DependencyInjection" or "Microsoft.Extensions.Logging"
             or "System.Composition.AttributedModel" or "System.Composition.Convention" or "System.Composition.Hosting"

@@ -10,10 +10,5 @@
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="..\..\src\SharpDeps.Analysis.Markdown\SharpDeps.Analysis.Markdown.csproj" />
-    <None Include="..\..\..\docs\contracts\markdown-consumer-conformance-v1.json" Link="markdown-consumer-conformance-v1.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="..\..\..\docs\contracts\markdown-runtime-pin.json" Link="markdown-runtime-pin.json" CopyToOutputDirectory="PreserveNewest" />
-  </ItemGroup>
-  <ItemGroup Condition="'$(SharpDepsUseMarkdownSessions)' != 'true'">
-    <Compile Remove="MarkdownSessionCacheTests.cs" />
   </ItemGroup>
 </Project>

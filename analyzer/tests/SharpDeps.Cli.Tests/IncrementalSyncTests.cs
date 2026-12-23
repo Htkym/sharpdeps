@@ -1,21 +1,120 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Text.Json;
 using CsCheck;
-using Microsoft.Data.Sqlite;
-using SharpDeps.Index;
-using Xunit;
 
 [Collection("markdown-index")]
-public sealed partial class IncrementalSyncTests
+public sealed partial class IncrementalSyncTests : IDisposable
 {
+    private readonly CancellationToken token = TestContext.Current.CancellationToken;
+    private readonly CliIndexOptions options;
+    private readonly CliIndexOptions oracle;
+    private string Root { get; } = Directory.CreateTempSubdirectory("sd-sync-").FullName;
+    private string GuidePath => Path.Combine(Root, "Guide.md");
+    private string AppSourcePath => Path.Combine(Root, "App/App.cs");
+    private string LibrarySourcePath => Path.Combine(Root, "Library/Library.cs");
+
+    public IncrementalSyncTests()
+    {
+        Directory.CreateDirectory(Path.Combine(Root, "Library"));
+        Directory.CreateDirectory(Path.Combine(Root, "App"));
+        var target = Path.Combine(Root, "Demo.slnx");
+        File.WriteAllText(target, """<Solution><Project Path="Library/Library.csproj"/><Project Path="App/App.csproj"/></Solution>""");
+        const string project = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>""";
+        File.WriteAllText(Path.Combine(Root, "Library/Library.csproj"), project + "</Project>");
+        File.WriteAllText(Path.Combine(Root, "App/App.csproj"), project + """<ItemGroup><ProjectReference Include="../Library/Library.csproj"/></ItemGroup></Project>""");
+        File.WriteAllText(AppSourcePath, "class App { public int Use() => Library.Read() + Library.Number; }");
+        File.WriteAllText(GuidePath, "# Guide\n\n[Library](Library/Library.cs)\n");
+        WriteLibrary("0", 0);
+        options = new(Root, target, Path.Combine(Root, ".sharpdeps", "index.sqlite"),
+            CliWorkspaceState.Open(Root, true).WorkspaceUuid, AllowSemanticReuse: true);
+        oracle = options with { IndexPath = Path.Combine(Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
+    }
+
+    private void WriteLibrary(string body, int value)
+        => File.WriteAllText(LibrarySourcePath, $$"""
+            using System.Text.RegularExpressions;
+            public static partial class Library
+            {
+                public const int Number = {{value}};
+                public static int Read() => {{body}};
+                [GeneratedRegex("ab")] public static partial Regex Pattern();
+            }
+            """);
+
+    private Task Restore(CancellationToken token)
+        => OracleProcess.ExecuteAsync(Root, ["restore", options.Target, "--verbosity", "quiet"], token);
+
+    private string CreateRazorApp()
+    {
+        var app = Path.Combine(Root, "App");
+        File.WriteAllText(Path.Combine(app, "App.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk.Razor">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+              <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup>
+            </Project>
+            """);
+        return app;
+    }
+
+    private async Task<IndexWriter> RestoreAndOpenWriterAsync()
+    {
+        await Restore(token);
+        return OpenWriter();
+    }
+
+    private IndexWriter OpenWriter() => IndexWriter.Open(Root, options.IndexPath, options.WorkspaceUuid, true);
+
+    private IndexReader OpenReader(CancellationToken cancellation)
+        => IndexReader.Open(options.IndexPath, options.WorkspaceUuid, cancellation);
+
+    private async Task<CliIndexBuild> PublishInitialAsync(IndexWriter writer, CancellationToken cancellation)
+    {
+        var build = await CliIndexer.BuildForPublicationAsync(options, null, cancellation);
+        build.Publish(writer, cancellation);
+        return build;
+    }
+
+    private Task<CliIndexBuild> BuildUpdateAsync(CoordinatorExecutor executor)
+        => executor.BuildAsync(IncrementalSyncPlanner.Plan(new(options, false), token), token);
+
+    private async Task<CliIndexBuild> PublishAndAdoptAsync(IndexWriter writer, CoordinatorExecutor executor,
+        Action<CliIndexBuild>? verify = null)
+    {
+        var build = await BuildUpdateAsync(executor);
+        try
+        {
+            verify?.Invoke(build);
+            build.Publish(writer, token);
+            build.AdoptCommittedState!();
+            return build;
+        }
+        finally { build.DiscardPreparedState!(); }
+    }
+
+    private async Task PublishOnceAsync(IndexWriter writer, CoordinatorExecutor executor, Action<CliIndexBuild>? verify = null)
+    {
+        var build = await BuildUpdateAsync(executor);
+        try
+        {
+            verify?.Invoke(build);
+            build.Publish(writer, token);
+        }
+        finally { build.DiscardPreparedState?.Invoke(); }
+    }
+
+    private static void AssertEquivalent(IndexSnapshot expected, IndexSnapshot actual, int limit)
+    {
+        var differences = FullBuildOracle.Differences(new(expected, [], [], Environment.ProcessId),
+            new(actual, [], [], Environment.ProcessId));
+        Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(limit)));
+    }
+
+    public void Dispose() => Directory.Delete(Root, true);
+
     [Fact]
     public async Task InspectKeepsInterfaceSourceAndLinksWithinTheCharacterLimit()
     {
-        using var fixture = new Fixture();
-        var token = TestContext.Current.CancellationToken;
-        var options = fixture.Options;
-        File.WriteAllText(Path.Combine(fixture.Root, "App", "App.cs"), """
+        File.WriteAllText(Path.Combine(Root, "App", "App.cs"), """
             namespace Example.Orders.Notifications;
             public interface ISender
             {
@@ -25,16 +124,21 @@ public sealed partial class IncrementalSyncTests
             {
                 public void Send(string body) { }
             }
+            public class A : Handler, ISender { }
+            public class B : Handler, ISender { }
+            public class C : Handler, ISender { }
+            public class D : Handler, ISender { }
             """);
-        await fixture.Restore(token);
-        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
-        (await CliIndexer.BuildForPublicationAsync(options, null, token)).Publish(writer, token);
+        using var writer = await RestoreAndOpenWriterAsync();
+        await PublishInitialAsync(writer, token);
 
-        JsonElement Inspect(int maxChars) => JsonElement.Parse(IndexTools.Query(fixture.Root, options.IndexPath, "inspect",
+        JsonElement Inspect(int maxChars) => JsonElement.Parse(IndexTools.Query(Root, options.IndexPath, "inspect",
             JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, queries = new[] { "ISender" },
                 trusted = true, maxChars }), true, token));
 
         var full = Inspect(5000).GetProperty("text").GetString()!;
+        Assert.Equal(4, full.Split("=> class ").Length - 1);
+        Assert.Contains("... +1 more implementations (query relations with edgeKinds:[\"implements\"])", full);
         Assert.Contains("Example.Orders.Notifications.Handler.Send [#", full);
         var compact = Inspect(full.Length - 5);
         Assert.False(compact.GetProperty("truncated").GetBoolean());
@@ -46,22 +150,90 @@ public sealed partial class IncrementalSyncTests
         Assert.True(Inspect(80).GetProperty("truncated").GetBoolean());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WatchKeepsSavesThatArriveAsTheFirstGenerationIsAdopted(bool added)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(60));
+        var watchToken = deadline.Token;
+        await Restore(watchToken);
+        var path = Path.Combine(Root, added ? "New.md" : "Guide.md");
+        var recorded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var published = new TaskCompletionSource<SyncPlan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var writer = OpenWriter();
+        using var executor = new CoordinatorExecutor(writer);
+        CliCoordinator? active = null;
+        await using var owner = new CliCoordinator(writer,async (update,ct) =>
+        {
+            var build = await executor.BuildAsync(update,ct);
+            return build with { AdoptCommittedState = () =>
+            {
+                build.AdoptCommittedState?.Invoke();
+                if (recorded.Task.IsCompleted)
+                {
+                    published.TrySetResult(update.Options.Plan!);
+                    return;
+                }
+                var watcher = active!.Watch!;
+                var revision = watcher.Revision;
+                File.WriteAllText(path,"# CommittedDuringAdoption");
+                recorded.TrySetResult(SpinWait.SpinUntil(() => watcher.Revision != revision,TimeSpan.FromSeconds(5)));
+            }};
+        });
+        active = owner;
+        owner.StartWatch(new(options,false),TimeSpan.FromHours(1));
+        Assert.True(await recorded.Task.WaitAsync(watchToken));
+        var plan = await published.Task.WaitAsync(watchToken);
+        using var reader = OpenReader(watchToken);
+        Assert.NotEmpty(reader.Search("CommittedDuringAdoption",token:watchToken));
+        if (added) Assert.Contains(options.Target,plan.Inputs);
+        else Assert.Equal([path],plan.Inputs);
+    }
+
+    [Fact]
+    public async Task ExplicitSyncInterruptsOnlyTheObsoletePeriodicScan()
+    {
+        using var writer = await RestoreAndOpenWriterAsync();
+        var first = await PublishInitialAsync(writer, token);
+        await using var owner = new CliCoordinator(writer);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var watch = owner.UpdateAsync(new(options with { RecheckContentHashes = true }, false), "watch", token, scan =>
+        {
+            if (started.TrySetResult(scan)) release.Wait(scan);
+        });
+        var scanning = await started.Task.WaitAsync(token);
+        Task<CoordinatorReply> save;
+        try
+        {
+            var timestamp = File.GetLastWriteTimeUtc(GuidePath);
+            File.WriteAllText(GuidePath, File.ReadAllText(GuidePath).Replace("# Guide", "# Topic"));
+            File.SetLastWriteTimeUtc(GuidePath, timestamp);
+            save = owner.UpdateAsync(new(options, false), "save", token);
+            Assert.True(scanning.IsCancellationRequested);
+        }
+        finally { release.Set(); }
+        Assert.Equal("COORDINATOR_SUPERSEDED", (await watch).ErrorCode);
+        Assert.Null((await save).ErrorCode);
+        using var reader = OpenReader(token);
+        Assert.NotEmpty(reader.Search("Topic", token: token));
+        Assert.Equal(first.Snapshot.Graph.Generation + 1, reader.Generation);
+    }
+
     [Fact]
     public async Task SupersededWatchStartupStillChecksBytesWithPreservedTimestamps()
     {
-        using var fixture = new Fixture();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
-        var token = deadline.Token;
-        await fixture.Restore(token);
-        var options = fixture.Options;
-        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
-        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
-        full.Publish(writer, token);
-        var path = Path.Combine(fixture.Root, "Guide.md");
-        var stamp = File.GetLastWriteTimeUtc(path);
-        File.WriteAllText(path, File.ReadAllText(path).Replace("# Guide", "# Topic"));
-        File.SetLastWriteTimeUtc(path, stamp);
+        var watchToken = deadline.Token;
+        await Restore(watchToken);
+        using var writer = OpenWriter();
+        var full = await PublishInitialAsync(writer, watchToken);
+        var stamp = File.GetLastWriteTimeUtc(GuidePath);
+        File.WriteAllText(GuidePath, File.ReadAllText(GuidePath).Replace("# Guide", "# Topic"));
+        File.SetLastWriteTimeUtc(GuidePath, stamp);
         using var executor = new CoordinatorExecutor(writer);
         CliCoordinator? interrupt = null;
         await using var owner = new CliCoordinator(writer, (update, ct) =>
@@ -75,21 +247,25 @@ public sealed partial class IncrementalSyncTests
         });
         interrupt = owner;
         owner.StartWatch(new(options, false), TimeSpan.FromHours(1));
-        while (owner.Status("initial") is { Result: null, ErrorCode: null }) await Task.Delay(10, token);
+        while (owner.Status("initial") is { Result: null, ErrorCode: null }) await Task.Delay(10, watchToken);
         Assert.Null(owner.Status("initial").ErrorCode);
         Assert.Equal("markdown-delta", owner.Status("initial").Result?.UpdateMode);
-        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
-        Assert.NotEmpty(reader.Search("Topic", token: token));
+        using var reader = OpenReader(watchToken);
+        Assert.NotEmpty(reader.Search("Topic", token: watchToken));
         Assert.Equal(full.Snapshot.Graph.Generation + 1, reader.Generation);
+        owner.Watch!.SetNotificationsEnabled(false);
+        File.WriteAllText(GuidePath, "# SharedChange");
+        await IncrementalSyncPlanner.SyncMarkdownAsync(Root, options.IndexPath, watchToken);
+        using var next = OpenReader(watchToken);
+        Assert.NotEmpty(next.Search("SharedChange", token: watchToken));
+        Assert.Equal(reader.Generation + 1, next.Generation);
     }
 
     [Fact(DisplayName = "Project caches distinguish endpoints with the same member ID and preserve source spans")]
     public async Task CachePreservesReusedMemberIdentities()
     {
-        using var fixture = new Fixture();
-        var token = TestContext.Current.CancellationToken;
-        await fixture.Restore(token);
-        var build = await CliIndexer.BuildForPublicationAsync(fixture.Options, null, token);
+        await Restore(token);
+        var build = await CliIndexer.BuildForPublicationAsync(options, null, token);
         var app = build.Snapshot.Projects.Single(p => p.Name == "App");
         var project = Assert.Single(ProjectCache.Decode(app.BuildCache, token));
         var template = project.Extraction.Evidence.First(x => x.Evidence.TargetMemberId != null);
@@ -100,7 +276,7 @@ public sealed partial class IncrementalSyncTests
                 Producer = "custom",
                 HarnessDeclarationOwners = null,
                 CanonicalTargetMemberId = value % 2 == 0 ? null : "overload",
-                SourceNamespaceId = value < 8 ? null : "nested",
+                SourceVariantId = value < 8 ? template.SourceVariantId : "other",
                 Evidence = template.Evidence with
                 {
                     Id = $"fact-{index}",
@@ -114,7 +290,8 @@ public sealed partial class IncrementalSyncTests
                 }
             }).ToArray();
             var variant = project with { Extraction = project.Extraction with { Evidence = facts } };
-            var decoded = ProjectCache.Decode(ProjectCache.Encode([variant]), token);
+            using var buffer = new MemoryStream();
+            var decoded = ProjectCache.Decode(ProjectCache.Encode([variant],buffer).ToArray(), token);
             Assert.Equal(facts, Assert.Single(decoded).Extraction.Evidence);
         }, iter: 32, threads: 1);
     }
@@ -122,13 +299,8 @@ public sealed partial class IncrementalSyncTests
     [Fact(DisplayName = "Generated C# body, public API and Markdown edits preserve the full graph")]
     public async Task IncrementalGraphMatchesColdAfterEdits()
     {
-        using var fixture = new Fixture();
-        var token = TestContext.Current.CancellationToken;
-        await fixture.Restore(token);
-        var options = fixture.Options;
-        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
-        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
-        full.Publish(writer, token);
+        using var writer = await RestoreAndOpenWriterAsync();
+        var full = await PublishInitialAsync(writer, token);
         Assert.NotEmpty(full.Snapshot.StoredGeneratedBodies);
         var update = new CoordinatorUpdate(options, false);
         Assert.NotNull(IncrementalSyncPlanner.Plan(update, token).Noop);
@@ -136,25 +308,24 @@ public sealed partial class IncrementalSyncTests
         await Gen.Int[1, 50_000].SampleAsync(async value =>
         {
             var body = "System.Math.Abs(" + value + ")";
-            fixture.WriteLibrary(body, 0);
+            WriteLibrary(body, 0);
             await Compare("tier1a-local");
-            fixture.WriteLibrary(body, value);
+            WriteLibrary(body, value);
             await Compare("tier1b-cascade");
-            File.AppendAllText(Path.Combine(fixture.Root, "Guide.md"), $"# 保存 {value}\n\n[Broken](missing-{value}.md)\n");
+            File.AppendAllText(GuidePath, $"# 保存 {value}\n\n[Broken](missing-{value}.md)\n");
             await Compare("markdown-delta");
-            fixture.WriteLibrary("0", 0);
+            WriteLibrary("0", 0);
             await Compare("tier1b-cascade");
         }, iter: 2, threads: 1);
 
-        var library = Path.Combine(fixture.Root, "Library/Library.cs");
-        File.WriteAllText(library, File.ReadAllText(library).Replace("""GeneratedRegex("ab")""", """GeneratedRegex("ab+")"""));
+        File.WriteAllText(LibrarySourcePath, File.ReadAllText(LibrarySourcePath).Replace("""GeneratedRegex("ab")""", """GeneratedRegex("ab+")"""));
         await Compare("tier1a-local");
 
-        using (var current = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token))
+        using (var current = OpenReader(token))
         {
             var previous = current.Snapshot(token);
             var broken = previous with { Projects = previous.Projects.Select(p => p with { BuildCache = "[]"u8.ToArray() }).ToArray() };
-            fixture.WriteLibrary("1", 1);
+            WriteLibrary("1", 1);
             var recovered = await CliIndexer.BuildForPublicationAsync(options, broken, token);
             Assert.Equal("tier2-full", recovered.SyncMode);
             Assert.All(recovered.Snapshot.Projects, p => Assert.NotEmpty(p.BuildCache));
@@ -162,7 +333,7 @@ public sealed partial class IncrementalSyncTests
 
         async Task Compare(string mode)
         {
-            using var current = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            using var current = OpenReader(token);
             var previous = current.Snapshot(token);
             var delta = await CliIndexer.BuildForPublicationAsync(options, previous, token);
             Assert.Equal(mode, delta.SyncMode);
@@ -171,10 +342,9 @@ public sealed partial class IncrementalSyncTests
             if (mode == "tier1b-cascade")
                 Assert.Contains(delta.Snapshot.Graph.Diagnostics!, d => d.Code == "cli.projectCollectorsExtracted" && d.Count == 2);
             delta.Publish(writer, token);
-            var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
             var cold = await CliIndexer.BuildForPublicationAsync(oracle, previous, token);
             Assert.Equal(cold.Snapshot.StoredGeneratedBodies, delta.Snapshot.StoredGeneratedBodies);
-            using var independent = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
+            using var independent = IndexWriter.Open(Root, oracle.IndexPath, options.WorkspaceUuid, true);
             independent.WriteFull(cold.Snapshot, token, cold.VerifySelection);
             Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));
         }
@@ -183,15 +353,7 @@ public sealed partial class IncrementalSyncTests
     [Fact(DisplayName = "Razor generated sources and call sites match a cold build after C# and markup edits")]
     public async Task RazorGraphMatchesColdAfterEdits()
     {
-        using var fixture = new Fixture();
-        var token = TestContext.Current.CancellationToken;
-        var app = Path.Combine(fixture.Root, "App");
-        File.WriteAllText(Path.Combine(app, "App.csproj"), """
-            <Project Sdk="Microsoft.NET.Sdk.Razor">
-              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
-              <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup>
-            </Project>
-            """);
+        var app = CreateRazorApp();
         var source = Path.Combine(app, "App.cs");
         var markup = Path.Combine(app, "Page.razor");
         File.WriteAllText(Path.Combine(app, ".editorconfig"), """
@@ -204,11 +366,8 @@ public sealed partial class IncrementalSyncTests
             @page "/editor"
             <b>@Label()</b>
             """);
-        await fixture.Restore(token);
-        var options = fixture.Options;
-        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
-        var full = await CliIndexer.BuildForPublicationAsync(options, null, token);
-        full.Publish(writer, token);
+        using var writer = await RestoreAndOpenWriterAsync();
+        var full = await PublishInitialAsync(writer, token);
         Assert.Contains(full.Snapshot.StoredGeneratedBodies, b => b.Body.Contains("/editor"));
         File.WriteAllText(source, """namespace App; public partial class Page { public string Label() { int unused; return "one"; } }""");
         var invalid = await CliIndexer.BuildForPublicationAsync(options, full.Snapshot, token);
@@ -228,13 +387,12 @@ public sealed partial class IncrementalSyncTests
 
         async Task Compare(string route)
         {
-            using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            using var reader = OpenReader(token);
             var previous = reader.Snapshot(token);
             var delta = await CliIndexer.BuildForPublicationAsync(options, previous, token);
             Assert.Equal("tier1a-local", delta.SyncMode);
             Assert.Contains(delta.Snapshot.StoredGeneratedBodies, b => b.Body.Contains(route));
             delta.Publish(writer, token);
-            var oracle = options with { IndexPath = Path.Combine(fixture.Root, ".sharpdeps", "oracle.sqlite"), AllowSemanticReuse = false };
             var cold = await CliIndexer.BuildForPublicationAsync(oracle, previous, token);
             if (route == "/new")
             {
@@ -243,7 +401,7 @@ public sealed partial class IncrementalSyncTests
                     b.Body.Contains("MatchLetters()") && !b.Body.Contains("GeneratedRegexAttribute(\"abc\")"));
             }
             Assert.Equal(cold.Snapshot.StoredGeneratedBodies.Select(b => b.Body).Order(), delta.Snapshot.StoredGeneratedBodies.Select(b => b.Body).Order());
-            using var independent = IndexWriter.Open(fixture.Root, oracle.IndexPath, options.WorkspaceUuid, true);
+            using var independent = IndexWriter.Open(Root, oracle.IndexPath, options.WorkspaceUuid, true);
             independent.WriteFull(cold.Snapshot, token, cold.VerifySelection);
             Assert.Equal(ReadGraph(oracle.IndexPath), ReadGraph(options.IndexPath));
         }
@@ -252,20 +410,23 @@ public sealed partial class IncrementalSyncTests
     [Fact(DisplayName = "Watch catches saved edits and keeps the previous epoch through idle scans")]
     public async Task WatchUsesIncrementalPipeline()
     {
-        using var fixture = new Fixture();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(2));
-        await fixture.Restore(timeout.Token);
-        var options = fixture.Options;
-        using var writer = IndexWriter.Open(fixture.Root, options.IndexPath, options.WorkspaceUuid, true);
+        await Restore(timeout.Token);
+        using var writer = OpenWriter();
         await using var owner = new CliCoordinator(writer);
         owner.StartWatch(new(options, false), TimeSpan.FromSeconds(1));
         await Observe(1, "tier2-full");
         await Observe(1, "noop");
-        fixture.WriteLibrary("System.Math.Abs(1)", 0);
+        WriteLibrary("System.Math.Abs(1)", 0);
+        using var code = Edit("Library/Library.cs");
         await Observe(2, "tier1a-local");
-        File.WriteAllText(Path.Combine(fixture.Root, "Guide.md"), "# 保存");
+        File.WriteAllText(GuidePath, "# 保存");
+        using var guide = Edit("Guide.md");
         await Observe(3, "markdown-delta");
+
+        Microsoft.Win32.SafeHandles.SafeFileHandle Edit(string path)
+            => File.OpenHandle(Path.Combine(Root, path), FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
 
         async Task Observe(long epoch, string mode)
         {
@@ -306,44 +467,5 @@ public sealed partial class IncrementalSyncTests
             rows.Add(reader.GetString(0));
         Assert.NotEmpty(rows);
         return rows.ToArray();
-    }
-
-    private sealed class Fixture : IDisposable
-    {
-        public string Root { get; } = Directory.CreateTempSubdirectory("sd-sync-").FullName;
-        public CliIndexOptions Options { get; }
-
-        public Fixture()
-        {
-
-            Directory.CreateDirectory(Path.Combine(Root, "Library"));
-            Directory.CreateDirectory(Path.Combine(Root, "App"));
-            var target = Path.Combine(Root, "Demo.slnx");
-            File.WriteAllText(target, """<Solution><Project Path="Library/Library.csproj"/><Project Path="App/App.csproj"/></Solution>""");
-            const string project = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>""";
-            File.WriteAllText(Path.Combine(Root, "Library/Library.csproj"), project + "</Project>");
-            File.WriteAllText(Path.Combine(Root, "App/App.csproj"), project + """<ItemGroup><ProjectReference Include="../Library/Library.csproj"/></ItemGroup></Project>""");
-            File.WriteAllText(Path.Combine(Root, "App/App.cs"), "class App { public int Use() => Library.Read() + Library.Number; }");
-            File.WriteAllText(Path.Combine(Root, "Guide.md"), "# Guide\n\n[Library](Library/Library.cs)\n");
-            WriteLibrary("0", 0);
-            Options = new(Root, target, Path.Combine(Root, ".sharpdeps", "index.sqlite"),
-                CliWorkspaceState.Open(Root, true).WorkspaceUuid, AllowSemanticReuse: true);
-        }
-
-        internal void WriteLibrary(string body, int value)
-            => File.WriteAllText(Path.Combine(Root, "Library/Library.cs"), $$"""
-                using System.Text.RegularExpressions;
-                public static partial class Library
-                {
-                    public const int Number = {{value}};
-                    public static int Read() => {{body}};
-                    [GeneratedRegex("ab")] public static partial Regex Pattern();
-                }
-                """);
-
-        internal Task Restore(CancellationToken token)
-            => OracleProcess.ExecuteAsync(Root, ["restore", Options.Target, "--verbosity", "quiet"], token);
-
-        public void Dispose() => Directory.Delete(Root, true);
     }
 }

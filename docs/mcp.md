@@ -1,6 +1,6 @@
-# SharpDeps CLI and MCP
+# SharpDeps 2.0 CLI and MCP
 
-[日本語](mcp.ja.md) · [Upgrade from 0.x](#upgrade-from-sharpdeps-0x) · [Without Skills over MCP](#use-sharpdeps-without-skills-over-mcp) · [Tool arguments](#query-tools)
+[日本語](mcp.ja.md) · [Upgrade to 2.0](#upgrade-to-sharpdeps-20) · [Without Skills over MCP](#use-sharpdeps-without-skills-over-mcp) · [Tool arguments](#query-tools)
 
 ## Create a saved index
 
@@ -8,35 +8,47 @@ Install the tool with the .NET 11 SDK. Restore your solution with its target SDK
 
 C# and Razor indexing loads Roslyn from `dotnet-format` in the .NET 11 SDK. Keep that SDK available to the same `dotnet` host even if the solution pins another SDK. The tool supports x64 and Arm64 on Windows, Linux (including musl), and macOS.
 
+Install `SharpDeps` by name. The SDK selects the runtime package. On Windows x64 and Linux x64 with glibc, the release includes a native launcher for standalone Markdown updates. Linux x64 with musl and the other supported platforms use the managed CLI. The VS Code extension bundles the portable CLI. All use the same index format.
+
+For an offline feed, copy the five NuGet packages for the same version into one directory. Include `SharpDeps`, `SharpDeps.win-x64`, `SharpDeps.linux-x64`, `SharpDeps.linux-musl-x64` and `SharpDeps.any`. Add `--source <directory>` to the install command.
+
 ```sh
-dotnet tool install --global SharpDeps --version 1.0.1
+dotnet tool install --global SharpDeps --version 2.0.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps locate OrderStore Save
 sharpdeps inspect IOrderStore
 sharpdeps relations OrderStore --to SharedLog
-sharpdeps status
+sharpdeps sync --check
 ```
 
 Use `inspect` to see implementations, registrations and callers together. If a name is ambiguous, use a quoted ID from `locate`, such as `sharpdeps read "#42" --trusted`. Reuse an ID only within the same index epoch.
 
 ### Connect the MCP server
 
-Start the client in the indexed workspace. For [Codex](https://developers.openai.com/codex/mcp/), run `codex mcp add sharpdeps -- sharpdeps mcp` once. For clients that use `mcpServers`, add this stdio entry instead.
+Replace `/path/to/workspace` with the absolute directory used as `--root` during sync. On Windows, a JSON path such as `"D:/src/Shop"` works.
+
+For [Codex](https://developers.openai.com/codex/mcp/), run `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"` once. For clients that use `mcpServers`, add this stdio entry instead.
 
 ```json
-{"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp"]}}}
+{"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp","--root","/path/to/workspace"]}}}
 ```
 
-You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. Version 1.0.1 includes the launch manifest. To start the server without a global install, use `dnx SharpDeps@1.0.1 --yes -- mcp --root "/path/to/workspace"`.
+You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. To start the server without a global install, use `dnx SharpDeps@2.0.0 --yes -- mcp --root "/path/to/workspace"`.
 
 Clients that support [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) can load `sharpdeps-query` directly from the server. With the configuration above, try `/sharpdeps:sharpdeps-query Trace implementations and callers of IDraftService` in Claude Code.
 
 `skills/list` and `skills/get` return the description and each file’s URI, byte count and SHA-256 digest. Use `resources/read` to fetch `skill://sharpdeps-query/SKILL.md` or the English and Japanese references. The server only serves bundled files. Loading the skill requires no index or `--trusted` flag.
 
-Use `locate` for a concept or route. Ask `inspect` about an interface to see its `impl_bridge`. Pass `{"symbol":"OrderStore","to":"SharedLog"}` to `relations` for a shortest path. To allow source reads and Markdown refreshes, append `--trusted` to the server arguments. To allow builds, also append `--allow-mutations`.
+Use `locate` for a concept or route. Ask `inspect` about an interface to see its `impl_bridge`. Pass `{"symbol":"OrderStore","to":"SharedLog"}` to `relations` for a shortest path.
 
-The first tool call starts a local query process. After eight seconds of inactivity, SharpDeps releases the process and its caches while keeping the MCP connection open. The next request can take longer while the index reopens. If the process exits unexpectedly, reconnect and check the index epoch before repeating a sync.
+| Server arguments | What the server can do |
+| --- | --- |
+| `mcp` | Discover tools and bundled skills, query a saved index and check freshness. |
+| `mcp --trusted` | Also read source and refresh Markdown. When the default target matches the saved settings, the server can own the index and automatically run MSBuild and generators after saves. |
+| `mcp --trusted --allow-mutations` | Also accept explicit `sync` requests to create, refresh or fully rebuild the index. |
+
+The server keeps compiler and graph data in process. A second client can ask the active watcher to refresh documents. Only trust a workspace after reviewing its build logic. Clients can select tools from their descriptions without loading a skill or server instructions.
 
 ## Use SharpDeps without Skills over MCP
 
@@ -44,7 +56,7 @@ The first tool call starts a local query process. After eight seconds of inactiv
 
 **Local Agent Skills.** If your client loads skills from disk, install the same instructions locally.
 
-1. Download `sharpdeps-query-1.0.1.zip` and `SHA256SUMS` from [SharpDeps v1.0.1](https://github.com/Htkym/sharpdeps/releases/tag/v1.0.1). Check the ZIP’s SHA-256 against its entry. You can also copy [the skill directory](https://github.com/Htkym/sharpdeps/tree/v1.0.1/skills/sharpdeps-query) from the matching source release.
+1. Download `sharpdeps-query-2.0.0.zip` and `SHA256SUMS` from [SharpDeps v2.0.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.0.0). Check the ZIP’s SHA-256 against its entry. You can also copy [the skill directory](https://github.com/Htkym/sharpdeps/tree/v2.0.0/skills/sharpdeps-query) from the matching source release.
 2. Inspect the files. Extract the ZIP into the skills directory for your client. Keep `references/` beside `SKILL.md`. Back up an existing skill of the same name before replacing it.
 3. Reopen the client in the indexed workspace. Check the skill picker and try the example below.
 
@@ -66,52 +78,75 @@ sharpdeps relations IDraftService.SaveAsync --direction incoming --edge-kind cal
 sharpdeps relations LayoutEditor --to DisplayHub --root "$PWD"
 ```
 
-## Upgrade from SharpDeps 0.x
+## Upgrade to SharpDeps 2.0
 
-Stop older watchers and MCP servers. Run `dotnet tool list --global`. The previous `SharpDeps.Cli` package owns the same `sharpdeps` command. If listed, remove it with `dotnet tool uninstall --global SharpDeps.Cli` before installing `SharpDeps`. Replace `sharpdeps-mcp` in client settings with `sharpdeps` and prepend `mcp` to the arguments. Once all clients have switched, you can uninstall the old `SharpDeps.Mcp` tool. Use the same build for every process sharing an index. Schema 5 requires a fresh index. To retain the old database, choose a new path and use it consistently.
+Update the CLI and extension together. Stop older watchers and MCP processes for the workspace before switching. Schema 6 rejects older indexes with `INDEX_SCHEMA_UPGRADE_REQUIRED`. A full sync cannot convert them in place. Preserve the old index and sidecars for rollback.
+
+If you used a SharpDeps 2.0 preview with schema 6 and Syntamark 3, run `sharpdeps sync --trusted` with the original target and settings. The first sync rebuilds the index for Syntamark 4.0.1. Until then, `sync --check` reports `stale` for indexes with Markdown, even when no files have changed.
+
+Run `sharpdeps check-docs` after the rebuild. Heading links are case-sensitive. For a heading such as `# Setup`, `[start](#setup)` resolves and `[start](#Setup)` is reported as broken. The stored heading ID includes any suffix needed to distinguish duplicate headings. Percent-encoded Japanese fragments are supported.
 
 ```sh
-sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v5.sqlite
-sharpdeps status --index .sharpdeps/v5.sqlite
-sharpdeps mcp --index .sharpdeps/v5.sqlite
+dotnet tool update --global SharpDeps --version 2.0.0
+dotnet restore Shop.slnx
+sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v6.sqlite
+sharpdeps sync --check --index .sharpdeps/v6.sqlite
+sharpdeps mcp --index .sharpdeps/v6.sqlite
 ```
 
-Put `["mcp","--index",".sharpdeps/v5.sqlite"]` in the client’s `args` for this example. The [VS Code saved-index reader](guide.md#read-a-saved-index) uses only `.sharpdeps/index.sqlite`. Use a separate checkout to keep an old default index intact.
+Use the same `--index` for each subsequent command or client. To share the default index with VS Code while keeping the old checkout intact, start in another checkout and omit `--index`. If you used the split 0.x tools, check `dotnet tool list --global` for an existing `sharpdeps` command before installing `SharpDeps`.
 
-| Earlier command or tool | SharpDeps 1.0 |
+| Previous entry point | Replacement |
 | --- | --- |
+| `status`, `sync --check-only` | `sync --check` |
+| `index`, `update` | `sync --trusted`, optionally `--full` |
 | `sharpdeps-mcp` | `sharpdeps mcp` |
-| `index`, `update` | `sync` for initial indexing and subsequent edits |
-| `lookup`, `find-symbols` | `locate` for candidates, then `inspect` for a symbol and its relationships |
-| `read-symbols` | `read` with trusted source access |
+| `lookup`, `find-symbols`, `read-symbols` | `locate`, `inspect`, `read` |
+| `install`, `agent-export` and their removal commands | Configure MCP directly or install the static skill. Manage old local entries in the client that owns them. |
 
-## Incremental indexing performance
-
-The [README measurements](../README.md#how-long-does-it-take-to-index-a-net-solution) show two Windows CLI runs per operation on a restored .NET solution. The development build used the compression settings selected for 1.0. The measurements exclude package restore. Query latency and VS Code rendering are outside the measurement.
-
-Run `sharpdeps sync --trusted --target Shop.slnx --json` after each edit and check `syncMode`. Unchanged inputs can return `noop`. Markdown edits can use `markdown-delta`. If the public API hash stays the same, `tier1a-local` can skip dependent projects. API changes can trigger `tier1b-cascade`. Changes to build inputs or an unusable cache can require `tier2-full`. Use `--full` to force a new analysis.
-
-In a separate test, appending an already resolved `string.Replace` call to a return expression cut median sync time from 3,711 ms to 789 ms over three runs per build. SharpDeps could reuse the binding and adjust reference positions. A new overload may require recompilation. During consecutive edits, adding and removing a public property took 17.59 s and 18.47 s respectively.
+The coordinator status command and the internal prompt and mutation helpers are retired. Use `doctor` for runtime information.
 
 ## Keep the index current
 
-Repeat the same `sync` command after edits. Use `--full` for a clean analysis. Check indexed files with `sync --check-only` or `status`. Use `watch --trusted` for repeated edits. CLI queries print compact text by default. Append `--json` for machine-readable output.
+Repeat `sync --trusted` with the original target and settings. `sync --check --json` reads tracked files and compares their contents with the saved hashes without building or writing to the index. It detects edits even when the size and modification time stay the same.
 
-On Windows and Linux, `watch` reserves the index until the command stops. After ten minutes without an update, the analysis process exits. The parent keeps the writer lock. A file change or a coordinator request starts a new analysis process. A check every 30 seconds catches missed notifications. If Linux cannot register the idle file watches, the analysis process stays running. The first edit after a long pause can take longer while the compiler reloads.
+Use `watch --trusted --target Shop.slnx` for a dedicated owner, especially when SharpDeps cannot infer the target or you need a specific configuration. A running owner handles CLI sync requests through local IPC. An explicit `--timeout-seconds 0` requires exclusive access.
 
-When you omit `--root`, SharpDeps searches parent directories for an index, Git checkout or solution. In a linked Git worktree without an index, queries use the main checkout in `worktree-readonly` mode. Run `sharpdeps sync --trusted --local-index` to create a separate index.
+A sync can return `noop`, `markdown-delta`, `tier1a-local` for a local edit, `tier1b-cascade` when dependent projects need work, or `tier2-full` after a build input changes or a cache becomes unusable. The `files` count covers tracked workspace inputs. External assembly references belong to projects. [Reproduce the measurements](https://github.com/Htkym/sharpdeps/tree/main/comparison/v2)
+
+### Linked Git worktrees
+
+A worktree without a local index reads the main checkout’s default index. Run `sharpdeps sync --trusted` in the worktree to create `.sharpdeps/overlay.sqlite`. It masks removed or replaced files and stores changed symbols and edges. The main database stays read-only. Sync again if the main snapshot changes and you see `WORKTREE_BASE_CHANGED`. For an independent index or a dedicated watch process, use `sync --trusted --local-index` first. Use an absolute directory for `--root` in a nested solution.
+
+For `worktree-overlay`, `nodes` and `edges` count the searchable symbols and grouped relations in the merged view. A local sync counts all analysis nodes and individual edges, including evidence that maps to the same relation. Compare `files` across modes to track changes to workspace inputs.
 
 ## Query tools
 
 | MCP tool | Example arguments | Result |
 | --- | --- | --- |
 | `locate` | `{"queries":["OrderStore","保存"]}` | Ranked names, routes and Markdown sections |
-| `inspect` | `{"queries":["IOrderStore"]}` | Declaration, callers, implementations and linked docs |
+| `inspect` | `{"queries":["IOrderStore"]}` | Declarations, callers, implementations and linked docs for up to eight symbols |
 | `relations` | `{"symbol":"OrderStore","direction":"incoming","edgeKinds":["calls"]}` | Named edges, counts and locations |
+| `relations` | `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` | Test classes, routes and Markdown files affected by a change |
 | `read` | `{"targets":["#42"],"startLine":6,"endLine":12}` | Verified source lines in a trusted workspace |
 | `check_docs` | `{"pathPrefix":"docs/"}` | Broken links and unresolved explicit symbol references |
 | `sync` | `{"checkOnly":true}` | Index epoch, freshness and database size |
 
+For an interface, `inspect` shows up to four implementations in `impl_bridge` and reports how many more it found. Use `relations` with `edgeKinds:["implements"]` to list them. Other filters include `binds_options`, `calls_js`, `serializes_polymorphic` and `persists_entity`.
+
 If an `inspect` response would exceed `maxChars`, SharpDeps shortens related member names to `Type.Member` where possible. Each link keeps its symbol ID and source location. The main declaration keeps its full name. If the response still exceeds the limit, use `read` or `relations` with the symbol ID.
 
-By default, queries omit tests. Use `includeTests` for test callers. A missing edge does not prove the absence of a dependency. Project selection, generated code and dynamic routing can limit the graph.
+Check `[stale-lines]` before citing a saved location. In trusted workspaces, `read` and `inspect` can locate an edited C# or Razor declaration. The `dirty-remapped` header means the source lines are current but callers still reflect the saved index. If the declaration is ambiguous or missing, sync before citing it.
+
+### Select tests after an edit
+
+Run `sharpdeps relations --impact OrderStore.Save src/Orders.cs` or use the MCP example above. SharpDeps follows dependencies back up to eight hops from the named symbols, IDs or workspace-relative paths. Start with the closest class in `affectedTests`. Pass its fully qualified name to `--filter-class` if your test runner supports that option. Check `affectedEndpoints` for routes to exercise and `affectedDocs` for documents to review. The default JSON response fits in 2 KB. SharpDeps takes one result at a time from each list, starting with tests, so a long list of routes leaves room for other results. If `truncated` is true, narrow the inputs or set `limit` to request up to 256 results per category.
+
+Other queries omit tests by default. Use `includeTests` for test callers. A missing edge does not prove the absence of a dependency. Project selection, generated code and dynamic routing can limit the graph.
+
+## Verify a result before citing it
+
+- **Only a feature name is known.** Start with `locate` and `{"queries":["保存"]}`. Follow the matching section to a declaration, then use `inspect` for implementations and registrations. Resolve ambiguity with a `#ID` from that epoch.
+- **The editor and CLI disagree.** Compare roots, database paths, epochs and project selection. Check saved inputs with `sharpdeps sync --check --json`. Refresh the map after a sync. Use `sharpdeps doctor` to check the runtime environment.
+- **A path crosses several layers.** Report the edge kinds and arrow directions. The seven hops from `LayoutEditor` to `DisplayHub` in the sample include injection and containment. A hop count cannot tell you how many calls ran.
+- **A documentation link changed.** Run `sharpdeps check-docs` in the CLI or `check_docs` over MCP. Sync after editing and check again.

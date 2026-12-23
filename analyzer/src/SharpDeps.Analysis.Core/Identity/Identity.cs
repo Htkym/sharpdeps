@@ -1,11 +1,3 @@
-// The TypeScript implementation in src/analyzer/identity.ts is the reference; the
-// two must produce the same ids for the same logical inputs. `IdentityTests` and
-// `tests/helpers/identityAgreement.test.ts` pin the same golden values on both
-// sides, so changing either implementation requires updating both.
-//
-// Every id is an opaque, prefixed, truncated SHA-256 hash: no absolute paths and no
-// symbol names leave the analyzer inside an id.
-
 namespace SharpDeps.Analysis.Core.Identity;
 
 using System.Security.Cryptography;
@@ -119,15 +111,6 @@ public static class Identity
     public static string EvidenceId(string relationId, string kind, string documentId, string spanKey)
         => Hash("ev", relationId, kind, documentId, spanKey);
 
-    public static string CycleGroupId(string scope, string basis, IEnumerable<string> memberIds)
-        => Hash("cyc", scope, basis, string.Join(",", memberIds.OrderBy(id => id, StringComparer.Ordinal)));
-
-    public static string DiagnosticId(string code, string? targetId, string? evidenceId)
-        => Hash("dg", code, targetId ?? string.Empty, evidenceId ?? string.Empty);
-
-    public static string AnalysisId(string targetId, string mode, string profileHash, string startedAt)
-        => Hash("an", targetId, mode, profileHash, startedAt);
-
     /// <summary>Hash of the inputs that affect analysis results; 16 hex characters, no prefix.</summary>
     public static string ProfileHash(string configuration, string? platform, IEnumerable<(string ProjectLogicalId, string TargetFramework)> variants)
     {
@@ -141,7 +124,4 @@ public static class Identity
             .OrderBy(part => part, StringComparer.Ordinal));
         return Hash("prf", [.. parts])[4..];
     }
-
-    /// <summary>DOM ids are derived from the opaque id, never from symbol names.</summary>
-    public static string DomId(string prefix, string id) => prefix + "-" + Hash("dom", id)[4..];
 }

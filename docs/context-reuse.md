@@ -1,4 +1,8 @@
-# Experimental Responses literal-body factoring
+# SharpDeps 2.0 and experimental OpenCode context reuse
+
+For routine C# searches, connect the [SharpDeps MCP server](mcp.md#connect-the-mcp-server) and start with `locate` or `inspect`. The six tools and the bundled skill work without an HTTP adapter. Follow this document only to reproduce the separate context reuse experiment.
+
+## Experiment scope
 
 `eng/opencode-context-reuse/` contains an experimental, explicitly opt-in OpenCode host adapter and its pure transformer. It is not bundled in the VSIX or MCP package and is not enabled by SharpDeps or any global host configuration. The native entry uses the host-provided OpenCode plugin SDK.
 

@@ -1,4 +1,6 @@
-# Native AOT 版の照会時間
+# 旧版の記録 — Native AOT 版の照会時間
+
+> この資料は当時のコマンド、索引、実測値を保存したものです。SharpDeps 2.0 では[現行の操作手順](../docs/mcp.ja.md)と[V2 の測定結果](v2/carbon-final.md)を参照してください。
 
 Windows x64、.NET SDK 11.0.100 で、SharpDeps のコミット `7cbd69c` を新規チェックアウトから発行した。大規模な EF Core 索引では、新しいプロセスから応答を得るまでの中央値が、CLI と MCP の両方で 50 ms を下回った。検索ではそれぞれ 15 回中 1 回が 50 ms を超えた。
 

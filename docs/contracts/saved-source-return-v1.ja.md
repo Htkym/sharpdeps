@@ -1,19 +1,25 @@
-# 保存済みソースからの復帰
+# SharpDeps 2.0 でソースを開いてマップへ戻る
 
-現行の保存Query providerから元コードを開き、同じ保存世代の表示へ戻る契約である。providerの読取り境界は[保存Query契約](saved-query-provider-v1.ja.md)、利用手順は[操作ガイド](../guide.ja.md)を参照する。読取りと画面復帰の条件を以下に示す。
+[VS Code の依存関係マップ](../guide.ja.md)から宣言や参照元を開いた後、同じ世代の選択状態に戻ります。索引を読み直して世代が変わった場合は、以前の選択を新しいグラフに適用しません。[保存済み索引の読み取り](saved-query-provider-v1.ja.md)も参照してください。
 
-同じlive analysisの宣言・根拠からeditorを開く直前に、既存の小さいview stateを即時送信する。300msの永続化待ちには依存せず、panel内のsanitize済み状態を切り離して保持する。sourceの入力は引き続きopaque entity/evidence IDであり、表示path、source本文、任意DOM selectorを受け取らない。returnUiは固定したsource-button role/opaque ID、navigation tab、boundedなscroll値と検索の返却件数だけを持つ。
+## 開く前の確認
 
-editorのopenは直列に進め、待機中は最新1件へまとめる。新要求で古いticketを失効し、既存openSavedLocationのcurrent条件へticketを合成する。古い要求はawait後に選択を設定せず、新しいopenがその後に進むため、先に開始したshowTextDocumentが新しいopenの後に完了してeditorを上書きする順序を避ける。既に開始したOS/UI操作を巻き戻す保証ではない。sourceはraw hashを照合してから、BOMなし／BOM付きUTF-8、またはBOM付きUTF-16 LE/BEとして厳密に復号する。不正な符号列とNULを拒否する。復号したtextでは実際のBOMをU+FEFFとして残し、元のUTF-16 spanの座標を維持する。editorとの座標差は先頭BOMの除去による1文字分だけを補正する。trust、root、dirty、元UTF-16 spanの検査は従来どおりであり、CRLFやサロゲートペアを分割する位置も拒否する。
+ホストは画面から宣言や参照の ID を受け取り、対象のファイルと範囲を索引から特定します。画面が指定したパス、本文、DOM セレクターは使いません。エディターを開く前に表示状態を保存し、通常の保存処理の待ち時間に依存せず復帰できるようにします。
 
-成功した最新要求だけを一度復帰へ使う。復帰はanalysis/request IDへ結び付け、後のopen開始後に到着した旧応答を使わない。この小さいoperation tokenだけはwebview local stateに保持し、hostのview stateでは無視する。別analysisへは適用しない。最新要求の失敗、analysis交換、dispose、画面での新しい明示操作は旧復帰を失効させる。新webviewのreadyがopen完了より先の場合も、同じvisible panelで完了後に処理する。openEvidenceは前に選んだrelationへ戻し、evidence IDをentityとして扱わない。contextを送らない旧webviewは宣言のroot/type再選択を続ける。
+- ワークスペースへの信頼、ルート内のパス、未保存の変更の有無、原文のハッシュ、UTF-16 の範囲を照合します。
+- UTF-8 は BOM の有無を問わず、UTF-16 LE と BE は BOM がある場合に読み取ります。不正な符号列、NUL、CRLF やサロゲートペアを分割する位置は拒否します。
+- 元の座標を保つために復号時は BOM を残し、エディターが先頭の BOM を取り除く場合だけ 1 文字分の差を補正します。
 
-sourceReturnはanalysisCompleteの後にscope/granularity/選択/search/filter/history/cameraを戻し、履歴を増やさない。古いprojection/export token、詳細、根拠、tree、opaque page cursorやQuery返信を復元せず、同providerへ要求し直す。複数の検索pageを見ていた場合は返却件数を上限500として新cursorで必要なpageだけ読み直す。根拠は現在のsaved providerが返す最初の1件であり、legacyの全根拠ページ復元へ拡張しない。
+## 連続した要求
 
-同pinのprojection/tree/details/evidence/searchが描画された後、元source buttonへ一度focusし、pane scrollを戻す。graph cameraは既存GraphViewの復元経路を使う。明示pointer/keyboard/wheel操作後に遅れた復帰がfocusを奪わない。SourceReturnUiは永続化せず、保存view stateから別analysisへ再生しない。metadataのないlegacy source handlerでは、この復帰動作を保証しない。
+エディターを開く処理は順番に実行し、待機中の要求は最新の 1 件だけ残します。新しい要求が来た場合、先行する処理は待機から戻っても選択を上書きしません。すでに始まった OS やエディターの操作を取り消せる保証はありません。
 
-Candidateの表示とsource位置の有無は別であり、この復帰は位置のない候補へ任意occurrenceを選んだり、certaintyをResolvedへ変えたりしない。
+復帰に使えるのは、同じ解析と要求に対応する最新の成功結果だけです。応答を一度適用した後、別の要求が失敗した場合、解析の切り替え、パネルの破棄、ユーザーの新しい操作があった場合は、以前の復帰情報を使いません。画面の再作成が先に完了した場合も、同じパネルであることを確認します。
 
-期待するoperation tokenがないsourceReturnは適用しない。明示操作で失効するとき、および成功応答を一度消費するときには、tokenを消してlocal stateを即時更新する。frame再生成後も失効済みの応答を再生しない。検索の空文字は検索専用の長さ検査を通して履歴と現在の検索値にそのまま保持する。IDやtarget nameに使う空文字拒否は維持する。
+## 表示の復元
 
-復帰の再読込待ちにもanalysis IDとworkspace/snapshot/generation/variantのpinを保持する。analysisの開始・完了時、または現在pinが変わった時には待機UIを破棄する。元検索件数による自動ページ読込と、遅延したfocus/scrollの適用は同じpinに限る。
+解析が完了したら、対象範囲、粒度、選択、検索、フィルター、履歴、表示位置を復元します。履歴は増やしません。参照元を開いた場合は、元の関係に戻ります。
+
+ツリー、詳細、根拠、検索結果は同じプロバイダーに要求し直します。古いページのカーソルや出力用のトークンは再利用しません。検索は以前の表示件数を上限 500 件まで読み直し、該当する最初の根拠を表示します。
+
+表示が整ったら、ワークスペース、スナップショット、世代、構成を再確認して、元のボタンにフォーカスを戻します。再読み込み中に解析や世代が変わった場合は、保留していたスクロールやフォーカスの移動も取り消します。

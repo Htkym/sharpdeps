@@ -1,34 +1,40 @@
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Text;
-using System.Collections.Concurrent;
-
 public sealed partial class SourceDocumentRegistry
 {
     private readonly ConcurrentDictionary<string, SourceText> _razor = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<SyntaxTree, string> _markupPaths = new();
 
-    internal SharpDeps.Analysis.Contracts.SourceDocument RazorDocument(SymbolDeclarationLocation location)
-        => _byPath[Path.GetFullPath(location.RelativePath, _rootDirectory)];
+    private static bool IsRazor(string? path) => path?.EndsWith(".razor", StringComparison.OrdinalIgnoreCase) == true;
 
-    internal SymbolDeclarationLocation? RazorLocation(SyntaxTree tree, TextSpan span, string? hint)
+    internal (SourceDocument Document, PhysicalSpan Span)? RazorExpression(MappedLocation mapped, SyntaxNode syntax)
+    {
+        if (!IsRazor(mapped.RelativePath)) return null;
+        var path = Path.GetFullPath(mapped.RelativePath, _rootDirectory);
+        if (!_razor.TryGetValue(path, out var text) || !_byPath.TryGetValue(path, out var document)
+            || (uint)mapped.Line >= text.Lines.Count) return null;
+        var line = text.Lines[mapped.Line];
+        if ((uint)mapped.Character > line.Span.Length) return null;
+        var start = line.Start + mapped.Character;
+        var length = syntax.Span.Length;
+        if (length > text.Length - start || text.ToString(new(start, length)) != syntax.ToString()) return null;
+        var end = text.Lines.GetLinePosition(start + length);
+        return (document, new(start, length, mapped.Line, mapped.Character, end.Line, end.Character));
+    }
+
+    internal (SourceDocument Document, SymbolDeclarationLocation Location)? RazorLocation(SyntaxTree tree, TextSpan span, string? hint)
     {
         if (_razor.IsEmpty) return null;
         var mapped = tree.GetMappedLineSpan(span);
-        var useLine = mapped.HasMappedPath && mapped.Path.EndsWith(".razor", StringComparison.OrdinalIgnoreCase);
+        var useLine = mapped.HasMappedPath && IsRazor(mapped.Path);
         var path = useLine ? mapped.Path : _markupPaths.GetOrAdd(tree, static t =>
             t.GetRoot().GetLeadingTrivia().Select(trivia => trivia.GetStructure())
                 .OfType<PragmaChecksumDirectiveTriviaSyntax>().Select(d => d.File.ValueText)
-                .FirstOrDefault(file => file.EndsWith(".razor", StringComparison.OrdinalIgnoreCase))
+                .FirstOrDefault(IsRazor)
                 ?? t.GetLineMappings().Select(mapping => mapping.MappedSpan.Path)
-                    .FirstOrDefault(file => file?.EndsWith(".razor", StringComparison.OrdinalIgnoreCase) == true) ?? "");
-        if (path.Length == 0) return null;
-        try { path = Path.GetFullPath(path, _rootDirectory); }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
-        if (!_razor.TryGetValue(path, out var text) || !_byPath.TryGetValue(path, out var document)) return null;
-
+                    .FirstOrDefault(IsRazor) ?? "");
+        if (path.Length == 0 || MappedPath(path, _rootDirectory) is not { } fullPath
+            || !_razor.TryGetValue(fullPath, out var text) || !_byPath.TryGetValue(fullPath, out var document)) return null;
         var lines = text.Lines;
         var first = 0;
         var last = lines.Count - 1;
@@ -44,7 +50,7 @@ public sealed partial class SourceDocumentRegistry
             first = last = found.LineNumber;
         }
         var start = lines[first].Start;
-        return new(document.Id, document.RelativePath, start, lines[last].End - start,
-            first, 0, last, lines[last].Span.Length);
+        return (document, new(document.Id, document.RelativePath, start, lines[last].End - start,
+            first, 0, last, lines[last].Span.Length));
     }
 }

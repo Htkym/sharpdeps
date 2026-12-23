@@ -1,20 +1,12 @@
 namespace SharpDeps.Analysis.Roslyn;
 
-/// <summary>
-/// Loader diagnostics and evaluated project variants used by the semantic report writer.
-/// </summary>
 public sealed record SemanticProbeReport(
-    string SchemaVersion,
-    string CreatedAt,
-    SemanticEnvironmentInfo Environment,
-    string TargetPath,
-    string Configuration,
     SemanticProfileInfo Profile,
     IReadOnlyList<ProjectVariantInfo> Variants,
     IReadOnlyList<ReferenceEdgeInfo> References,
     IReadOnlyList<ProbeDiagnostic> Diagnostics,
     IReadOnlyList<ProbeLimitation> Limitations,
-    ProbeCoverage Coverage);
+    int UnresolvedReferences);
 
 /// <summary>
 /// The analysis profile the loader actually used. Changing any input produces a new
@@ -38,12 +30,8 @@ public sealed record ProjectVariantInfo(
     string Configuration,
     string VariantKey,
     string LoadState,
-    int DocumentCount,
-    IReadOnlyList<string> Documents,
-    bool DocumentsTruncated,
     int GeneratedDocumentCount,
     string? GeneratedDocumentError,
-    int MetadataReferenceCount,
     int AddedTransitiveReferences,
     bool CompilationObtained,
     int ErrorDiagnosticCount,
@@ -67,31 +55,3 @@ public sealed record ReferenceEdgeInfo(
 public sealed record ProbeDiagnostic(string Kind, string Message);
 
 public sealed record ProbeLimitation(string Code, string Message, int? Count);
-
-public sealed record ProbeCoverage(
-    int Discovered,
-    int Loaded,
-    int Analyzed,
-    int Failed,
-    int Skipped,
-    int Unresolved);
-
-/// <summary>
-/// Records a failure in a probe report that was already produced by the loader.
-/// The loaded diagnostics and limitations are kept: a failed analysis still has to
-/// explain what was read before it failed.
-/// </summary>
-public static class SemanticProbeReportFailure
-{
-    public static SemanticProbeReport WithFailure(this SemanticProbeReport report, string code, string message)
-    {
-        ArgumentNullException.ThrowIfNull(report);
-        ArgumentException.ThrowIfNullOrWhiteSpace(code);
-        ArgumentNullException.ThrowIfNull(message);
-        return report with
-        {
-            Diagnostics = [.. report.Diagnostics, new ProbeDiagnostic(code, message)],
-            Limitations = [.. report.Limitations, new ProbeLimitation(code, message, null)]
-        };
-    }
-}

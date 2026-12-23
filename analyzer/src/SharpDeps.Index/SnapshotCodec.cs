@@ -1,9 +1,5 @@
 namespace SharpDeps.Index;
 
-using System.Runtime.InteropServices;
-using System.Text;
-using SharpDeps.Analysis.Contracts.Harness;
-
 internal sealed class SnapshotEncoder(Stream output) : BinaryWriter(output, new UTF8Encoding(false, true), true)
 {
     private readonly Dictionary<string, int> strings = new(StringComparer.Ordinal);
@@ -53,9 +49,22 @@ internal sealed class SnapshotEncoder(Stream output) : BinaryWriter(output, new 
     }
 }
 
-internal sealed class SnapshotDecoder(Stream input, CancellationToken token) : BinaryReader(input, new UTF8Encoding(false, true), true)
+internal sealed class SnapshotDecoder(byte[] data, CancellationToken token = default)
+    : BinaryReader(new MemoryStream(data, writable: false), new UTF8Encoding(false, true))
 {
     private readonly List<string> strings = [];
+
+    internal static bool Malformed(Exception error) => error is ArgumentException or InvalidDataException
+        or IOException or OverflowException or IndexOutOfRangeException or FormatException;
+
+    internal bool AtEnd => BaseStream.Position == data.Length;
+
+    internal ArraySegment<byte> Slice(int size)
+    {
+        var segment = new ArraySegment<byte>(data, (int)BaseStream.Position, size);
+        BaseStream.Position += size;
+        return segment;
+    }
 
     internal void Intern(string value) => strings.Add(value);
 
@@ -77,7 +86,7 @@ internal sealed class SnapshotDecoder(Stream input, CancellationToken token) : B
     {
         var count = Read7BitEncodedInt();
         if (count == 0) return null;
-        if (count < 0 || count > IndexSnapshotValidator.MaximumCollectionItems + 1 ||
+        if (count < 0 || count > MaximumCollectionItems + 1 ||
             count - 1 > BaseStream.Length - BaseStream.Position) throw new InvalidDataException();
         var values = new T[count - 1];
         for (var i = 0; i < values.Length; i++)

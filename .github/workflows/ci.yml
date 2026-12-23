@@ -35,6 +35,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify the locked Markdown runtime
+        run: |
+          dotnet restore analyzer/src/SharpDeps.Analysis.Markdown/SharpDeps.Analysis.Markdown.csproj --locked-mode --configfile NuGet.Config
+          node eng/markdown/Verify-ConsumerArtifacts.mjs analyzer/src/SharpDeps.Analysis.Markdown/obj/project.assets.json
+          node --test eng/markdown/Verify-ConsumerArtifacts.Tests.mjs
+
       - name: Check candidate definitions
         run: npm run check:release
 
@@ -47,23 +53,8 @@ jobs:
       - name: Type-check
         run: npm run compile
 
-      - name: Build the analyzer hosts
+      - name: Build the shared CLI for VS Code
         run: npm run build:analyzer
-
-      - name: Prepare semantic fixture
-        working-directory: tests/fixtures/semantic-baseline
-        run: |
-          dotnet restore SemanticBaseline.sln
-          dotnet build src/Generator/Generator.csproj --no-restore
-
-      - name: Prepare project kinds fixture
-        run: dotnet restore tests/fixtures/project-kinds/ProjectKinds.slnx
-
-      - name: Verify the formal Markdown runtime and source pair
-        run: |
-          dotnet restore analyzer/src/SharpDeps.Analysis.Markdown/SharpDeps.Analysis.Markdown.csproj
-          node --test eng/markdown/Verify-ConsumerArtifacts.Tests.mjs
-          node eng/markdown/Verify-ConsumerArtifacts.mjs eng/markdown/feed/pair-manifest-3.0.0.json eng/markdown/feed analyzer/src/SharpDeps.Analysis.Markdown/obj/project.assets.json
 
       - name: Evaluation harness contract and F4 source checks (no model calls)
         run: |
@@ -111,6 +102,7 @@ jobs:
         with:
           dotnet-version: |
             11.0.101
+            10.0.404
             10.0.405
           skip-lts-prepass: true
       - name: Prepare semantic fixture
@@ -128,7 +120,7 @@ jobs:
         env:
           TEST_TARGET: ${{ matrix.target }}
           TEST_FILTER: ${{ matrix.filter }}
-        run: dotnet test "$TEST_TARGET" -c Release --filter "ControlledSdkOracle!=true&($TEST_FILTER)" --logger trx --results-directory "$RUNNER_TEMP/dotnet-trx"
+        run: dotnet test "$TEST_TARGET" -c Release -p:RestoreLockedMode=true --filter "ControlledSdkOracle!=true&($TEST_FILTER)" --logger trx --results-directory "$RUNNER_TEMP/dotnet-trx"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -153,15 +145,28 @@ jobs:
             10.0.405
           skip-lts-prepass: true
       - run: npm ci
-      - name: Check the packaged VSIX content
-        run: npm run check:vsix
-
-      - name: Pack and check CLI candidate
+      - name: Pack and check the CLI and VSIX candidates
         run: |
           version="$(node -p "require('./package.json').version")"
-          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/cli
-          node scripts/check-release.js --vsix sharpdeps-check.vsix --cli-package "artifacts/cli/SharpDeps.$version.nupkg" > artifacts/cli/candidate-identity.json
+          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true -p:BuildNativeLauncher=true -p:SharpDepsStartupDir="$RUNNER_TEMP/sharpdeps-startup" -p:Version="$version" --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/cli
+          SHARPDEPS_CLI_PACKAGE="$PWD/artifacts/cli/SharpDeps.$version.nupkg" npm run check:vsix
+          pwsh -NoProfile -File eng/verification/matrix/checkers/Check-Syntamark.ps1 \
+            -AssetsFile "$RUNNER_TEMP/sharpdeps-cli/obj/SharpDeps.Analysis.Markdown/project.assets.json" \
+            -Vsix sharpdeps-check.vsix -CliPackage "artifacts/cli/SharpDeps.$version.nupkg" > artifacts/cli/candidate-identity.json
           node scripts/check-mcp-mutation.js "artifacts/cli/SharpDeps.$version.nupkg" "$version" > artifacts/cli/mutation-helper.json
+
+      - name: Verify incremental indexing with the installed tool
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          cli="$RUNNER_TEMP/v2-tool/sharpdeps"
+          dotnet tool install SharpDeps --tool-path "$RUNNER_TEMP/v2-tool" --source "$PWD/artifacts/cli" --version "$version" --no-cache
+          python3 comparison/v2/verify.py "$RUNNER_TEMP/v2-standalone" "$cli" | tee artifacts/cli/sync.jsonl
+          python3 comparison/v2/edits.py "$RUNNER_TEMP/v2-mcp" "$cli" | tee artifacts/cli/edits.jsonl
+          python3 comparison/v2/watch.py "$RUNNER_TEMP/v2-watch" "$cli" | tee artifacts/cli/watch.jsonl
+          python3 comparison/v2/queries.py "$RUNNER_TEMP/v2-queries" "$cli" | tee artifacts/cli/queries.jsonl
+          python3 comparison/v2/worktree.py "$RUNNER_TEMP/v2-standalone" "$RUNNER_TEMP/v2-tree" "$cli" | tee artifacts/cli/worktree.jsonl
+          python3 comparison/v2/fullstack.py "$RUNNER_TEMP/v2-fullstack" "$cli" | tee artifacts/cli/fullstack.log
+        shell: bash
 
       - name: Upload CLI candidate
         uses: actions/upload-artifact@v7.0.2
@@ -212,7 +217,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [workspace, vsix, saved-source]
+        scenario: [workspace, vsix, saved-source, trust]
     name: VS Code (${{ matrix.scenario }})
     steps:
       - uses: actions/checkout@v7.0.1
@@ -228,15 +233,6 @@ jobs:
             10.0.405
           skip-lts-prepass: true
       - run: npm ci
-      - name: Prepare semantic fixture
-        working-directory: tests/fixtures/semantic-baseline
-        run: |
-          dotnet restore SemanticBaseline.sln
-          dotnet build src/Generator/Generator.csproj --no-restore
-
-      - name: Prepare project kinds fixture
-        run: dotnet restore tests/fixtures/project-kinds/ProjectKinds.slnx
-
       - name: Prepare the workspace extension
         if: matrix.scenario == 'workspace'
         run: |
@@ -248,11 +244,11 @@ jobs:
           name: sharpdeps-vsix
       - name: Prepare the CLI for saved-source queries
         if: matrix.scenario == 'saved-source'
-        run: dotnet build analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release
+        run: dotnet build analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true
       - name: Run VS Code verification
         env:
           SHARPDEPTS_E2E_MODE: ${{ matrix.scenario != 'workspace' && 'vsix' || '' }}
-          SHARPDEPTS_E2E_SCENARIO: ${{ matrix.scenario == 'saved-source' && 'saved-source' || '' }}
+          SHARPDEPTS_E2E_SCENARIO: ${{ (matrix.scenario == 'saved-source' || matrix.scenario == 'trust') && matrix.scenario || '' }}
           SHARPDEPTS_E2E_VSCODE_CACHE: ${{ runner.temp }}/sd060-vscode-cache
         run: xvfb-run -a npm run test:e2e
       - uses: actions/upload-artifact@v7.0.2
@@ -262,5 +258,6 @@ jobs:
           path: |
             .local/verification/sd-027-e2e*.json
             .local/verification/sd-030-saved-source.json
+            .local/verification/sd-030-trust.json
             .local/verification/sd-029-vsix.json
           include-hidden-files: true

@@ -1,58 +1,9 @@
 namespace SharpDeps.Cli;
 
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
-using System.Text;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Markdown;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Index;
 
-internal sealed record CoordinatorUpdate(CliIndexOptions Options, bool Full)
+internal sealed partial record CoordinatorUpdate
 {
-    internal CoordinatorResult? Noop { get; init; }
-
-    internal CoordinatorUpdate RecheckInputs()
-        => this with { Options = Options with { Plan = null, RecheckContentHashes = true }, Noop = null };
-
-    private static string Discover(string root)
-    {
-        foreach (var pattern in new[] { "*.slnx", "*.sln", "*.csproj" })
-        {
-            var files = Directory.EnumerateFiles(root, pattern).Take(2).ToArray();
-            if (files.Length == 1) return files[0];
-            if (files.Length > 1) throw new CliFailure("TARGET_AMBIGUOUS", 2);
-        }
-        var candidates = Directory.EnumerateDirectories(root)
-            .Where(path => !Path.GetFileName(path).StartsWith('.') && Path.GetFileName(path) is not ("node_modules" or "bin" or "obj"))
-            .Where(path => (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
-            .SelectMany(path => Directory.EnumerateFiles(path, "*.slnx").Concat(Directory.EnumerateFiles(path, "*.sln")))
-            .Take(2).ToArray();
-        if (candidates.Length != 1)
-            throw new CliFailure(candidates.Length == 0 ? "TARGET_INVALID" : "TARGET_AMBIGUOUS", 2);
-        return candidates[0];
-    }
-
-    internal static CoordinatorUpdate Parse(CliArguments arguments, string root, string indexPath, Guid uuid)
-    {
-        if (arguments.Command is not ("sync" or "watch")
-            || !arguments.Has("trusted"))
-            throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
-        var target = CliPaths.InRoot(root, arguments.Get("target") ?? Discover(root));
-        if (!File.Exists(target) || Path.GetExtension(target).ToLowerInvariant() is not (".sln" or ".slnx" or ".slnf" or ".csproj"))
-            throw new CliFailure("TARGET_INVALID", 2);
-        var projects = arguments.Many("project")?.Select(path => CliPaths.InRoot(root, path))
-            .Order(StringComparer.Ordinal).ToArray();
-        if (projects is not null && (projects.Length > 64 || projects.Distinct(StringComparer.OrdinalIgnoreCase).Count() != projects.Length
-            || projects.Any(path => !File.Exists(path) || !path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))))
-            throw new CliFailure("PROJECT_SELECTION_INVALID", 2);
-        var timeout = arguments.Number("timeout-seconds", CliIndexOptions.DefaultTimeoutSeconds, 0,
-            CliIndexOptions.MaximumTimeoutSeconds);
-        if (timeout == 0 && arguments.Command == "watch") throw new CliFailure("ARGUMENT_UNSUPPORTED", 2);
-        return new(new(root, target, indexPath, uuid, arguments.Get("configuration") ?? "Debug", arguments.Get("platform"),
-            projects, arguments.Get("tfm"), timeout,
-            AllowSemanticReuse: !arguments.Has("full")) { MetricsDirectory = arguments.Get("metrics-directory") }, arguments.Has("full"));
-    }
 
     // Client timeout/request ID/quiet do not affect the requested extraction. The owner imposes its own deadline.
     internal string Key => System.Text.Json.JsonSerializer.Serialize(new { Target = KeyPath(Options.Target), Options.Configuration,
@@ -105,14 +56,6 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async Task<CliIndexBuild> BuildCoreAsync(CliIndexOptions options, bool full, CancellationToken token)
     {
-        if (options.Plan is { Confirmation: { } checking } candidate)
-        {
-            if (candidate.Previous?.PendingDocument is { } reading) await Task.WhenAll(checking, reading);
-            options = options with
-            {
-                Plan = (await checking) with { Previous = candidate.Previous, PreparedDocument = candidate.PreparedDocument }
-            };
-        }
         token.ThrowIfCancellationRequested();
         var directory = Path.GetDirectoryName(options.Target)!;
         if (SolutionFilterTarget.IsFilter(options.Target))
@@ -129,12 +72,6 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
             options = options with { FilterSdkDirectory = directory };
         }
 
-        if (!full && options.AllowSemanticReuse && CliIndexer.TryBuildAppend(options, writer, token) is { } fast)
-            return fast with
-            {
-                AdoptCommittedState = () => semanticSession.Adopt(fast.Snapshot.Graph.Generation, fast.SyncMode),
-                DiscardPreparedState = () => { }
-            };
         IndexSnapshot? previous = null;
         if (writer.CanReadSnapshot)
         {
@@ -146,20 +83,17 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
                     return await BuildCandidateAsync(options, null, null, directory, token, reader);
                 if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } sourcePlan
                     && sourcePlan.Generation == reader.Generation
-                    && (await CliIndexer.TryReuseSourceAsync(options, reader, sourcePlan, token)
-                        ?? await CliIndexer.TryApplyCallAsync(options, reader, sourcePlan, token)) is { } reused)
+                    && await CliIndexer.TryReuseSourceAsync(options, reader, sourcePlan, token) is { } reused)
                 {
                     semanticSession.Clear();
                     return reused;
                 }
+                if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: 1 } bodyPlan
+                    && bodyPlan.Generation == reader.Generation &&
+                    await CliIndexer.TryRefreshBody(options, reader, bodyPlan, semanticSession, token) is { } body)
+                    return body;
                 previous = !full && options.AllowSemanticReuse && options.Plan is { Rebuild: false, Changed.Length: > 0 } codePlan
                     && codePlan.Generation == reader.Generation ? reader.ForCodeUpdate(token) : reader.ForUpdate(false, token);
-                if (!full && options.AllowSemanticReuse && options.Plan is { Rebuild: false } edit &&
-                    edit.Generation == reader.Generation && await CliIndexer.TryInsertMemberAsync(options, edit, previous, token) is { } added)
-                {
-                    semanticSession.Clear();
-                    return added;
-                }
             }
             catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { }
         }
@@ -194,7 +128,7 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
         {
             var build = markdownReader is null
                 ? await CliIndexer.BuildForPublicationAsync(options, previous, token, null, null, candidate, semanticSession)
-                : await CliIndexer.BuildForPublicationAsync(options, null, token, null, preparedCache: candidate, markdownReader: markdownReader);
+                : await CliIndexer.BuildDocumentsAsync(options, markdownReader, token, candidate);
             var adopted = false;
             return build with
             {

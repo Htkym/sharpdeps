@@ -1,18 +1,20 @@
 namespace SharpDeps.Index;
 
-using SharpDeps.Analysis.Contracts.Harness;
 using System.Text.Json.Serialization;
-using System.Text.Json;
 
 /// <summary>The owner supplies a complete, bounded input manifest, including analysis configuration files.</summary>
 public sealed record IndexFile(string SourceId, string RelativePath, string Kind, string ContentHash,
     long ByteLength, int? Utf16Length, bool Deleted = false)
 {
     public long MtimeNs { get; init; }
+    internal bool IsStored => Kind is IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource;
 }
+public sealed record IndexReference(string Path, long MtimeNs, string ContentHash, long ByteLength);
 public sealed record IndexProject(string Name, string Path, string Tfm, byte[] CsprojHash, byte[] AssetsHash,
     byte[] ApiHash, byte[] BuildCache)
 {
+    public IndexReference[] References { get; init; } = [];
+    internal byte[] EncodeReferences() => Compress(IndexJson.Bytes(References));
     private readonly byte[] bytes = BuildCache;
     private readonly int? expandedLength;
 
@@ -42,26 +44,15 @@ public sealed record IndexReuseSymbol(string NodeId, string FullName, string Sho
         => symbols.OrderBy(s => s.FullName, StringComparer.Ordinal).ThenBy(s => s.NodeId, StringComparer.Ordinal)
             .ThenBy(s => s.VariantId, StringComparer.Ordinal).ThenBy(s => s.SourceId, StringComparer.Ordinal).ToArray();
 }
-public sealed record IndexSectionIdentity(string LocalKey, string Token, string? HeadingKey, string? BodyHash)
-{
-    internal bool WasAppendable { get; init; }
-}
-internal sealed record ParagraphProof(int Section, int Start, int Length, int Offset, int BodyStart, int BodyEnd);
-
+public sealed record IndexSectionIdentity(string LocalKey, string Token, string? HeadingKey, string? BodyHash);
 public sealed record IndexDocumentIdentity(Guid DocumentUuid, string RelativePath, string? ExplicitId,
     string ContentHash, string ScopeId, string ParserVersion, string ContractVersion, string ProfileId,
     string OptionsHash, IReadOnlyList<IndexSectionIdentity> Sections)
 {
-    internal bool LocalKeys { get; init; }
-    internal int? TailStart { get; init; }
-    internal int? MentionCount { get; init; }
-    internal int? HeadingStart { get; init; }
-    internal ParagraphProof[]? Paragraphs { get; init; }
     internal string[]? BindingNames { get; init; }
     internal string? BindingHash { get; init; }
     public string[] Diagnostics { get; init; } = [];
 }
-public sealed record IndexAlias(string Kind, string OldId, string NewId, string Reason, HarnessCertainty Certainty);
 /// <summary>Only explicitly selected search text is stored, never unrestricted source blobs.</summary>
 public sealed record IndexSearchText(string NodeId, string Name, string Signature, string Heading, string Body, string Path)
 {
@@ -83,55 +74,39 @@ public sealed record IndexPackageBody(string SourceId, string Body);
 /// <summary>Input kinds whose text is retained in the snapshot, not read from disk.</summary>
 public static class IndexFileKinds
 {
+    internal static int TrackedCount(IEnumerable<IndexFile> files) =>
+        files.Count(f => !f.Deleted && !f.IsStored);
+
     public const string GeneratedSource = "generatedSource";
     public const string PackageSource = "packageSource";
 }
-internal sealed record CallOwner(string Project, int Tree);
-internal sealed record CallEdits(string Profile, Dictionary<string,CallOwner> Owners, Dictionary<string,int> References);
-internal sealed record SourceEdits(Dictionary<string, SourceEditProof> Files, byte[] PackageInputs, CallEdits? Calls = null)
-{
-    internal SourceEdits After(IReadOnlyDictionary<string,string> hashes, SourceDelta? delta)
-    {
-        var calls = Calls;
-        if (calls != null && delta != null)
-        {
-            var counts = new Dictionary<string,int>(calls.References);
-            foreach (var item in delta.Added)
-                if (counts.ContainsKey(item.Node.Id)) counts[item.Node.Id]++;
-            foreach (var item in delta.Removed)
-                if (counts.ContainsKey(item.Node.Id) && --counts[item.Node.Id] < 0) throw new InvalidDataException();
-            calls = calls with { References = counts };
-        }
-        return this with { Files = Files.Where(p => !hashes.ContainsKey(p.Key)).ToDictionary(), Calls = calls };
-    }
-}
-internal sealed record SourceEditProof(string Hash, int[] Ranges, string? Project = null);
+internal sealed record SourceEdits(Dictionary<string, SourceEditProof> Files, byte[] PackageInputs,
+    Dictionary<string,string> Owners, string Profile);
+internal sealed record SourceEditProof(string Hash, int[] Ranges);
 public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<IndexFile> Files,
-    IReadOnlyList<IndexDocumentIdentity> Documents, IReadOnlyList<IndexAlias> Aliases,
+    IReadOnlyList<IndexDocumentIdentity> Documents,
     IReadOnlyList<IndexSearchText> SearchText,
     IReadOnlyList<IndexGeneratedBody>? GeneratedBodies = null,
     IReadOnlyList<IndexPackageBody>? PackageBodies = null)
 {
+    internal WorktreeDelta? Overlay { get; init; }
     internal IReadOnlyDictionary<string, string>? SourceLayouts { get; init; }
     internal SourceEdits? EditProofs { get; init; }
     internal IReadOnlyDictionary<string, string>? ReboundSources { get; init; }
-    internal SourceDelta? SourceDelta { get; init; }
-    internal bool HasSourceDeltas { get; init; }
-    internal MemberInsertion? Insertion { get; init; }
+    internal SourcePartition? SourcePartition { get; init; }
     internal bool ContentOnly { get; init; }
     internal long? DeferredSearchLength { get; init; }
     internal int? DeferredNodeCount { get; init; }
     internal (Dictionary<string, int> All, Dictionary<string, int> Documents)? MarkdownIds { get; init; }
     internal IReadOnlyList<HarnessEdge>? ProjectedRelations { get; init; }
     internal string? TrackedKey { get; init; }
+    internal Action? WatchGuard { get; init; }
     internal DocumentPartition? Partition { get; init; }
-    internal byte[]? MarkdownProof { get; init; }
-    internal Dictionary<string,MarkdownBindings.Target[]>? LiteralBindings { get; init; }
     internal HarnessGraphEnvelope? DocumentGraph { get; init; }
     internal int OmittedCodeNodes { get; init; }
     internal int TotalNodes => DeferredNodeCount ?? checked(Graph.Nodes.Count + OmittedCodeNodes);
     internal int? DeferredCodeEdges { get; init; }
-    internal int TotalEdges => checked(Graph.Edges.Count + DeferredCodeEdges.GetValueOrDefault());
+    internal int TotalEdges => checked(Graph.Edges.Count + DeferredCodeEdges.GetValueOrDefault() + (Partition?.Edges ?? 0));
     public IReadOnlyList<IndexProject> Projects { get; init; } = [];
     public IReadOnlyList<IndexReuseSymbol> Catalog { get; init; } = [];
     public IReadOnlyDictionary<string, long> ExternalInputs { get; init; } = new Dictionary<string, long>();

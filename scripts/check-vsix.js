@@ -1,8 +1,3 @@
-// Packs the extension and asserts what a user installs: the analyzer hosts and their
-// runtime files, the webview entry point and worker, the styles, and the licence notices
-// are present, while development-only material (sources, tests, schemas, plans, local
-// state) is not. Run with `npm run check:vsix`.
-
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -32,20 +27,23 @@ const REQUIRED = [
   'media/workers/elkLayout.worker.js',
   'media/styles/shell.css',
   'media/styles/graph.css',
-  'analyzer/bin/quick/code-map.dll',
-  'analyzer/bin/quick/code-map.runtimeconfig.json',
-  'analyzer/bin/quick/SharpDeps.Analysis.Quick.dll',
-  'analyzer/bin/semantic/sharpdeps-semantic-host.dll',
-  'analyzer/bin/semantic/sharpdeps-semantic-host.runtimeconfig.json',
-  'analyzer/bin/semantic/BuildHost-netcore/Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.dll',
-  'analyzer/bin/query/sharpdeps-query-host.dll',
-  'analyzer/bin/query/sharpdeps-query-host.runtimeconfig.json',
-  'analyzer/bin/query/SharpDeps.Query.dll',
-  'analyzer/bin/query/SharpDeps.Index.dll',
-  'analyzer/bin/query/Microsoft.Data.Sqlite.dll',
-  'analyzer/bin/query/SQLitePCLRaw.core.dll',
-  'analyzer/bin/query/SQLitePCLRaw.batteries_v2.dll',
-  'analyzer/bin/query/SQLitePCLRaw.provider.e_sqlite3.dll',
+  'analyzer/bin/cli/SharpDeps.Cli.dll',
+  'analyzer/bin/cli/SharpDeps.Cli.runtimeconfig.json',
+  'analyzer/bin/cli/SharpDeps.Cli.deps.json',
+  'analyzer/bin/cli/SharpDeps.Mcp.dll',
+  'analyzer/bin/cli/SharpDeps.Analysis.Markdown.dll',
+  'analyzer/bin/cli/SharpDeps.Index.dll',
+  'analyzer/bin/cli/Microsoft.Data.Sqlite.dll',
+  'analyzer/bin/cli/SQLitePCLRaw.core.dll',
+  'analyzer/bin/cli/SQLitePCLRaw.batteries_v2.dll',
+  'analyzer/bin/cli/SQLitePCLRaw.provider.e_sqlite3.dll',
+  'analyzer/bin/cli/Syntamark.dll',
+  ...['x64', 'arm64'].flatMap((arch) => [
+    'analyzer/bin/cli/runtimes/win-' + arch + '/native/e_sqlite3.dll',
+    'analyzer/bin/cli/runtimes/linux-' + arch + '/native/libe_sqlite3.so',
+    'analyzer/bin/cli/runtimes/linux-musl-' + arch + '/native/libe_sqlite3.so',
+    'analyzer/bin/cli/runtimes/osx-' + arch + '/native/libe_sqlite3.dylib'
+  ]),
   'resources/ELK-LICENSE.md',
   'resources/APACHE-2.0-LICENSE.txt',
   'resources/icon.png',
@@ -56,10 +54,10 @@ const REQUIRED = [
   'docs/guide.md',
   'docs/guide.ja.md',
   'docs/mcp.md',
+  'docs/mcp.ja.md',
   'docs/multihop-comparison-results.md',
   'docs/multihop-comparison-results.json',
   'docs/forced-verification-results.md',
-  'docs/agent-packages.md',
   'docs/context-reuse.md',
   'docs/metrics.md',
   'docs/process-observation.md',
@@ -91,9 +89,11 @@ const FORBIDDEN = [
   'out/extension.js.map',
   'media/app/entry.js.map',
   'media/workers/elkLayout.worker.js.map',
-  'analyzer/bin/quick/code-map.exe',
-  'analyzer/bin/semantic/sharpdeps-semantic-host.exe',
-  'analyzer/bin/query/sharpdeps-query-host.exe'
+  'analyzer/bin/quick/',
+  'analyzer/bin/semantic/',
+  'analyzer/bin/query/',
+  'analyzer/bin/cli/SharpDeps.Query.dll',
+  'analyzer/bin/cli/SharpDeps.Analysis.Quick.dll'
 ];
 
 async function main() {
@@ -115,19 +115,16 @@ async function main() {
     });
   });
   const missing = REQUIRED.filter((entry) => !entries.includes(entry));
-  const toolOnlyRuntimeEntries = entries.filter((entry) =>
-    /(?:^|\/)(?:Syntamark|YamlDotNet)\.dll$/i.test(entry)
-  );
   const leaked = [
     ...FORBIDDEN.filter((entry) =>
       entries.some((name) => (entry.endsWith('/') ? name.startsWith(entry) : name === entry))
-    ),
-    ...toolOnlyRuntimeEntries
+    )
   ];
 
   const identity = await checkVsix(vsixPath);
   const report = {
     version: identity.version,
+    syntamark: identity.syntamark,
     checkedAt: new Date().toISOString(),
     vsix: path.basename(vsixPath),
     bytes: fs.statSync(vsixPath).size,
@@ -136,10 +133,9 @@ async function main() {
       .update(fs.readFileSync(vsixPath))
       .digest('hex'),
     packagedEntries: entries.length,
-    toolOnlyRuntimeEntries,
     required: REQUIRED.map((entry) => ({ entry, present: entries.includes(entry) })),
     forbidden: FORBIDDEN.map((entry) => ({ entry, present: leaked.includes(entry) })),
-    ok: missing.length === 0 && leaked.length === 0
+    ok: missing.length === 0 && leaked.length === 0 && fs.statSync(vsixPath).size <= 30_000_000
   };
 
   const evidenceDirectory = path.join(repoRoot, '.local', 'verification');

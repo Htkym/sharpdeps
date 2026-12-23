@@ -1,117 +1,92 @@
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import Ajv2020 from 'ajv/dist/2020';
-import { describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { expect, it } from 'vitest';
 
-type JsonObject = Record<string, unknown>;
-type QueryItem = JsonObject & { edge?: JsonObject };
-type QueryFixture = {
-  snapshot: JsonObject;
-  items: QueryItem[];
-  candidates: QueryItem[];
-  unresolved: QueryItem[];
-};
-
-const schema = JSON.parse(
-  fs.readFileSync(path.join(process.cwd(), 'docs/schemas/cli-response-v1.schema.json'), 'utf8')
-) as object;
-const fixture = JSON.parse(
-  fs.readFileSync(
-    path.join(process.cwd(), 'tests/fixtures/cli-response/enriched-query.json'),
-    'utf8'
-  )
-) as QueryFixture;
-const validate = new Ajv2020({ allErrors: true, strict: false, validateFormats: false }).compile(
-  schema
-);
-
-function metadata(
-  reply: QueryFixture,
-  key: 'extensionBinding' | 'httpGetDeclaration',
-  state: 'Saved' | 'Omitted'
-): JsonObject {
-  const edge = [...reply.items, ...reply.candidates, ...reply.unresolved]
-    .map((item) => item.edge)
-    .find((candidate) => (candidate?.[key] as JsonObject | undefined)?.state === state);
-  if (!edge) {
-    throw new Error(`Fixture lacks ${key}/${state}`);
+it('keeps overloaded symbols addressable across compact CLI replies and protects source text', () => {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'sharpdeps-cli-contract-'));
+  const cli = process.env.SHARPDEPTS_E2E_CLI ?? path.resolve('analyzer/bin/cli/SharpDeps.Cli.dll');
+  const dotnet = process.env.DOTNET_HOST_PATH ?? 'dotnet';
+  const options = { cwd: root, encoding: 'utf8' as const, windowsHide: true, timeout: 60000 };
+  const requestId = 'req_contract';
+  const run = (expectedExit: number, ...argv: string[]) => {
+    const result = spawnSync(
+      dotnet,
+      [cli, ...argv, '--json', '--root', root, '--request-id', requestId],
+      options
+    );
+    if (result.error) throw result.error;
+    expect(result.status, result.stdout + result.stderr).toBe(expectedExit);
+    return JSON.parse(result.stdout);
+  };
+  try {
+    fs.writeFileSync(
+      path.join(root, 'NuGet.Config'),
+      '<configuration><packageSources><clear/></packageSources></configuration>'
+    );
+    fs.writeFileSync(
+      path.join(root, 'App.csproj'),
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>'
+    );
+    fs.writeFileSync(
+      path.join(root, 'Catalog.cs'),
+      [
+        'namespace Shop;',
+        'public static class Catalog {',
+        '  public static string Price(int id) => "priced-by-id";',
+        '  public static string Price(string name) => "priced-by-name";',
+        '}'
+      ].join('\n')
+    );
+    execFileSync(dotnet, ['restore', 'App.csproj', '--verbosity', 'quiet'], options);
+    const sync = run(0, 'sync', '--trusted', '--quiet');
+    expect(sync).toMatchObject({ requestId, epoch: 1, syncMode: 'tier2-full' });
+    const located = run(0, 'locate', 'Shop.Catalog.Price');
+    const symbol = {
+      name: 'Price',
+      fullName: 'Shop.Catalog.Price',
+      kind: 'method',
+      path: 'Catalog.cs'
+    };
+    expect(located).toMatchObject({ epoch: sync.epoch, mode: 'local', truncated: false });
+    expect(located.results).toHaveLength(2);
+    expect(located.results).toEqual(
+      expect.arrayContaining(
+        [3, 4].map((startLine) =>
+          expect.objectContaining({ ...symbol, startLine, endLine: startLine })
+        )
+      )
+    );
+    const [first, second] = located.results;
+    expect(first.sid).not.toEqual(second.sid);
+    const reference = '#' + first.sid;
+    expect(located.text).toContain(reference);
+    const denied = run(5, 'read', reference);
+    expect(denied).toMatchObject({
+      command: 'read',
+      requestId,
+      errors: [{ code: 'WORKSPACE_UNTRUSTED' }]
+    });
+    const inspected = run(0, 'inspect', reference);
+    expect(inspected.results).toEqual([first]);
+    const map = run(0, 'relations', '--map');
+    expect(map).toMatchObject({
+      generation: sync.epoch,
+      workspaceId: sync.workspaceId,
+      snapshotId: sync.snapshotId
+    });
+    for (const reply of [denied, located, inspected, map]) {
+      const payload = JSON.stringify(reply);
+      expect(payload).not.toContain('priced-by-');
+      expect(payload).not.toContain(JSON.stringify(root).slice(1, -1));
+    }
+    const read = run(0, 'read', reference, '--trusted');
+    expect(read).toMatchObject({ epoch: sync.epoch, results: [first], truncated: false });
+    const marker = (line: number) => (line === 3 ? 'priced-by-id' : 'priced-by-name');
+    expect(read.text).toContain(marker(first.startLine));
+    expect(read.text).not.toContain(marker(second.startLine));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
-  return edge[key] as JsonObject;
-}
-
-const invalidCases: [string, (reply: QueryFixture) => void][] = [
-  [
-    'unknown edge field',
-    (reply) => {
-      reply.items[0].edge!.unexpected = true;
-    }
-  ],
-  [
-    'unknown metadata field',
-    (reply) => {
-      metadata(reply, 'extensionBinding', 'Saved').unexpected = true;
-    }
-  ],
-  [
-    'unknown metadata state',
-    (reply) => {
-      metadata(reply, 'httpGetDeclaration', 'Saved').state = 'Unknown';
-    }
-  ],
-  [
-    'missing saved field',
-    (reply) => {
-      delete metadata(reply, 'extensionBinding', 'Saved').constructedMethodDisplay;
-    }
-  ],
-  [
-    'saved field on omitted metadata',
-    (reply) => {
-      metadata(reply, 'httpGetDeclaration', 'Omitted').template = '';
-    }
-  ],
-  [
-    'unknown omission reason',
-    (reply) => {
-      metadata(reply, 'extensionBinding', 'Omitted').omissionReason = 'unknown';
-    }
-  ],
-  [
-    'overlong binding display',
-    (reply) => {
-      metadata(reply, 'extensionBinding', 'Saved').receiverTypeDisplay = 'x'.repeat(1025);
-    }
-  ],
-  [
-    'overlong HttpGet template',
-    (reply) => {
-      metadata(reply, 'httpGetDeclaration', 'Saved').template = 'x'.repeat(1025);
-    }
-  ]
-];
-
-describe('CLI response schema', () => {
-  it('accepts the actual C#-serialized enriched query fixture', () => {
-    expect(metadata(fixture, 'httpGetDeclaration', 'Saved').template).toBe('');
-    expect(validate(fixture), JSON.stringify(validate.errors)).toBe(true);
-  });
-
-  it('accepts legacy replies without optional metadata', () => {
-    const reply = structuredClone(fixture);
-    delete reply.snapshot.namespaceBrowseVersion;
-    for (const item of [...reply.items, ...reply.candidates, ...reply.unresolved]) {
-      delete item.resultKind;
-      if (item.edge) {
-        delete item.edge.extensionBinding;
-        delete item.edge.httpGetDeclaration;
-      }
-    }
-    expect(validate(reply), JSON.stringify(validate.errors)).toBe(true);
-  });
-
-  it.each(invalidCases)('rejects %s', (_, mutate) => {
-    const reply = structuredClone(fixture);
-    mutate(reply);
-    expect(validate(reply), JSON.stringify(validate.errors)).toBe(false);
-  });
-});
+}, 120000);

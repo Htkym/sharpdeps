@@ -1,79 +1,13 @@
 {
   "format": "sharpdeps-markdown-runtime-pin",
-  "schemaVersion": 1,
-  "componentVersion": "3.0.0",
-  "sourceCommit": "41d47084b7bf20dccafce107601fecc272a04ca6",
-  "canonicalSourceHash": "c6ffb49e460f994f09393424c605fbd075cd3d3ded13e6964a51144f0c2365dd",
-  "parserVersion": "1/c6ffb49e460f994f09393424c605fbd075cd3d3ded13e6964a51144f0c2365dd",
-  "contractVersion": "2.0",
-  "profileId": "lithosharp-markdown/1",
-  "dependencies": [],
-  "artifacts": {
-    "runtime": {
-      "packageId": "Syntamark",
-      "componentVersion": "3.0.0",
-      "fileName": "Syntamark.3.0.0.nupkg",
-      "sha256": "f140c7857d5b4975599dbe36fbe7c3d67a9a72d94eedcceb6839aadf6fcb0350",
-      "byteLength": 777923,
-      "assemblySha256": {
-        "net10.0": "6210725b376143e750e403daa6f2f79c276dc811880fcb668fe7992826f2d59f",
-        "net11.0": "b48739f3753eb4e98827a49c21913957e57c1cac50be159df834cb6407b17c6a"
-      }
-    },
-    "source": {
-      "packageId": "Syntamark.Source",
-      "componentVersion": "3.0.0",
-      "fileName": "Syntamark.Source.3.0.0.nupkg",
-      "sha256": "31e4fbdd15c364ca8cabef56a0c97cd0c89dcc491f3e70464979a9b2a75d5a6a",
-      "byteLength": 552989
-    }
-  },
-  "sourceRepository": {
-    "kind": "git",
-    "url": "https://github.com/Htkym/syntamark",
-    "component": "Syntamark",
-    "historyMap": "eng/markdown/source-history.json"
-  },
-  "sourceHistory": {
-    "origin": "https://github.com/Htkym/lithosharp",
-    "originCanonicalCommit": "ccd165a1fd0eff9cb7b54004c8b472547ba74e8e",
-    "migration": [
-      {
-        "originalCommit": "1c242a986f9d80f188b6c3c8459c4a41cd3e0347",
-        "newCommit": "63ed7a166fbf3b5260816964801fe5c950234780"
-      },
-      {
-        "originalCommit": "d3f9b272a92ce484f9ee29c60f697b9dbcaf2edb",
-        "newCommit": "4b40d41301c585268394ed29b9edf644235c2e70"
-      },
-      {
-        "originalCommit": "0eeffe2ddf389b05c2b0937608bd51b70562b73e",
-        "newCommit": "88d79d616539a09da50d504c91f2a92285250dea"
-      },
-      {
-        "originalCommit": "aef618b6031ac26485f7b4e457a885aa9de471f5",
-        "newCommit": "c956a140cffb0d9bb407494855a6fd3559d404d2"
-      },
-      {
-        "originalCommit": "41f80208cd7256421f84dcb927a7d34308704a91",
-        "newCommit": "bc5eef76a7401c1a696816b85925d52525c7a893"
-      },
-      {
-        "originalCommit": "1c5cc789ba389ff6abbbfa5c501a3a833d54d30c",
-        "newCommit": "c52c296412155a1e3a73238e4d89285917678ffd"
-      },
-      {
-        "originalCommit": "00d18f770afc529949429ff4ab6b9e59432d870b",
-        "newCommit": "30fc2022c4119afb5a81b3c5b054c622244bcdc6"
-      },
-      {
-        "originalCommit": "15edc2765198e48ba9200bae8d3fd6d4ae127eb8",
-        "newCommit": "b3471517823db4576e27d4cc5aa63fd697f931f0"
-      },
-      {
-        "originalCommit": "230f02391614d083acf43a14e4493902b643a0b0",
-        "newCommit": "f60dbc51d4bd487282ef76b79128565e25875ce4"
-      }
-    ]
-  }
+  "schemaVersion": 2,
+  "packageId": "Syntamark",
+  "componentVersion": "4.0.1",
+  "source": "https://api.nuget.org/v3/index.json",
+  "sourceCommit": "e7146561a5e7bbcbb110e6bef3cd26b910257728",
+  "contentHash": "dMashh+TX6fspQI9FBIGQmYiu+HYHzqXgPn/pLynqMpLaLAFvba3LOMSWRg+1JuhnzKOEMRp7cyfBkCH6EXDpA==",
+  "byteLength": 527497,
+  "sha256": "d07b62298ebc5296232904454591b9f2a7ad85a143c6be69cd5340e501f39da8",
+  "targetFramework": "net11.0",
+  "assemblySha256": "5259097696877c6bf0d9764303a414eed4d6108e86b858f49bdb6619a5c96ae3"
 }

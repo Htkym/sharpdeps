@@ -1,0 +1,47 @@
+using System.Text;
+using SharpDeps.Index;
+
+namespace SharpDeps.Analysis.Tests;
+
+public sealed class UnionQueryTests
+{
+    [Fact]
+    public void SavedSymbolsKeepQualifiedNamesAndBothExactUnionCaseSpans()
+    {
+        const string declaration = "public union Result(Ok, Error);";
+        const string source = "namespace ReportFixture;\npublic sealed record Ok(int Value);\npublic sealed record Error(string Message);\n"
+            + declaration;
+        var token = TestContext.Current.CancellationToken;
+        using var sources = new TestSources();
+        var (input, documents, index, resolver) = sources.Analyze([("Cases.cs", source)], assembly: "Fixture", variant: "fixture");
+        var evidence = new DeclarationDependencyCollector(resolver, documents, index, "fixture").Collect([input], token);
+        var workspace = Guid.NewGuid();
+        var project = HarnessIdentity.ProjectId(workspace, "Fixture.csproj");
+        var graph = HarnessGraphProjector.Project(workspace, "union-fixture", 1, HarnessCoverage.CompleteWithinScope,
+            [new("fixture", project, "Fixture", "net11.0", "Debug")], index,
+            evidence, new(0, 0, 0, 0), token);
+        var document = Assert.Single(index.Documents);
+        var snapshot = new IndexSnapshot(graph,
+            [new(document.Id, document.RelativePath, "source", document.ContentHash, Encoding.UTF8.GetByteCount(source), source.Length)],
+            [], graph.Nodes.Select(node => new IndexSearchText(node.Id, node.Name, node.Signature ?? "", "", "", "")).ToArray());
+        var indexPath = Path.Combine(sources.Root, ".sharpdeps", "index.sqlite");
+        using (var writer = IndexWriter.Open(sources.Root, indexPath, workspace, isTrusted: true))
+            writer.WriteFull(snapshot, token);
+        using var reader = IndexReader.Open(indexPath, workspace, token);
+        var saved = reader.Snapshot(token).Graph;
+        var union = Assert.Single(saved.Nodes, n => n.Name == "ReportFixture.Result");
+        var location = Assert.Single(saved.SymbolOccurrences, o => o.LogicalSymbolId == union.Id).Location!;
+        Assert.Equal(document.Id, location.SourceId);
+        Assert.Equal(source.IndexOf(declaration, StringComparison.Ordinal), location.RawSpan!.Value.Start);
+        Assert.Equal(declaration.Length, location.RawSpan.Value.Length);
+        foreach (var name in new[] { "Ok", "Error" })
+        {
+            var target = Assert.Single(saved.Nodes, n => n.Name == "ReportFixture." + name);
+            var edge = Assert.Single(saved.Edges, e =>
+                e.SourceNodeId == union.Id && e.TargetNodeId == target.Id && e.Kind == "signature");
+            Assert.Equal(document.Id, edge.Evidence!.SourceId);
+            var span = edge.Evidence.RawSpan!.Value;
+            Assert.Equal(name, source.Substring(span.Start, span.Length));
+        }
+    }
+}

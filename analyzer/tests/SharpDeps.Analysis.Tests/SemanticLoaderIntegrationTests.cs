@@ -1,10 +1,3 @@
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Analysis.Roslyn.Evidence;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Quick;
-using Xunit;
-
 namespace SharpDeps.Analysis.Tests;
 
 /// <summary>
@@ -16,39 +9,23 @@ namespace SharpDeps.Analysis.Tests;
 public sealed class SemanticLoaderIntegrationTests
 {
     [Fact]
-    public async Task PreservesWebKindsFromSdkAttributesAndImportsInBothReports()
+    public async Task PreservesWebKindsFromSdkAttributesAndImports()
     {
         var target = TestPaths.Fixture("project-kinds", "ProjectKinds.slnx");
-        var load = await SemanticLoader.LoadAsync(new SemanticLoadOptions(target));
-        var root = Path.GetDirectoryName(target)!;
-        var index = SymbolIndexBuilder.Build(Identity.WorkspaceRootId(root), root,
-            load.Report.Variants.Select(variant => new SymbolIndexInput(
-                variant.VariantKey, variant.ProjectName, load.Compilations[variant.VariantKey])).ToArray());
-        var semantic = SemanticReportWriter.Write(load, index, [], new OperationCollectionStats(0, 0, 0, 0),
-            DateTimeOffset.UtcNow, target).Snapshot;
-        var quick = await QuickAnalyzer.AnalyzeAsync(target, 60, 200);
+        var load = await SemanticLoader.LoadAsync(new SemanticLoadOptions(target), TestContext.Current.CancellationToken);
         foreach (var name in new[] { "WebAttribute", "WebImport", "WebSupport" })
         {
             var expected = name == "WebSupport" ? "library" : "web";
             Assert.Equal(expected, load.Report.Variants.Single(variant => variant.ProjectName == name).Kind);
-            Assert.Equal(expected, semantic.Projects.Single(project => project.Name == name).Kind);
-            Assert.Equal(expected, quick.Projects.Single(project => project.Name == name).Kind);
         }
     }
 
-    private static readonly string RepositoryRoot = FindRepositoryRoot();
-
-    static SemanticLoaderIntegrationTests()
-    {
-        Assert.True(
-            SemanticEnvironment.TryRegister(RepositoryRoot, out var reason),
-            reason ?? "MSBuild registration failed.");
-    }
+    static SemanticLoaderIntegrationTests() => SemanticFixture.RegisterMSBuild();
 
     [Fact]
     public async Task LoadsMultiTargetedVariantsSeparately()
     {
-        var report = await LoadAsync("semantic-baseline/SemanticBaseline.sln");
+        var report = await LoadAsync();
 
         var domainVariants = report.Variants
             .Where(variant => variant.ProjectName.StartsWith("Domain", StringComparison.Ordinal))
@@ -64,7 +41,7 @@ public sealed class SemanticLoaderIntegrationTests
     [Fact]
     public async Task ResolvesReferenceToTheCompatibleVariant()
     {
-        var report = await LoadAsync("semantic-baseline/SemanticBaseline.sln");
+        var report = await LoadAsync();
 
         var applicationToDomain = report.References.Single(reference =>
             reference.SourceProjectName == "Application" && reference.TargetProjectName.StartsWith("Domain", StringComparison.Ordinal));
@@ -77,7 +54,7 @@ public sealed class SemanticLoaderIntegrationTests
         Assert.Equal("net10.0", infrastructureToDomain.TargetTargetFramework);
         Assert.Equal("exact", infrastructureToDomain.Resolution);
 
-        Assert.Equal(0, report.Coverage.Unresolved);
+        Assert.Equal(0, report.UnresolvedReferences);
     }
 
     [Fact]
@@ -88,8 +65,8 @@ public sealed class SemanticLoaderIntegrationTests
         var load = await SemanticLoader.LoadAsync(new(target)
         {
             SelectedProjectPaths = new HashSet<string> { application },
-            SelectedTargetFramework = "net8.0"
-        });
+            TargetFrameworks = new Dictionary<string, string> { [application] = "net8.0" }
+        }, TestContext.Current.CancellationToken);
 
         Assert.Collection(load.Report.Variants.OrderBy(v => v.ProjectName),
             owner => Assert.Equal(("Application", "net8.0"), (owner.ProjectName, owner.TargetFramework)),
@@ -101,8 +78,8 @@ public sealed class SemanticLoaderIntegrationTests
     [Fact]
     public async Task EvaluatesConditionalProjectReferencesPerConfiguration()
     {
-        var debug = await LoadAsync("semantic-baseline/SemanticBaseline.sln", configuration: "Debug");
-        var release = await LoadAsync("semantic-baseline/SemanticBaseline.sln", configuration: "Release");
+        var debug = await LoadAsync(configuration: "Debug");
+        var release = await LoadAsync(configuration: "Release");
 
         Assert.DoesNotContain(
             debug.References,
@@ -115,40 +92,19 @@ public sealed class SemanticLoaderIntegrationTests
     [Fact]
     public async Task UsesTheEvaluatedCompileItems()
     {
-        var report = await LoadAsync("semantic-baseline/SemanticBaseline.sln");
-
-        var infrastructure = report.Variants.Single(variant => variant.ProjectName == "Infrastructure");
-        Assert.True(
-            infrastructure.DocumentCount > 0,
-            "The evaluated compile items must include at least one document.");
-        Assert.Contains(
-            infrastructure.Documents,
-            document => document.EndsWith("shared/Shared.cs", StringComparison.OrdinalIgnoreCase));
-        Assert.DoesNotContain(
-            infrastructure.Documents,
-            document => document.EndsWith("Removed.cs", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(
-            infrastructure.Documents,
-            document => document.EndsWith("OrderStore.cs", StringComparison.OrdinalIgnoreCase));
-    }
-
-    [Fact]
-    public async Task RecordsTheEnvironmentThatWasUsed()
-    {
-        var report = await LoadAsync("semantic-baseline/SemanticBaseline.sln");
-
-        Assert.False(string.IsNullOrWhiteSpace(report.Environment.SdkVersion));
-        Assert.False(string.IsNullOrWhiteSpace(report.Environment.MsBuildVersion));
-        Assert.False(string.IsNullOrWhiteSpace(report.Environment.RoslynVersion));
-        Assert.False(string.IsNullOrWhiteSpace(report.Environment.HostRuntimeVersion));
-        Assert.EndsWith("global.json", report.Environment.GlobalJsonPath ?? string.Empty, StringComparison.Ordinal);
-        Assert.Equal("10.0.404", report.Environment.GlobalJsonSdkVersion);
+        var load = await SemanticFixture.LoadAsync();
+        var infrastructure = load.Report.Variants.Single(variant => variant.ProjectName == "Infrastructure");
+        var paths = load.Compilations[infrastructure.VariantKey].SyntaxTrees
+            .Select(tree => tree.FilePath.Replace('\\', '/')).ToArray();
+        Assert.Contains(paths, path => path.EndsWith("shared/Shared.cs", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(paths, path => path.EndsWith("Removed.cs", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(paths, path => path.EndsWith("OrderStore.cs", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
     public async Task ReportsGeneratedDocumentsWithoutFailing()
     {
-        var load = await LoadResultAsync("semantic-baseline/SemanticBaseline.sln");
+        var load = await SemanticFixture.LoadAsync();
         var report = load.Report;
 
         Assert.All(
@@ -195,7 +151,7 @@ public sealed class SemanticLoaderIntegrationTests
         // generator reference is analyzer-only (ReferenceOutputAssembly=false), so the
         // workspace exposes it as a project of the graph but not as a reference edge.
         Assert.Equal(3, slnx.References.Count);
-        Assert.Equal(0, slnx.Coverage.Unresolved);
+        Assert.Equal(0, slnx.UnresolvedReferences);
 
         var singleProject = await LoadAsync("semantic-baseline/src/Infrastructure/Infrastructure.csproj");
         Assert.Contains(singleProject.Variants, variant => variant.ProjectName == "Infrastructure");
@@ -208,11 +164,11 @@ public sealed class SemanticLoaderIntegrationTests
     [Fact]
     public async Task BaselineFixtureLoadsWithoutCompilationErrors()
     {
-        var report = await LoadAsync("semantic-baseline/SemanticBaseline.sln");
+        var report = await LoadAsync();
 
         Assert.All(report.Variants, variant => Assert.Equal(0, variant.ErrorDiagnosticCount));
         Assert.Empty(report.Diagnostics);
-        Assert.Equal(0, report.Coverage.Unresolved);
+        Assert.Equal(0, report.UnresolvedReferences);
 
         // The transitive-reference note is informational: it describes an adjustment
         // the loader made, not a failure of the target.
@@ -224,7 +180,7 @@ public sealed class SemanticLoaderIntegrationTests
     [Fact]
     public async Task AddsTheTransitiveReferencesTheCompilerWouldSee()
     {
-        var report = await LoadAsync("semantic-baseline/SemanticBaseline.sln");
+        var report = await LoadAsync();
 
         var testProject = report.Variants.Single(variant => variant.ProjectName == "Infrastructure.Tests");
         Assert.True(
@@ -239,10 +195,10 @@ public sealed class SemanticLoaderIntegrationTests
     [Fact]
     public async Task DoesNotModifyTheAnalyzedSources()
     {
-        var fixtureRoot = Path.Combine(TestPaths.RepositoryRoot, "tests", "fixtures", "semantic-baseline");
+        var fixtureRoot = TestPaths.Fixture("semantic-baseline");
         var before = SnapshotSourceFiles(fixtureRoot);
 
-        await LoadAsync("semantic-baseline/SemanticBaseline.sln");
+        await LoadAsync();
 
         var after = SnapshotSourceFiles(fixtureRoot);
         Assert.Equal(before, after);
@@ -267,8 +223,8 @@ public sealed class SemanticLoaderIntegrationTests
     [Fact]
     public async Task ReportsTheProfileItActuallyUsed()
     {
-        var debug = await LoadAsync("semantic-baseline/SemanticBaseline.sln", configuration: "Debug");
-        var release = await LoadAsync("semantic-baseline/SemanticBaseline.sln", configuration: "Release");
+        var debug = await LoadAsync(configuration: "Debug");
+        var release = await LoadAsync(configuration: "Release");
 
         Assert.Equal("Debug", debug.Profile.Configuration);
         Assert.Null(debug.Profile.Platform);
@@ -303,40 +259,30 @@ public sealed class SemanticLoaderIntegrationTests
     }
 
     [Fact]
+    public async Task WorkspaceFailuresPreserveAllDiagnosticsAndIdentifyMissingProjects()
+    {
+        using var workspace = new Microsoft.CodeAnalysis.AdhocWorkspace();
+        var project = Path.Combine(TestPaths.RepositoryRoot, "Missing.csproj");
+        ProbeDiagnostic[] diagnostics = [new("Warning", "SDK warning"), new("Failure", $"Could not load '{project}'.")];
+        var load = await SemanticLoader.EvaluateAsync(workspace.CurrentSolution, new(project), diagnostics,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(diagnostics, load.Report.Diagnostics);
+        Assert.Contains(load.Report.Limitations, limitation => limitation is { Code: "semantic.workspaceDiagnostics", Count: 2 });
+        var failed = Assert.Single(load.Report.Variants);
+        Assert.Equal(project, failed.ProjectPath);
+        Assert.Equal(diagnostics[1].Message, failed.FailureReason);
+        Assert.Equal("failed", failed.LoadState);
+        Assert.Empty(load.Compilations);
+    }
+
+    [Fact]
     public async Task FailsCleanlyForAMissingTarget()
     {
         await Assert.ThrowsAsync<FileNotFoundException>(
-            () => SemanticLoader.LoadAsync(new SemanticLoadOptions("does-not-exist.sln")));
+            () => SemanticLoader.LoadAsync(new SemanticLoadOptions("does-not-exist.sln"), TestContext.Current.CancellationToken));
     }
 
-    private static async Task<SemanticProbeReport> LoadAsync(string relativeTarget, string configuration = "Debug")
-    {
-        var load = await LoadResultAsync(relativeTarget, configuration);
-        return load.Report;
-    }
-
-    private static async Task<SemanticLoadResult> LoadResultAsync(
-        string relativeTarget,
-        string configuration = "Debug")
-    {
-        var target = Path.Combine(RepositoryRoot, "tests", "fixtures", relativeTarget.Replace('/', Path.DirectorySeparatorChar));
-        Assert.True(File.Exists(target), $"Fixture not found: {target}");
-        return await SemanticLoader.LoadAsync(new SemanticLoadOptions(target, configuration));
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            if (Directory.Exists(Path.Combine(directory.FullName, "tests", "fixtures", "semantic-baseline")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        throw new InvalidOperationException("Repository root could not be located from the test output directory.");
-    }
+    private static async Task<SemanticProbeReport> LoadAsync(string target = SemanticFixture.Baseline, string configuration = "Debug")
+        => (await SemanticFixture.LoadAsync(target, configuration)).Report;
 }

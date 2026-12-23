@@ -2,26 +2,19 @@ namespace SharpDeps.Index.Tests;
 
 using System.Collections;
 using System.Security.Cryptography;
-using System.Text;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Analysis.Core.Identity;
-using Xunit;
 
 public sealed class IndexReadCancellationTests
 {
     [Fact]
-    public async Task CancellingDocumentPreparationReleasesTheReadConnection()
+    public void CancellingInputLoadingReleasesTheReadConnection()
     {
         using var fixture = new Fixture();
         using (var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Workspace, true))
-            writer.Commit(IndexStage.Create(fixture.Snapshot), TestContext.Current.CancellationToken);
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        var inputs = SyncInputs.Load(fixture.IndexPath, Task.FromResult(fixture.Workspace), _ =>
-        {
-            cancellation.Cancel();
-            return "Guide.md";
-        }, cancellation.Token);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => inputs.PendingDocument!);
+            writer.WriteFull(fixture.Snapshot, TestContext.Current.CancellationToken);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            SyncInputs.Load(fixture.IndexPath, fixture.Workspace, cancellation.Token));
         using var exclusive = File.Open(fixture.IndexPath, FileMode.Open, FileAccess.Read, FileShare.None);
     }
 
@@ -30,7 +23,7 @@ public sealed class IndexReadCancellationTests
     {
         using var fixture = new Fixture();
         using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Workspace, true);
-        writer.Commit(IndexStage.Create(fixture.Snapshot));
+        writer.WriteFull(fixture.Snapshot, TestContext.Current.CancellationToken);
         var database = ReadShared(fixture.IndexPath);
         var wal = ReadShared(fixture.IndexPath + "-wal");
         using var cancellation = new CancellationTokenSource();
@@ -129,9 +122,9 @@ public sealed class IndexReadCancellationTests
             var graph = new HarnessGraphEnvelope(HarnessGraphContract.Format, HarnessGraphContract.SchemaVersion,
                 HarnessGraphContract.IdentityVersion, workspaceId, "cancel-fixture", 1, HarnessCoverage.CompleteWithinScope,
                 [], [new(workspaceId, HarnessNodeKind.Workspace, "Fixture", null, null),
-                    new("file-App", HarnessNodeKind.SourceFile, "Before", workspaceId, location)], [], [], [], null);
+                    new("file-App", HarnessNodeKind.SourceFile, "Before", workspaceId, location)], [], [], null);
             return new(graph, [new("App.cs", "App.cs", "source", hash, Utf8.GetByteCount(Source), Source.Length)],
-                [], [], [new("file-App", "Before", "", "", "", "App.cs")]);
+                [], [new("file-App", "Before", "", "", "", "App.cs")]);
         }
         public void Dispose()
         {

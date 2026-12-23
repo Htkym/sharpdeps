@@ -1,22 +1,16 @@
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
-using Microsoft.CodeAnalysis;
-using System.Security.Cryptography;
-using System.Text;
-
 public static class PublicApiHashBuilder
 {
     private static readonly SymbolDisplayFormat Signature = new(
         typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
         genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters | SymbolDisplayGenericsOptions.IncludeTypeConstraints
             | SymbolDisplayGenericsOptions.IncludeVariance,
-        memberOptions: SymbolDisplayMemberOptions.IncludeContainingType | SymbolDisplayMemberOptions.IncludeType
+        memberOptions: SymbolIndexBuilder.SignatureMembers
             | SymbolDisplayMemberOptions.IncludeAccessibility | SymbolDisplayMemberOptions.IncludeModifiers
-            | SymbolDisplayMemberOptions.IncludeParameters | SymbolDisplayMemberOptions.IncludeRef
             | SymbolDisplayMemberOptions.IncludeConstantValue | SymbolDisplayMemberOptions.IncludeExplicitInterface,
-        parameterOptions: SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeName
-            | SymbolDisplayParameterOptions.IncludeParamsRefOut | SymbolDisplayParameterOptions.IncludeDefaultValue
-            | SymbolDisplayParameterOptions.IncludeExtensionThis,
+        parameterOptions: SymbolIndexBuilder.SignatureParameters | SymbolDisplayParameterOptions.IncludeName
+            | SymbolDisplayParameterOptions.IncludeDefaultValue | SymbolDisplayParameterOptions.IncludeExtensionThis,
         propertyStyle: SymbolDisplayPropertyStyle.ShowReadWriteDescriptor,
         miscellaneousOptions: SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier
             | SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers);
@@ -36,8 +30,8 @@ public static class PublicApiHashBuilder
     internal static AddedMembers? NewMembers(Compilation compilation, byte[] priorHash,
         IReadOnlySet<string> priorNames, CancellationToken token, ISymbol? inserted = null)
     {
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        var baseTypes = new HashSet<string>(StringComparer.Ordinal);
+        var names = new HashSet<string>();
+        var baseTypes = new HashSet<string>();
         var skipped = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         var types = SymbolIndexBuilder.EnumerateTypes(compilation.Assembly.GlobalNamespace).ToArray();
         foreach (var type in types)

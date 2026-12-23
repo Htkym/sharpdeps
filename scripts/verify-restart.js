@@ -2,7 +2,7 @@
 // VS Code processes, a dedicated profile, and actual keyboard interaction.
 const fs = require('node:fs'),
   path = require('node:path'),
-  { spawn } = require('node:child_process');
+  { spawn, execFileSync } = require('node:child_process');
 const { chromium, expect } = require('@playwright/test');
 const repo = path.resolve(__dirname, '..'),
   profile = path.join(repo, '.local/e2e-restart-final');
@@ -12,15 +12,38 @@ const executable =
 const report = { checkedAt: new Date().toISOString(), results: [] };
 const output = path.join(repo, '.local/verification/sd-030-restart.json');
 fs.mkdirSync(path.dirname(output), { recursive: true });
-const runs = () => {
-  const dir = path.join(profile, 'User/globalStorage/htkym.sharpdeps/runs');
-  return fs.existsSync(dir)
-    ? fs
-        .readdirSync(dir)
-        .filter((n) => n.startsWith('sharpdeps-run-'))
-        .sort()
-    : [];
-};
+const workspace = path.join(profile, 'workspace');
+fs.mkdirSync(workspace, { recursive: true });
+fs.mkdirSync(path.join(repo, '.local', 'sd-030'), { recursive: true });
+fs.writeFileSync(
+  path.join(workspace, 'Restart.csproj'),
+  '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>'
+);
+fs.writeFileSync(path.join(workspace, 'Core.cs'), 'public sealed class Core {}');
+const run = (...args) =>
+  execFileSync('dotnet', args, {
+    cwd: workspace,
+    encoding: 'utf8',
+    timeout: 120000,
+    windowsHide: true
+  });
+run('restore', 'Restart.csproj', '--verbosity', 'quiet');
+const cli = path.join(repo, 'analyzer', 'bin', 'cli', 'SharpDeps.Cli.dll');
+const { epoch } = JSON.parse(
+  run(
+    cli,
+    'sync',
+    '--trusted',
+    '--target',
+    'Restart.csproj',
+    '--root',
+    workspace,
+    '--quiet',
+    '--json'
+  )
+);
+const snapshot = () =>
+  JSON.parse(run(cli, 'relations', '--map', '--root', workspace, '--json')).snapshotId;
 let browser, child;
 (async () => {
   let before, expected;
@@ -36,7 +59,7 @@ let browser, child;
     child = spawn(
       executable,
       [
-        path.join(repo, 'tests/fixtures/quick-baseline'),
+        workspace,
         `--user-data-dir=${profile}`,
         `--extensions-dir=${path.join(profile, 'extensions')}`,
         `--extensionDevelopmentPath=${repo}`,
@@ -66,7 +89,6 @@ let browser, child;
       const input = page.locator('.quick-input-widget input').first();
       await input.fill(`>${name}`);
       await expect(page.locator('.quick-input-list')).toContainText(name, { timeout: 20000 });
-      await new Promise((resolve) => setTimeout(resolve, 300));
       await input.press('Enter');
     };
     if (phase === 0) await command('SharpDeps: Show Dependency Map');
@@ -102,24 +124,35 @@ let browser, child;
         .toBeGreaterThan(0);
       await frame.locator('#sd-view-table').press('Enter');
       await frame.getByRole('searchbox', { name: 'Search analyzed entities' }).fill('Core');
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await expect
+        .poll(async () =>
+          frame.evaluate(() => window.sharpdepsApp.getState().searchResults.items.length)
+        )
+        .toBeGreaterThan(0);
       expected = await frame.evaluate(() => ({
         viewKind: window.sharpdepsApp.getState().viewKind,
         search: window.sharpdepsApp.getState().search
       }));
-      before = runs();
+      before = snapshot();
     } else {
+      await expect
+        .poll(
+          async () =>
+            frame.evaluate(() => window.sharpdepsApp.getState().queryMetadata?.generation),
+          { timeout: 30000 }
+        )
+        .toBe(epoch);
       const state = await frame.evaluate(() => window.sharpdepsApp.getState());
       report.results.push({
         name: 'restored real webview tab and state in second process',
         ok: state.viewKind === expected.viewKind && state.search === expected.search,
         detail: { viewKind: state.viewKind, search: state.search }
       });
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      const after = snapshot();
       report.results.push({
-        name: 'restart starts no analysis',
-        ok: JSON.stringify(runs()) === JSON.stringify(before) && !state.analysisId,
-        detail: { before, after: runs(), status: state.status }
+        name: 'restart reopens the same generation',
+        ok: before === after && state.queryMetadata?.snapshotId === before,
+        detail: { before, after, status: state.status }
       });
     }
     const exited = new Promise((resolve) => child.once('exit', resolve));

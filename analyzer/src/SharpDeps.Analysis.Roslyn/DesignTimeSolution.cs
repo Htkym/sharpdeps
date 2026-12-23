@@ -1,20 +1,20 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using Microsoft.Build.Construction;
 using Microsoft.Build.Evaluation;
 using Microsoft.Build.Evaluation.Context;
 using Microsoft.Build.Execution;
 using Microsoft.Build.Framework;
-using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.MSBuild;
-using SharpDeps.Analysis.Core.Diagnostics;
+using SharpDeps.Analysis.Core.Text;
 
 namespace SharpDeps.Analysis.Roslyn;
 
 internal static class DesignTimeSolution
 {
-    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
+    internal static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    private static readonly SemaphoreSlim strictBuild = new(1, 1);
 
     internal sealed class Evaluation(ProjectCollection collection, string path, Dictionary<string, int> indices,
         ProjectInstance[] projects, TimeSpan[] durations) : IDisposable
@@ -31,7 +31,7 @@ internal static class DesignTimeSolution
 
         private static byte[] Hash(string path)
         {
-            using var stream = File.OpenRead(path);
+            using var stream = WorkspaceFile.OpenRead(path);
             return SHA256.HashData(stream);
         }
 
@@ -114,11 +114,25 @@ internal static class DesignTimeSolution
     {
         internal string Directory => Path.GetDirectoryName(Project)!;
         internal string Name => Path.GetFileNameWithoutExtension(Project);
+
+        internal static void CheckInputs(IEnumerable<string?> paths)
+        {
+            var seen = new HashSet<string>(PathComparer);
+            if (paths.Any(path => path == null || !seen.Add(path))) throw new InvalidDataException();
+        }
+
+        internal CSharpCompilationOptions Compilation(CSharpCompilationOptions options) =>
+            options.WithSourceReferenceResolver(new SourceFileResolver([], Directory))
+                .WithAssemblyIdentityComparer(DesktopAssemblyIdentityComparer.Default);
+
+        internal static CSharpParseOptions Parsing(CSharpParseOptions options) =>
+            options.DocumentationMode == DocumentationMode.None ? options.WithDocumentationMode(DocumentationMode.Parse) : options;
     }
 
     internal static async Task<Command[]?> TryBuildAsync(IReadOnlyDictionary<string, string> properties, string path,
         SemanticLoadMetrics? progress, CancellationToken token, Evaluation? prepared = null)
     {
+        await strictBuild.WaitAsync(token).ConfigureAwait(false);
         try
         {
             using var created = prepared is null ? TryEvaluate(properties, path, token) : null;
@@ -177,6 +191,7 @@ internal static class DesignTimeSolution
             PhaseMetrics.Decision("semantic.design-time", "workspace");
             return null;
         }
+        finally { strictBuild.Release(); }
     }
 
     internal static Solution? TryOpen(Command[] commands, MSBuildWorkspace workspace, CancellationToken token)
@@ -225,15 +240,10 @@ internal static class DesignTimeSolution
     {
         var info = CommandLineProject.CreateProjectInfo(command.Name,
             LanguageNames.CSharp, command.Arguments, command.Directory, workspace);
-        var seen = new HashSet<string>(PathComparer);
-        if (info.Documents.Concat(info.AdditionalDocuments).Concat(info.AnalyzerConfigDocuments)
-            .Any(d => d.FilePath is null || !seen.Add(d.FilePath)))
-            throw new InvalidDataException();
-        if (info.ParseOptions!.DocumentationMode == DocumentationMode.None)
-            info = info.WithParseOptions(info.ParseOptions.WithDocumentationMode(DocumentationMode.Parse));
+        Command.CheckInputs(info.Documents.Concat(info.AdditionalDocuments).Concat(info.AnalyzerConfigDocuments).Select(d => d.FilePath));
         return info.WithFilePath(command.Project)
-            .WithCompilationOptions(info.CompilationOptions!.WithSourceReferenceResolver(new SourceFileResolver([], command.Directory))
-                .WithAssemblyIdentityComparer(DesktopAssemblyIdentityComparer.Default))
+            .WithParseOptions(Command.Parsing((CSharpParseOptions)info.ParseOptions!))
+            .WithCompilationOptions(command.Compilation((CSharpCompilationOptions)info.CompilationOptions!))
             .WithDefaultNamespace(command.RootNamespace)
             .WithOutputFilePath(command.Target)
             .WithOutputRefFilePath(command.ReferenceOutput);

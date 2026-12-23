@@ -1,10 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts.Harness;
-using SharpDeps.Index;
-using SharpDeps.Query;
-
 internal static class FullBuildOracle
 {
     internal static bool IsExecutionDiagnostic(string code) => code is "cli.semanticGraphReused" or "cli.semanticWorkspaceReused"
@@ -19,8 +14,8 @@ internal static class FullBuildOracle
     internal static IReadOnlyList<string> Differences(OracleObservation expected, OracleObservation actual)
     {
         var differences = new List<string>();
-        Compare(JsonSerializer.SerializeToElement(Normalize(expected), QueryJson.Options),
-            JsonSerializer.SerializeToElement(Normalize(actual), QueryJson.Options), "$", differences);
+        Compare(JsonSerializer.SerializeToElement(Normalize(expected), CliApplication.Json),
+            JsonSerializer.SerializeToElement(Normalize(actual), CliApplication.Json), "$", differences);
         return differences;
     }
 
@@ -41,7 +36,6 @@ internal static class FullBuildOracle
                     SymbolOccurrences = graph.SymbolOccurrences.OrderBy(o => o.Id, StringComparer.Ordinal)
                         .Select(o => o with { Declarations = o.Declarations?.OrderBy(Json, StringComparer.Ordinal).ToArray() }).ToArray(),
                     Edges = graph.Edges.OrderBy(e => e.Id, StringComparer.Ordinal).ToArray(),
-                    LegacyReferences = graph.LegacyReferences.OrderBy(Json, StringComparer.Ordinal).ToArray(),
                     Diagnostics = (graph.Diagnostics ?? []).Where(d => !IsExecutionDiagnostic(d.Code))
                         .OrderBy(d => d.Code, StringComparer.Ordinal).ToArray()
                 },
@@ -54,35 +48,16 @@ internal static class FullBuildOracle
                 {
                     Sections = d.Sections.OrderBy(s => s.LocalKey, StringComparer.Ordinal).ToArray()
                 }).ToArray(),
-                Aliases = snapshot.Aliases.OrderBy(Json, StringComparer.Ordinal).ToArray(),
                 SearchText = snapshot.SearchText.OrderBy(s => s.NodeId, StringComparer.Ordinal).ToArray(),
                 GeneratedBodies = snapshot.StoredGeneratedBodies.OrderBy(b => b.SourceId, StringComparer.Ordinal).ToArray(),
                 PackageBodies = snapshot.StoredPackageBodies.OrderBy(b => b.SourceId, StringComparer.Ordinal).ToArray()
             },
             observation.Fts,
-            Queries = observation.Queries.ToDictionary(p => p.Key, p => NormalizeQuery(p.Value, graph), StringComparer.Ordinal)
+            observation.Queries
         };
     }
 
-    private static QueryEnvelope NormalizeQuery(QueryEnvelope query, HarnessGraphEnvelope graph)
-    {
-        var saved = (graph.Diagnostics ?? []).Take(16).ToArray();
-        var projected = saved.Select(d => new QueryIssue(d.Code.Length <= 64 ? d.Code : "GRAPH_DIAGNOSTIC",
-            "Saved graph diagnostic count: " + d.Count)).ToArray();
-        var diagnostics = query.Diagnostics;
-        if (diagnostics.Count >= projected.Length && diagnostics.TakeLast(projected.Length).SequenceEqual(projected))
-            diagnostics = diagnostics.Take(diagnostics.Count - projected.Length).Concat(saved
-                .Select((d, index) => (Diagnostic: d, Issue: projected[index]))
-                .Where(p => !IsExecutionDiagnostic(p.Diagnostic.Code)).Select(p => p.Issue)).ToArray();
-        return query with
-        {
-            Snapshot = query.Snapshot with { Id = "<run>", Generation = 0, CheckedAt = null },
-            Diagnostics = diagnostics,
-            Budget = query.Budget with { UsedChars = 0, UsedBytes = 0, EstimatedTokens = 0 }
-        };
-    }
-
-    private static string Json<T>(T value) => JsonSerializer.Serialize(value, QueryJson.Options);
+    private static string Json<T>(T value) => JsonSerializer.Serialize(value, CliApplication.Json);
 
     private static void Compare(JsonElement expected, JsonElement actual, string path, List<string> differences)
     {

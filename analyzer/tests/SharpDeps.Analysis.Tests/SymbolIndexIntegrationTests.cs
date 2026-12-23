@@ -1,9 +1,3 @@
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using Xunit;
-
 namespace SharpDeps.Analysis.Tests;
 
 /// <summary>
@@ -13,36 +7,9 @@ namespace SharpDeps.Analysis.Tests;
 [Collection("semantic")]
 public sealed class SymbolIndexIntegrationTests
 {
-    private static readonly string FixtureRoot = TestPaths.Fixture("semantic-baseline");
+    static SymbolIndexIntegrationTests() => SemanticFixture.RegisterMSBuild();
 
-    static SymbolIndexIntegrationTests()
-    {
-        Assert.True(
-            SemanticEnvironment.TryRegister(TestPaths.RepositoryRoot, out var reason),
-            reason ?? "MSBuild registration failed.");
-    }
-
-    private sealed record IndexedFixture(SymbolIndex Index, SymbolResolver Resolver, SemanticLoadResult Load);
-
-    private static async Task<IndexedFixture> BuildIndexAsync()
-    {
-        var target = Path.Combine(FixtureRoot, "SemanticBaseline.sln");
-        var load = await SemanticLoader.LoadAsync(new SemanticLoadOptions(target, "Debug"));
-        var rootId = Identity.WorkspaceRootId(Path.GetDirectoryName(target)!);
-
-        var inputs = load.Report.Variants
-            .Where(variant => variant.LoadState == "loaded" && load.Compilations.ContainsKey(variant.VariantKey))
-            .Select(variant => new SymbolIndexInput(
-                variant.VariantKey,
-                variant.ProjectName,
-                load.Compilations[variant.VariantKey]))
-            .ToArray();
-
-        var index = SymbolIndexBuilder.Build(rootId, Path.GetDirectoryName(target)!, inputs);
-        return new IndexedFixture(index, new SymbolResolver(load.DefiningVariantByAssembly), load);
-    }
-
-    private static string VariantKeyOf(IndexedFixture fixture, string projectName)
+    private static string VariantKeyOf(SemanticFixture fixture, string projectName)
         => fixture.Load.Report.Variants
             .First(variant => variant.ProjectName == projectName || variant.ProjectName.StartsWith(projectName + "(", StringComparison.Ordinal))
             .VariantKey;
@@ -50,7 +17,7 @@ public sealed class SymbolIndexIntegrationTests
     [Fact]
     public async Task IndexesTheFixtureWithFlagsAndKinds()
     {
-        var fixture = await BuildIndexAsync();
+        var fixture = await SemanticFixture.IndexBaselineAsync();
         var index = fixture.Index;
 
         Assert.NotEmpty(index.Types);
@@ -68,13 +35,19 @@ public sealed class SymbolIndexIntegrationTests
 
         var inner = index.Types.Where(type => type.Name == "Inner").ToArray();
         Assert.NotEmpty(inner);
-        Assert.All(inner, type => Assert.True(type.IsNested));
+        Assert.All(inner, type =>
+        {
+            var owner = Assert.Single(index.Types, t => t.Id == type.ContainingTypeId);
+            Assert.Equal(type.ProjectVariantId, owner.ProjectVariantId);
+            var declaration = Assert.Single(type.Declarations);
+            Assert.Contains(owner.Declarations, outer => outer.DocumentId == declaration.DocumentId &&
+                outer.Start < declaration.Start && declaration.Start + declaration.Length < outer.Start + outer.Length);
+        });
 
         var generic = index.Types.Where(type => type.Name == "GenericThing").ToArray();
         Assert.NotEmpty(generic);
         Assert.All(generic, type =>
         {
-            Assert.True(type.IsGeneric);
             Assert.Equal(1, type.Arity);
         });
 
@@ -82,20 +55,18 @@ public sealed class SymbolIndexIntegrationTests
         Assert.NotEmpty(fileLocal);
         Assert.All(fileLocal, type =>
         {
-            Assert.True(type.IsFileLocal);
             Assert.Equal("file", type.Accessibility);
         });
 
         Assert.Contains(index.Types, type => type.Kind == "enum");
         Assert.Contains(index.Types, type => type.Kind == "delegate");
         Assert.Contains(index.Types, type => type.Kind == "record");
-        Assert.False(index.Summary.HasTopLevelStatements);
     }
 
     [Fact]
     public async Task KeepsSameNamedTypesApartAcrossProjects()
     {
-        var fixture = await BuildIndexAsync();
+        var fixture = await SemanticFixture.IndexBaselineAsync();
         var info = fixture.Index.Types.Where(type => type.Name == "Info").ToArray();
 
         // Domain.Info exists once per Domain variant; Application.Info is a different project.
@@ -113,7 +84,7 @@ public sealed class SymbolIndexIntegrationTests
     [Fact]
     public async Task SeparatesMultiTargetedVariants()
     {
-        var fixture = await BuildIndexAsync();
+        var fixture = await SemanticFixture.IndexBaselineAsync();
         var domainTypes = fixture.Index.Types
             .Where(type => type.Name == "Order")
             .ToArray();
@@ -126,7 +97,7 @@ public sealed class SymbolIndexIntegrationTests
     [Fact]
     public async Task ResolvesReferencedTypesToTheirDefiningVariant()
     {
-        var fixture = await BuildIndexAsync();
+        var fixture = await SemanticFixture.IndexBaselineAsync();
 
         var testProjectVariant = VariantKeyOf(fixture, "Infrastructure.Tests");
         var domainVariant = VariantKeyOf(fixture, "Domain(net10.0)");
@@ -158,7 +129,7 @@ public sealed class SymbolIndexIntegrationTests
     [Fact]
     public async Task DistinguishesExternalTypesByAssemblyIdentity()
     {
-        var fixture = await BuildIndexAsync();
+        var fixture = await SemanticFixture.IndexBaselineAsync();
         var variant = VariantKeyOf(fixture, "Infrastructure");
         var compilation = fixture.Load.Compilations[variant];
         var stringSymbol = compilation.GetSpecialType(Microsoft.CodeAnalysis.SpecialType.System_String);
@@ -183,8 +154,8 @@ public sealed class SymbolIndexIntegrationTests
     [Fact]
     public async Task KeepsIdsStableAcrossAnalyses()
     {
-        var first = await BuildIndexAsync();
-        var second = await BuildIndexAsync();
+        var first = await SemanticFixture.IndexBaselineAsync();
+        var second = await SemanticFixture.IndexBaselineAsync();
 
         Assert.Equal(
             first.Index.Types.Select(type => type.Id).OrderBy(id => id, StringComparer.Ordinal),
@@ -197,23 +168,4 @@ public sealed class SymbolIndexIntegrationTests
             second.Index.Documents.Select(document => document.Id).OrderBy(id => id, StringComparer.Ordinal));
     }
 
-    [Fact]
-    public async Task AnswersPositionLookupsFromTheIndex()
-    {
-        var fixture = await BuildIndexAsync();
-        var inner = fixture.Index.Types.First(type => type.Name == "Inner");
-        var declaration = Assert.Single(inner.Declarations);
-
-        // The same file is indexed once per variant, so every variant's type is a
-        // candidate and the innermost of each variant is returned.
-        var found = fixture.Index.PositionIndex.FindTypesAt(declaration.DocumentId, declaration.Start + 2);
-        Assert.Contains(found, span => span.TypeId == inner.Id);
-        Assert.All(found, span => Assert.Equal("Inner", span.FullName.Split('.').Last().Split('+').Last()));
-
-        var outer = fixture.Index.Types.First(type => type.Name == "Shapes");
-        var outerFound = fixture.Index.PositionIndex.FindTypesAt(outer.Declarations[0].DocumentId, outer.Declarations[0].Start + 2);
-        Assert.Contains(outerFound, span => span.TypeId == outer.Id);
-
-        Assert.Null(fixture.Index.PositionIndex.FindTypeIdAt(declaration.DocumentId, declaration.Start + declaration.Length + 100_000));
-    }
 }

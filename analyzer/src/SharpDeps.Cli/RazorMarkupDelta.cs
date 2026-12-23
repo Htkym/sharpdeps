@@ -1,19 +1,12 @@
 namespace SharpDeps.Cli;
 
-using System.Security.Cryptography;
-using SharpDeps.Analysis.Contracts;
-using SharpDeps.Analysis.Core.Identity;
-using SharpDeps.Analysis.Roslyn;
-using SharpDeps.Analysis.Roslyn.Symbols;
-using SharpDeps.Index;
-
 public static partial class CliIndexer
 {
     private static bool TryReuseRazorMarkup(IndexSnapshot previous, InputText input,
         Dictionary<string, CliProjectReuse.Cached> projects, Dictionary<string, string> bodies)
     {
         if (input.EncodingName != "utf8" || !input.AbsolutePath.EndsWith(".razor", StringComparison.OrdinalIgnoreCase)
-            || previous.Files.Any(f => f.Kind == "reference") ||
+            || previous.Projects.Any(p => p.References.Any(r => !Path.IsPathFullyQualified(r.Path))) ||
             projects.Values.Where(p => p.Recipe.Additional.Contains(input.AbsolutePath, PathComparer)).ToArray()
                 is not [var owner] || owner.Recipe.Variant.ErrorDiagnosticCount != 0 ||
             owner.Generated.Any(d => d.GeneratorIdentity != ProjectBuildRecipe.RazorIdentity) ||
@@ -93,7 +86,7 @@ public static partial class CliIndexer
                 continue;
             }
             if (fact.DocumentId != file.SourceId) continue;
-            if (fact.PhysicalSpan is not { } span || fact.Snippet != null || fact.SourceContentHash != file.ContentHash)
+            if (fact.PhysicalSpan is not { } span || fact.SourceContentHash != file.ContentHash)
                 return false;
             var shifted = Move(span);
             string Id(PhysicalSpan position) => Identity.EvidenceId(fact.RelationId, fact.Kind, fact.DocumentId,

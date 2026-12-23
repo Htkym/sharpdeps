@@ -1,11 +1,6 @@
 namespace SharpDeps.Index;
 
-using System.Runtime.InteropServices;
-using System.Text.Json;
-using Microsoft.Data.Sqlite;
-using SharpDeps.Analysis.Core.Identity;
-
-public sealed class IndexToolSession(string indexPath) : IDisposable
+public sealed class IndexToolSession(string indexPath, string? overlayPath = null) : IDisposable
 {
     private readonly Lock gate = new();
     private Slot? idle;
@@ -13,11 +8,31 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
 
     public string Query(string root, string tool, JsonElement arguments, bool json = false,
         CancellationToken token = default)
+        => Query(root, tool, new QueryRequest(arguments), json, token);
+
+    internal string Query(string root, string tool, QueryRequest request, bool json, CancellationToken token)
+        => Access(request.Workspace, token,
+            (reader, cache) => new GraphQuery(reader, IndexPaths.Absolute(root), request, token, cache).Run(tool, json));
+
+    internal void Prepare(Guid workspace, CancellationToken token)
+        => Access(workspace, token, (reader, cache) => cache.PrepareImpact(reader, token));
+
+    private T Access<T>(Guid workspace, CancellationToken token, Func<IndexReader, GraphQuery.Cache, T> action)
     {
         token.ThrowIfCancellationRequested();
         var path = IndexPaths.Absolute(indexPath);
         IndexPaths.ExistingAttributes(path + "-wal");
         IndexPaths.ExistingAttributes(path + "-shm");
+        var overlay = overlayPath == null ? null : IndexPaths.Absolute(overlayPath);
+        if (overlay != null)
+        {
+            if (!File.Exists(overlay)) overlay = null;
+            else
+            {
+                IndexPaths.ExistingAttributes(overlay + "-wal");
+                IndexPaths.ExistingAttributes(overlay + "-shm");
+            }
+        }
         Slot? slot;
         lock (gate)
         {
@@ -27,26 +42,36 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
         }
         try
         {
-            if (slot != null && !IsCurrent(slot.Connection, path))
+            if (slot != null && !slot.Current(path, overlay))
             {
                 slot.Connection.Dispose();
                 slot = null;
             }
-            if (slot == null)
+            while (true)
             {
-                IndexDatabase.InspectHeader(path);
-                slot = new Slot(IndexDatabase.Open(path, true));
-            }
-            var result = IndexReader.Query(slot, path, IndexPaths.Absolute(root), tool, arguments, json, token);
-            lock (gate)
-            {
-                if (!disposed && idle == null)
+                token.ThrowIfCancellationRequested();
+                var opening = slot == null;
+                if (slot == null)
                 {
-                    idle = slot;
-                    slot = null;
+                    IndexDatabase.InspectHeader(path);
+                    slot = new Slot(IndexDatabase.Open(path, SqliteOpenMode.ReadOnly), overlay);
                 }
+                if (!slot.TryRead(path, workspace, action, out var result))
+                {
+                    slot.Connection.Dispose();
+                    slot = null;
+                    continue;
+                }
+                lock (gate)
+                {
+                    if (!disposed && idle == null && (!opening || slot.Current(path, overlay)))
+                    {
+                        idle = slot;
+                        slot = null;
+                    }
+                }
+                return result;
             }
-            return result;
         }
         finally { slot?.Connection.Dispose(); }
     }
@@ -61,22 +86,48 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
         }
     }
 
-    internal sealed class Slot(SqliteConnection connection)
+    private sealed class Slot(SqliteConnection connection, string? overlay)
     {
         internal readonly SqliteConnection Connection = connection;
-        private (long Version, long Epoch) version;
+        private (long Main, long Delta, long Epoch) version;
         private GraphQuery.Cache? cache;
 
-        internal GraphQuery.Cache GetCache(IndexReader reader)
+        internal bool Current(string path, string? candidate) =>
+            overlay == candidate && IsCurrent(Connection, "main", path) &&
+            (overlay == null || IsCurrent(Connection, "delta", overlay));
+
+        internal bool TryRead<T>(string path, Guid workspace, Func<IndexReader, GraphQuery.Cache, T> action, out T result)
         {
-            using var command = reader.Command("PRAGMA data_version");
-            var current = ((long)command.ExecuteScalar()!, reader.Generation);
+            using var transaction = Connection.BeginTransaction(deferred: true);
+            var opening = cache == null;
+            IndexDatabase.CheckIdentity(Connection, transaction, HarnessIdentity.WorkspaceId(workspace));
+            var reader = new IndexReader(Connection, transaction, path, attached: overlay != null && cache != null);
+            if (cache == null)
+            {
+                IndexDatabase.CheckCatalog(Connection, transaction);
+                if (overlay != null)
+                {
+                    reader.AttachOverlay(overlay);
+                    if (!reader.HasOverlay) throw IndexReader.BaseChanged();
+                }
+            }
+            var current = (Version("PRAGMA main.data_version"), overlay == null ? 0 : Version("PRAGMA delta.data_version"), reader.Generation);
             if (cache == null || current != version)
             {
+                if (cache != null && overlay != null)
+                {
+                    result = default!;
+                    return false;
+                }
+                if (cache != null) IndexDatabase.CheckCatalog(Connection, transaction);
+                cache = new GraphQuery.Cache { PreviousGraph = reader.Generation > version.Epoch ? cache?.Graph ?? cache?.PreviousGraph : null };
                 version = current;
-                cache = new();
             }
-            return cache;
+            result = action(reader, cache);
+            if (opening && overlay != null) transaction.Commit();
+            return true;
+
+            long Version(string pragma) => (long)IndexDatabase.Scalar(Connection, transaction, pragma)!;
         }
     }
 
@@ -84,29 +135,23 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
     private const int Win32GetHandle = 29;
     private const int FileIdInfo = 18;
 
-    private static bool IsCurrent(SqliteConnection connection, string path)
+    private static bool IsCurrent(SqliteConnection connection, string name, string path)
     {
         var nativeFile = IntPtr.Zero;
         var database = connection.Handle!.DangerousGetHandle();
         if (!OperatingSystem.IsWindows())
-            return sqlite3_file_control(database, "main", HasMoved, ref nativeFile) == 0 && nativeFile == IntPtr.Zero;
+            return sqlite3_file_control(database, name, HasMoved, ref nativeFile) == 0 && nativeFile == IntPtr.Zero;
 
-        if (sqlite3_file_control(database, "main", Win32GetHandle, ref nativeFile) != 0
+        if (sqlite3_file_control(database, name, Win32GetHandle, ref nativeFile) != 0
             || nativeFile == IntPtr.Zero || nativeFile == new IntPtr(-1)
             || !GetFileInformationByHandleEx(nativeFile, FileIdInfo, out var stored, 24))
             return false;
         using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        return GetFileInformationByHandleEx(file.DangerousGetHandle(), FileIdInfo, out var current, 24)
-            && current.Volume == stored.Volume && current.Low == stored.Low && current.High == stored.High;
+        return GetFileInformationByHandleEx(file.DangerousGetHandle(), FileIdInfo, out var current, 24) && current == stored;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct FileIdentity
-    {
-        internal ulong Volume;
-        internal ulong Low;
-        internal ulong High;
-    }
+    private readonly record struct FileIdentity(ulong Volume, ulong Low, ulong High);
 
     [DllImport("e_sqlite3", CallingConvention = CallingConvention.Cdecl)]
     private static extern int sqlite3_file_control(IntPtr database,
@@ -116,17 +161,4 @@ public sealed class IndexToolSession(string indexPath) : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandleEx(IntPtr handle, int informationClass,
         out FileIdentity information, uint bufferSize);
-}
-
-public sealed partial class IndexReader
-{
-    internal static string Query(IndexToolSession.Slot slot, string path, string root, string tool,
-        JsonElement arguments, bool json, CancellationToken token)
-    {
-        using var transaction = slot.Connection.BeginTransaction(deferred: true);
-        var workspace = HarnessIdentity.WorkspaceId(arguments.GetProperty("workspaceUuid").GetGuid());
-        IndexDatabase.CheckMetadata(slot.Connection, transaction, workspace);
-        var reader = new IndexReader(slot.Connection, transaction, path);
-        return new GraphQuery(reader, root, arguments, token, slot.GetCache(reader)).Run(tool, json);
-    }
 }

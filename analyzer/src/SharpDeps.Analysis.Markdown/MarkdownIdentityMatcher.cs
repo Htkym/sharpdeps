@@ -3,7 +3,6 @@ namespace SharpDeps.Analysis.Markdown;
 using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Text;
-using Syntamark;
 using SharpDeps.Analysis.Core.Identity;
 
 public sealed record MarkdownDocumentIdentity(Guid DocumentUuid, string RelativePath, string? ExplicitId, string TextHash);
@@ -27,17 +26,8 @@ public static class MarkdownIdentityMatcher
     {
         ArgumentNullException.ThrowIfNull(facts);
         MarkdownRuntimePin.RequireFacts(facts);
-        if (facts.Coverage.RawPositions != MarkdownCoverageState.Complete) return false;
-        if (facts.Status == MarkdownParseStatus.Complete)
-            return facts.Coverage.DecodedMapping == MarkdownCoverageState.Complete;
-        // The fixed parser finishes MakeSections before reporting mapping-only Partial facts.
-        // Resource limits/invalid input/YAML are separate diagnostics and cannot enter this path.
-        return facts.Status == MarkdownParseStatus.Partial
-            && facts.Coverage.DecodedMapping == MarkdownCoverageState.Partial
-            && facts.Coverage.Reasons.Contains("decodedMapping", StringComparer.Ordinal)
-            && facts.Coverage.Reasons.All(reason => reason is "decodedMapping" or "rawHtmlOrMdx")
-            && facts.Diagnostics.Count > 0
-            && facts.Diagnostics.All(d => d.Id == "LMD006" && d.Origin == "mapping" && d.Reason == "decodedMapping");
+        return facts.Status == MarkdownParseStatus.Complete
+            && facts.Coverage.RawPositions == MarkdownCoverageState.Complete;
     }
 
     public static IReadOnlyList<MarkdownDocumentMatch> MatchDocuments(IReadOnlyList<MarkdownDocumentIdentity> previous,
@@ -124,12 +114,14 @@ public static class MarkdownIdentityMatcher
             throw new ArgumentException("Section tokens belong to another document or workspace scope.");
         if (previous is not null) ValidateHash(previous.TextHash);
         var headings = facts.Headings.ToDictionary(h => h.LocalKey,StringComparer.Ordinal);
+        var opaque = facts.Coverage.UnprojectedRegions.ToLookup(r => r.SectionLocalKey);
         var descriptors = facts.Sections.Select(section =>
         {
             cancellationToken.ThrowIfCancellationRequested();
             var heading = section.HeadingLocalKey is { } key ? headings.GetValueOrDefault(key) : null;
             var headingKey = heading is null ? "preamble" : heading.Text.Text is { } text
-                && (text.Length == 0 || heading.Text.Map(new RawSpan(0, text.Length)).Precision is MarkdownMappingPrecision.Exact or MarkdownMappingPrecision.CoveringTokens)
+                && !opaque[section.LocalKey].Any(r => r.RawSpan is { } part && part.Start < heading.RawSpan.End && part.End > heading.RawSpan.Start)
+                && (text.Length == 0 || heading.Text.Map(new SourceSpan(0, text.Length)).Precision is MarkdownMappingPrecision.Exact or MarkdownMappingPrecision.CoveringTokens)
                     ? heading.RawLevel + ":" + text : null;
             string? bodyHash = null;
             if (section.DirectBodySpan is { } span)

@@ -1385,8 +1385,8 @@
         },
         "variantIds": {
           "type": "array",
-          "minItems": 1,
-          "maxItems": 1,
+          "minItems": 0,
+          "maxItems": 64,
           "uniqueItems": true,
           "items": {
             "type": "string",
@@ -1478,7 +1478,11 @@
           "properties": {
             "workspaceId": { "maxLength": 4096 },
             "snapshotId": { "maxLength": 4096 },
-            "variantIds": { "items": { "$ref": "#/$defs/variantId" } },
+            "variantIds": {
+              "minItems": 1,
+              "maxItems": 1,
+              "items": { "$ref": "#/$defs/variantId" }
+            },
             "truncationReasons": { "maxItems": 64, "items": { "minLength": 1, "maxLength": 128 } },
             "diagnostics": {
               "maxItems": 64,

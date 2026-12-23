@@ -1,14 +1,6 @@
 namespace SharpDeps.Cli.Tests;
 
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using SharpDeps.Analysis.Contracts.Harness;
 using SharpDeps.Analysis.Core.Text;
-using SharpDeps.Index;
-using SharpDeps.Query;
-using Xunit;
 
 [Collection("markdown-index")]
 public sealed class SemanticEncodingCliTests(ITestOutputHelper output)
@@ -114,7 +106,7 @@ public sealed class SemanticEncodingCliTests(ITestOutputHelper output)
             File.WriteAllText(Path.Combine(runRoot, label + ".cli.stderr.log"), stderr.ToString());
             Assert.True(exit == 0, label + ": CLI exit " + exit + ": " + stdout + "\n" + stderr);
             var actual = OracleProcess.Observe(index, state.WorkspaceUuid, terms);
-            File.WriteAllText(Path.Combine(runRoot, label + ".warm.json"), JsonSerializer.Serialize(actual, QueryJson.Options));
+            File.WriteAllText(Path.Combine(runRoot, label + ".warm.json"), JsonSerializer.Serialize(actual, CliApplication.Json));
             Assert.Equal((previous?.Snapshot.Graph.Generation ?? 0) + 1, actual.Snapshot.Graph.Generation);
             Assert.Equal(warm && !preserveTime ? 1 : 0, Count(actual.Snapshot, "cli.semanticWorkspaceReused"));
             Assert.Equal(0, Count(actual.Snapshot, "cli.semanticGraphReused"));
@@ -141,10 +133,9 @@ public sealed class SemanticEncodingCliTests(ITestOutputHelper output)
             if (pinned is not null)
             {
                 Assert.Equal(oldSnapshot!.Graph.Generation, pinned.Snapshot().Graph.Generation);
-                Assert.Equal(JsonSerializer.Serialize(oldSnapshot, QueryJson.Options), JsonSerializer.Serialize(pinned.Snapshot(), QueryJson.Options));
-                var stale = Assert.Throws<QuerySourceException>(() => new QueryWorkspace(root).Read(
-                    Assert.Single(oldSnapshot.Files, file => file.RelativePath == "Nested/Shared.cs")));
-                Assert.Equal("SOURCE_CHANGED_SINCE_SNAPSHOT", stale.Code);
+                Assert.Equal(JsonSerializer.Serialize(oldSnapshot, CliApplication.Json), JsonSerializer.Serialize(pinned.Snapshot(), CliApplication.Json));
+                var old = Assert.Single(oldSnapshot.Files, file => file.RelativePath == "Nested/Shared.cs");
+                Assert.NotEqual(old.ContentHash, Convert.ToHexStringLower(SHA256.HashData(bytes)));
             }
             previous = actual;
         }
@@ -153,7 +144,7 @@ public sealed class SemanticEncodingCliTests(ITestOutputHelper output)
         {
             var file = Assert.Single(snapshot.Files, item => item.RelativePath == "Nested/Shared.cs");
             Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), file.ContentHash);
-            var raw = SourceTextEncoding.Decode(new QueryWorkspace(root).Read(file));
+            var raw = SourceTextEncoding.Decode(File.ReadAllBytes(Path.Combine(root, file.RelativePath)));
             Assert.Equal((bytes[0] == 0xef || bytes[0] is 0xff or 0xfe ? "\uFEFF" : "") + body, raw);
             Assert.Equal(raw.Length, file.Utf16Length);
             const string declaration = "public int Stable() => Value;";

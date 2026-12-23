@@ -8,9 +8,7 @@
 
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
-using Microsoft.CodeAnalysis;
 using SharpDeps.Analysis.Roslyn.Evidence;
 
 public sealed class SymbolResolver
@@ -18,15 +16,15 @@ public sealed class SymbolResolver
     private readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> _definingVariantByAssembly;
     internal IReadOnlySet<string>? IndexedVariants { get; init; }
     internal IReadOnlySet<string>? ErrorFreeVariants { get; init; }
-    private readonly ConcurrentDictionary<string, VariantCache> _variants = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, VariantCache> _variants = new();
 
     private readonly ConditionalWeakTable<SymbolIndex, Lazy<EvidenceIndex>> _indices = new();
 
     internal sealed class EvidenceIndex(SymbolIndex index)
     {
-        internal readonly Dictionary<string, IndexedType> Types = index.Types.ToDictionary(t => t.Id, StringComparer.Ordinal);
-        internal readonly HashSet<string> Methods = index.Members.Where(m => m.Kind == "method").Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
-        internal readonly Dictionary<string, string> Hashes = index.Documents.ToDictionary(d => d.Id, d => d.ContentHash, StringComparer.Ordinal);
+        internal readonly Dictionary<string, IndexedType> Types = index.Types.ToDictionary(t => t.Id);
+        internal readonly HashSet<string> Methods = index.Members.Where(m => m.Kind == "method").Select(m => m.Id).ToHashSet();
+        internal readonly Dictionary<string, string> Hashes = index.Documents.ToDictionary(d => d.Id, d => d.ContentHash);
     }
 
     internal EvidenceIndex Lookup(SymbolIndex index)
@@ -57,48 +55,30 @@ public sealed class SymbolResolver
     /// </summary>
     public string? ResolveTypeId(ITypeSymbol? type, string ownerVariantKey)
     {
-        var target = Normalize(type);
-        if (target is null)
-        {
-            return null;
-        }
+        if (Normalize(type) is not { } target) return null;
 
         var ids = Cache(ownerVariantKey).Ids;
         if (ids.TryGetValue(target, out var id)) return id;
         var key = SymbolIndexBuilder.TypeKeyOf(target);
         return ids.GetOrAdd(target, DeclaringVariantOf(target, ownerVariantKey) is { } variantKey
-            ? Core.Identity.Identity.TypeId(variantKey, key)
-            : Core.Identity.Identity.ExternalTypeId(AssemblyIdentityOf(target), key));
+            ? Identity.TypeId(variantKey, key)
+            : Identity.ExternalTypeId(AssemblyIdentityOf(target), key));
     }
 
     /// <summary>Resolves the id of a member, or null when it cannot be determined.</summary>
     public string? ResolveMemberId(ISymbol? member, string ownerVariantKey)
     {
-        if (member is null || member is INamedTypeSymbol || member is ITypeSymbol)
-        {
-            return null;
-        }
+        if (member is null or ITypeSymbol) return null;
 
         var ids = Cache(ownerVariantKey).Ids;
         if (ids.TryGetValue(member, out var id)) return id;
-        var containingType = Normalize(member.ContainingType);
-        if (containingType is null)
-        {
-            return null;
-        }
+        if (Normalize(member.ContainingType) is not { } containingType) return null;
 
-        var documentationId = member.GetDocumentationCommentId();
-        var fallback = string.IsNullOrWhiteSpace(documentationId);
-        var key = Core.Identity.Identity.MemberKey(documentationId,
-            fallback ? SymbolIndexBuilder.TypeKeyOf(containingType) : string.Empty, member.Name,
-            fallback && member is IMethodSymbol method ? SymbolIndexBuilder.ParameterTypeKeys(method) : null);
-
-        return ids.GetOrAdd(member, DeclaringVariantOf(containingType, ownerVariantKey) is { } variantKey
-            ? Core.Identity.Identity.MemberId(variantKey, key)
-            : Core.Identity.Identity.MemberId(AssemblyIdentityOf(containingType), key));
+        var key = SymbolIndexBuilder.MemberKey(member, containingType, out _);
+        var owner = DeclaringVariantOf(containingType, ownerVariantKey) ?? AssemblyIdentityOf(containingType);
+        return ids.GetOrAdd(member, Identity.MemberId(owner, key));
     }
 
-    /// <summary>Harness declaration owners; report-v2 ResolveMemberId remains unchanged.</summary>
     public static ISymbol? NormalizeHarnessMember(ISymbol? member)
     {
         while (member is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction })
@@ -123,10 +103,8 @@ public sealed class SymbolResolver
             : ResolveCanonicalMemberId(member, ownerVariantKey);
 
     private static readonly SymbolDisplayFormat SignatureFormat = SymbolIndexBuilder.DisplayFormat
-        .WithMemberOptions(SymbolDisplayMemberOptions.IncludeContainingType | SymbolDisplayMemberOptions.IncludeType
-            | SymbolDisplayMemberOptions.IncludeParameters | SymbolDisplayMemberOptions.IncludeExplicitInterface
-            | SymbolDisplayMemberOptions.IncludeRef)
-        .WithParameterOptions(SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeParamsRefOut)
+        .WithMemberOptions(SymbolIndexBuilder.SignatureMembers | SymbolDisplayMemberOptions.IncludeExplicitInterface)
+        .WithParameterOptions(SymbolIndexBuilder.SignatureParameters)
         .WithGenericsOptions(SymbolDisplayGenericsOptions.IncludeTypeParameters);
 
     public static string HarnessSignatureOf(ISymbol symbol)
@@ -143,15 +121,7 @@ public sealed class SymbolResolver
         if (targets.TryGetValue(key, out var prior) && prior.LegacyTypeId == typeId) return prior;
         var typeSignature = SymbolIndexBuilder.TypeKeyOf(type);
         var typeName = type.ToDisplayString(SymbolIndexBuilder.DisplayFormat);
-        var kind = normalized switch
-        {
-            IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor } => "constructor",
-            IMethodSymbol => "method",
-            IPropertySymbol => "property",
-            IFieldSymbol => "field",
-            IEventSymbol => "event",
-            _ => "type"
-        };
+        var kind = normalized is null ? "type" : SymbolIndexBuilder.MemberKindOf(normalized);
         var description = new HarnessTargetSymbol(typeId, ResolveMemberId(normalized, ownerVariantKey), kind, normalized?.Name ?? typeName,
             normalized is null ? typeSignature : HarnessSignatureOf(normalized), AssemblyIdentityOf(type), typeSignature, typeName);
         targets.TryAdd(key, description);
@@ -162,43 +132,17 @@ public sealed class SymbolResolver
     public bool IsExternal(ITypeSymbol? type, string ownerVariantKey)
         => Normalize(type) is { } target && DeclaringVariantOf(target, ownerVariantKey) is null;
 
-    public bool TryResolveTypeId(ITypeSymbol? type, string ownerVariantKey, out string typeId)
-    {
-        var resolved = ResolveTypeId(type, ownerVariantKey);
-        typeId = resolved ?? string.Empty;
-        return resolved is not null;
-    }
-
     private string? DeclaringVariantOf(INamedTypeSymbol type, string ownerVariantKey)
-    {
-        var assemblyName = type.ContainingAssembly?.Name;
-        if (string.IsNullOrEmpty(assemblyName))
-        {
-            return null;
-        }
+        => type.ContainingAssembly?.Name is { Length: > 0 } assembly
+            && _definingVariantByAssembly.TryGetValue(ownerVariantKey, out var map)
+            && map.TryGetValue(assembly, out var key)
+            && (IndexedVariants == null || IndexedVariants.Contains(key)) ? key : null;
 
-        return _definingVariantByAssembly.TryGetValue(ownerVariantKey, out var map)
-            && map.TryGetValue(assemblyName, out var variantKey)
-            && (IndexedVariants is null || IndexedVariants.Contains(variantKey))
-                ? variantKey
-                : null;
-    }
-
-    /// <summary>
-    /// Reduces a type to a definition symbol: constructed generics resolve to their
-    /// definition (type arguments are collected separately), and arrays/pointers
-    /// resolve to their element type.
-    /// </summary>
     private static INamedTypeSymbol? Normalize(ITypeSymbol? type) => type switch
     {
-        null => null,
         IArrayTypeSymbol array => Normalize(array.ElementType),
         IPointerTypeSymbol pointer => Normalize(pointer.PointedAtType),
-        ITypeParameterSymbol => null,
-        IDynamicTypeSymbol => null,
-        IErrorTypeSymbol => null,
-        INamedTypeSymbol { IsAnonymousType: true } => null,
-        INamedTypeSymbol named => OwningReportType(named).OriginalDefinition,
+        INamedTypeSymbol { IsAnonymousType: false } named and not IErrorTypeSymbol => OwningReportType(named).OriginalDefinition,
         _ => null
     };
 
@@ -208,9 +152,6 @@ public sealed class SymbolResolver
             type = owner;
         return type;
     }
-
-    internal static string ReportDisplayName(ITypeSymbol type)
-        => (type is INamedTypeSymbol named ? OwningReportType(named) : type).ToDisplayString();
 
     private static string AssemblyIdentityOf(INamedTypeSymbol type)
         => type.ContainingAssembly?.Identity.ToString() ?? "unknown, Version=0.0.0.0";
@@ -223,58 +164,45 @@ public sealed class SymbolResolver
 public static class SemanticReferenceMap
 {
     public static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Build(
-        Solution solution,
-        Func<Project, string?> variantKeyOf)
+        Solution solution, Func<Project, string?> variantKeyOf)
+        => Build(solution, variantKeyOf, out _);
+
+    internal static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Build(
+        Solution solution, Func<Project, string?> variantKeyOf, out Dictionary<ProjectId, HashSet<ProjectId>> dependencies)
     {
         var result = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var project in solution.Projects)
+        dependencies = [];
+        var csharpOnly = solution.Projects.All(p => p.Language == LanguageNames.CSharp);
+        foreach (var project in solution.Projects.Where(p => p.Language == LanguageNames.CSharp))
         {
-            if (project.Language != LanguageNames.CSharp)
-            {
-                continue;
-            }
-
-            var ownerVariant = variantKeyOf(project);
-            if (string.IsNullOrEmpty(ownerVariant))
-            {
-                continue;
-            }
-
+            var owner = variantKeyOf(project);
+            if (string.IsNullOrEmpty(owner)) continue;
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrEmpty(project.AssemblyName))
+            if (!string.IsNullOrEmpty(project.AssemblyName)) map[project.AssemblyName] = owner;
+            var all = dependencies[project.Id] = Traverse(true);
+            foreach (var id in csharpOnly ? all : Traverse(false))
             {
-                map[project.AssemblyName] = ownerVariant;
+                if (solution.GetProject(id) is not { Language: LanguageNames.CSharp, AssemblyName.Length: > 0 } target) continue;
+                if (variantKeyOf(target) is { Length: > 0 } key) map[target.AssemblyName] = key;
             }
+            result[owner] = map;
 
-            var queue = new Queue<ProjectId>(project.ProjectReferences.Select(reference => reference.ProjectId));
-            var seen = new HashSet<ProjectId>(queue);
-            while (queue.Count > 0)
-            {
-                var target = solution.GetProject(queue.Dequeue());
-                if (target is null || target.Language != LanguageNames.CSharp)
-                {
-                    continue;
-                }
-
-                var targetVariant = variantKeyOf(target);
-                if (!string.IsNullOrEmpty(targetVariant) && !string.IsNullOrEmpty(target.AssemblyName))
-                {
-                    map[target.AssemblyName] = targetVariant;
-                }
-
-                foreach (var reference in target.ProjectReferences)
-                {
-                    if (seen.Add(reference.ProjectId))
-                    {
-                        queue.Enqueue(reference.ProjectId);
-                    }
-                }
-            }
-
-            result[ownerVariant] = map;
+            HashSet<ProjectId> Traverse(bool includeOtherLanguages) =>
+                Closure(References(project), id => solution.GetProject(id) is { } dependency
+                    && (includeOtherLanguages || dependency.Language == LanguageNames.CSharp) ? References(dependency) : []);
         }
-
         return result;
+
+        static IEnumerable<ProjectId> References(Project project) => project.ProjectReferences.Select(r => r.ProjectId);
+    }
+
+    internal static HashSet<T> Closure<T>(IEnumerable<T> roots, Func<T, IEnumerable<T>> references) where T : notnull
+    {
+        var seen = new HashSet<T>();
+        var pending = new Queue<T>(roots);
+        while (pending.TryDequeue(out var item))
+            if (seen.Add(item))
+                foreach (var reference in references(item)) pending.Enqueue(reference);
+        return seen;
     }
 }

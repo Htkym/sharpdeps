@@ -1,7 +1,6 @@
 namespace SharpDeps.Analysis.Roslyn;
 
 using Microsoft.CodeAnalysis.MSBuild;
-using SharpDeps.Analysis.Core.Diagnostics;
 
 internal sealed class SemanticLoadMetrics(PhaseMetrics.DurationReporter reporter) : IProgress<ProjectLoadProgress>, IDisposable
 {

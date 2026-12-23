@@ -1,47 +1,54 @@
 <Project>
   <PropertyGroup>
     <_CrossgenId>Microsoft.NETCore.App.Crossgen2.$(NETCoreSdkRuntimeIdentifier)</_CrossgenId>
-    <_StartupRid>win-x64</_StartupRid>
   </PropertyGroup>
   <ItemGroup>
-    <PackageDownload Include="Microsoft.NETCore.App.Runtime.$(_StartupRid)" Version="[$(BundledNETCoreAppPackageVersion)]" />
-    <PackageDownload Include="Microsoft.NETCore.App.Runtime.linux-x64" Version="[$(BundledNETCoreAppPackageVersion)]" />
     <PackageDownload Include="$(_CrossgenId)" Version="[$(BundledNETCoreAppPackageVersion)]" />
   </ItemGroup>
-  <Target Name="PackStartupAssemblies" AfterTargets="SelectToolPayload" Condition="'$(Configuration)' == 'Release'">
+  <Target Name="BuildNativeLauncher"
+          Condition="'$(BuildNativeLauncher)' == 'true' and '$(RuntimeIdentifier)' == '$(NETCoreSdkPortableRuntimeIdentifier)'">
     <PropertyGroup>
-      <_StartupOptions>-r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; --targetarch x64 -O --Os --strip-debug-info --strip-inlining-info</_StartupOptions>
-      <_StartupDir>$(IntermediateOutputPath)startup/</_StartupDir>
-      <_RuntimeDir>runtimes/$(_StartupRid)/lib/$(TargetFramework)/</_RuntimeDir>
-      <_References>$(NuGetPackageRoot)/microsoft.netcore.app.runtime.$(_StartupRid)/$(BundledNETCoreAppPackageVersion)/$(_RuntimeDir)</_References>
+      <SharpDepsStartupDir Condition="'$(SharpDepsStartupDir)' == ''">$(IntermediateOutputPath)launchers</SharpDepsStartupDir>
+      <_NativeStage>$([System.IO.Path]::GetFullPath('$(SharpDepsStartupDir)', '$(MSBuildProjectDirectory)'))</_NativeStage>
+      <_ManagedDir>$([System.IO.Path]::TrimEndingDirectorySeparator('$(TargetDir)'))</_ManagedDir>
+    </PropertyGroup>
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectDirectory)/../SharpDeps.Startup/SharpDeps.Startup.csproj&quot; -r $(RuntimeIdentifier) -c $(Configuration) -p:RestoreLockedMode=true -p:Version=$(PackageVersion) -p:ToolDir=&quot;$(_ManagedDir)&quot; -p:SharpDepsStartupDir=&quot;$(_NativeStage)&quot;" />
+  </Target>
+  <Target Name="PackStartupAssemblies" DependsOnTargets="BuildNativeLauncher" AfterTargets="SelectToolPayload"
+          Condition="'$(Configuration)' == 'Release' and ('$(RuntimeIdentifier)' == 'linux-x64' or '$(RuntimeIdentifier)' == 'win-x64')">
+    <PropertyGroup>
+      <_TargetOs Condition="'$(RuntimeIdentifier)' == 'linux-x64'">linux</_TargetOs>
+      <_TargetOs Condition="'$(RuntimeIdentifier)' == 'win-x64'">windows</_TargetOs>
+      <_Directory>$(IntermediateOutputPath)startup/</_Directory>
+      <_Launcher>$(SharpDepsStartupDir)/$(RuntimeIdentifier)</_Launcher>
+      <_Payload>tools/$(TargetFramework)/$(RuntimeIdentifier)/</_Payload>
+      <_Optimization>--Ot</_Optimization>
+      <_Optimization Condition="'$(_TargetOs)' == 'windows' and Exists('$(_Launcher)/sharpdeps.exe')">--Os</_Optimization>
+      <_References>$(NuGetPackageRoot)/microsoft.netcore.app.runtime.$(RuntimeIdentifier)/$(BundledNETCoreAppPackageVersion)/runtimes/$(RuntimeIdentifier)/lib/$(TargetFramework)/</_References>
       <_Crossgen>$(NuGetPackageRoot)/$(_CrossgenId.ToLowerInvariant())/$(BundledNETCoreAppPackageVersion)/tools/crossgen2</_Crossgen>
-      <_LinuxReferences>$(NuGetPackageRoot)/microsoft.netcore.app.runtime.linux-x64/$(BundledNETCoreAppPackageVersion)/runtimes/linux-x64/lib/$(TargetFramework)/</_LinuxReferences>
       <_Crossgen Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(_Crossgen).exe</_Crossgen>
     </PropertyGroup>
     <ItemGroup>
-      <_Profiled Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Analysis.Core.dll" />
-      <_Startup Include="@(_Profiled)">
-        <ProfileOptions>--partial --mibc &quot;$(_StartupDir)%(_Profiled.Filename).mibc&quot;</ProfileOptions>
-      </_Startup>
-      <_Startup Include="$(PublishDir)SharpDeps.Mcp.dll" />
+      <_Startup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll" />
+      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SharpDeps.Analysis.Markdown.dll"
+                Condition="'$(_TargetOs)' != 'windows' or '$(SharpDepsStartupDir)' == '' or !Exists('$(_Launcher)/sharpdeps.exe')" />
     </ItemGroup>
-    <MakeDir Directories="$(_StartupDir);$(_StartupDir)linux-x64" />
-    <Csc Sources="$(MSBuildThisFileDirectory)PrepareToolManifest.cs" References="@(ReferencePath)" TargetType="Exe" NoStandardLib="true" NoConfig="true"
-         OutputAssembly="$(_StartupDir)PrepareToolManifest.dll" />
-    <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; --profile &quot;%(_Profiled.FullPath)&quot; &quot;$(MSBuildBinPath)&quot; &quot;$(_StartupDir)%(_Profiled.Filename).mibc&quot;" />
-    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_LinuxReferences)*.dll&quot; --targetos linux $(_StartupOptions) %(_Startup.ProfileOptions) -o &quot;$(_StartupDir)linux-x64/%(_Startup.Filename).dll&quot;" />
-    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; --targetos windows $(_StartupOptions) %(_Startup.ProfileOptions) -o &quot;$(_StartupDir)%(_Startup.Filename).dll&quot;" />
-    <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; &quot;$(PublishDir)$(AssemblyName).deps.json&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; $(_StartupRid) $(TargetFramework) @(_Startup->'%(Filename).dll', ' ')" />
-    <Exec Command="dotnet exec --runtimeconfig &quot;$(PublishDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(_StartupDir)PrepareToolManifest.dll&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; &quot;$(_StartupDir)$(AssemblyName).deps.json&quot; linux-x64 $(TargetFramework) @(_Startup->'%(Filename).dll', ' ')" />
+    <MakeDir Directories="$(_Directory)" />
+    <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; -r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; --targetos $(_TargetOs) --targetarch x64 -O $(_Optimization) --strip-debug-info --strip-inlining-info --compilebubblegenerics -o &quot;$(_Directory)%(_Startup.Filename).dll&quot;" />
+    <PropertyGroup>
+      <_Shim Condition="'$(_TargetOs)' == 'windows'">sharpdeps.exe</_Shim>
+      <_Shim Condition="'$(_TargetOs)' == 'linux'">sharpdeps</_Shim>
+      <_Host Condition="'$(_TargetOs)' == 'windows'">nethost.dll</_Host>
+      <_Host Condition="'$(_TargetOs)' == 'linux'">libnethost.so</_Host>
+    </PropertyGroup>
     <ItemGroup>
-      <TfmSpecificPackageFile Include="@(_Startup->'$(_StartupDir)linux-x64/%(Filename).dll')" PackagePath="tools/$(TargetFramework)/any/runtimes/linux-x64/lib/$(TargetFramework)/" />
-      <TfmSpecificPackageFile Remove="$(PublishDir)$(AssemblyName).deps.json" />
-      <TfmSpecificPackageFile Include="$(_StartupDir)$(AssemblyName).deps.json" PackagePath="tools/$(TargetFramework)/any/" />
-      <TfmSpecificPackageFile Include="@(_Startup->'$(_StartupDir)%(Filename).dll')" PackagePath="tools/$(TargetFramework)/any/$(_RuntimeDir)" />
+      <TfmSpecificPackageFile Remove="@(_Startup)" />
+      <TfmSpecificPackageFile Include="@(_Startup->'$(_Directory)%(Filename).dll')" PackagePath="$(_Payload)" />
     </ItemGroup>
-  </Target>
-  <Target Name="CompressToolPackage" AfterTargets="Pack" Condition="'$(Configuration)' == 'Release'">
-    <Exec Condition="'%(NuGetPackOutput.Extension)' == '.nupkg'"
-          Command="dotnet exec --runtimeconfig &quot;$(TargetDir)$(AssemblyName).runtimeconfig.json&quot; &quot;$(IntermediateOutputPath)startup/PrepareToolManifest.dll&quot; --compress &quot;%(NuGetPackOutput.FullPath)&quot;" />
+    <ItemGroup Condition="'$(SharpDepsStartupDir)' != '' and (Exists('$(_Launcher)/$(_Shim)') or Exists('$(_Launcher)/$(_Host)'))">
+      <TfmSpecificPackageFile Include="$(_Launcher)/$(_Shim)" PackagePath="$(_Payload)shims/$(RuntimeIdentifier)/" />
+      <TfmSpecificPackageFile Include="$(_Launcher)/$(_Host)" PackagePath="$(_Payload)" />
+      <TfmSpecificPackageFile Include="$(_Launcher)/LICENSE.TXT;$(_Launcher)/THIRD-PARTY-NOTICES.TXT" PackagePath="licenses/dotnet/" />
+    </ItemGroup>
   </Target>
 </Project>

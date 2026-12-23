@@ -1,9 +1,5 @@
 namespace SharpDeps.Markdown.Tests;
 
-using Syntamark;
-using SharpDeps.Analysis.Markdown;
-using Xunit;
-
 public sealed class MarkdownIdentityMatcherTests
 {
     private static readonly Guid Workspace = Guid.Parse("11111111-2222-4333-8444-555555555555");
@@ -97,7 +93,7 @@ public sealed class MarkdownIdentityMatcherTests
         const string partial = "# API\nIReadOnlyState<T>\n";
         var before = Match(complete);
         var facts = Facts(partial);
-        Assert.Equal(MarkdownParseStatus.Partial, facts.Status);
+        Assert.Equal(MarkdownParseStatus.Complete, facts.Status);
         Assert.Equal(MarkdownCoverageState.Complete, facts.Coverage.RawPositions);
         Assert.Equal(MarkdownCoverageState.Partial, facts.Coverage.DecodedMapping);
         Assert.True(MarkdownIdentityMatcher.HasCompleteSectionStructure(facts));
@@ -128,7 +124,7 @@ public sealed class MarkdownIdentityMatcherTests
         }
         const string limitedRaw = "# One\nbody\n# Two\nbody\n";
         var limited = new LithoSharpMarkdownAdapter().Analyze(new(limitedRaw, Workspace, Document, "scope", "readme.md", null,
-            "limited", 1, Options: new MarkdownParseOptions(maxInputUtf16: 1)), true).Facts;
+            "limited", 1, Options: new MarkdownParseOptions(maxInputUtf16: 1, profileId: MarkdownProfile.Documentation)), true).Facts;
         Assert.False(MarkdownIdentityMatcher.HasCompleteSectionStructure(limited));
         Assert.Throws<ArgumentException>(() => MarkdownIdentityMatcher.MatchSections(Workspace, Document,
             limitedRaw, limited, null, () => "must-not-allocate"));

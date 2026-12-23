@@ -3,10 +3,7 @@ namespace SharpDeps.Cli;
 using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Globalization;
-using System.Text;
-using System.Text.Json;
 using System.Text.Json.Serialization;
-using SharpDeps.Query;
 
 // Dedicated local IPC. No stdio, shell command, source text, or cursor key crosses this boundary.
 internal sealed record CoordinatorOwner(int Protocol, Guid Instance, Guid WorkspaceUuid,
@@ -19,25 +16,27 @@ internal sealed record CoordinatorReply(int Protocol, Guid Instance, string Requ
     long DesiredRevision, string State, CoordinatorResult? Result, string? ErrorCode)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public QueryInputInventory? QueryInventory { get; init; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CliIndexDiagnostic? IndexDiagnostic { get; init; }
 }
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false, MaxDepth = 8)]
+[JsonSerializable(typeof(CoordinatorOwner))]
+[JsonSerializable(typeof(CoordinatorRequest))]
+[JsonSerializable(typeof(CoordinatorReply))]
+internal partial class CoordinatorJson : JsonSerializerContext;
 
 internal static class CoordinatorProtocol
 {
     internal const int Version = 1;
     internal const int MaximumFrameBytes = 64 * 1024;
-    internal static readonly JsonSerializerOptions Json = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        MaxDepth = 8
-    };
+
+    private static System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> Message<T>()
+        => (System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>)CoordinatorJson.Default.GetTypeInfo(typeof(T))!;
 
     internal static async Task WriteAsync<T>(Stream stream, T value, CancellationToken token)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, Json);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, Message<T>());
         if (bytes.Length > MaximumFrameBytes) throw new CliFailure("COORDINATOR_FRAME_INVALID", 6);
         var header = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(header, bytes.Length);
@@ -61,30 +60,11 @@ internal static class CoordinatorProtocol
     {
         try
         {
-            _ = new UTF8Encoding(false, true).GetString(bytes);
-            // JsonDocument validates UTF-8 and the recursive check rejects duplicate keys.
-            using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
-            Check(document.RootElement);
-            return JsonSerializer.Deserialize<T>(bytes, Json)
+            if (!System.Text.Unicode.Utf8.IsValid(bytes)) throw new CliFailure("COORDINATOR_FRAME_INVALID", 6);
+            return JsonSerializer.Deserialize(bytes, Message<T>())
                 ?? throw new CliFailure("COORDINATOR_FRAME_INVALID", 6);
         }
         catch (JsonException) { throw new CliFailure("COORDINATOR_FRAME_INVALID", 6); }
-        catch (DecoderFallbackException) { throw new CliFailure("COORDINATOR_FRAME_INVALID", 6); }
-
-        static void Check(JsonElement element)
-        {
-            if (element.ValueKind == JsonValueKind.Object)
-            {
-                var names = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var property in element.EnumerateObject())
-                {
-                    if (!names.Add(property.Name)) throw new CliFailure("COORDINATOR_FRAME_INVALID", 6);
-                    Check(property.Value);
-                }
-            }
-            else if (element.ValueKind == JsonValueKind.Array)
-                foreach (var item in element.EnumerateArray()) Check(item);
-        }
     }
 
     internal static CoordinatorOwner? Discover(string root, string indexPath, Guid uuid)
@@ -96,40 +76,13 @@ internal static class CoordinatorProtocol
         if (stream.Length is < 2 or > 8192) throw new CliFailure("COORDINATOR_OWNER_INVALID", 6);
         var bytes = new byte[checked((int)stream.Length)];
         stream.ReadExactly(bytes);
-        CoordinatorOwner owner;
-        try { owner = ReadOwner(bytes); }
-        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException)
-        { throw new CliFailure("COORDINATOR_FRAME_INVALID", 6); }
+        var owner = Decode<CoordinatorOwner>(bytes);
         if (owner.Protocol != Version) throw new CliFailure("COORDINATOR_PROTOCOL_MISMATCH", 6);
         if (owner.Instance == Guid.Empty || owner.WorkspaceUuid != uuid || !CliPaths.SamePath(owner.Root, root) || !CliPaths.SamePath(owner.IndexPath, indexPath)
             || owner.Endpoint != "sharpdeps-" + owner.Instance.ToString("N") || owner.ProcessId < 1
             || !DateTime.TryParseExact(owner.ProcessStartUtc, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out _))
             throw new CliFailure("COORDINATOR_OWNER_INVALID", 6);
         return owner;
-    }
-
-    private static CoordinatorOwner ReadOwner(byte[] bytes)
-    {
-        using var json = JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 8 });
-        int protocol = 0, processId = 0;
-        Guid instance = default, workspaceUuid = default;
-        string root = "", indexPath = "", endpoint = "", processStartUtc = "";
-        foreach (var field in json.RootElement.EnumerateObject())
-        {
-            switch (field.Name)
-            {
-                case "protocol": protocol = field.Value.GetInt32(); break;
-                case "instance": instance = field.Value.GetGuid(); break;
-                case "workspaceUuid": workspaceUuid = field.Value.GetGuid(); break;
-                case "root": root = field.Value.GetString() ?? ""; break;
-                case "indexPath": indexPath = field.Value.GetString() ?? ""; break;
-                case "endpoint": endpoint = field.Value.GetString() ?? ""; break;
-                case "processId": processId = field.Value.GetInt32(); break;
-                case "processStartUtc": processStartUtc = field.Value.GetString() ?? ""; break;
-                default: throw new CliFailure("COORDINATOR_FRAME_INVALID", 6);
-            }
-        }
-        return new(protocol, instance, workspaceUuid, root, indexPath, endpoint, processId, processStartUtc);
     }
 
     internal static string MetadataPath(string indexPath) => indexPath + ".owner.json";
@@ -143,18 +96,7 @@ internal static class CoordinatorProtocol
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                using var json = new Utf8JsonWriter(stream);
-                json.WriteStartObject();
-                json.WriteNumber("protocol", owner.Protocol);
-                json.WriteString("instance", owner.Instance);
-                json.WriteString("workspaceUuid", owner.WorkspaceUuid);
-                json.WriteString("root", owner.Root);
-                json.WriteString("indexPath", owner.IndexPath);
-                json.WriteString("endpoint", owner.Endpoint);
-                json.WriteNumber("processId", owner.ProcessId);
-                json.WriteString("processStartUtc", owner.ProcessStartUtc);
-                json.WriteEndObject();
-                json.Flush();
+                JsonSerializer.Serialize(stream, owner, CoordinatorJson.Default.CoordinatorOwner);
             }
             if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             CliPaths.RejectLinks(path);
@@ -177,11 +119,6 @@ internal static class CoordinatorProtocol
             catch (ArgumentException) { return null; }
             catch (InvalidOperationException) { return null; }
             catch (System.ComponentModel.Win32Exception) { }
-        }
-        if (OperatingSystem.IsWindows() && EventWaitHandle.TryOpenExisting(owner.Endpoint + "-wake",
-            new NamedWaitHandleOptions { CurrentUserOnly = true }, out var wake))
-        {
-            using (wake) wake.Set();
         }
         using var pipe = new NamedPipeClientStream(".", owner.Endpoint, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);

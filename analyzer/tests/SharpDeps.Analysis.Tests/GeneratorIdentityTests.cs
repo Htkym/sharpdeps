@@ -1,6 +1,3 @@
-using SharpDeps.Analysis.Roslyn;
-using Xunit;
-
 namespace SharpDeps.Analysis.Tests;
 
 /// <summary>

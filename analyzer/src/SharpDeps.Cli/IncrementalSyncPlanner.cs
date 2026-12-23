@@ -1,13 +1,8 @@
 namespace SharpDeps.Cli;
 
-using System.Security.Cryptography;
-using SharpDeps.Index;
-
 internal sealed record SyncPlan(long Generation, string[] Inputs, string[] Changed, bool Rebuild, string? TrackedKey = null)
 {
-    internal SyncInputs? Previous { get; init; }
-    internal Task<SyncPlan>? Confirmation { get; init; }
-    internal Task<CliIndexer.PreparedAppend?>? PreparedDocument { get; init; }
+    internal Action? VerifyChanges { get; init; }
     internal IReadOnlyDictionary<string, long>? DirectoryTimes { get; init; }
     internal bool DocumentsOnly { get; init; }
     internal bool MarkdownOnly => !Rebuild && Changed.Length != 0 && Changed.All(CliIndexer.IsMarkdown);
@@ -18,7 +13,8 @@ internal static class IncrementalSyncPlanner
     internal static string OptionsHash(CliIndexOptions options, string root, string target)
     {
         var projects = (options.ProjectPaths ?? []).Select(path => CliPaths.InRoot(root, path)).Order(StringComparer.Ordinal);
-        string[] values = ["sharpdeps.sync/2", root, target, options.WorkspaceUuid.ToString("N"), Environment.GetEnvironmentVariable("NUGET_PACKAGES") ?? "",
+        string[] values = ["sharpdeps.sync/2", MarkdownRuntimePin.ParserVersion, MarkdownRuntimePin.ContractVersion,
+            MarkdownRuntimePin.ProfileId, MarkdownRuntimePin.Options.Hash, root, target, options.WorkspaceUuid.ToString("N"), Environment.GetEnvironmentVariable("NUGET_PACKAGES") ?? "",
             options.Configuration, options.Platform ?? "", options.TargetFramework ?? "", .. projects];
         return Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('\0', values))));
     }
@@ -44,87 +40,39 @@ internal static class IncrementalSyncPlanner
         return valid;
     }
 
-    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token, Task<Guid>? identity = null)
+    internal static bool Current(IndexWriter writer, CoordinatorResult previous, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        var discovery = CliIndexer.DiscoverInputs(update.Options.Root, update.Options.IndexPath, token, dedicated: identity != null);
-        var workspace = identity ?? Task.FromResult(update.Options.WorkspaceUuid);
-        Task<SyncPlan>? checking = null;
-        SyncPlan? plan = null;
-        string? LoadDocuments(SyncInputs saved)
-        {
-            var selection = ResolveWorkspace();
-            if (saved.OptionsHash != OptionsHash(selection, selection.Root, selection.Target)) return null;
-            var directories = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var file in saved.Files)
-            {
-                if (file.Kind != "markdown" || file.Deleted || !CliIndexer.IsMarkdown(file.RelativePath)) continue;
-                if (discovery.IsCompleted && saved.TrackedKey != null)
-                {
-                    plan = Inspect(selection, saved);
-                    return plan is { MarkdownOnly: true, Changed: [var relative] } ? relative : null;
-                }
-                var info = CliPaths.Input(selection.Root, file.RelativePath, directories);
-                if (!info.Exists || Matches(file, info)) continue;
-                checking = Task.Run(() => Inspect(selection, saved), token);
-                if (selection.MetricsDirectory == null && selection.TimeoutSeconds != 0)
-                    plan = new(saved.Generation, [info.FullName], [file.RelativePath], false, saved.TrackedKey)
-                        { Confirmation = checking };
-                return file.RelativePath;
-            }
-            return null;
-        }
-        SyncPlan Inspect(CliIndexOptions options, SyncInputs saved) => Scan(options, saved.Files, saved.Generation,
-            saved.OptionsHash, saved.ExternalInputs, token, discovery, saved.TrackedKey);
-        var transferred = false;
-        SyncInputs? reader = null;
-        try
-        {
-            try
-            {
-                reader = SyncInputs.Load(update.Options.IndexPath, workspace, identity == null ? null : LoadDocuments, token);
-            }
-            catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT")
-            {
-                return update with { Options = ResolveWorkspace() };
-            }
-            var options = ResolveWorkspace();
-            plan ??= checking?.GetAwaiter().GetResult() ?? Inspect(options, reader);
-            var result = update with
-            {
-                Options = options with { Plan = plan with { Previous = reader } },
-                Noop = !plan.Rebuild && plan.Changed.Length == 0
-                    ? new(reader.WorkspaceId, reader.SnapshotId, reader.Generation, reader.Coverage.ToString(),
-                        "noop", reader.Files.Count, reader.NodeCount, reader.EdgeCount) : null
-            };
-            transferred = plan.Confirmation != null;
-            return result;
-        }
-        finally
-        {
-            if (!transferred)
-            {
-                Task ready = discovery;
-                if (checking != null) ready = Task.WhenAll(ready, checking);
-                if (reader?.PendingDocument is { } reading) ready = Task.WhenAll(ready, reading);
-                ready.GetAwaiter().GetResult();
-            }
-        }
+        using var reader = IndexReader.Open(writer.IndexPath, writer.WorkspaceUuid, token);
+        return reader.Generation == previous.Generation && reader.ReadSummary().Snapshot == previous.SnapshotId;
+    }
 
-        CliIndexOptions ResolveWorkspace() => identity == null ? update.Options
-            : update.Options with { WorkspaceUuid = identity.GetAwaiter().GetResult() };
+    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token)
+    {
+        var options = update.Options;
+        SyncInputs reader;
+        try { reader = SyncInputs.Load(options.IndexPath, options.WorkspaceUuid, token); }
+        catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { return update; }
+        return Plan(update, reader, token);
+    }
+
+    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, SyncInputs reader, CancellationToken token,
+        Task<CliIndexer.Inventory>? discovery = null)
+    {
+        var options = update.Options;
+        var plan = Scan(options, reader.Files, reader.Generation, reader.OptionsHash, reader.ExternalInputs, token,
+            reader.TrackedKey, discovery);
+        return update with
+        {
+            Options = options with { Plan = plan },
+            Noop = !plan.Rebuild && plan.Changed.Length == 0
+                ? new(reader.WorkspaceId, reader.SnapshotId, reader.Generation, reader.Coverage.ToString(),
+                    "noop", IndexFileKinds.TrackedCount(reader.Files), reader.NodeCount, reader.EdgeCount) : null
+        };
     }
 
     internal static SyncPlan Scan(CliIndexOptions options, IReadOnlyList<IndexFile> files, long generation,
-        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token)
-    {
-        var discovery = CliIndexer.DiscoverInputs(options.Root, options.IndexPath, token);
-        try { return Scan(options, files, generation, optionsHash, external, token, discovery); }
-        finally { discovery.GetAwaiter().GetResult(); }
-    }
-
-    private static SyncPlan Scan(CliIndexOptions options, IReadOnlyList<IndexFile> files, long generation,
-        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token, Task<CliIndexer.Inventory> discovery, string? trackedKey = null)
+        string? optionsHash, IReadOnlyDictionary<string, long> external, CancellationToken token, string? trackedKey = null,
+        Task<CliIndexer.Inventory>? discovery = null)
     {
         var root = options.Root;
         var rebuild = OptionsHash(options, root, options.Target) != optionsHash;
@@ -137,7 +85,8 @@ internal static class IncrementalSyncPlanner
         var checkExternal = rebuild ? null : Task.Run(() => ExternalUnchanged(external), token);
         try
         {
-            inventory = discovery.GetAwaiter().GetResult().Confirm(root, trackedKey, token);
+            inventory = (discovery ?? CliIndexer.DiscoverInputs(root, options.IndexPath, token))
+                .GetAwaiter().GetResult().Confirm(root, trackedKey, token);
             if (!rebuild) Parallel.For(0, (previous.Length + batch - 1) / batch, settings, CheckBatch);
         }
         catch (AggregateException error)
@@ -149,6 +98,8 @@ internal static class IncrementalSyncPlanner
         {
             if (checkExternal != null) rebuild = !checkExternal.GetAwaiter().GetResult();
         }
+        if (!rebuild && !options.RecheckContentHashes && changed.Count == 0)
+            changed.AddRange(IndexPaths.DirtyInputs(root, previous, token));
         var prior = new Dictionary<string, (IndexFile File, FileInfo Info)>(previous.Length, StringComparer.Ordinal);
         for (var i = 0; i < previous.Length; i++) prior.Add(previous[i].RelativePath, (previous[i], stats[i]));
         var pathsFound = inventory.Paths;
@@ -184,7 +135,7 @@ internal static class IncrementalSyncPlanner
         var paths = changed.Concat(discovered.Except(prior.Keys))
             .Concat(previous.Where(f => f.Kind == "markdown" && !discovered.Contains(f.RelativePath)).Select(f => f.RelativePath))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        rebuild = missingPackages || paths.Any(path => !CliIndexer.IsMarkdown(path)
+        rebuild = missingPackages || paths.Any(path => !CliIndexer.IsMarkdown(path) && !CliIndexer.IsJavaScript(path)
             && (!prior.TryGetValue(path, out var saved) || saved.File.Kind is not ("source" or "razor")
                 || !saved.Info.Exists));
         return new(generation, inputs, paths, rebuild, inventory.TrackedKey) { DirectoryTimes = inventory.DirectoryTimes };
@@ -198,7 +149,7 @@ internal static class IncrementalSyncPlanner
                 var file = previous[i];
                 var info = stats[i] = inventory.Entries?.GetValueOrDefault(file.RelativePath) ??
                     CliPaths.Input(root, file.RelativePath, directories);
-                if (!Matches(file, info, options.RecheckContentHashes))
+                if ((options.RecheckContentHashes || !HasSameStamp(file, info)) && !Matches(file, info))
                     lock (changed) changed.Add(file.RelativePath);
             }
         }
@@ -207,20 +158,19 @@ internal static class IncrementalSyncPlanner
     internal static bool HasSameStamp(IndexFile file, FileInfo info) =>
         info.Exists && file.ByteLength == info.Length && file.MtimeNs == (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100;
 
-    private static bool Matches(IndexFile file, FileInfo info, bool recheckContent = false)
+    private static bool Matches(IndexFile file, FileInfo info)
     {
-        if (!recheckContent && HasSameStamp(file, info)) return true;
         if (!info.Exists || file.ByteLength != info.Length) return false;
         CliPaths.RejectLinks(info.FullName);
-        using var stream = info.OpenRead();
+        using var stream = WorkspaceFile.OpenRead(info.FullName);
         return Convert.ToHexString(SHA256.HashData(stream)).Equals(file.ContentHash, StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static async Task<bool> SyncMarkdownAsync(string root, string indexPath, CancellationToken token)
+    internal static async Task SyncMarkdownAsync(string root, string indexPath, CancellationToken token)
     {
         var state = CliWorkspaceState.Open(root, create: false);
         token.ThrowIfCancellationRequested();
-        var previous = SyncInputs.Load(indexPath, state.WorkspaceUuid);
+        var previous = SyncInputs.Load(indexPath, state.WorkspaceUuid, token);
         var files = previous.Files;
         var inventory = await CliIndexer.DiscoverInputs(root, indexPath, token);
         var paths = inventory.MarkdownPaths(root, indexPath, previous.TrackedKey, token);
@@ -234,30 +184,35 @@ internal static class IncrementalSyncPlanner
         }
         changed.AddRange(documents.Keys);
         if (changed.Count == 0)
-            return false;
+            return;
         var target = files.FirstOrDefault(f => f.Kind == "project");
         if (target is null)
-            return false;
+            return;
         var options = new CliIndexOptions(root, CliPaths.InRoot(root, target.RelativePath), indexPath,
             state.WorkspaceUuid, AllowSemanticReuse: true)
         {
             Plan = new(previous.Generation, paths, changed.ToArray(), false, inventory.TrackedKey)
             {
-                Previous = previous, DocumentsOnly = true,
+                DocumentsOnly = true,
                 DirectoryTimes = inventory.TrackedKey == previous.TrackedKey ? inventory.DirectoryTimes : null
             }
         };
-        using var writer = IndexWriter.OpenForMarkdown(root, indexPath, state.WorkspaceUuid, true);
-        if (CliIndexer.TryBuildAppend(options, writer, token) is { } fast)
+        IndexWriter lease;
+        try { lease = IndexWriter.Open(root, indexPath, state.WorkspaceUuid, true); }
+        catch (IndexStoreException error) when (error.Code == "INDEX_BUSY")
         {
-            fast.Publish(writer, token);
-            return true;
+            if (CoordinatorProtocol.Discover(root, indexPath, state.WorkspaceUuid) is not { } owner) throw;
+            var reply = await CoordinatorProtocol.TrySendAsync(owner, new(CoordinatorProtocol.Version, owner.Instance,
+                state.WorkspaceUuid, "docs", "refresh", root, indexPath, true, []), token);
+            if (reply == null) throw;
+            if (reply.ErrorCode is { } code) throw new CliFailure(code, CliApplication.ExitFor(code));
+            return;
         }
+        using var writer = lease;
         using var latest = IndexReader.Open(indexPath, state.WorkspaceUuid, token);
         if (latest.Generation != previous.Generation)
-            return false;
-        var built = await CliIndexer.BuildForPublicationAsync(options, null, token, null, markdownReader: latest);
+            return;
+        var built = await CliIndexer.BuildDocumentsAsync(options, latest, token);
         built.Publish(writer, token);
-        return true;
     }
 }

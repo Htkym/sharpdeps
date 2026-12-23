@@ -1,10 +1,8 @@
 namespace SharpDeps.Mcp.Tests;
 
-using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SharpDeps.Cli;
 using SharpDeps.Index;
-using Xunit;
 
 public sealed class McpAdmissionTransportTests
 {
@@ -33,10 +31,10 @@ public sealed class McpAdmissionTransportTests
                 started.SetResult();
                 await release.Task.WaitAsync(ct);
                 var graph = fixture.Snapshot.Graph;
-                writer.Commit(IndexStage.Create(fixture.Snapshot with
+                writer.WriteFull(fixture.Snapshot with
                 {
                     Graph = graph with { Generation = graph.Generation + 1, SnapshotId = "concurrent" }
-                }), ct);
+                }, ct);
                 return ("synced", false);
             }
             if (Interlocked.Increment(ref reads) == 16) saturated.SetResult();

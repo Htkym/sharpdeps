@@ -1,11 +1,6 @@
-//
-// The state is the single source of truth: the DOM is rendered from it and never
-// read back to derive it. The reducer is pure so every UI state (initial, partial,
-// failed, stale, filtered-to-empty) can be produced from a fixture in tests.
-
-import type { Granularity } from '../../src/analyzer/reportV2';
 import { translate, translator, type Language } from './i18n';
 import type {
+  Granularity,
   CandidateOriginAction,
   HostToWebviewMessage,
   EntitySummary,
@@ -19,7 +14,6 @@ import type {
 } from '../../src/view/protocolV2';
 import type { SourceReturnUi } from '../../src/view/protocolV2';
 import type { Capabilities, ProfileRequest, SavedUpdatePhase } from '../../src/view/protocolV2';
-import { matchesEntity } from '../../src/analyzer/graphProjection';
 import {
   DEFAULT_SORT,
   toggleSort,
@@ -376,18 +370,27 @@ export function candidateContextKey(state: ViewState): string {
   });
 }
 
+function matchesEntity(node: EntitySummary, filters: Filters, search = ''): boolean {
+  return (
+    (!search.trim() ||
+      `${node.fullName ?? node.name} ${node.projectPath ?? ''}`
+        .toLowerCase()
+        .includes(search.trim().toLowerCase())) &&
+    (!filters.kinds?.length || filters.kinds.includes(node.kind ?? '')) &&
+    (!filters.projectKinds?.length ||
+      filters.projectKinds.includes(node.projectKind ?? node.kind ?? '')) &&
+    (filters.includeTests !== false || (node.projectKind ?? node.kind) !== 'test') &&
+    (filters.includeExternal !== false || !node.isExternal) &&
+    (filters.includeGenerated !== false || !node.isGenerated)
+  );
+}
+
 function reduceViewState(state: ViewState, action: ViewAction): ViewState {
   if (
     state.queryMetadata &&
-    ((action.type === 'granularityChanged' && action.granularity !== 'type') ||
-      ((action.type === 'scopeChanged' || action.type === 'revealRequested') &&
-        ((action.granularity !== undefined &&
-          action.granularity !== 'type' &&
-          !(action.scope?.kind === 'project' && action.granularity === 'namespace')) ||
-          (action.scope &&
-            !['root', 'project', 'namespace', 'dependencies', 'dependents'].includes(
-              action.scope.kind
-            )))))
+    (action.type === 'scopeChanged' || action.type === 'revealRequested') &&
+    action.scope &&
+    !['root', 'project', 'namespace', 'dependencies', 'dependents'].includes(action.scope.kind)
   )
     return {
       ...state,
@@ -608,7 +611,9 @@ function reduceViewState(state: ViewState, action: ViewAction): ViewState {
         variantOptions: action.variantOptions ?? state.variantOptions,
         capabilities: action.capabilities ?? state.capabilities,
         granularity: action.queryMetadata
-          ? 'type'
+          ? state.queryMetadata
+            ? state.granularity
+            : 'type'
           : !(action.capabilities ?? state.capabilities).typeGraph && state.granularity === 'type'
             ? 'project'
             : state.granularity,
@@ -726,6 +731,7 @@ function reduceViewState(state: ViewState, action: ViewAction): ViewState {
         ...state,
         granularity: action.granularity,
         scope: { kind: 'root', id: null, depth: null },
+        inspectorOpen: false,
         selection: {},
         projection: null,
         details: null,
@@ -745,6 +751,7 @@ function reduceViewState(state: ViewState, action: ViewAction): ViewState {
         ...state,
         scope: action.scope,
         granularity: action.granularity ?? state.granularity,
+        inspectorOpen: false,
         selection: {},
         projection: null,
         details: null,

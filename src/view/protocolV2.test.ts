@@ -133,6 +133,12 @@ describe('candidate investigation contract', () => {
       { reason: 'x'.repeat(4097) },
       { queryMetadata: { ...metadata, candidateCount: -1 } },
       { queryMetadata: { ...metadata, variantIds: ['variant-a'] } },
+      {
+        queryMetadata: {
+          ...metadata,
+          variantIds: [declaration.variantId, 'hvar_' + '5'.repeat(64)]
+        }
+      },
       { queryMetadata: { ...metadata, diagnostics: Array(65).fill({ code: 'x', message: 'x' }) } }
     ])
       check({ ...response, ...changed }, false, 'host');

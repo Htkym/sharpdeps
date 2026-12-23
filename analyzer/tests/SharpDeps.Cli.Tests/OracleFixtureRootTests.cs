@@ -1,7 +1,5 @@
 namespace SharpDeps.Cli.Tests;
 
-using Xunit;
-
 public sealed class OracleFixtureRootTests(ITestOutputHelper output)
 {
     [WindowsFixtureRootFact]

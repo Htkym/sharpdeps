@@ -1,0 +1,69 @@
+namespace SharpDeps.Analysis.Tests;
+
+[Collection("semantic")]
+public sealed class SolutionFilterTargetTests
+{
+    [Theory]
+    [InlineData("net11.0", "not available")]
+    [InlineData("net10.0", "conflict")]
+    public async Task RejectsMissingFrameworksAndIncompatibleReferences(string framework, string reason)
+    {
+        var root = TestPaths.Fixture("semantic-baseline");
+        const string domain = "src/Domain/Domain.csproj";
+        var options = new SemanticLoadOptions(Path.Combine(root, "SemanticBaseline.sln"),
+            TargetFrameworks: new Dictionary<string, string> { [domain] = framework });
+        SemanticFixture.RegisterMSBuild();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            SemanticLoader.LoadAsync(options, TestContext.Current.CancellationToken));
+        Assert.Contains(reason, error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task SiblingFilterUsesParentSourceRootAndRequestedTargetFramework()
+    {
+        var root = Directory.CreateTempSubdirectory("semantic-slnf-").FullName;
+        try
+        {
+            var solution = Directory.CreateDirectory(Path.Combine(root, "solution")).FullName;
+            var caller = Directory.CreateDirectory(Path.Combine(solution, "Caller")).FullName;
+            var filters = Directory.CreateDirectory(Path.Combine(root, "filters")).FullName;
+            File.Copy(Path.Combine(TestPaths.RepositoryRoot, "global.json"), Path.Combine(solution, "global.json"));
+            File.WriteAllText(Path.Combine(caller, "Caller.csproj"), """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFrameworks>net10.0;net11.0</TargetFrameworks></PropertyGroup>
+                </Project>
+                """);
+            File.WriteAllText(Path.Combine(caller, "Caller.cs"), "public class Caller { }");
+            File.WriteAllText(Path.Combine(solution, "Target.sln"), """
+                Microsoft Visual Studio Solution File, Format Version 12.00
+                Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Caller", "Caller\Caller.csproj", "{E740BFDB-CFC0-49C5-9CC2-5D7DE7BAD1D6}"
+                EndProject
+                Global
+                    GlobalSection(SolutionConfigurationPlatforms) = preSolution
+                        Debug|Any CPU = Debug|Any CPU
+                    EndGlobalSection
+                    GlobalSection(ProjectConfigurationPlatforms) = postSolution
+                        {E740BFDB-CFC0-49C5-9CC2-5D7DE7BAD1D6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+                        {E740BFDB-CFC0-49C5-9CC2-5D7DE7BAD1D6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+                    EndGlobalSection
+                EndGlobal
+                """);
+            var filter = Path.Combine(filters, "Target.slnf");
+            File.WriteAllText(filter, """{"solution":{"path":"../solution/Target.sln","projects":["Caller/Caller.csproj"]}}""");
+            var projectPath = Path.Combine(caller, "Caller.csproj");
+            await TestDotnet.RunAsync(solution, TimeSpan.FromMinutes(2), "restore", "Target.sln");
+            SemanticFixture.RegisterMSBuild();
+            var load = await SemanticLoader.LoadAsync(new(filter,
+                TargetFrameworks: new Dictionary<string, string> { [projectPath] = "net10.0" }), TestContext.Current.CancellationToken);
+            var variant = Assert.Single(load.Report.Variants);
+            Assert.Equal("net10.0", variant.TargetFramework);
+            Assert.Equal(projectPath, variant.ProjectPath);
+            Assert.Contains(load.Compilations[variant.VariantKey].SyntaxTrees,
+                tree => tree.FilePath == Path.Combine(caller, "Caller.cs"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+}

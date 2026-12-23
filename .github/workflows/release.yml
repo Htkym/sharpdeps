@@ -15,7 +15,58 @@ permissions:
   actions: read
 
 jobs:
+  windows-tool:
+    runs-on: windows-latest # agent-policy: native-os-approved
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      package-sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Verify release tag equals current reviewed main
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/Test-MainRelease.ps1 -CiWorkflow ci.yml -ReleaseTag $env:GITHUB_REF_NAME -RequireTag
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: 11.0.101
+          skip-lts-prepass: true
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.14.0
+          cache: npm
+      - name: Pack and verify the native Windows tool
+        id: pack
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm install --global npm@12.2.3
+          npm ci --ignore-scripts
+          node scripts/check-release.js --tag $env:GITHUB_REF_NAME
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64 -no_logo'
+          dotnet restore analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj --locked-mode --configfile NuGet.Config
+          node eng/markdown/Verify-ConsumerArtifacts.mjs analyzer/src/SharpDeps.Analysis.Markdown/obj/project.assets.json
+          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true -p:BuildNativeLauncher=true "-p:SharpDepsStartupDir=$env:RUNNER_TEMP/sharpdeps-startup" "-p:Version=$version" --artifacts-path "$env:RUNNER_TEMP/sharpdeps-cli" -o artifacts/windows
+          node scripts/check-mcp-mutation.js "artifacts/windows/SharpDeps.$version.nupkg" "$version"
+          $sha = (Get-FileHash "artifacts/windows/SharpDeps.win-x64.$version.nupkg" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$sha" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sharpdeps-windows-${{ github.sha }}
+          path: artifacts/windows/SharpDeps.win-x64.*.nupkg
+          if-no-files-found: error
+
   release:
+    needs: windows-tool
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -59,34 +110,46 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify locked NuGet artifacts
+        run: |
+          dotnet restore analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj --locked-mode --configfile NuGet.Config
+          node eng/markdown/Verify-ConsumerArtifacts.mjs analyzer/src/SharpDeps.Analysis.Markdown/obj/project.assets.json
+
       - name: Check source
         run: |
           npm run lint
           npm run format:check
           npm run compile
 
-      - name: Check and package VSIX
-        if: steps.targets.outputs.include_vsix == 'true'
-        run: |
-          npm run check:vsix
-          mv sharpdeps-check.vsix "$VSIX_PATH"
-          sha256sum "$VSIX_PATH" > "$VSIX_PATH.sha256"
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: sharpdeps-windows-${{ github.sha }}
+          path: ${{ runner.temp }}/sharpdeps-windows
 
       - name: Pack and verify release tools
         env:
+          WINDOWS_SHA256: ${{ needs.windows-tool.outputs.package-sha256 }}
           INCLUDE_VSIX: ${{ steps.targets.outputs.include_vsix }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:Version="$version" --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/release-tools
+          dotnet pack analyzer/src/SharpDeps.Cli/SharpDeps.Cli.csproj -c Release -p:RestoreLockedMode=true -p:BuildNativeLauncher=true -p:SharpDepsStartupDir="$RUNNER_TEMP/sharpdeps-startup" -p:Version="$version" --artifacts-path "$RUNNER_TEMP/sharpdeps-cli" -o artifacts/release-tools
+          windows="SharpDeps.win-x64.$version.nupkg"
+          cp "$RUNNER_TEMP/sharpdeps-windows/$windows" "artifacts/release-tools/$windows"
+          printf '%s  %s\n' "$WINDOWS_SHA256" "artifacts/release-tools/$windows" | sha256sum -c -
           vsix_args=()
-          if [ "$INCLUDE_VSIX" = true ]; then vsix_args=(--vsix "$VSIX_PATH"); fi
+          if [ "$INCLUDE_VSIX" = true ]; then
+            SHARPDEPS_CLI_PACKAGE="$PWD/artifacts/release-tools/SharpDeps.$version.nupkg" npm run check:vsix
+            mv sharpdeps-check.vsix "$VSIX_PATH"
+            sha256sum "$VSIX_PATH" > "$VSIX_PATH.sha256"
+            vsix_args=(--vsix "$VSIX_PATH")
+          fi
           node scripts/check-release.js \
             --tag "$GITHUB_REF_NAME" \
             "${vsix_args[@]}" \
             --cli-package "artifacts/release-tools/SharpDeps.$version.nupkg" \
             > artifacts/release-tools/release-identity.json
           node scripts/check-mcp-mutation.js "artifacts/release-tools/SharpDeps.$version.nupkg" "$version" > artifacts/release-tools/mutation-helper.json
-          test "$(ls -1 artifacts/release-tools/*.nupkg | wc -l)" -eq 1
+          test "$(ls -1 artifacts/release-tools/*.nupkg | wc -l)" -eq 5
           skill_zip="artifacts/release-tools/sharpdeps-query-$version.zip"
           git archive --worktree-attributes --mtime="$(git show -s --format=%cI HEAD)" --format=zip --output="$skill_zip" HEAD:skills sharpdeps-query
           unzip -q "$skill_zip" -d "$RUNNER_TEMP/skill-check"
@@ -182,7 +245,7 @@ jobs:
           console.log(base.endsWith('/') ? base : base + '/');
           JS
           )
-          for id in SharpDeps; do
+          for id in SharpDeps.any SharpDeps.linux-musl-x64 SharpDeps.linux-x64 SharpDeps.win-x64 SharpDeps; do
             lower="${id,,}"
             local="artifacts/release-tools/$id.$version.nupkg"
             published="$RUNNER_TEMP/$id.published.nupkg"
