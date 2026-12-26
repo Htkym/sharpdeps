@@ -8,21 +8,24 @@ internal static class IndexDatabase
     public const int CurrentSchemaVersion = 6;
     internal const int ApplicationId = 0x53444831;
 
-    public static int InspectHeader(string path)
+    public static int InspectHeader(string path, bool allowLegacy = false)
     {
         const string unsupported = "This index schema is not supported; retain it and rebuild into a separate index.";
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         Span<byte> header = stackalloc byte[100];
         if (file.Read(header) != 100 || !header[..16].SequenceEqual("SQLite format 3\0"u8))
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", unsupported);
-        return CheckVersion(BinaryPrimitives.ReadInt32BigEndian(header[60..]), BinaryPrimitives.ReadInt32BigEndian(header[68..]), unsupported);
+        var version = BinaryPrimitives.ReadInt32BigEndian(header[60..]);
+        var application = BinaryPrimitives.ReadInt32BigEndian(header[68..]);
+        return allowLegacy && application == ApplicationId && version is >= 1 and < CurrentSchemaVersion
+            ? version : CheckVersion(version, application, unsupported);
     }
 
     private static int CheckVersion(int version, int application, string unsupported)
     {
         if (application == ApplicationId && version is >= 1 and < CurrentSchemaVersion)
             throw new IndexStoreException("INDEX_SCHEMA_UPGRADE_REQUIRED",
-                $"Index schema v{version} is incompatible with SharpDeps v2.0. Retain the old database and run 'sharpdeps sync --trusted --index <new-path>'.");
+                $"Index schema v{version} requires 'sharpdeps sync --trusted --upgrade' to archive and rebuild, or use '--index <new-path>'.");
         if (version != CurrentSchemaVersion || application != ApplicationId)
             throw new IndexStoreException("INDEX_SCHEMA_UNSUPPORTED", unsupported);
         return version;

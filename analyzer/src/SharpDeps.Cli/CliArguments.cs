@@ -7,7 +7,7 @@ internal sealed partial class CliArguments
     private readonly Dictionary<string, List<string>> values = new(StringComparer.Ordinal);
     private static readonly HashSet<string> Switches = new(StringComparer.Ordinal)
     {
-        "trusted", "quiet", "json", "allow-mutations", "local-index", "full", "check",
+        "trusted", "quiet", "json", "allow-mutations", "local-index", "full", "check", "upgrade", "require-complete",
         "impact", "map", "include-tests", "include-generated", "include-body", "include-diagnostics", "check-unlinked-public-types"
     };
     private static readonly HashSet<string> Repeated = new(StringComparer.Ordinal) { "project", "edge-kind", "query", "checks" };
@@ -58,7 +58,7 @@ internal sealed partial class CliArguments
         allowed.UnionWith(parsed.Command switch
         {
             "help" or "doctor" => [],
-            "sync" => [.. Index, "full", "check"],
+            "sync" => [.. Index, "full", "check", "upgrade", "require-complete"],
             "watch" => Index,
             "mcp" => ["allow-mutations"],
             "locate" => ["query", "scope", "include-tests", "limit"],
@@ -109,7 +109,7 @@ internal sealed partial class CliArguments
             key is not ("map" or "json" or "root" or "index" or "quiet" or "request-id"))))
             throw new CliFailure("ARGUMENT_INVALID", 2);
         if (parsed.Has("tfm") && !parsed.Has("project")) throw new CliFailure("PROJECT_SELECTION_REQUIRED", 2);
-        if (parsed.Has("check") && (parsed.Has("full") || Index.Any(o => o != "local-index" && parsed.Has(o))))
+        if (parsed.Has("check") && (parsed.Has("upgrade") || parsed.Has("require-complete") || parsed.Has("full") || Index.Any(o => o != "local-index" && parsed.Has(o))))
             throw new CliFailure("ARGUMENT_INVALID", 2);
         if (parsed.Has("allow-mutations") && !parsed.Has("trusted")) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
         return parsed;

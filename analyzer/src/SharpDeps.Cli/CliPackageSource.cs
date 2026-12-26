@@ -37,6 +37,18 @@ internal static class CliPackageSource
         }
     }
 
+    internal static bool Restored(string path, string framework, string configuration, string? platform, string? assets)
+    {
+        var directory = Path.GetDirectoryName(path)!;
+        if (!string.IsNullOrWhiteSpace(assets))
+            return File.Exists(Path.GetFullPath(CliOutputDirectories.NormalizeSeparator(assets), directory));
+        if (File.Exists(Path.Combine(directory,"obj","project.assets.json"))) return true;
+        using var collection = new Microsoft.Build.Evaluation.ProjectCollection();
+        var context = Microsoft.Build.Evaluation.Context.EvaluationContext.Create(
+            Microsoft.Build.Evaluation.Context.EvaluationContext.SharingPolicy.Shared);
+        return File.Exists(RestorePaths.Evaluate(collection, context, path, framework, configuration, platform).Assets);
+    }
+
     internal sealed class ProjectBatch(string project, string framework, string configuration, string? platform, RestorePaths? cached)
     {
         private readonly List<Action> registrations = [];

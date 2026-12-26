@@ -8,6 +8,8 @@ public sealed record CliIndexOptions(string Root, string Target, string IndexPat
     string? TargetFramework = null, int TimeoutSeconds = CliIndexOptions.DefaultTimeoutSeconds, bool AllowSemanticReuse = false)
 {
     internal SyncPlan? Plan { get; init; }
+    internal bool RequireComplete { get; init; }
+    internal bool AllowSyntaxFallback { get; init; }
     internal bool RecheckContentHashes { get; init; }
     internal string? MetricsDirectory { get; init; }
     internal string? FilterSdkDirectory { get; init; }
@@ -18,7 +20,8 @@ public sealed record CliIndexBuild(IndexSnapshot Snapshot, Action VerifySelectio
 {
     internal CoordinatorResult Result() => new(Snapshot.Graph.WorkspaceId, Snapshot.Graph.SnapshotId,
         Snapshot.Graph.Generation, Snapshot.Graph.Coverage.ToString(), SyncMode, IndexFileKinds.TrackedCount(Snapshot.Files),
-        Snapshot.TotalNodes, Snapshot.TotalEdges);
+        Snapshot.TotalNodes, Snapshot.TotalEdges)
+        { SyntaxOnly = Snapshot.Graph.Diagnostics?.Any(d => d.Code == "cli.fallbackSyntaxOnly") == true };
 
     internal string SyncMode { get; init; } = "tier2-full";
     internal string[] ChangedPaths { get; init; } = [];
@@ -244,6 +247,7 @@ public static partial class CliIndexer
             var semanticEdges = markdownOnly ? [] : graph.Edges;
             if (!markdownOnly) graph = graph with { Edges = [] };
             var codeCatalog = graph;
+            if (graph.Coverage == HarnessCoverage.CompleteWithinScope) diagnostics["cli.completeCodeCatalog"] = 1;
             enterStage("markdown-extraction");
             MarkdownFailure?.Throw();
             MarkdownSymbolResolver.CatalogIndex? names = null;
@@ -345,6 +349,9 @@ public static partial class CliIndexer
                 catalogSymbols = [];
             }
             if (semanticEdges.Count != 0) graph = graph with { Edges = semanticEdges.Concat(graph.Edges).ToArray() };
+            if (graph.Coverage == HarnessCoverage.CompleteWithinScope &&
+                retainedDocuments.Any(d => d.Diagnostics.Length != 0))
+                graph = graph with { Coverage = HarnessCoverage.Partial };
             foreach (var reason in identities.SelectMany(document => document.Diagnostics))
                 diagnostics["markdown." + reason] = diagnostics.GetValueOrDefault("markdown." + reason) + 1;
             graph = graph with
@@ -376,7 +383,7 @@ public static partial class CliIndexer
                 OmittedCodeNodes = markdownOnly ? previous!.OmittedCodeNodes : 0,
                 DeferredSearchLength = markdownOnly ? previous!.DeferredSearchLength : null,
                 DeferredCodeEdges = markdownOnly ? previous!.DeferredCodeEdges : null,
-                OptionsHash = optionsHash,
+                OptionsHash = diagnostics.ContainsKey("cli.fallbackSyntaxOnly") ? null : optionsHash,
                 Projects = recipes,
                 ExternalInputs = external,
                 Catalog = IndexReuseSymbol.Ordered(catalogSymbols.Select(s => new IndexReuseSymbol(s.NodeId, s.FullName,
@@ -548,6 +555,8 @@ public static partial class CliIndexer
         {
             SnapshotId = snapshotId,
             Generation = generation,
+            Coverage = saved.Diagnostics?.Any(d => d.Code == "cli.completeCodeCatalog") == true
+                ? HarnessCoverage.CompleteWithinScope : saved.Coverage,
             Nodes = saved.Nodes.Where(n => !removed.Contains(n.Id)).ToArray(),
             Edges = saved.Edges.Where(e => !removed.Contains(e.SourceNodeId) && !removed.Contains(e.TargetNodeId)).ToArray(),
             Markdown = saved.Nodes.Any(n => n.Kind == HarnessNodeKind.Document && !removed.Contains(n.Id)) ? saved.Markdown : null,

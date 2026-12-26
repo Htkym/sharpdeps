@@ -117,6 +117,24 @@ async function verify(executable, scratch) {
       })
     );
   }
+  const pinned = path.join(scratch, 'missing-sdk');
+  fs.mkdirSync(pinned);
+  for (const name of ['App.csproj', 'Service.cs'])
+    fs.copyFileSync(path.join(root, name), path.join(pinned, name));
+  fs.writeFileSync(
+    path.join(pinned, 'global.json'),
+    JSON.stringify({ sdk: { version: '99.0.999', rollForward: 'disable' } })
+  );
+  const fallback = JSON.parse(
+    execFileSync(executable, ['sync', '--trusted', '--json', '--root', pinned], {
+      cwd: pinned,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 30000
+    })
+  );
+  assert.equal(fallback.coverage, 'Partial');
+  assert.ok(fallback.diagnostics.includes('cli.fallbackSyntaxOnly'));
   const start = performance.now();
   const child = spawn(executable, ['mcp', '--root', root, '--trusted', '--allow-mutations'], {
     cwd: root,

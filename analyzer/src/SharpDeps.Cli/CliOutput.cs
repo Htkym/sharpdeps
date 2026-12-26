@@ -40,6 +40,8 @@ public static partial class CliApplication
 
     internal static string Message(string code, Exception error) => code + (code switch
     {
+        "CLI_RESTORE_REQUIRED" or "CLI_SEMANTIC_LOAD_INCOMPLETE" => ": run dotnet restore, resolve build errors and run sharpdeps sync --trusted.",
+        "WORKTREE_REQUIRES_LOCAL_INDEX" => ": use --local-index for an independent worktree index.",
         "INDEX_MISSING" => ": run sharpdeps sync --trusted in the workspace.",
         "WORKSPACE_UNTRUSTED" => ": use --trusted only for a trusted workspace.",
         "MCP_MUTATIONS_DISABLED" => ": authorized builds require sharpdeps mcp --trusted --allow-mutations.",
@@ -86,7 +88,8 @@ public static partial class CliApplication
     }
 
     private static string SyncText(CoordinatorResult result)
-        => $"{result.UpdateMode} (epoch: {result.Generation}) {result.Files} files, {result.Nodes} symbols, {result.Edges} edges";
+        => $"{result.UpdateMode} (epoch: {result.Generation}) {result.Files} files, {result.Nodes} symbols, {result.Edges} edges" +
+            (result.SyntaxOnly ? " (Partial, cli.fallbackSyntaxOnly, run dotnet restore and sharpdeps sync --trusted)" : "");
 
     private static string SyncJson(CoordinatorResult result, string requestId)
     {
@@ -96,6 +99,13 @@ public static partial class CliApplication
             json.WriteStartObject();
             json.WriteString("requestId", requestId);
             json.WriteString("syncMode", result.UpdateMode);
+            json.WriteString("coverage",result.Coverage);
+            if (result.SyntaxOnly)
+            {
+                json.WriteStartArray("diagnostics");
+                json.WriteStringValue("cli.fallbackSyntaxOnly");
+                json.WriteEndArray();
+            }
             json.WriteString("workspaceId", result.WorkspaceId);
             json.WriteString("snapshotId", result.SnapshotId);
             json.WriteNumber("epoch", result.Generation);

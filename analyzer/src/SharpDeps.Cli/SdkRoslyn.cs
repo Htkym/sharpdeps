@@ -46,7 +46,9 @@ internal static class SdkRoslyn
         return context.LoadFromAssemblyPath(Path.Combine(directory, name.Name + ".dll"));
     }
 
-    private static string? Find()
+    internal static string? ToolsPath => DirectoryPath.Value;
+
+    internal static IEnumerable<string> InstalledSdks()
     {
         string?[] roots =
         [
@@ -62,10 +64,11 @@ internal static class SdkRoslyn
             foreach (var version in Directory.EnumerateDirectories(sdk, "11.0.???").OrderDescending(StringComparer.Ordinal))
             {
                 if (!Version.TryParse(Path.GetFileName(version), out _)) continue;
-                var path = Path.Combine(version, "DotnetTools", "dotnet-format");
-                if (File.Exists(Path.Combine(path, "Microsoft.CodeAnalysis.Workspaces.MSBuild.dll"))) return path;
+                yield return version;
             }
         }
-        return null;
     }
+
+    private static string? Find() => InstalledSdks().Select(sdk => Path.Combine(sdk,"DotnetTools","dotnet-format"))
+        .FirstOrDefault(path => File.Exists(Path.Combine(path,"Microsoft.CodeAnalysis.Workspaces.MSBuild.dll")));
 }

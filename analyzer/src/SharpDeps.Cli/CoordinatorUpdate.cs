@@ -1,5 +1,6 @@
 namespace SharpDeps.Cli;
 
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 internal sealed partial record CoordinatorUpdate
@@ -7,7 +8,7 @@ internal sealed partial record CoordinatorUpdate
 
     // Client timeout/request ID/quiet do not affect the requested extraction. The owner imposes its own deadline.
     internal string Key => System.Text.Json.JsonSerializer.Serialize(new { Target = KeyPath(Options.Target), Options.Configuration,
-        Options.Platform, Projects = Options.ProjectPaths?.Select(KeyPath).Order(StringComparer.Ordinal).ToArray(), Options.TargetFramework, Full, Options.MetricsDirectory });
+        Options.Platform, Projects = Options.ProjectPaths?.Select(KeyPath).Order(StringComparer.Ordinal).ToArray(), Options.TargetFramework, Full, Options.RequireComplete, Options.MetricsDirectory });
 
     private static string KeyPath(string path) => OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path;
 
@@ -16,6 +17,7 @@ internal sealed partial record CoordinatorUpdate
         var args = new List<string> { "sync", "--root", Options.Root, "--index", Options.IndexPath,
             "--trusted", "--target", Options.Target, "--configuration", Options.Configuration };
         if (Full) args.Add("--full");
+        if (Options.RequireComplete) args.Add("--require-complete");
         if (Options.Platform is { } platform) args.AddRange(["--platform", platform]);
         foreach (var project in Options.ProjectPaths ?? []) args.AddRange(["--project", project]);
         if (Options.TargetFramework is { } framework) args.AddRange(["--tfm", framework]);
@@ -103,6 +105,27 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
         else if (previous is not null && options.Plan?.Generation != previous.Graph.Generation)
             options = options with { AllowSemanticReuse = true, Plan = IncrementalSyncPlanner.Scan(options,
                 previous.Files, previous.Graph.Generation, previous.OptionsHash, previous.ExternalInputs, token) };
+        try
+        {
+            var build = await AnalyzeAsync(options,previous,full,directory,token);
+            if (options.RequireComplete && build.Snapshot.Graph.Coverage != HarnessCoverage.CompleteWithinScope)
+            {
+                build.DiscardPreparedState?.Invoke();
+                throw new CliIndexException("CLI_SEMANTIC_LOAD_INCOMPLETE");
+            }
+            return build;
+        }
+        catch (Exception error) when (options.AllowSyntaxFallback &&
+            (error is CliFailure { Code:"CLI_SDK_UNAVAILABLE" } or CliIndexException { Code:"CLI_TARGET_SDK_UNAVAILABLE" or "CLI_RESTORE_REQUIRED" }))
+        {
+            semanticSession.Clear();
+            return await CliIndexer.BuildSyntaxOnlyAsync(options,previous,token);
+        }
+    }
+
+    private async Task<CliIndexBuild> AnalyzeAsync(CliIndexOptions options, IndexSnapshot? previous, bool full,
+        string directory, CancellationToken token)
+    {
         CliSdkSelection? current = null;
         if (full || previous is null || options.Plan?.Rebuild == true)
         {
@@ -177,6 +200,7 @@ internal sealed record CliSdkSelection(string SdkPath, string Version, string In
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static CliSdkSelection Capture(string directory)
     {
+        var hasGlobal = false;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         for (string? ancestor = directory; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
         {
@@ -190,6 +214,11 @@ internal sealed record CliSdkSelection(string SdkPath, string Version, string In
             if (stream.Length > 1024 * 1024) throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6);
             var bytes = new byte[checked((int)stream.Length)];
             stream.ReadExactly(bytes);
+            if (!hasGlobal)
+            {
+                hasGlobal = true;
+                CheckSdkPin(directory, bytes);
+            }
             hash.AppendData([1]);
             hash.AppendData(bytes);
         }
@@ -208,6 +237,27 @@ internal sealed record CliSdkSelection(string SdkPath, string Version, string In
             return new(sdk.MSBuildPath, sdk.Version.ToString(), Convert.ToHexString(hash.GetHashAndReset()));
         }
         catch (InvalidOperationException) { throw new CliFailure("CLI_SDK_UNAVAILABLE", 4); }
+    }
+
+    private static void CheckSdkPin(string directory, byte[] settings)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(settings, new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            if (!doc.RootElement.TryGetProperty("sdk", out var sdk) || !sdk.TryGetProperty("version", out var version) ||
+                SdkRoslyn.InstalledSdks().Any(path => Path.GetFileName(path) == version.GetString())) return;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException) { }
+        var host = Path.GetFullPath(Path.Combine("../../..", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"),
+            RuntimeEnvironment.GetRuntimeDirectory());
+        using var discard = File.OpenNullHandle();
+        var status = Process.Run(new ProcessStartInfo(host, ["--version"])
+        {
+            WorkingDirectory = directory, InheritedHandles = [], CreateNoWindow = true,
+            StandardInputHandle = discard, StandardOutputHandle = discard, StandardErrorHandle = discard
+        }, TimeSpan.FromSeconds(15));
+        if (status.Canceled) throw new CliFailure("TIMEOUT", 4);
+        if (status.ExitCode != 0) throw new CliFailure("CLI_SDK_UNAVAILABLE", 4);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

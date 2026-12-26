@@ -232,6 +232,17 @@ public static partial class CliIndexer
                 .Where(v => options.TargetFramework is null || v.TargetFramework == options.TargetFramework).ToArray();
             var required = selectedPaths.Count == 0 ? selectedVariants : loaded.Report.Variants;
             var variants = isFilter && options.ProjectPaths is not { Count: > 0 } ? required : selectedVariants;
+            if (warmed == null && (options.AllowSyntaxFallback || options.RequireComplete))
+            {
+                if (loaded.Report.Diagnostics.Any(d => d.Message.Contains("NETSDK1045",StringComparison.Ordinal) ||
+                    d.Message.Contains("MSB4236",StringComparison.Ordinal)))
+                    throw new CliIndexException("CLI_TARGET_SDK_UNAVAILABLE");
+                if (required.Any(v => v.TargetFramework is { Length: > 0 } framework &&
+                    !CliPackageSource.Restored(v.ProjectPath, framework, options.Configuration, options.Platform,
+                        prepared?.Projects.FirstOrDefault(p => PathComparer.Equals(p.FullPath,v.ProjectPath))?.GetPropertyValue("ProjectAssetsFile"))) ||
+                    loaded.Report.Diagnostics.Any(d => d.Message.Contains("NETSDK1004",StringComparison.Ordinal)))
+                    throw new CliIndexException("CLI_RESTORE_REQUIRED");
+            }
             var failed = required.FirstOrDefault(v => v.LoadState != "loaded" || !v.CompilationObtained
                 || !loaded.Compilations.ContainsKey(v.VariantKey) && !reused.Contains(v.VariantKey) || string.IsNullOrWhiteSpace(v.TargetFramework)
                 || selectedPaths.Count > 0 && v.ErrorDiagnosticCount > 0);
@@ -574,7 +585,9 @@ public static partial class CliIndexer
                         checked(sum.DynamicReferences + part.Stats.DynamicReferences), checked(sum.CandidateOnlySymbols + part.Stats.CandidateOnlySymbols)));
                 using (PhaseMetrics.Measure("graph.project"))
                     return HarnessGraphProjector.Project(options.WorkspaceUuid, snapshotId, generation,
-                        HarnessCoverage.Partial, projects, symbols, evidence, stats, token,
+                        variants.All(v => v.ErrorDiagnosticCount == 0) && loaded.Report.UnresolvedReferences == 0 &&
+                            !loaded.Report.Diagnostics.Any(d => d.Kind == "Failure")
+                            ? HarnessCoverage.CompleteWithinScope : HarnessCoverage.Partial, projects, symbols, evidence, stats, token,
                         sourceOffsets.Where(p => p.Value == 1).Select(p => p.Key).ToHashSet(StringComparer.Ordinal),
                         manifest.Values.Where(i => i.File.Kind == "javascript")
                             .Select(i => new JavaScriptSource(i.File.SourceId, i.File.RelativePath, i.File.ContentHash, i.Text)), sites);

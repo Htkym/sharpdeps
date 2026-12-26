@@ -11,7 +11,11 @@ internal sealed record CoordinatorOwner(int Protocol, Guid Instance, Guid Worksp
 internal sealed record CoordinatorRequest(int Protocol, Guid Instance, Guid WorkspaceUuid,
     string RequestId, string Operation, string Root, string IndexPath, bool Trusted, string[] Arguments);
 internal sealed record CoordinatorResult(string WorkspaceId, string SnapshotId, long Generation,
-    string Coverage, string UpdateMode, int Files, int Nodes, int Edges);
+    string Coverage, string UpdateMode, int Files, int Nodes, int Edges)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SyntaxOnly { get; init; }
+}
 internal sealed record CoordinatorReply(int Protocol, Guid Instance, string RequestId, long Revision,
     long DesiredRevision, string State, CoordinatorResult? Result, string? ErrorCode)
 {

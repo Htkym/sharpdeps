@@ -425,7 +425,7 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
         {
             var build = await CliIndexer.BuildForPublicationAsync(fixture.Options, previous, deadline.Token);
             Assert.Equal(previous is null ? 1 : previous.Graph.Generation + 1, build.Snapshot.Graph.Generation);
-            Assert.Equal(HarnessCoverage.Partial, build.Snapshot.Graph.Coverage);
+            Assert.Equal(HarnessCoverage.CompleteWithinScope, build.Snapshot.Graph.Coverage);
             writer.WriteFull(build.Snapshot, deadline.Token, build.VerifySelection);
             return build.Snapshot;
         }

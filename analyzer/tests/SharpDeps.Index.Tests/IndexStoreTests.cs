@@ -1236,6 +1236,16 @@ public sealed class IndexStoreTests
         AssertCode("INDEX_SCHEMA_UPGRADE_REQUIRED", () => fixture.Writer());
         AssertCode("INDEX_SCHEMA_UPGRADE_REQUIRED", () => fixture.Reader());
         Assert.Equal(header,File.ReadAllBytes(fixture.IndexPath));
+        File.WriteAllBytes(fixture.IndexPath + "-wal",[1,2,3]);
+        File.WriteAllBytes(fixture.IndexPath + "-shm",[4,5,6]);
+        using (var abandoned = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Workspace,true,null,true))
+        {
+            Assert.Equal(6,abandoned.SchemaVersion);
+            AssertCode("INDEX_BUSY", () => fixture.Writer());
+        }
+        Assert.Equal(header,File.ReadAllBytes(fixture.IndexPath));
+        Assert.Equal(new byte[]{1,2,3},File.ReadAllBytes(fixture.IndexPath + "-wal"));
+        Assert.Equal(new byte[]{4,5,6},File.ReadAllBytes(fixture.IndexPath + "-shm"));
     }
 
     [Fact]
@@ -1246,6 +1256,7 @@ public sealed class IndexStoreTests
         using var db = IndexDatabase.Open(fixture.IndexPath,SqliteOpenMode.ReadWriteCreate);
         IndexDatabase.Execute(db,null,"PRAGMA user_version=5");
         AssertCode("INDEX_SCHEMA_UNSUPPORTED", () => IndexDatabase.InspectHeader(fixture.IndexPath));
+        AssertCode("INDEX_SCHEMA_UNSUPPORTED", () => IndexWriter.Open(fixture.Root,fixture.IndexPath,fixture.Workspace,true,null,true));
         AssertCode("INDEX_SCHEMA_UNSUPPORTED", () => IndexDatabase.CheckIdentity(db,null,null));
     }
 
