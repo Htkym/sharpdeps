@@ -2,7 +2,7 @@
 // expansion set is kept in the component rather than derived from the DOM.
 
 import type { EntitySummary } from '../../src/view/protocolV2';
-import { translator, type Language } from '../app/i18n';
+import { categories, hopLabel, translator, type Language } from '../app/i18n';
 
 export interface NavigationTreeNode {
   id: string;
@@ -10,6 +10,8 @@ export interface NavigationTreeNode {
   granularity: 'project' | 'namespace' | 'type';
   kind?: string;
   inCycle?: boolean;
+  hops?: number;
+  category?: EntitySummary['category'];
   isExternal?: boolean;
   children: NavigationTreeNode[];
   canExpand?: boolean;
@@ -180,6 +182,16 @@ function renderLevel(
       else if (expandable) options.onToggle(node.id);
     });
     row.append(label);
+
+    if (node.hops !== undefined && node.category) {
+      const badge = document.createElement('span');
+      badge.className = 'sd-badge';
+      badge.dataset.category = node.category;
+      badge.textContent =
+        tr(categories[node.category]) + ' · ' + hopLabel(options.language ?? 'en', node.hops);
+      label.setAttribute('aria-label', node.label + ' · ' + badge.textContent);
+      row.append(badge);
+    }
 
     if (node.inCycle) {
       const badge = document.createElement('span');

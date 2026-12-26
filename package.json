@@ -2,7 +2,7 @@
   "name": "sharpdeps",
   "displayName": "SharpDeps — .NET Dependency Map",
   "description": "Explore the SharpDeps index in VS Code. Trace C# calls, dependencies and linked Markdown, navigate to declarations and share source evidence.",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "publisher": "htkym",
   "license": "MIT",
   "repository": {
@@ -40,6 +40,7 @@
   ],
   "icon": "resources/icon.png",
   "activationEvents": [
+    "onUri",
     "onWebviewPanel:sharpdeps.codeMap"
   ],
   "capabilities": {
@@ -142,7 +143,7 @@
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "markdownDescription": "Read committed index generations after CLI or MCP updates. Requires one trusted local workspace folder."
+          "markdownDescription": "Read new committed index generations for the displayed folder in a trusted local workspace."
         },
         "sharpdeps.savedIndexVariant": {
           "type": "string",

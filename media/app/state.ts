@@ -332,8 +332,37 @@ function mergeEvidence(
   return merged;
 }
 
+export function projectionRequestKey(state: ViewState): string {
+  return JSON.stringify([
+    state.analysisId,
+    state.granularity,
+    state.scope.kind,
+    state.scope.id ?? '',
+    state.scope.depth ?? 1,
+    state.scope.targetId ?? '',
+    state.scope.gitDiff ?? '',
+    state.scope.dirtyRemapped === true,
+    state.filters,
+    state.search,
+    state.temporaryDisplayIds
+  ]);
+}
+
 export function viewReducer(state: ViewState, action: ViewAction): ViewState {
-  const next = reduceViewState(state, action);
+  let next = reduceViewState(state, action);
+  if (
+    state.projection &&
+    !next.projection &&
+    ['granularityChanged', 'scopeChanged', 'revealRequested', 'historyBack'].includes(
+      action.type
+    ) &&
+    projectionRequestKey(state) === projectionRequestKey(next)
+  )
+    next = {
+      ...next,
+      projection: state.projection,
+      projectionRequestId: state.projectionRequestId
+    };
   if (
     next.candidateInvestigation &&
     (candidateContextKey(next) !== candidateContextKey(state) ||
@@ -390,14 +419,14 @@ function reduceViewState(state: ViewState, action: ViewAction): ViewState {
     state.queryMetadata &&
     (action.type === 'scopeChanged' || action.type === 'revealRequested') &&
     action.scope &&
-    !['root', 'project', 'namespace', 'dependencies', 'dependents'].includes(action.scope.kind)
+    (action.scope.kind === 'type' ||
+      (action.scope.kind === 'cycle' && !state.capabilities.cycleWitness))
   )
     return {
       ...state,
       error: {
         code: 'query.unsupportedOperation',
-        message:
-          'Saved index supports project/namespace symbol views and bounded dependencies/dependents only.'
+        message: 'This operation is unavailable for saved index.'
       }
     };
   switch (action.type) {
@@ -613,7 +642,7 @@ function reduceViewState(state: ViewState, action: ViewAction): ViewState {
         granularity: action.queryMetadata
           ? state.queryMetadata
             ? state.granularity
-            : 'type'
+            : 'project'
           : !(action.capabilities ?? state.capabilities).typeGraph && state.granularity === 'type'
             ? 'project'
             : state.granularity,
@@ -656,7 +685,7 @@ function reduceViewState(state: ViewState, action: ViewAction): ViewState {
         projectionRequestId: action.projection.queryMetadata ? action.requestId : undefined,
         queryMetadata: action.projection.queryMetadata ?? state.queryMetadata,
         projectionTruncated: action.projection.truncated,
-        cycles: action.projection.queryMetadata ? [] : (action.projection.cycleGroups ?? []),
+        cycles: action.projection.cycleGroups ?? [],
         details: state.details,
         evidence: state.evidence
       };
@@ -711,11 +740,16 @@ function reduceViewState(state: ViewState, action: ViewAction): ViewState {
         evidence: null,
         granularity: action.granularity ?? state.granularity,
         scope: action.scope ?? state.scope,
+        ...(action.scope && ['impact', 'shortestPath'].includes(action.scope.kind)
+          ? { search: '', temporaryDisplayIds: [], projection: null, tablePage: 0 }
+          : {}),
         searchResults:
           action.scope &&
           state.queryMetadata &&
           (action.scope.kind !== state.scope.kind ||
             action.scope.id !== state.scope.id ||
+            action.scope.targetId !== state.scope.targetId ||
+            action.scope.gitDiff !== state.scope.gitDiff ||
             action.scope.depth !== state.scope.depth)
             ? { query: state.search, items: [], total: 0, pending: false }
             : state.searchResults,
@@ -750,6 +784,9 @@ function reduceViewState(state: ViewState, action: ViewAction): ViewState {
       return {
         ...state,
         scope: action.scope,
+        ...(['cycle', 'impact', 'shortestPath'].includes(action.scope.kind)
+          ? { search: '', temporaryDisplayIds: [] }
+          : {}),
         granularity: action.granularity ?? state.granularity,
         inspectorOpen: false,
         selection: {},
@@ -1050,7 +1087,8 @@ function sanitizeRestoredState(state: ViewState): ViewState {
     granularity,
     scope:
       state.queryMetadata &&
-      !['root', 'project', 'namespace', 'dependencies', 'dependents'].includes(state.scope?.kind)
+      (state.scope?.kind === 'type' ||
+        (state.scope?.kind === 'cycle' && !state.capabilities.cycleWitness))
         ? INITIAL_STATE.scope
         : state.scope,
     viewKind,

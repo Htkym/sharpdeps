@@ -7,10 +7,10 @@ import sqlite3
 import subprocess
 import sys
 
-from queries import client
+from queries import client, compare_impact, direct_impact
 
 
-def compare(index, baseline, candidate, output):
+def compare(index, baseline, candidate, output, *, before_pair=None):
     root = index.parent.parent
     source = "Emby.Server.Implementations/Sorting/ProductionYearComparer.cs"
     path = root / source
@@ -45,7 +45,9 @@ def compare(index, baseline, candidate, output):
             with closing(sqlite3.connect(copy)) as working:
                 db.backup(working)
     with output.open("x", encoding="utf8") as stream:
-        for pair in range(6):
+        for pair in range(8):
+            if before_pair:
+                before_pair()
             expected = {}
             content = original[:offset] + f"return {pair+1};".encode() + original[offset+len(marker):]
             for label, cli in (reversed(tools) if pair % 2 else tools):
@@ -86,18 +88,20 @@ def compare(index, baseline, candidate, output):
                                 timings.append(ms)
                                 assert json.loads(text)["epoch"] == epoch
                                 assert limit or len(text.encode()) <= 2048
-                                assert text == expected.setdefault((sid, limit), text), (pair, label, sid, limit)
+                                compare_impact(expected, label, sid, limit, text)
                             row[str(limit)] = timings
-                        row["responses_sha256"] = sha256(b"\n".join(t.encode() for t in expected.values())).hexdigest()
+                        row["responses_sha256"] = sha256(b"\n".join(t.encode() for (key, _, _), t in expected.items() if key == label)).hexdigest()
                         row["file_sha256"] = sha256(content).hexdigest()
                         verify(content)
+                        if label == "candidate":
+                            row["selection"] = direct_impact(db, expected)
                         publish(content, original, "restore")
                         verify(original)
                     finally:
                         if path.read_bytes() == content:
                             path.write_bytes(original)
                 print(json.dumps(row), file=stream, flush=True)
-            assert len(expected) == 200 and not git("status", "--porcelain", "-uno")
+            assert len(expected) == 400 and not git("status", "--porcelain", "-uno")
             print("pair", pair + 1, flush=True)
 
 

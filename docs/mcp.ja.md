@@ -1,4 +1,4 @@
-# SharpDeps 2.0 CLI と MCP
+# SharpDeps 2.1 CLI と MCP
 
 [English](mcp.md) · [旧版からの移行](#旧版からの移行) · [スキルの手動導入](#skills-over-mcp-に未対応の場合) · [照会の例](#照会の例)
 
@@ -13,7 +13,7 @@ C# と Razor の索引作成には、.NET 11 SDK に含まれる `dotnet-format`
 オフラインでインストールする場合は、同じバージョンの `SharpDeps`、`SharpDeps.win-x64`、`SharpDeps.linux-x64`、`SharpDeps.linux-musl-x64`、`SharpDeps.any` の 5 パッケージを同じディレクトリに置きます。インストールコマンドに `--source <ディレクトリ>` を追加してください。
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.0.0
+dotnet tool install --global SharpDeps --version 2.1.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps locate OrderStore 保存
@@ -34,7 +34,7 @@ sharpdeps sync --check
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp","--root","/path/to/workspace"]}}}
 ```
 
-NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.0.0 --yes -- mcp --root "/path/to/workspace"` を使ってください。
+NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.1.0 --yes -- mcp --root "/path/to/workspace"` を使ってください。
 
 [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) に対応するクライアントでは、`sharpdeps-query` を個別にインストールする必要はありません。上の設定を使うと、Claude Code では `/sharpdeps:sharpdeps-query IDraftService の実装と呼び出し元を調べて` と入力できます。
 
@@ -48,7 +48,17 @@ NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作�
 | `mcp --trusted` | 上記に加え、ソースの読み取りと Markdown の更新。自動で選んだ対象と既存の解析条件が一致すると、サーバーが保存を監視し、必要に応じて MSBuild やソースジェネレーターを実行します。 |
 | `mcp --trusted --allow-mutations` | 上記に加え、クライアントから `sync` を明示的に呼び出して索引を作成、更新、再構築できます。 |
 
+信頼済みのワークスペースで既存の索引と解析条件が一致すると、サーバーはグラフの準備と並行して書き込み権限の取得を試みます。すでに監視中のプロセスがあれば、そのプロセスが監視を続けます。サーバーが書き込み権限を取得した場合は、ローカル通信の受付とグラフの準備が整い次第、保存済みの索引を照会できます。更新処理は監視対象のディレクトリの登録が終わるまで待ちます。
+
 サーバーは接続中、コンパイラーとグラフのデータを同じプロセスに保持します。別のクライアントが文書を検索した場合は、監視中のプロセスに更新を依頼できます。`--trusted` は対象のビルド処理を確認してから指定してください。
+
+Windows x64 と glibc を使う Linux x64 では、ネイティブの起動プログラムが .NET ランタイムの読み込みに先立って MCP の初期化に応答できます。Linux では、信頼済みの既存索引があるときに影響照会用のデータを読み、[ランタイムのファイルの先読み](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html)を OS に依頼します。照会を受け付ける側は独自の接続で最新の索引とワークスペースの識別子を確認します。
+
+### メモリに保持するデータ
+
+信頼済みの索引を所有するプロセスは、プロジェクトのヘッダーと検査済みの参照アセンブリをバックグラウンドで読み込みます。MCP はファイルの変更通知をすぐに有効にします。照会が続いている場合、初期走査とコンパイラの準備は照会が 75 ms 途切れるまで、最長 1 秒待ちます。保存通知や明示的な同期要求が届けば、すぐに開始します。必要に応じて、メモリ上の短い式で Roslyn の型解決を準備します。対象プロジェクトのコンパイルは、C# の更新や診断の要求が届いたときに行います。最後の利用から 120 秒が経過すると、コンパイルと構文木のキャッシュを解放し、次の編集に使えるヘッダーと参照メタデータを残します。更新中は解放を延期します。
+
+ヘッダーと参照の準備後、更新が 500 ms 途切れると、使っていないメモリページの回収を OS に依頼します。コンパイルが始まると待機時間を 120 秒に切り替えます。タイマーが発火するたびに現在の期限を確認します。Linux では待機 60 秒の時点でも回収を依頼し、コンパイル結果は 120 秒まで保持します。[Windows のワーキングセット削減](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-emptyworkingset)や [Linux のページ回収](https://man7.org/linux/man-pages/man2/madvise.2.html)で常駐メモリが減ることがあります。Linux では一部のページがスワップに移る場合があります。次の照会時には再読み込みが発生し得ます。単独の `sync` は処理を終えると終了します。
 
 ## Skills over MCP に未対応の場合
 
@@ -60,7 +70,7 @@ NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作�
 
 **ローカルの Agent Skills を読み込める場合**は、サーバーが配信する手順と同じものを手動で導入できます。
 
-1. [SharpDeps v2.0.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.0.0) から `sharpdeps-query-2.0.0.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v2.0.0/skills/sharpdeps-query)をコピーしても構いません。
+1. [SharpDeps v2.1.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.1.0) から `sharpdeps-query-2.1.0.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v2.1.0/skills/sharpdeps-query)をコピーしても構いません。
 2. 中身を確認して、クライアントのスキル用フォルダーに ZIP を展開します。`SKILL.md` と同じ階層に `references/` を残してください。既に同名のスキルがある場合は、上書きする前に退避します。
 3. 索引を作成したプロジェクトでクライアントを開き直し、スキル一覧に `sharpdeps-query` があることを確認します。
 
@@ -101,7 +111,7 @@ SharpDeps 2.0 の開発版で Syntamark 3 と Schema 6 を使っていた場合�
 再構築後に `sharpdeps check-docs` でリンク先を確認してください。見出し ID は大文字と小文字を区別します。見出しが `# Setup` の場合、`[開始](#setup)` は一致し、`[開始](#Setup)` はリンク切れになります。同名の見出しを区別する番号も索引に保存します。パーセント符号化した日本語のリンク先にも対応しています。
 
 ```sh
-dotnet tool update --global SharpDeps --version 2.0.0
+dotnet tool update --global SharpDeps --version 2.1.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v6.sqlite
 sharpdeps sync --check --index .sharpdeps/v6.sqlite
@@ -182,7 +192,7 @@ DI の検査は、索引に保存した登録箇所と注入箇所を使いま�
 
 CLI の `relations --impact` に対応する MCP の引数は `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` です。変更したシンボルやファイルを起点に、最大 8 ホップまで依存関係を逆にたどります。
 
-`affectedTests` には変更箇所に近い順にテストクラスの完全修飾名が並びます。`--filter-class` に対応するテストランナーでは、この名前を指定してください。確認するルートは `affectedEndpoints`、見直す文書は `affectedDocs` で分かります。既定の応答は 2 KB 以内です。ルートが多いときもテストや文書を確認できるように、テスト、ルート、文書の順に 1 件ずつ選びます。`truncated` が `true` なら起点を絞るか、`limit` で項目ごとの件数を 256 件まで指定してください。
+`affectedTests` には変更箇所に近い順にテストクラスの完全修飾名が並びます。`--filter-class` に対応するテストランナーでは、この名前を指定してください。確認するルートは `affectedEndpoints`、見直す文書は `affectedDocs` で分かります。既定の応答は 2 KB 以内です。容量の許す範囲で、テスト、ルート、文書からそれぞれ先頭の 1 件を確保し、残りは種類を問わずホップ数が少ない順に選びます。`truncated` が `true` なら起点を絞るか、`limit` で項目ごとの件数を 256 件まで指定してください。
 
 ほかの検索では既定でテストを除外します。対象プロジェクトの選択や動的に構築されるルートによっては、依存関係の一部が表示されません。
 

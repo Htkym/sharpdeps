@@ -437,7 +437,7 @@ if (root) {
           analysisId,
           query: '',
           granularity: 'project',
-          limit: 100,
+          limit: state.queryMetadata ? 60 : 100,
           filters: state.filters
         },
         { type: treeKey, treeParentId: 'root' }

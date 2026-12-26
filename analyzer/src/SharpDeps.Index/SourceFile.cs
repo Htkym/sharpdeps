@@ -33,6 +33,22 @@ internal sealed class SourceFile(string text, bool changed)
         return current;
     }
 
+    internal bool Locate(string path, GraphQuery.Symbol symbol, int offset, CancellationToken token)
+    {
+        if (offset < 0 || offset >= Text.Length) return false;
+        if (path.EndsWith(".razor", StringComparison.OrdinalIgnoreCase))
+        {
+            var line = GraphProjection.Line(Lines, offset);
+            return Locate(path, symbol, null, token) is { } range && range.First <= line && line <= range.Last;
+        }
+        if (!path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) return false;
+        syntax ??= CSharpSyntaxTree.ParseText(Text, cancellationToken: token);
+        var node = syntax.GetRoot(token).FindToken(offset).Parent?.AncestorsAndSelf()
+            .OfType<MemberDeclarationSyntax>()
+            .FirstOrDefault(n => n is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax && n.Span.Contains(offset));
+        return node != null && Matches(node, symbol, null, false);
+    }
+
     internal (int First, int Last)? Locate(string path, GraphQuery.Symbol symbol, string? signature, CancellationToken token)
     {
         var razor = path.EndsWith(".razor",StringComparison.OrdinalIgnoreCase);

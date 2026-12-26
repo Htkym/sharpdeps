@@ -552,14 +552,16 @@ internal static class GraphProjection
         }
     }
 
+    internal static int EdgeKind(string name) => EdgeIds.ByName.GetValueOrDefault(name switch
+        {
+            "typeUse" => "type_use", "references_member" or "reads" or "writes" or "memberAccess" => "member_access",
+            "constructs" or "creates" or "objectCreation" => "instantiates", _ => name
+        });
+
     private static void AddEdge(Dictionary<(int Source, int Target, int Kind), (int File, int Line, int Hits, int Certainty)> edges,
         int from, int to, HarnessEdge edge, int site, int line)
     {
-        var kind = EdgeIds.ByName.GetValueOrDefault(edge.Kind switch
-        {
-            "typeUse" => "type_use", "references_member" or "reads" or "writes" or "memberAccess" => "member_access",
-            "constructs" or "creates" or "objectCreation" => "instantiates", _ => edge.Kind
-        });
+        var kind = EdgeKind(edge.Kind);
         if (kind < 1) return;
         var certainty = edge.Certainty == HarnessCertainty.Resolved ? 1 : 2;
         ref var prior = ref CollectionsMarshal.GetValueRefOrAddDefault(edges, (from,to,kind), out _);

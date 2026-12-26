@@ -446,7 +446,7 @@ for (const { quick, namespaceBrowse } of [
     await page.evaluate(
       ({ doc, quick, namespaceBrowse }) => {
         const app = window.sharpdepsApp;
-        if (quick) app.dispatch({ type: 'granularityChanged', granularity: 'type' });
+        app.dispatch({ type: 'granularityChanged', granularity: 'type' });
         app.dispatch({ type: 'viewKindChanged', viewKind: 'table' });
         app.dispatch({
           type: 'filtersChanged',

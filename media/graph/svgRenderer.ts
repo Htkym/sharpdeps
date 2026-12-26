@@ -15,7 +15,7 @@ import type {
 } from './types';
 import { projectKindColor } from './projectionAdapter';
 import { truncateLabel } from './nodeMetrics';
-import { translate, type Language } from '../app/i18n';
+import { categories, hopLabel, translate, type Language } from '../app/i18n';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -93,7 +93,12 @@ function renderNodes(
       state.hiddenNodeIds && state.hiddenNodeIds.has(node.id) ? 'hidden' : 'visible';
 
     const rect = group.querySelector('rect');
-    rect?.style.setProperty('--sd-kind-color', projectKindColor(node.projectKind ?? 'unknown'));
+    rect?.style.setProperty(
+      '--sd-kind-color',
+      projectKindColor(node.category ?? node.projectKind ?? 'unknown')
+    );
+    if (node.category) group.dataset.category = node.category;
+    else delete group.dataset.category;
     rect?.setAttribute('width', String(layoutNode.width));
     rect?.setAttribute('height', String(layoutNode.height));
 
@@ -101,22 +106,26 @@ function renderNodes(
     if (label) {
       label.textContent = truncateLabel(node.label, nodeBadge(node) ? 36 : 42);
       label.setAttribute('x', String(layoutNode.width / 2));
-      label.setAttribute('y', node.sublabel ? '15' : String(layoutNode.height / 2 + 5));
+      label.setAttribute(
+        'y',
+        node.sublabel || node.category ? '15' : String(layoutNode.height / 2 + 5)
+      );
     }
 
     const sublabel = group.querySelector<SVGTextElement>('text.node-sublabel');
     if (sublabel) {
       sublabel.textContent = truncateLabel(nodeSublabel(node, state.language));
-      sublabel.setAttribute('x', String(layoutNode.width / 2));
+      sublabel.setAttribute('text-anchor', node.category ? 'start' : 'middle');
+      sublabel.setAttribute('x', node.category ? '8' : String(layoutNode.width / 2));
       sublabel.setAttribute('y', String(layoutNode.height - 7));
-      sublabel.style.display = node.sublabel ? '' : 'none';
+      sublabel.style.display = node.sublabel || node.category ? '' : 'none';
     }
 
     const badge = group.querySelector<SVGTextElement>('text.node-badge');
     if (badge) {
       badge.textContent = nodeBadge(node, state.language);
       badge.setAttribute('x', String(layoutNode.width - 8));
-      badge.setAttribute('y', '14');
+      badge.setAttribute('y', node.hops !== undefined ? String(layoutNode.height - 7) : '14');
       badge.style.display = nodeBadge(node) ? '' : 'none';
     }
 
@@ -183,6 +192,7 @@ function nodeClass(node: GraphNodeInput, state: RenderState): string {
 
 function nodeBadge(node: GraphNodeInput, language: Language = 'en'): string {
   const badges: string[] = [];
+  if (node.hops !== undefined) badges.push(hopLabel(language, node.hops));
   if (node.inCycle) badges.push('⟳');
   if (node.isInferred) {
     badges.push(language === 'ja' ? translate(language, 'Inferred') : 'I');
@@ -194,6 +204,7 @@ function nodeBadge(node: GraphNodeInput, language: Language = 'en'): string {
 }
 
 function nodeSublabel(node: GraphNodeInput, language: Language = 'en'): string {
+  if (node.category) return translate(language, categories[node.category]);
   let label = node.sublabel ?? '';
   if (node.isExternal) {
     if (label === 'External') label = '';
@@ -207,9 +218,10 @@ function nodeSublabel(node: GraphNodeInput, language: Language = 'en'): string {
 
 function nodeDescription(node: GraphNodeInput, language: Language = 'en'): string {
   const parts = [node.label];
-  if (node.sublabel) {
+  if (node.sublabel || node.category) {
     parts.push(nodeSublabel(node, language));
   }
+  if (node.hops !== undefined) parts.push(hopLabel(language, node.hops));
   if (node.inCycle) {
     parts.push(translate(language, 'In dependency cycle'));
   }

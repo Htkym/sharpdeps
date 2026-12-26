@@ -735,9 +735,26 @@ function renderTopBar(elements: ShellElements, state: ViewState): void {
   elements.platform.value = state.profile.platform ?? '';
   elements.configuration.disabled = elements.platform.disabled = state.status === 'analyzing';
   elements.backButton.disabled = state.history.length === 0;
-  elements.depthSelect.value = String(state.scope.depth ?? 1);
+  elements.dirtyBanner.hidden = !state.scope.dirtyRemapped;
+  elements.dirtyBanner.textContent = state.scope.dirtyRemapped
+    ? tr('dirty-remapped · Unsaved cursor mapped to the saved index')
+    : '';
+  const extended = state.scope.kind === 'impact' || state.scope.kind === 'shortestPath';
+  if (extended && elements.depthSelect.options.length === 3) {
+    for (let depth = 4; depth <= 8; depth++)
+      elements.depthSelect.add(new Option('', String(depth)));
+  }
+  for (const option of elements.depthSelect.options) {
+    const depth = Number(option.value);
+    if (depth <= 3) continue;
+    option.hidden = option.disabled = !extended;
+    option.textContent = tr('Depth {0}', depth);
+  }
+  elements.depthSelect.value = String(
+    extended ? (state.scope.depth ?? 8) : Math.min(state.scope.depth ?? 1, 3)
+  );
   elements.depthSelect.disabled =
-    state.scope.kind !== 'dependencies' && state.scope.kind !== 'dependents';
+    !extended && state.scope.kind !== 'dependencies' && state.scope.kind !== 'dependents';
   const typeOption =
     elements.granularitySelect.querySelector<HTMLOptionElement>('option[value="type"]');
   if (typeOption) {
@@ -873,6 +890,21 @@ function renderStructureTab(
   renderSearchResults(elements, state);
 
   const visible = selectVisibleData(state);
+  const lens = ['impact', 'shortestPath', 'cycle'].includes(state.scope.kind);
+  if (state.queryMetadata && state.savedUpdate?.canUpdate && !lens) {
+    const changes = document.createElement('button');
+    changes.type = 'button';
+    changes.className = 'sd-button sd-button-small';
+    changes.textContent = tr('Impact of changes since HEAD');
+    changes.addEventListener('click', () =>
+      context.dispatch({
+        type: 'scopeChanged',
+        scope: { kind: 'impact', gitDiff: 'HEAD', depth: 8 },
+        granularity: 'type'
+      })
+    );
+    elements.navPaneBody.append(changes);
+  }
   const entityById = new Map(
     Object.values(state.tree)
       .flatMap((page) => page.items)
@@ -882,20 +914,23 @@ function renderStructureTab(
     entity: import('../../src/view/protocolV2').EntitySummary
   ): NavigationTreeNode => ({
     id: entity.id,
-    label: state.queryMetadata ? savedEntityLabel(entity) : entity.name,
+    label: state.queryMetadata && !lens ? savedEntityLabel(entity) : entity.name,
     granularity: entity.granularity,
     kind: entity.kind,
     inCycle: entity.inCycle,
+    category: entity.category,
+    hops: entity.hops,
     isExternal: entity.isExternal,
-    canExpand: entity.granularity !== 'type',
+    canExpand: !lens && entity.granularity !== 'type',
     moreCursor: state.tree[entity.id]?.nextCursor,
-    children: (state.tree[entity.id]?.items ?? []).map(branch)
+    children: lens ? [] : (state.tree[entity.id]?.items ?? []).map(branch)
   });
-  const tree = state.tree.root
-    ? state.tree.root.items.map(branch)
-    : state.queryMetadata
-      ? visible.nodes.map(branch)
-      : buildNavigationTree(visible.nodes);
+  const tree =
+    state.tree.root && !lens
+      ? state.tree.root.items.map(branch)
+      : state.queryMetadata
+        ? visible.nodes.map(branch)
+        : buildNavigationTree(visible.nodes);
   const container = document.createElement('div');
   elements.navPaneBody.append(container);
   renderNavigationTree(container, {
@@ -926,7 +961,7 @@ function renderStructureTab(
         cursor
       )
   });
-  if (state.tree.root?.nextCursor) {
+  if (!lens && state.tree.root?.nextCursor) {
     const more = document.createElement('button');
     more.type = 'button';
     more.className = 'sd-button';
@@ -1034,7 +1069,7 @@ function renderCyclesTab(
   state: ViewState,
   dispatch: (action: ViewAction) => void
 ): void {
-  if (state.queryMetadata) {
+  if (state.queryMetadata && !state.capabilities.cycleWitness) {
     elements.navPaneBody.append(
       message(
         translator(state.language)('Cycle analysis is unavailable for saved index.'),
@@ -1046,19 +1081,31 @@ function renderCyclesTab(
   const tr = translator(state.language);
   const cycles = state.cycles;
   if (cycles.length === 0) {
-    elements.navPaneBody.append(message(tr('No dependency cycles in this analysis.'), 'sd-empty'));
+    elements.navPaneBody.append(
+      message(
+        tr(
+          state.queryMetadata
+            ? state.granularity === 'type'
+              ? 'Choose Projects or Namespaces to inspect cycles.'
+              : 'No cycles in this view.'
+            : 'No dependency cycles in this analysis.'
+        ),
+        'sd-empty'
+      )
+    );
     return;
   }
 
-  elements.navPaneBody.append(
-    message(
-      tr(
-        '{0} cycle group(s). A group is a set of mutually reachable types; only the witness is a real path.',
-        cycles.length
-      ),
-      'sd-note'
-    )
-  );
+  if (!state.queryMetadata)
+    elements.navPaneBody.append(
+      message(
+        tr(
+          '{0} cycle group(s). A group is a set of mutually reachable types; only the witness is a real path.',
+          cycles.length
+        ),
+        'sd-note'
+      )
+    );
 
   const nameOf = (id: string): string =>
     state.projection?.nodes.find((node) => node.id === id)?.name ?? id;
@@ -1356,6 +1403,15 @@ function renderCenter(
   }
 
   elements.mapSummary.textContent = summaryParts.join(' · ');
+
+  if (state.scope.kind === 'shortestPath' && !state.projection.nodes.length) {
+    elements.graphHost.hidden = true;
+    elements.mapContent.hidden = false;
+    elements.mapContent.append(
+      message(tr('No path found within depth {0}.', state.scope.depth ?? 8), 'sd-empty')
+    );
+    return;
+  }
 
   if (visible.isFilteredEmpty) {
     elements.graphHost.hidden = true;
@@ -1773,6 +1829,53 @@ function renderSavedQueryInspector(
       open.dataset.sourceId = entity.id;
       body.append(open);
     }
+    const canTrace = (item: EntitySummary) =>
+      item.certainty === 'Resolved' &&
+      ['Type', 'Member', 'Document', 'Section', 'Route'].includes(item.kind ?? '');
+    if (entity && canTrace(entity)) {
+      const actions = document.createElement('div');
+      actions.className = 'sd-inspector-actions';
+      const impact = document.createElement('button');
+      impact.className = 'sd-button';
+      impact.type = 'button';
+      impact.textContent = tr('Show impact');
+      impact.addEventListener('click', () =>
+        dispatch({
+          type: 'revealRequested',
+          entityId: entity.id,
+          scope: { kind: 'impact', id: entity.id, depth: 8 },
+          granularity: 'type'
+        })
+      );
+      actions.append(impact);
+      const path = document.createElement('select');
+      path.setAttribute('aria-label', tr('Shortest path to…'));
+      path.add(new Option(tr('Shortest path to…'), ''));
+      const targets = new Map(
+        [
+          ...(state.projection?.nodes ?? []),
+          ...state.searchResults.items,
+          ...(details?.dependencies ?? []),
+          ...(details?.dependents ?? [])
+        ]
+          .filter((item) => item.id !== entity.id && canTrace(item))
+          .map((item) => [item.id, item])
+      );
+      for (const target of targets.values())
+        path.add(new Option(target.fullName || target.name, target.id));
+      path.disabled = targets.size === 0;
+      path.addEventListener('change', () => {
+        if (path.value)
+          dispatch({
+            type: 'revealRequested',
+            entityId: entity.id,
+            scope: { kind: 'shortestPath', id: entity.id, targetId: path.value, depth: 8 },
+            granularity: 'type'
+          });
+      });
+      actions.append(path);
+      body.append(actions);
+    }
     for (const [kind, label, entries] of [
       ['dependencies', 'Dependencies (returned entries)', details?.dependencies ?? []],
       ['dependents', 'Dependents (returned entries)', details?.dependents ?? []]
@@ -2046,7 +2149,11 @@ function scopeLabel(state: ViewState, language: ViewState['language'] = 'en'): s
   }
 
   const origin = state.projection?.nodes.find((node) => node.id === scope.id);
-  const name = origin?.name ?? scope.id ?? '';
+  const name = origin?.name ?? scope.gitDiff ?? scope.id ?? '';
+  if (scope.kind === 'shortestPath') {
+    const target = state.projection?.nodes.find((node) => node.id === scope.targetId);
+    return name + ' → ' + (target?.name ?? scope.targetId ?? '');
+  }
   const depth =
     scope.kind === 'dependencies' || scope.kind === 'dependents'
       ? tr(' (depth {0})', scope.depth ?? 1)

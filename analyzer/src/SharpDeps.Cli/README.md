@@ -1,4 +1,4 @@
-# SharpDeps 2.0 — C# code search, call graphs and impact analysis for .NET
+# SharpDeps 2.1 — C# code search, call graphs and impact analysis for .NET
 
 [日本語](https://github.com/Htkym/sharpdeps/blob/main/README.ja.md) · [GitHub](https://github.com/Htkym/sharpdeps) · [VS Code](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) · [CLI and MCP reference](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md) · [Release notes](https://github.com/Htkym/sharpdeps/blob/main/CHANGELOG.md)
 
@@ -20,13 +20,21 @@ Install the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) and
 For a new installation from NuGet, run these commands in the workspace root. Replace `Shop.slnx` with your solution or project.
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.0.0
+dotnet tool install --global SharpDeps --version 2.1.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps sync --check
 ```
 
-**Upgrading?** SharpDeps 2.0 requires schema 6. Keep the previous database and its sidecars together. Create a new index in a separate checkout or use `--index .sharpdeps/v6.sqlite` consistently in the CLI and MCP. VS Code uses `.sharpdeps/index.sqlite`. For a schema 6 preview with Syntamark 3, sync once with the original settings and run `sharpdeps check-docs`. [Migration guide](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md#upgrade-to-sharpdeps-20)
+**Upgrading?** SharpDeps 2.1 opens 2.0.0 indexes directly. For older schemas, run `sharpdeps sync --trusted --upgrade` to archive the old database and rebuild. [Migration guide](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md#upgrade-to-sharpdeps-21)
+
+Run `sharpdeps doctor` to check your SDK and index. Without restore assets, trusted sync can save Markdown and C# declarations with `Partial` coverage. Use `--require-complete` in CI.
+
+| Task | Command |
+| --- | --- |
+| Find affected tests, routes and documents | `sharpdeps relations --impact --git-diff HEAD --json` |
+| Check cycles, DI lifetimes and documentation gaps | `sharpdeps check` |
+| Inspect a saved edit before syncing | `sharpdeps inspect OrderStore.Save --trusted --include-diagnostics` |
 
 ## Connect an AI coding agent over MCP
 
@@ -43,7 +51,7 @@ Point your MCP client at the indexed workspace. In clients that use `mcpServers`
 }
 ```
 
-For Codex, run `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"`. To launch without a global install, use `dnx SharpDeps@2.0.0 --yes -- mcp --root "/path/to/workspace"`. Clients that support Skills over MCP can load `sharpdeps-query` from the server.
+For Codex, run `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"`. To launch without a global install, use `dnx SharpDeps@2.1.0 --yes -- mcp --root "/path/to/workspace"`. Clients that support Skills over MCP can load `sharpdeps-query` from the server.
 
 Add `--trusted` for source reads and automatic updates of a compatible index. This can run project code on save. Add `--allow-mutations` as well only if the agent should be able to request a build. [Permissions and client setup](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md#connect-the-mcp-server)
 

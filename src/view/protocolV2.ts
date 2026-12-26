@@ -40,8 +40,20 @@ export type SavedUpdatePhase = (typeof SAVED_UPDATE_PHASES)[number];
 export type ExportFormat = 'mermaid' | 'svg' | 'png' | 'json';
 
 export interface Scope {
-  kind: 'root' | 'project' | 'namespace' | 'type' | 'dependencies' | 'dependents' | 'cycle';
+  kind:
+    | 'root'
+    | 'project'
+    | 'namespace'
+    | 'type'
+    | 'dependencies'
+    | 'dependents'
+    | 'cycle'
+    | 'impact'
+    | 'shortestPath';
   id?: string | null;
+  targetId?: string | null;
+  gitDiff?: string | null;
+  dirtyRemapped?: boolean;
   depth?: number | null;
 }
 
@@ -87,6 +99,8 @@ export interface EntitySummary {
   kind?: string;
   projectName?: string;
   inCycle?: boolean;
+  hops?: number;
+  category?: 'test' | 'route' | 'doc' | 'code';
   isExternal?: boolean;
   isGenerated?: boolean;
   fullName?: string;
@@ -612,7 +626,9 @@ const SCOPE_KINDS = [
   'type',
   'dependencies',
   'dependents',
-  'cycle'
+  'cycle',
+  'impact',
+  'shortestPath'
 ] as const;
 
 const WEBVIEW_RULES: Record<string, MessageRule> = {
@@ -1092,14 +1108,41 @@ function checkField(
       if (
         scope.id !== undefined &&
         scope.id !== null &&
-        !(scope.kind === 'cycle' ? PATTERNS.cycleGroupId : PATTERNS.entityId).test(String(scope.id))
+        (typeof scope.id !== 'string' ||
+          !(scope.kind === 'cycle' ? PATTERNS.cycleGroupId : PATTERNS.entityId).test(scope.id))
       ) {
         return fail('scope.id must be an entity id');
       }
+      if (
+        scope.targetId != null &&
+        (typeof scope.targetId !== 'string' ||
+          !PATTERNS.entityId.test(scope.targetId) ||
+          scope.kind !== 'shortestPath')
+      )
+        return fail('targetId must be a path endpoint');
+      if (scope.kind === 'shortestPath' && (!scope.id || !scope.targetId))
+        return fail('shortestPath requires two endpoints');
+      if (
+        scope.gitDiff != null &&
+        (scope.kind !== 'impact' ||
+          typeof scope.gitDiff !== 'string' ||
+          !scope.gitDiff.trim() ||
+          scope.gitDiff.length > 256 ||
+          scope.gitDiff.startsWith('-') ||
+          [...scope.gitDiff].some(
+            (ch) => ch.charCodeAt(0) < 32 || (ch.charCodeAt(0) >= 127 && ch.charCodeAt(0) <= 159)
+          ))
+      )
+        return fail('invalid gitDiff reference');
+      if (scope.kind === 'impact' && !!scope.id === !!scope.gitDiff)
+        return fail('impact requires one symbol or Git reference');
+      if (scope.dirtyRemapped !== undefined && typeof scope.dirtyRemapped !== 'boolean')
+        return fail('invalid dirtyRemapped');
       if (scope.depth !== undefined && scope.depth !== null) {
-        const depth = Number(scope.depth);
-        if (!Number.isInteger(depth) || depth < 1 || depth > 3) {
-          return fail('scope.depth must be between 1 and 3');
+        const depth = scope.depth;
+        const limit = scope.kind === 'impact' || scope.kind === 'shortestPath' ? 8 : 3;
+        if (typeof depth !== 'number' || !Number.isInteger(depth) || depth < 1 || depth > limit) {
+          return fail(`scope.depth must be between 1 and ${limit}`);
         }
       }
       return true;

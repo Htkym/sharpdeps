@@ -1,4 +1,4 @@
-# SharpDeps 2.0 documentation · ドキュメント一覧
+# SharpDeps 2.1 documentation · ドキュメント一覧
 
 [English README](../README.md) · [日本語 README](../README.ja.md) · [Release notes / 変更履歴](../CHANGELOG.md)
 
@@ -20,7 +20,7 @@ CLI、MCP サーバー、VS Code 拡張機能で同じワークスペースの�
 
 ## Contracts · 実装仕様
 
-The numbers in contract filenames identify individual formats or document series. SharpDeps 2.0 uses SQLite schema 6, graph JSON version 2 and VS Code export JSON version 1.
+The numbers in contract filenames identify individual formats or document series. SharpDeps 2.1 uses SQLite schema 6, graph JSON version 2 and VS Code export JSON version 1.
 
 ファイル名の版は各形式や文書の系列を示します。製品の版とは別に、SQLite のスキーマ、グラフ JSON、VS Code の出力形式を管理します。
 
@@ -35,7 +35,7 @@ The numbers in contract filenames identify individual formats or document series
 
 ## Verification · 検証と制約
 
-- [Release candidate results](../comparison/v2/carbon-final.md) and [measurement history](../comparison/v2/README.md) separate first calls, standalone CLI runs and resident sessions. Windows standalone Markdown sync and some impact queries exceeded their targets.
+- [SharpDeps 2.1 measurements](../comparison/v2/sharpdeps-2.1.md) · [日本語](../comparison/v2/sharpdeps-2.1.ja.md) · [Measurement history](../comparison/v2/README.md). The reports separate first calls, standalone CLI runs and resident sessions.
 - [Phase diagnostics](metrics.md) and [Windows process observation](process-observation.md) explain how to collect evidence and interpret missing data.
 - [OpenCode context reuse](context-reuse.md) describes an optional experiment outside the distributed tool.
 

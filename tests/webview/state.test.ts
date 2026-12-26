@@ -540,7 +540,7 @@ describe('viewReducer status transitions', () => {
       queryMetadata: savedMetadata
     });
     expect(state.status).toBe('partial');
-    expect(state.granularity).toBe('type');
+    expect(state.granularity).toBe('project');
     expect(state.queryMetadata?.coverage).toBe('CompleteWithinScope');
     state = viewReducer(state, {
       type: 'projectionReceived',
@@ -897,7 +897,13 @@ describe('viewReducer navigation and selection', () => {
   });
 
   it('resets the projection when the granularity changes', () => {
-    const changed = viewReducer(withProjection(), {
+    const current = withProjection();
+    const same = viewReducer(current, {
+      type: 'granularityChanged',
+      granularity: current.granularity
+    });
+    expect(same.projection).toBe(current.projection);
+    const changed = viewReducer(same, {
       type: 'granularityChanged',
       granularity: 'namespace'
     });

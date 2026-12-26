@@ -1,4 +1,4 @@
-# SharpDeps 2.0 CLI and MCP
+# SharpDeps 2.1 CLI and MCP
 
 [日本語](mcp.ja.md) · [Upgrade to 2.1](#upgrade-to-sharpdeps-21) · [Without Skills over MCP](#use-sharpdeps-without-skills-over-mcp) · [Tool arguments](#query-tools)
 
@@ -13,7 +13,7 @@ Install `SharpDeps` by name. The SDK selects the runtime package. On Windows x64
 For an offline feed, copy the five NuGet packages for the same version into one directory. Include `SharpDeps`, `SharpDeps.win-x64`, `SharpDeps.linux-x64`, `SharpDeps.linux-musl-x64` and `SharpDeps.any`. Add `--source <directory>` to the install command.
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.0.0
+dotnet tool install --global SharpDeps --version 2.1.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps locate OrderStore Save
@@ -34,7 +34,7 @@ For [Codex](https://developers.openai.com/codex/mcp/), run `codex mcp add sharpd
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp","--root","/path/to/workspace"]}}}
 ```
 
-You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. To start the server without a global install, use `dnx SharpDeps@2.0.0 --yes -- mcp --root "/path/to/workspace"`.
+You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. To start the server without a global install, use `dnx SharpDeps@2.1.0 --yes -- mcp --root "/path/to/workspace"`.
 
 Clients that support [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) can load `sharpdeps-query` directly from the server. With the configuration above, try `/sharpdeps:sharpdeps-query Trace implementations and callers of IDraftService` in Claude Code.
 
@@ -48,7 +48,17 @@ Use `locate` for a concept or route. Ask `inspect` about an interface to see its
 | `mcp --trusted` | Also read source and refresh Markdown. When the default target matches the saved settings, the server can own the index and automatically run MSBuild and generators after saves. |
 | `mcp --trusted --allow-mutations` | Also accept explicit `sync` requests to create, refresh or fully rebuild the index. |
 
+In a trusted workspace with a matching index, the server prepares the graph and tries to acquire the writer lease in parallel. An existing watcher keeps ownership. When this server takes the lease, clients can read the saved graph as soon as the local endpoint is listening and the graph is ready. Updates wait for the watcher to finish registering directories.
+
 The server keeps compiler and graph data in process. A second client can ask the active watcher to refresh documents. Only trust a workspace after reviewing its build logic. Clients can select tools from their descriptions without loading a skill or server instructions.
+
+On Windows x64 and Linux x64 with glibc, the native launcher can answer MCP initialization before loading the .NET runtime. With a trusted saved index, the Linux launcher also reads the impact data and asks the OS to [prefetch runtime files](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html). The managed session checks the current index and workspace identity on its own connection before serving queries.
+
+### What stays in memory
+
+A trusted owner prepares project headers and validated assembly references in the background. MCP enables file notifications immediately. If queries are arriving, the initial scan and compiler preparation wait for a 75 ms gap, for at most one second. A save or explicit sync starts this work immediately. It can warm Roslyn with a small in-memory expression before loading any workspace compilation. The first C# update or diagnostic request creates the project compilation it needs. After 120 idle seconds the owner drops cached compilations and syntax trees. It keeps reusable headers and assembly metadata for the next edit. An update in progress postpones the trim.
+
+After preparing headers and references, SharpDeps waits for 500 ms of inactivity before asking the OS to reclaim cold pages. If an edit starts a compilation, the timer switches to the 120-second idle interval. Each callback checks the current deadline. On Linux it also requests page reclamation after 60 seconds of inactivity while retaining the compilation cache until 120 seconds. [Windows working set trimming](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-emptyworkingset) and [Linux page reclamation](https://man7.org/linux/man-pages/man2/madvise.2.html) can lower resident memory. Linux may move pages to swap. The next query may have to read those pages back. A standalone `sync` exits after it finishes.
 
 ## Use SharpDeps without Skills over MCP
 
@@ -56,7 +66,7 @@ The server keeps compiler and graph data in process. A second client can ask the
 
 **Local Agent Skills.** If your client loads skills from disk, install the same instructions locally.
 
-1. Download `sharpdeps-query-2.0.0.zip` and `SHA256SUMS` from [SharpDeps v2.0.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.0.0). Check the ZIP’s SHA-256 against its entry. You can also copy [the skill directory](https://github.com/Htkym/sharpdeps/tree/v2.0.0/skills/sharpdeps-query) from the matching source release.
+1. Download `sharpdeps-query-2.1.0.zip` and `SHA256SUMS` from [SharpDeps v2.1.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.1.0). Check the ZIP’s SHA-256 against its entry. You can also copy [the skill directory](https://github.com/Htkym/sharpdeps/tree/v2.1.0/skills/sharpdeps-query) from the matching source release.
 2. Inspect the files. Extract the ZIP into the skills directory for your client. Keep `references/` beside `SKILL.md`. Back up an existing skill of the same name before replacing it.
 3. Reopen the client in the indexed workspace. Check the skill picker and try the example below.
 
@@ -97,7 +107,7 @@ If you used a SharpDeps 2.0 preview with schema 6 and Syntamark 3, run `sharpdep
 Run `sharpdeps check-docs` after the rebuild. Heading links are case-sensitive. For a heading such as `# Setup`, `[start](#setup)` resolves and `[start](#Setup)` is reported as broken. The stored heading ID includes any suffix needed to distinguish duplicate headings. Percent-encoded Japanese fragments are supported.
 
 ```sh
-dotnet tool update --global SharpDeps --version 2.0.0
+dotnet tool update --global SharpDeps --version 2.1.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v6.sqlite
 sharpdeps sync --check --index .sharpdeps/v6.sqlite
@@ -174,7 +184,7 @@ The DI check uses saved registration and injection sites. Verify runtime conditi
 
 Run `sharpdeps relations --impact --git-diff` to compare the working tree with `HEAD`, including untracked input files. For a branch comparison, pass `--git-diff main...HEAD`. In a trusted MCP session, use `gitDiff` in place of `symbol` or `symbols`. Review the matched declarations in `seeds` and the estimated `changeScope` (`local`, `cascade` or `docs-only`). The `hops` map gives the shortest distance to each result. Unmatched input files can also set `truncated`.
 
-Run `sharpdeps relations --impact OrderStore.Save src/Orders.cs` or use the MCP example above. SharpDeps follows dependencies back up to eight hops from the named symbols, IDs or workspace-relative paths. Start with the closest class in `affectedTests`. Pass its fully qualified name to `--filter-class` if your test runner supports that option. Check `affectedEndpoints` for routes to exercise and `affectedDocs` for documents to review. The default JSON response fits in 2 KB. SharpDeps takes one result at a time from each list, starting with tests, so a long list of routes leaves room for other results. If `truncated` is true, narrow the inputs or set `limit` to request up to 256 results per category.
+Run `sharpdeps relations --impact OrderStore.Save src/Orders.cs` or use the MCP example above. SharpDeps follows dependencies back up to eight hops from the named symbols, IDs or workspace-relative paths. Start with the closest class in `affectedTests`. Pass its fully qualified name to `--filter-class` if your test runner supports that option. Check `affectedEndpoints` for routes to exercise and `affectedDocs` for documents to review. The default JSON response fits in 2 KB. SharpDeps reserves the first result in each nonempty category when it fits. It fills the remaining space in order of increasing hop count across categories. If `truncated` is true, narrow the inputs or set `limit` to request up to 256 results per category.
 
 Other queries omit tests by default. Use `includeTests` for test callers. A missing edge does not prove the absence of a dependency. Project selection, generated code and dynamic routing can limit the graph.
 

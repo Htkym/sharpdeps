@@ -1,5 +1,14 @@
 # SharpDeps release notes
 
+## 2.1.0
+
+- Select tests, endpoints and Markdown from Git changes with `relations --impact --git-diff`. Results include the minimum hop count for each target.
+- Run `sharpdeps check` for documentation, dependency cycles, service lifetimes and undocumented routes. The six MCP tools include these checks in `check_docs`.
+- Use `inspect --include-diagnostics --trusted` to check saved C# edits and compare outgoing calls without updating the index.
+- Search declarations and Markdown before restore. Require complete coverage in CI, diagnose setup with `doctor` and archive earlier schemas with `sync --upgrade`.
+- Open existing schema 6 indexes. New indexes cache graph traversal data. Trusted sessions share startup discovery and release idle compilations.
+- Explore impact, shortest paths and cycles in VS Code. The extension queries the displayed scope, follows unsaved cursors and refreshes the displayed folder in multi-root workspaces.
+
 ## 2.0.0
 
 ### English

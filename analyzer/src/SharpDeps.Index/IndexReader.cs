@@ -103,12 +103,12 @@ public sealed partial class IndexReader : IDisposable
         => ReadSnapshot(true, markdownOnly, token);
 
     private IndexSnapshot ReadSnapshot(bool forUpdate, bool markdownOnly, CancellationToken token, bool sourceOnly = false,
-        IndexSnapshot? selected = null)
+        IndexSnapshot? selected = null, bool queryOnly = false)
     {
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed,this);
-        var saved = selected ?? (sourceOnly ? ReadSourceHeader(token) : ReadEvidence(forUpdate, markdownOnly, token));
-        var projects = !markdownOnly || saved.DeferredCodeEdges is null ? ReadProjects(token) : [];
+        var saved = selected ?? (sourceOnly ? ReadSourceHeader(token) : ReadEvidence(forUpdate, markdownOnly || queryOnly, token));
+        var projects = !queryOnly && (!markdownOnly || saved.DeferredCodeEdges is null) ? ReadProjects(token) : [];
         var files = Files(token);
         var generated = new List<IndexGeneratedBody>();
         var packages = new List<IndexPackageBody>();
@@ -120,13 +120,13 @@ public sealed partial class IndexReader : IDisposable
             else packages.Add(new(file.SourceId,body));
         }
         var graph = saved.Graph;
-        saved = saved with { Files = files, Projects = projects, ExternalInputs = ExternalInputs,
+        saved = saved with { Files = files, Projects = projects, ExternalInputs = queryOnly ? saved.ExternalInputs : ExternalInputs,
             GeneratedBodies = generated.Count == 0 ? null : generated.AsReadOnly(),
             PackageBodies = packages.Count == 0 ? null : packages.AsReadOnly() };
         if (saved.Partition == null) IndexSnapshotValidator.Validate(saved,token);
         if (graph.Generation != Generation || graph.WorkspaceId != (string)Meta("workspace_id") ||
             graph.SnapshotId != (string)Meta("snapshot_id") || SyncInputs.ComputeManifestHash(files) != ManifestHash) throw Invalid();
-        if (forUpdate) return saved;
+        if (forUpdate || queryOnly) return saved;
         return saved with
         {
             Graph = graph with

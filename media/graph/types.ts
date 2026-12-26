@@ -2,6 +2,8 @@
 // The projection is derived from the v2 analysis snapshot. Node and edge ids are the analysis ids, so a redraw keeps the
 // same DOM keys and selection. Coordinates are never part of this model.
 
+import type { EntitySummary } from '../../src/view/protocolV2';
+
 export type NodeKind = 'project' | 'namespace' | 'type' | 'member';
 
 export interface GraphNodeInput {
@@ -13,6 +15,8 @@ export interface GraphNodeInput {
   kind: NodeKind;
   projectKind?: string;
   inCycle: boolean;
+  hops?: number;
+  category?: EntitySummary['category'];
   isExternal?: boolean;
   isGenerated?: boolean;
   isInferred?: boolean;

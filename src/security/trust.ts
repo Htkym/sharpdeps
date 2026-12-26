@@ -21,3 +21,31 @@ export function trustDecision(isTrusted: boolean): TrustDecision {
     action: 'manageTrust'
   };
 }
+
+export function readRevealUri(
+  uri: Pick<import('vscode').Uri, 'scheme' | 'authority' | 'path' | 'query' | 'fragment'>,
+  trusted: boolean,
+  scheme: string,
+  extensionId: string
+) {
+  if (
+    !trusted ||
+    uri.scheme !== scheme ||
+    uri.authority.toLowerCase() !== extensionId.toLowerCase() ||
+    uri.path !== '/reveal' ||
+    uri.fragment ||
+    uri.query.length > 96
+  )
+    return;
+  const query = new URLSearchParams(uri.query);
+  const readSid = (key: string) => {
+    const value = query.get(key);
+    return value && /^[1-9]\d{0,6}$/.test(value) && Number(value) <= 8_000_000
+      ? Number(value)
+      : undefined;
+  };
+  const sid = readSid('sid');
+  if (!sid || query.size !== 2) return;
+  const to = readSid('to');
+  if (to || query.get('mode') === 'impact') return { sid, to };
+}

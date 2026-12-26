@@ -893,18 +893,68 @@
       "required": ["kind"],
       "properties": {
         "kind": {
-          "enum": ["root", "project", "namespace", "type", "dependencies", "dependents", "cycle"]
+          "enum": [
+            "root",
+            "project",
+            "namespace",
+            "type",
+            "dependencies",
+            "dependents",
+            "cycle",
+            "impact",
+            "shortestPath"
+          ]
         },
         "id": {
           "type": ["string", "null"],
           "pattern": "^(prj|var|ns|ty|mb|cyc)_[0-9a-f]{16}$"
         },
+        "targetId": {
+          "type": ["string", "null"],
+          "pattern": "^(prj|var|ns|ty|mb)_[0-9a-f]{16}$"
+        },
+        "gitDiff": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(?!-)(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+        },
+        "dirtyRemapped": { "type": "boolean" },
         "depth": {
           "type": ["integer", "null"],
           "minimum": 1,
-          "maximum": 3
+          "maximum": 8
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "enum": ["impact", "shortestPath"] } } },
+          "else": { "properties": { "depth": { "maximum": 3 } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "cycle" } } },
+          "then": { "properties": { "id": { "pattern": "^cyc_" } } },
+          "else": { "properties": { "id": { "pattern": "^(?!cyc_)" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "shortestPath" } } },
+          "then": {
+            "required": ["id", "targetId"],
+            "properties": { "id": { "type": "string" }, "targetId": { "type": "string" } }
+          },
+          "else": { "properties": { "targetId": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "impact" } } },
+          "then": {
+            "oneOf": [
+              { "required": ["id"], "properties": { "id": { "type": "string" } } },
+              { "required": ["gitDiff"], "properties": { "gitDiff": { "type": "string" } } }
+            ]
+          },
+          "else": { "properties": { "gitDiff": { "type": "null" } } }
+        }
+      ]
     },
     "filters": {
       "type": "object",

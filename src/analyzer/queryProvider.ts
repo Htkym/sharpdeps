@@ -40,7 +40,6 @@ const CAPABILITIES = {
   typeGraph: true,
   evidence: true,
   generatedDocuments: false,
-  cycleWitness: false,
   search: true
 };
 
@@ -81,6 +80,9 @@ export class SavedQueryProvider {
   private preparedExport?: SavedQueryExport;
   private rendered?: Projection;
   private preparedProjection?: Extract<WebviewToHostMessage, { type: 'getProjection' }>;
+  private get capabilities() {
+    return { ...CAPABILITIES, cycleWitness: this.readyReply.snapshot.cycleWitness === true };
+  }
   private projectionRevision = 0;
   private readonly candidateOrigins = new Map<string, CandidateOrigin>();
   private readonly candidateInvestigations = new Map<
@@ -130,6 +132,7 @@ export class SavedQueryProvider {
     variant?: string,
     limits: { maxNodes: number; maxEdges: number; maxProjects?: number } = {
       maxNodes: 100,
+      maxProjects: 60,
       maxEdges: 200
     }
   ): Promise<SavedQueryProvider> {
@@ -183,7 +186,7 @@ export class SavedQueryProvider {
           ? 'completeWithinScope'
           : 'partial',
       coverage: { discovered: 0, loaded: 0, analyzed: 0, failed: 0, skipped: 0, unresolved: 0 },
-      capabilities: CAPABILITIES,
+      capabilities: this.capabilities,
       target: { name: targetName, relativePath: '' },
       variantOptions: [],
       queryMetadata: this.metadata(this.readyReply, 0),
@@ -293,7 +296,7 @@ export class SavedQueryProvider {
           type: 'capabilities',
           protocolVersion: PROTOCOL_VERSION,
           analysisId: this.analysisId,
-          capabilities: CAPABILITIES
+          capabilities: this.capabilities
         };
       if (!('analysisId' in request) || request.analysisId !== this.analysisId)
         throw new QueryClientError('QUERY_ANALYSIS_EXPIRED');
@@ -302,6 +305,11 @@ export class SavedQueryProvider {
           return await this.search(request);
         case 'getProjection':
           return await this.projection(request);
+        case 'getCycleWitness': {
+          const group = this.rendered?.cycleGroups?.find((g) => g.id === request.cycleGroupId);
+          if (!group) throw new QueryClientError('QUERY_CYCLE_UNKNOWN');
+          return { ...request, type: 'cycleWitness', witness: group.witness };
+        }
         case 'getEntityDetails':
           return await this.details(request);
         case 'getEvidencePage':
@@ -416,7 +424,7 @@ export class SavedQueryProvider {
     return reply;
   }
 
-  private id(sourceId: string, prefix: 'prj' | 'ns' | 'ty' | 'rel' | 'ev' = 'ty'): string {
+  private id(sourceId: string, prefix: 'prj' | 'ns' | 'ty' | 'rel' | 'ev' | 'cyc' = 'ty'): string {
     const key = `${prefix}:${sourceId}`;
     const existing = this.opaque.get(key);
     if (existing) return existing;
@@ -451,6 +459,9 @@ export class SavedQueryProvider {
       fullName: entry.node.signature || entry.node.name,
       granularity,
       kind: entry.node.kind,
+      inCycle: entry.item.inCycle,
+      hops: entry.item.hops,
+      category: entry.item.category,
       certainty: certainty ?? entry.item.certainty,
       isExternal: entry.node.kind === 'ExternalSymbol',
       path: entry.item.path,
@@ -470,28 +481,39 @@ export class SavedQueryProvider {
   async typeAt(
     relativePath: string,
     offset: number,
-    editorText: string
+    editorText: string,
+    dirty = false
   ): Promise<string | undefined> {
-    const file = this.client.fileAt?.(relativePath);
-    if (!file || this.disposed) return;
-    const span = { start: 0, end: 0, length: 0 };
-    const source = await readSavedSource({
-      root: this.root,
-      relativePath,
-      contentHash: file.contentHash,
-      span
+    if (!dirty) {
+      const { contentHash } = await this.requestValidated('File', { path: relativePath });
+      if (!contentHash) return;
+      const source = await readSavedSource({
+        root: this.root,
+        relativePath,
+        contentHash,
+        span: { start: 0, end: 0, length: 0 }
+      });
+      savedEditorSpan(source.text, editorText, {
+        start: source.text.length,
+        end: source.text.length,
+        length: 0
+      });
+      offset += source.text.length - editorText.length;
+    }
+    const reply = await this.execute('TypeAt', {
+      path: relativePath,
+      offset,
+      ...(dirty ? { text: editorText } : {})
     });
-    if (this.disposed) return;
-    savedEditorSpan(source.text, editorText, {
-      start: source.text.length,
-      end: source.text.length,
-      length: 0
-    });
-    const rawOffset = offset + source.text.length - editorText.length;
-    const item = this.client.typeAt?.(relativePath, rawOffset, this.readyReply.snapshot.variantIds);
-    if (!item?.node) return;
-    this.nodes.set(item.node.id, { node: item.node, item });
-    return this.entity(item.node.id).id;
+    return this.entities(reply)[0]?.id;
+  }
+
+  async reveal(sid: number, to?: number) {
+    const ids = [...new Set([sid, ...(to ? [to] : [])])].map((value) => '#' + value);
+    const reply = await this.execute('Symbol', { ids });
+    const items = this.entities(reply);
+    if (items.length !== ids.length) throw new QueryClientError('QUERY_ENTITY_UNKNOWN');
+    return { id: items[0].id, targetId: to ? items.at(-1)!.id : undefined };
   }
 
   private selected(opaqueId: string): string {
@@ -636,6 +658,8 @@ export class SavedQueryProvider {
       request.scope.kind,
       request.scope.id ?? null,
       request.scope.depth ?? 1,
+      request.scope.targetId ?? null,
+      request.scope.gitDiff ?? null,
       request.granularity,
       request.search ?? '',
       request.includeIds ?? []
@@ -648,16 +672,28 @@ export class SavedQueryProvider {
     this.preparedProjection = undefined;
     this.filters(request.filters);
     const scope = request.scope;
-    if (scope.kind === 'cycle') throw new QueryClientError('QUERY_OPERATION_UNSUPPORTED');
+    const cycle = scope.kind === 'cycle';
+    if (cycle && !this.capabilities.cycleWitness)
+      throw new QueryClientError('QUERY_OPERATION_UNSUPPORTED');
+    const cycleId = cycle && scope.id ? this.reverse.get(scope.id) : undefined;
+    if (cycle && scope.id && !cycleId) throw new QueryClientError('QUERY_CYCLE_UNKNOWN');
     if (request.search && request.search.length > 128)
       throw new QueryClientError('QUERY_TERM_LIMIT');
-    const origin = scope.id ? this.selected(scope.id) : undefined;
+    const origin = scope.id && !cycle ? this.selected(scope.id) : undefined;
+    const target = scope.targetId ? this.selected(scope.targetId) : undefined;
+    const lens = scope.kind === 'impact' || scope.kind === 'shortestPath' ? scope.kind : undefined;
     if ((request.includeIds?.length ?? 0) > 64) throw new QueryClientError('QUERY_SELECTION_LIMIT');
     const included = request.includeIds?.map((id) => this.selected(id));
     const walking =
-      scope.kind === 'dependencies' || scope.kind === 'dependents' || scope.kind === 'type';
-    if (walking && !origin) throw new QueryClientError('QUERY_SCOPE_UNSUPPORTED');
-    if (walking && this.nodes.get(origin!)!.item.certainty !== 'Resolved')
+      !!lens ||
+      scope.kind === 'dependencies' ||
+      scope.kind === 'dependents' ||
+      scope.kind === 'type';
+    if (walking && !origin && !scope.gitDiff) throw new QueryClientError('QUERY_SCOPE_UNSUPPORTED');
+    if (
+      walking &&
+      [origin, target].some((id) => id && this.nodes.get(id)!.item.certainty !== 'Resolved')
+    )
       throw new QueryClientError('QUERY_CANDIDATE_LEAF');
     const operation = walking ? 'Impact' : request.search?.trim() ? 'Search' : 'Browse';
     const reply = await this.execute(
@@ -665,6 +701,7 @@ export class SavedQueryProvider {
       walking
         ? {
             nodeId: origin,
+            ...(lens ? { lens, targetId: target, gitDiff: scope.gitDiff ?? undefined } : {}),
             scope: this.resultScope(request.filters),
             dependents: scope.kind === 'dependents',
             includeCandidates: true,
@@ -672,23 +709,29 @@ export class SavedQueryProvider {
             budget: {
               maxNodes: Math.min(500, Math.max(1, this.limits.maxNodes)),
               maxEdges: Math.min(1000, Math.max(1, this.limits.maxEdges)),
-              maxDepth: Math.min(8, Math.max(1, scope.depth ?? 1))
+              maxDepth: Math.min(8, Math.max(1, scope.depth ?? (lens ? 8 : 1)))
             }
           }
         : {
-            scope: this.scope(
-              request.search?.trim() && request.granularity === 'type'
-                ? undefined
-                : request.granularity,
-              scope.id ?? undefined,
-              request.filters
-            ),
+            scope: cycle
+              ? {
+                  ...this.scope(request.granularity, undefined, request.filters),
+                  cycleId,
+                  cyclesOnly: true
+                }
+              : this.scope(
+                  request.search?.trim() && request.granularity === 'type'
+                    ? undefined
+                    : request.granularity,
+                  scope.id ?? undefined,
+                  request.filters
+                ),
             ...(request.search?.trim() ? { term: request.search } : {})
           }
     );
     let nodes = this.entities(
       reply,
-      walking ? undefined : (scope.id ?? undefined),
+      walking || cycle ? undefined : (scope.id ?? undefined),
       request.filters
     );
     const replies = [reply];
@@ -761,7 +804,7 @@ export class SavedQueryProvider {
           targetOccurrenceId: edge.targetOccurrenceId ?? null,
           variantId: edge.variantId ?? null,
           evidenceCount: edge.evidence ? 1 : 0,
-          inCycle: false
+          inCycle: item.inCycle === true
         }
       ];
     });
@@ -777,6 +820,22 @@ export class SavedQueryProvider {
       granularity: request.granularity,
       nodes,
       edges,
+      cycleGroups: reply.cycleGroups?.map((group) => {
+        const node = (id: string) => this.entity(id).id;
+        const relation = (id: string) => this.id(id, 'rel');
+        return {
+          ...group,
+          id: this.id(group.id, 'cyc'),
+          memberIds: group.memberIds.map(node),
+          internalRelationIds: group.internalRelationIds.map(relation),
+          witness: group.witness
+            ? {
+                memberIds: group.witness.memberIds.map(node),
+                relationIds: group.witness.relationIds.map(relation)
+              }
+            : null
+        };
+      }),
       totalNodeCount: nodes.length,
       totalEdgeCount: edges.length,
       truncated: metadata.truncated,
@@ -787,7 +846,7 @@ export class SavedQueryProvider {
         analysisId: this.analysisId,
         pinned: this.readyReply.snapshot,
         selectedVariantId: this.variant,
-        scope: { ...scope, id: origin ?? null },
+        scope: { ...scope, id: cycleId ?? origin ?? null, targetId: target },
         filters: request.filters,
         includedNodeIds: included ?? [],
         display: {
@@ -1328,13 +1387,13 @@ export class SavedQueryProvider {
     return metadata;
   }
 
-  dispose(): void {
+  dispose(): void | Promise<void> {
     this.disposed = true;
     this.invalidateCandidateOrigins();
     this.preparedExport = undefined;
     this.rendered = undefined;
     this.preparedProjection = undefined;
-    this.client.dispose();
+    const closed = this.client.dispose();
     this.nodes.clear();
     this.edges.clear();
     this.cursors.clear();
@@ -1342,6 +1401,7 @@ export class SavedQueryProvider {
     this.reverse.clear();
     this.declarations.clear();
     this.evidenceLocations.clear();
+    return closed;
   }
 }
 

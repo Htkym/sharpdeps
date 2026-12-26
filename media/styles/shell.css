@@ -505,6 +505,20 @@ body.vscode-high-contrast-light {
   background: var(--vscode-list-hoverBackground, #2a2d2e);
 }
 
+.sd-dirty-banner {
+  padding: 4px 10px;
+  color: var(--vscode-editorWarning-foreground, #cca700);
+  border-bottom: 1px solid currentColor;
+}
+
+.sd-badge[data-category] {
+  flex-shrink: 0;
+}
+
+.sd-inspector-body select {
+  max-width: 100%;
+}
+
 .sd-tree-row.selected {
   color: var(--vscode-list-inactiveSelectionForeground, inherit);
   background: var(--vscode-list-inactiveSelectionBackground, #37373d);
