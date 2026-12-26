@@ -126,7 +126,12 @@ internal sealed class CliSemanticSession : IDisposable
         token.ThrowIfCancellationRequested();
         var bytes = project.BuildCache;
         CachedHeaders? saved;
-        lock (gate) saved = generation == epoch ? headers.GetValueOrDefault(project.Path) : null;
+        lock (gate)
+        {
+            if (generation == epoch && projects != null && projects.TryGetValue(project.Path, out var entry)
+                && bytes.AsSpan().SequenceEqual(entry.Index.BuildCache)) return [ProjectCache.Header.From(entry.Project)];
+            saved = generation == epoch ? headers.GetValueOrDefault(project.Path) : null;
+        }
         if (saved != null && bytes.Length >= saved.Length
             && SHA256.HashData(bytes.AsSpan(0, saved.Length)).AsSpan().SequenceEqual(saved.PrefixHash))
             return saved.Items;

@@ -25,34 +25,48 @@ public static partial class CliIndexer
             using var phase = PhaseMetrics.Measure("sync.body");
             var projects = new Dictionary<string,(IndexProject Index, CliProjectReuse.Cached Project)>(PathComparer);
             var cached = new Dictionary<string,CliProjectReuse.Cached>();
+            var selectedProjects = new Dictionary<string,IndexProject>(PathComparer);
+            var headers = new Dictionary<string,ProjectCache.Header>();
             var pending = new Queue<string>([ownerPath]);
             while (pending.TryDequeue(out var current))
             {
-                if (projects.ContainsKey(current)) continue;
+                if (selectedProjects.ContainsKey(current)) continue;
                 if (reader.ReadProjects(token,current) is not [var project] ||
-                    session.Read(project,token) is not { } saved ||
+                    session.Headers(previous.Graph.Generation, project, token) is not [var saved] ||
                     saved.Packages.Length != 0 || !CliPaths.SamePath(saved.Recipe.Variant.ProjectPath,InsideRoot(options.Root,current))) return null;
-                projects.Add(current, (project, saved));
-                cached.Add(saved.Recipe.Variant.VariantKey,previous.ReboundSources == null ? saved :
-                    CliProjectReuse.Rebind(saved,previous.ReboundSources));
+                selectedProjects.Add(current, project);
+                headers.Add(saved.Recipe.Variant.VariantKey, saved);
                 foreach (var reference in saved.Recipe.ProjectReferences)
                     pending.Enqueue(Relative(options.Root, reference.Path.Split('|')[0]));
             }
-            var owner = projects[ownerPath].Index;
-            var direct = cached.Values.Single(c => c.Recipe.Sources.Contains(absolute,PathComparer));
-            var recipe = direct.Recipe;
+            var owner = selectedProjects[ownerPath];
+            var header = headers.Values.Single(c => c.Recipe.Sources.Contains(absolute,PathComparer));
+            var recipe = header.Recipe;
             var key = recipe.Variant.VariantKey;
-            if (!CanReuseSourceEdits(direct) || direct.Extraction.Operations == null) return null;
+            if (!CanReuseSourceEdits(header) || header.Operations == null) return null;
             var generated = previous.StoredGeneratedBodies.ToDictionary(d => d.SourceId);
             var bodies = files.Where(f => f.Kind == IndexFileKinds.GeneratedSource)
                 .GroupBy(f => f.ContentHash).ToDictionary(g => g.Key,g => generated[g.First().SourceId].Body);
+            var decode = Task.Run(() =>
+            {
+                foreach (var (current, project) in selectedProjects)
+                {
+                    var saved = session.Read(project,token) ?? throw new InvalidDataException();
+                    projects.Add(current, (project, saved));
+                    cached.Add(saved.Recipe.Variant.VariantKey,previous.ReboundSources == null ? saved :
+                        CliProjectReuse.Rebind(saved,previous.ReboundSources));
+                }
+            }, token);
             var changes = new ProjectBuildRecipeCache.Changes(new HashSet<string>(PathComparer) { absolute },
-                cached.ToDictionary(p => p.Key,p => p.Value.ApiHash), id => cached[id].Generated.Select(g =>
+                headers.ToDictionary(p => p.Key,p => p.Value.ApiHash), id => headers[id].Generated.Select(g =>
                     g with { Text = bodies[g.ContentHash] }).ToArray(), _ => Task.FromResult(Array.Empty<string>()),
-                id => Task.FromResult(cached[id].Extraction.Symbols.Members.Select(m => m.Name).ToHashSet()),
-                id => cached[id].Extraction.Operations,(length,original.ContentHash));
-            var compiled = await compiler.CompileAsync(cached.Values.Select(p => p.Recipe).ToArray(),
+                async id => { await decode; return cached[id].Extraction.Symbols.Members.Select(m => m.Name).ToHashSet(); },
+                id => headers[id].Operations,(length,original.ContentHash));
+            var compile = compiler.CompileAsync(headers.Values.Select(p => p.Recipe).ToArray(),
                 new(options.Target,options.Configuration,options.Platform),token,changes);
+            await Task.WhenAll(decode,compile);
+            var compiled = await compile;
+            var direct = cached[key];
             var loaded = compiled.Loaded;
             if (compiled.Cascade || loaded.Report.Variants is not [var variant] || variant.ErrorDiagnosticCount != 0 ||
                 loaded.Report.Limitations.Count != 0 ||
