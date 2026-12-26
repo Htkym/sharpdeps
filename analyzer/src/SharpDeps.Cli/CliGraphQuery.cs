@@ -41,7 +41,8 @@ public static partial class CliApplication
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
             using var session = new IndexToolSession(workspace.IndexPath, workspace.OverlayPath);
-            var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace, session), token));
+            var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace, session, listening), token));
             try
             {
                 await using var adapter = new McpQueryAdapter((tool, input, ct) =>
@@ -56,7 +57,7 @@ public static partial class CliApplication
                         var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
                         if (session.Prepare(uuid, token, warmup: true) is { } name)
                             await McpHost.PrepareImpactAsync(adapter, name, token);
-                        if (owner != null) await owner;
+                        if (owner != null) await Task.WhenAny(owner, listening.Task);
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
                     { PhaseMetrics.Decision("query.prepare","deferred"); }
@@ -78,7 +79,8 @@ public static partial class CliApplication
         }
     }
 
-    private static CliCoordinator? StartMcpOwner(CliArguments host, CliWorkspace workspace, IndexToolSession session)
+    private static CliCoordinator? StartMcpOwner(CliArguments host, CliWorkspace workspace, IndexToolSession session,
+        TaskCompletionSource listening)
     {
         if (!host.Has("trusted") || workspace.WorktreeReadonly ||
             !host.Has("allow-mutations") && !File.Exists(workspace.IndexPath)) return null;
@@ -100,6 +102,7 @@ public static partial class CliApplication
             CliCoordinator owner;
             try { owner = new CliCoordinator(writer, queries: session); }
             catch { writer.Dispose(); throw; }
+            listening.SetResult();
             if (writer.CanReadSnapshot) owner.StartWatch(WithWorkspace(update, writer.WorkspaceUuid), WatchResync);
             return owner;
         }

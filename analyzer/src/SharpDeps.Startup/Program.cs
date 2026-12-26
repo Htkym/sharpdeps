@@ -168,8 +168,19 @@ unsafe int Resume(nint host, nint* argv, nint root, nint path, nint type, nint m
     finally { close(context); }
 }
 
+[DllImport("libc", ExactSpelling = true)]
+static extern int fcntl(int descriptor, int command, int minimum);
+
+static void ReserveDescriptorTable()
+{
+    const int standardInput = 0, duplicateCloseOnExec = 1030;
+    using var duplicate = new Microsoft.Win32.SafeHandles.SafeFileHandle(
+        fcntl(standardInput, duplicateCloseOnExec, 128), ownsHandle: true);
+}
+
 static void PrefetchGraph(CliWorkspace workspace)
 {
+    ReserveDescriptorTable();
     var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
     using var reader = IndexReader.Open(workspace.IndexPath, uuid);
     using var command = reader.Command("""

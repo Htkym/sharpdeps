@@ -30,8 +30,8 @@
     </PropertyGroup>
     <ItemGroup>
       <_Startup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SharpDeps.Analysis.Markdown.dll;$(PublishDir)SharpDeps.Analysis.Roslyn.dll" />
-      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SQLitePCLRaw.core.dll;$(PublishDir)SQLitePCLRaw.provider.e_sqlite3.dll" />
-      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Contracts.dll;$(PublishDir)Microsoft.Data.Sqlite.dll"
+      <_Startup Include="$(PublishDir)Microsoft.Data.Sqlite.dll" />
+      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Contracts.dll;$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SQLitePCLRaw.core.dll;$(PublishDir)SQLitePCLRaw.provider.e_sqlite3.dll"
                 Condition="'$(_TargetOs)' == 'windows'" />
     </ItemGroup>
     <MakeDir Directories="$(_Directory)" />
