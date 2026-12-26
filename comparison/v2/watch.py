@@ -6,16 +6,17 @@ import sqlite3
 import sys
 import time
 
-from queries import client, summarize
+from queries import client, resident_bytes, summarize
 from verify import check_call, corpus, inputs, reference, sync
 
 
-def verify(root, cli):
+def verify(root, cli, idle=False):
     corpus(root, reference(cli))
     epoch = sync(root, cli)["epoch"]
     before = inputs(root)
     database = (root / ".sharpdeps/index.sqlite").as_uri() + "?mode=ro"
-    with client(root, cli) as (call, _), closing(sqlite3.connect(database, uri=True)) as db:
+    hosts = []
+    with client(root, cli, opened=hosts.append) as (call, _), closing(sqlite3.connect(database, uri=True)) as db:
         assert call("sync", {"checkOnly": True})[0].startswith("fresh")
 
         def save(path, content):
@@ -54,7 +55,17 @@ def verify(root, cli):
                               "samples_ms": samples[5:]}), flush=True)
         check_call(db, None)
         assert inputs(root) == before
+        if idle:
+            start = time.perf_counter()
+            for deadline in (0, 119, 120, 121, 125):
+                time.sleep(max(0, deadline - (time.perf_counter() - start)))
+                assert hosts[0].poll() is None
+                assert int(db.execute("SELECT value FROM meta WHERE key='state_epoch'").fetchone()[0]) == epoch
+                print(json.dumps({"idle_seconds": time.perf_counter() - start, "rss_bytes": resident_bytes(hosts[0])}), flush=True)
+            assert call("sync", {"checkOnly": True})[0].startswith("fresh")
 
 
 if __name__ == "__main__":
-    verify(*(Path(arg).resolve() for arg in sys.argv[1:]))
+    if len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] == "--idle"):
+        raise SystemExit("watch.py NEW_ROOT CLI [--idle]")
+    verify(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), len(sys.argv) == 4)
