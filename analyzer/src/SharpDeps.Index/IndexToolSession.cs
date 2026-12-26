@@ -14,8 +14,17 @@ public sealed class IndexToolSession(string indexPath, string? overlayPath = nul
         => Access(request.Workspace, token,
             (reader, cache) => new GraphQuery(reader, IndexPaths.Absolute(root), request, token, cache).Run(tool, json));
 
-    internal void Prepare(Guid workspace, CancellationToken token)
-        => Access(workspace, token, (reader, cache) => cache.PrepareImpact(reader, token));
+    internal string? Prepare(Guid workspace, CancellationToken token, bool warmup = false)
+        => Access(workspace, token, (reader, cache) =>
+        {
+            cache.PrepareImpact(reader, token);
+            if (!warmup || reader.HasOverlay) return null;
+            using var sample = reader.Command("""
+                SELECT full_name FROM exact_catalog
+                WHERE full_name IS NOT NULL AND length(full_name) BETWEEN 1 AND 1024 AND instr(full_name,'/')=0 LIMIT 1
+                """);
+            return sample.ExecuteScalar() as string;
+        });
 
     private T Access<T>(Guid workspace, CancellationToken token, Func<IndexReader, GraphQuery.Cache, T> action)
     {

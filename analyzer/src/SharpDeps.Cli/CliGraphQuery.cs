@@ -44,15 +44,23 @@ public static partial class CliApplication
             var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace, session), token));
             try
             {
+                await using var adapter = new McpQueryAdapter((tool, input, ct) =>
+                    CallAsync(host, workspace, tool, input, ct, session, pending));
                 if (host.Has("trusted") && File.Exists(workspace.IndexPath))
                 {
-                    try { session.Prepare(CliWorkspaceState.Open(workspace.BaseRoot,false).WorkspaceUuid,token); }
+                    try
+                    {
+                        var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
+                        if (session.Prepare(uuid, token, warmup: true) is { } name)
+                        {
+                            var query = JsonElement.Parse($$"""{"mode":"impact","symbol":"{{JsonEncodedText.Encode(name)}}"}""");
+                            await adapter.CallAsync("relations", query, token);
+                        }
+                    }
                     catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
                     { PhaseMetrics.Decision("query.prepare","deferred"); }
                     if (!workspace.WorktreeReadonly) _ = pending.Value;
                 }
-                await using var adapter = new McpQueryAdapter((tool, input, ct) =>
-                    CallAsync(host, workspace, tool, input, ct, session, pending));
                 return await McpHost.RunAsync(adapter, token, prefix);
             }
             finally
