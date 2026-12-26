@@ -5,6 +5,7 @@ import statistics
 import subprocess
 import sys
 import time
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -108,6 +109,55 @@ def compare_impact(expected, label, sid, limit, text):
         extended = json.loads(expected[label, sid, 256])
         for field in ("affectedTests", "affectedEndpoints", "affectedDocs"):
             assert compact[field] == extended[field][:len(compact[field])]
+
+
+def direct_impact(db, replies):
+    fields = {10: "affectedDocs", 11: "affectedDocs", 12: "affectedEndpoints", 14: "affectedTests"}
+    targets = {}
+    for sid, kind, name, path in db.execute("""
+        SELECT s.sid,s.kind,s.full_name,f.path FROM symbols s JOIN files f USING(file_id)
+        WHERE s.kind IN (10,11,12,14)
+    """):
+        label = path if kind in (10, 11) else name.rsplit(".", 1)[0] if kind == 14 else name
+        targets[sid] = fields[kind], label
+    members, neighbors, degree = defaultdict(list), defaultdict(list), Counter()
+    for source, target, kind, certainty in db.execute("SELECT src_sid,dst_sid,kind_id,certainty FROM edges"):
+        degree[target] += 1
+        if kind == 20:
+            members[source].append((target, certainty))
+        if kind not in (18, 21, 22):
+            neighbors[target].append((source, certainty, kind in (1, 2, 14, 15) or kind >= 23))
+        if kind in (1, 3, 11) and source != target:
+            neighbors[source].append((target, certainty, False))
+
+    counts = Counter()
+    for (build, seed, limit), text in replies.items():
+        if build != "candidate" or limit != 256:
+            continue
+        reply = json.loads(text)
+        roots = [(seed, 1), *members[seed]]
+        direct = [(0, certainty, sid) for sid, certainty in roots]
+        for sid, certainty in roots:
+            for other, confidence, expand in neighbors[sid]:
+                direct.append((1, max(certainty, confidence), other))
+                if expand:
+                    direct.extend((1, max(certainty, confidence, c), child) for child, c in members[other])
+        groups = defaultdict(dict)
+        ranked = sorted((depth, c, -degree[sid], targets[sid]) for depth, c, sid in direct if sid in targets)
+        for depth, _, _, (field, label) in ranked:
+            groups[field].setdefault(label, depth)
+        compact = json.loads(replies[build, seed, 0])
+        for field in set(fields.values()):
+            first = list(groups[field])
+            assert reply[field][:len(first)] == first[:limit], (seed, field, first, reply[field])
+            for label in first[:limit]:
+                assert reply["hops"][label] == groups[field][label], (seed, label)
+            counts["direct"] += len(first)
+            counts["compact"] += sum(compact["hops"][label] <= 1 for label in compact[field])
+        counts["queries"] += 1
+        counts["truncated"] += int(compact["truncated"])
+    assert counts["queries"] == 100
+    return dict(counts)
 
 
 def check_impact(first, epoch):

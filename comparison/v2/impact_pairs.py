@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 import sys
 
-from queries import client, compare_impact
+from queries import client, compare_impact, direct_impact
 
 
 def compare(index, baseline, candidate, output, first=None):
@@ -47,6 +47,8 @@ def compare(index, baseline, candidate, output, first=None):
                         sample[str(limit)] = [impact(sid, limit) for sid in targets[:100]]
                     assert sum(key == label for key, _, _ in expected) == 204
                     sample["responses_sha256"] = sha256(b"\n".join(t.encode() for (key, _, _), t in expected.items() if key == label)).hexdigest()
+                if label == "candidate":
+                    sample["selection"] = direct_impact(db, expected)
                 print(json.dumps(sample), file=log, flush=True)
             print("pair", pair + 1, flush=True)
         assert int(db.execute("SELECT value FROM meta WHERE key='state_epoch'").fetchone()[0]) == epoch

@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 import sys
 
-from queries import client, compare_impact
+from queries import client, compare_impact, direct_impact
 
 
 def compare(index, baseline, candidate, output):
@@ -91,6 +91,8 @@ def compare(index, baseline, candidate, output):
                         row["responses_sha256"] = sha256(b"\n".join(t.encode() for (key, _, _), t in expected.items() if key == label)).hexdigest()
                         row["file_sha256"] = sha256(content).hexdigest()
                         verify(content)
+                        if label == "candidate":
+                            row["selection"] = direct_impact(db, expected)
                         publish(content, original, "restore")
                         verify(original)
                     finally:
