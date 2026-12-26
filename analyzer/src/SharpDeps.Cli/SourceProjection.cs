@@ -119,6 +119,7 @@ public static partial class CliIndexer
         {
             var changes = view.SymbolOccurrences.ExceptBy(other.SymbolOccurrences.Select(o => o.Id), o => o.Id).ToArray();
             var unique = view.Nodes.ExceptBy(other.Nodes.Select(n => n.Id), n => n.Id).Select(n => n.Id).ToHashSet();
+            if (changes.Length == 0) return unique.Count == 0 ? [] : null;
             var result = new List<ExternalReference>();
             var catalog = MakeCatalog(view, sites, selection with { Types = [], Members = [] }, rows, paths);
             foreach (var occurrence in changes)

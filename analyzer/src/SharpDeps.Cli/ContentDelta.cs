@@ -47,8 +47,11 @@ public static partial class CliIndexer
             var generated = previous.StoredGeneratedBodies.ToDictionary(d => d.SourceId);
             var bodies = files.Where(f => f.Kind == IndexFileKinds.GeneratedSource)
                 .GroupBy(f => f.ContentHash).ToDictionary(g => g.Key,g => generated[g.First().SourceId].Body);
-            var decode = Task.Run(() =>
+            var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(options.Root),options.Root,previous.Graph.WorkspaceId);
+            var projectVariants = new List<HarnessProjectVariant>();
+            var prepareInputs = Task.Run(() =>
             {
+                _ = IndexJson.Default.SourcePartition;
                 foreach (var (current, project) in selectedProjects)
                 {
                     var saved = session.Read(project,token) ?? throw new InvalidDataException();
@@ -56,15 +59,38 @@ public static partial class CliIndexer
                     cached.Add(saved.Recipe.Variant.VariantKey,previous.ReboundSources == null ? saved :
                         CliProjectReuse.Rebind(saved,previous.ReboundSources));
                 }
+                foreach (var razor in files.Where(f => f.Kind == "razor" && !f.Deleted))
+                {
+                    var registered = documents.Register(InsideRoot(options.Root,razor.RelativePath));
+                    if (registered.Id != razor.SourceId || registered.ContentHash != razor.ContentHash) return null;
+                }
+                var manifest = files.ToDictionary(f => f.RelativePath);
+                foreach (var build in cached.Values)
+                {
+                    var info = build.Recipe.Variant;
+                    var projectPath = Relative(options.Root,info.ProjectPath);
+                    projectVariants.Add(new(info.VariantKey,manifest[projectPath].SourceId,projects[projectPath].Index.Name,
+                        info.TargetFramework!,info.Configuration,options.Platform));
+                    foreach (var generatedFile in build.Generated)
+                        documents.RegisterGenerated(info.VariantKey,info.ProjectName,generatedFile.GeneratorIdentity,generatedFile.HintName,
+                            generatedFile.FilePath,generatedFile.ContentHash,generatedFile.ByteLength);
+                    foreach (var source in build.Recipe.Sources)
+                    {
+                        var file = manifest[Relative(options.Root,source)];
+                        if (documents.RegisterCaptured(source,file.ContentHash,file.ByteLength).Id != file.SourceId) return null;
+                    }
+                }
+                return RetainedPackages(previous, edits);
             }, token);
             var changes = new ProjectBuildRecipeCache.Changes(new HashSet<string>(PathComparer) { absolute },
                 headers.ToDictionary(p => p.Key,p => p.Value.ApiHash), id => headers[id].Generated.Select(g =>
                     g with { Text = bodies[g.ContentHash] }).ToArray(), _ => Task.FromResult(Array.Empty<string>()),
-                async id => { await decode; return cached[id].Extraction.Symbols.Members.Select(m => m.Name).ToHashSet(); },
+                async id => { await prepareInputs; return cached[id].Extraction.Symbols.Members.Select(m => m.Name).ToHashSet(); },
                 id => headers[id].Operations,(length,original.ContentHash));
             var compile = compiler.CompileAsync(headers.Values.Select(p => p.Recipe).ToArray(),
                 new(options.Target,options.Configuration,options.Platform),token,changes);
-            await Task.WhenAll(decode,compile);
+            await Task.WhenAll(prepareInputs,compile);
+            if (await prepareInputs is not { } packages) return null;
             var compiled = await compile;
             var direct = cached[key];
             var loaded = compiled.Loaded;
@@ -77,29 +103,6 @@ public static partial class CliIndexer
                 !ProjectBuildRecipeCache.BodyOnly(recipe,variant,compilation,direct.Extraction.Operations,absolute,token)) return null;
             var selected = compilation.SyntaxTrees.Single(t => PathComparer.Equals(t.FilePath,absolute));
             if (selected.GetText(token).ToString() != input.Text) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
-            var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(options.Root),options.Root,previous.Graph.WorkspaceId);
-            foreach (var razor in files.Where(f => f.Kind == "razor" && !f.Deleted))
-            {
-                var registered = documents.Register(InsideRoot(options.Root,razor.RelativePath));
-                if (registered.Id != razor.SourceId || registered.ContentHash != razor.ContentHash) return null;
-            }
-            var projectVariants = new List<HarnessProjectVariant>();
-            var manifest = files.ToDictionary(f => f.RelativePath);
-            foreach (var build in cached.Values)
-            {
-                var info = build.Recipe.Variant;
-                var projectPath = Relative(options.Root,info.ProjectPath);
-                projectVariants.Add(new(info.VariantKey,manifest[projectPath].SourceId,projects[projectPath].Index.Name,
-                    info.TargetFramework!,info.Configuration,options.Platform));
-                foreach (var generatedFile in build.Generated)
-                    documents.RegisterGenerated(info.VariantKey,info.ProjectName,generatedFile.GeneratorIdentity,generatedFile.HintName,
-                        generatedFile.FilePath,generatedFile.ContentHash,generatedFile.ByteLength);
-                foreach (var source in build.Recipe.Sources)
-                {
-                    var file = manifest[Relative(options.Root,source)];
-                    if (documents.RegisterCaptured(source,file.ContentHash,file.ByteLength).Id != file.SourceId) return null;
-                }
-            }
             var unit = new SymbolIndexInput(key,variant.ProjectName,compilation);
             var local = SymbolIndexBuilder.Build(documents,[unit],null,token,changes.Paths);
             var types = local.Types.ToDictionary(t => t.Id);
@@ -138,7 +141,6 @@ public static partial class CliIndexer
                     cached.Values.ToList(),projectVariants,all,token);
                 if (partition == null || partition.References is not { Added.Length: 0, Removed.Length: 0 }) return null;
             }
-            if (RetainedPackages(previous, edits) is not { } packages) return null;
             var identity = projectVariants.Single(p => p.Key == key).Id(options.WorkspaceUuid);
             if (!previous.Graph.Variants.Any(v => v.Id == identity)) return null;
             var snapshot = RebindContent(previous,files,hashes,Guid.NewGuid().ToString("N"),
