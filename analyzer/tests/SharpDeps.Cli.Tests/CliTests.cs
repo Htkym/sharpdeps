@@ -669,6 +669,7 @@ public sealed partial class CliTests
             ("{\"protocol\":1," + valid[1..], "COORDINATOR_FRAME_INVALID"),
             ("{\"unexpected\":1," + valid[1..], "COORDINATOR_FRAME_INVALID"),
             ("""{"protocol":"1"}""", "COORDINATOR_FRAME_INVALID"),
+            (valid.Replace(owner.Owner.ProcessStartUtc, "2026-02-30T08:00:00.0000000Z"), "COORDINATOR_OWNER_INVALID"),
             ("""{"protocol":1}""", "COORDINATOR_OWNER_INVALID"),
             ("{}", "COORDINATOR_PROTOCOL_MISMATCH")
         })
