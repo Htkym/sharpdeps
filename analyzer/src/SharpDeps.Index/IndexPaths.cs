@@ -75,8 +75,8 @@ internal static class IndexPaths
         => CheckInputs(root, files, token, storedBodies, recordText, null);
 
     internal static Task VerifyRetainedAsync(string root, IndexFile[] files, CancellationToken token)
-        => Task.Factory.StartNew(() => CheckInputs(root, files, token, null, null, null,
-            Math.Max(1, Environment.ProcessorCount - 2)), token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        => Task.Run(() => CheckInputs(root, files, token, null, null, null,
+            Math.Max(1, Environment.ProcessorCount - 1)), token);
 
     private static void CheckInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
         IReadOnlyDictionary<string, string>? storedBodies, Action<string,string>? recordText, List<string>? dirty, int parallelism = -1)
