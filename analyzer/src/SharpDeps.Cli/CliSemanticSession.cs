@@ -196,7 +196,47 @@ internal sealed class CliSemanticSession : IDisposable
             TrimCompilations();
         }
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        lock (gate)
+        {
+            if (disposed || updating || expiry != null) return;
+            if (OperatingSystem.IsWindows()) K32EmptyWorkingSet(-1);
+            else if (OperatingSystem.IsLinux()) TrimLinux();
+        }
     }
+
+    private static void TrimLinux()
+    {
+        try { malloc_trim(0); }
+        catch (Exception error) when (error is EntryPointNotFoundException or DllNotFoundException) { }
+        try
+        {
+            const int pageOut = 21;
+            const System.Globalization.NumberStyles hex = System.Globalization.NumberStyles.HexNumber;
+            foreach (var line in File.ReadLines("/proc/self/maps"))
+            {
+                var space = line.IndexOf(' ');
+                if (space <= 0 || line.Length - space < 5 || line[space + 1] != 'r') continue;
+                var anonymous = line[space + 4] == 'p' && !line.Contains('/') && !line.Contains("[stack", StringComparison.Ordinal);
+                if (!anonymous && !line.Contains("/memfd:doublemapper", StringComparison.Ordinal)) continue;
+                var dash = line.IndexOf('-');
+                if (dash > 0 && dash < space &&
+                    nuint.TryParse(line.AsSpan(0,dash), hex, null, out var start) &&
+                    nuint.TryParse(line.AsSpan(dash+1,space-dash-1), hex, null, out var end) &&
+                    end > start && end-start >= 65536)
+                    madvise(start, end-start, pageOut);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException) { }
+    }
+
+    [DllImport("libc", ExactSpelling = true)]
+    private static extern int madvise(nuint start, nuint length, int advice);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern int K32EmptyWorkingSet(nint process);
+
+    [DllImport("libc", ExactSpelling = true)]
+    private static extern int malloc_trim(nuint padding);
 
     internal void TrimCompilations()
     {

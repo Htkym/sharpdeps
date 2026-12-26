@@ -61,7 +61,11 @@ def verify(root, cli, idle=False):
                 time.sleep(max(0, deadline - (time.perf_counter() - start)))
                 assert hosts[0].poll() is None
                 assert int(db.execute("SELECT value FROM meta WHERE key='state_epoch'").fetchone()[0]) == epoch
-                print(json.dumps({"idle_seconds": time.perf_counter() - start, "rss_bytes": resident_bytes(hosts[0])}), flush=True)
+                sample = {"idle_seconds": time.perf_counter() - start, "rss_bytes": resident_bytes(hosts[0])}
+                if sys.platform == "linux":
+                    status = Path(f"/proc/{hosts[0].pid}/status").read_text().splitlines()
+                    sample["swap_bytes"] = next(int(row.split()[1]) * 1024 for row in status if row.startswith("VmSwap:"))
+                print(json.dumps(sample), flush=True)
             assert call("sync", {"checkOnly": True})[0].startswith("fresh")
 
 
