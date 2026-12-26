@@ -3,7 +3,7 @@ namespace SharpDeps.Index;
 internal static class MarkdownBindings
 {
     private sealed record Binding(IndexReuseSymbol Symbol, HarnessNodeKind Kind, int Sid);
-    private sealed record Catalog(string Workspace, byte[] Revision, Dictionary<string,int> Paths, Group[] Groups);
+    private sealed record Catalog(string Workspace, byte[] Revision, Lazy<Dictionary<string,int>> Paths, Group[] Groups);
     private static volatile Catalog? recent;
     private const int GroupSize = 128;
     private const int FilterSize = 2048;
@@ -100,7 +100,7 @@ internal static class MarkdownBindings
         var packed = (byte[])meta("symbol_ids");
         var data = (byte[])meta("markdown_bindings");
         if (!Digest(packed, data).AsSpan().SequenceEqual((byte[])meta("markdown_hash"))) throw new InvalidDataException();
-        var paths = IndexJson.Expand<Dictionary<string,int>>(packed)!;
+        var paths = new Lazy<Dictionary<string,int>>(() => IndexJson.Expand<Dictionary<string,int>>(packed)!);
         using var reader = new SnapshotDecoder(data, token);
         var workspace = reader.Required();
         long remaining = MaximumInputTotalBytes;
@@ -120,12 +120,12 @@ internal static class MarkdownBindings
 
     internal static Dictionary<string,int> Select(HarnessGraphEnvelope graph, HashSet<string> names,
         Dictionary<string,HarnessNode> nodes, List<IndexReuseSymbol> catalog, List<HarnessSymbolOccurrence> occurrences,
-        IReadOnlyList<IndexFile> files, HashSet<string> links, Func<string,object> meta, CancellationToken token)
+        IReadOnlyList<IndexFile> files, HashSet<string> links, bool retainedLinks, Func<string,object> meta, CancellationToken token)
     {
         var cache = Read(meta, token);
         if (cache.Workspace != graph.WorkspaceId) throw new InvalidDataException();
         var workspace = Guid.ParseExact(graph.WorkspaceId[3..], "N");
-        var ids = new Dictionary<string,int>(cache.Paths);
+        Dictionary<string,int> ids = retainedLinks || links.Count != 0 ? new(cache.Paths.Value) : [];
         var projects = graph.Variants.ToDictionary(v => v.Id, v => v.ProjectId);
         var sources = files.ToDictionary(f => f.SourceId);
         if (links.Count > 0)
@@ -179,7 +179,8 @@ public sealed partial class IndexReader
             var occurrences = new List<HarnessSymbolOccurrence>();
             if (!int.TryParse((string)Meta("markdown_group_count"), out var count) || count + docs.Graph.Nodes.Count + (docs.Partition?.Nodes ?? 0) != NodeCount)
                 throw Invalid();
-            var all = MarkdownBindings.Select(header.Graph, names, nodes, catalog, occurrences, Files(token), links, Meta, token);
+            var retainedLinks = docs.Partition?.Retained.Count > 0 && Scalar("SELECT 1 FROM doc_links WHERE link_kind=1 LIMIT 1") != null;
+            var all = MarkdownBindings.Select(header.Graph, names, nodes, catalog, occurrences, Files(token), links, retainedLinks, Meta, token);
             var documentIds = IndexDatabase.DocumentIds(connection, transaction, changed);
             foreach (var pair in documentIds) all.Add(pair.Key,pair.Value);
             if (nodes.Count > NodeCount) throw Invalid();

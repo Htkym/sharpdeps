@@ -4,6 +4,7 @@ internal sealed record SyncPlan(long Generation, string[] Inputs, string[] Chang
 {
     internal Action? VerifyChanges { get; init; }
     internal IReadOnlyDictionary<string, long>? DirectoryTimes { get; init; }
+    internal CliIndexer.GitInputsStamp? Stamp { get; init; }
     internal bool DocumentsOnly { get; init; }
     internal bool MarkdownOnly => !Rebuild && Changed.Length != 0 && Changed.All(CliIndexer.IsMarkdown);
 }
@@ -22,22 +23,27 @@ internal static class IncrementalSyncPlanner
     internal static long Timestamp(string path)
         => (File.GetLastWriteTimeUtc(path).Ticks - DateTime.UnixEpoch.Ticks) * 100;
 
-    internal static bool ExternalUnchanged(IReadOnlyDictionary<string, long> files)
+    internal static bool ExternalUnchanged(IReadOnlyDictionary<string, long> files, string? markdownRoot = null)
     {
-        var valid = true;
+        var prefix = markdownRoot == null || Path.EndsInDirectorySeparator(markdownRoot)
+            ? markdownRoot : markdownRoot + Path.DirectorySeparatorChar;
+        if (prefix != null)
+            return files.All(Current);
         var entries = files.ToArray();
-        Parallel.For(0, entries.Length, (i, loop) =>
+        return Parallel.For(0, entries.Length, (i, loop) =>
         {
-            var entry = entries[i];
+            if (!Current(entries[i])) loop.Stop();
+        }).IsCompleted;
+
+        bool Current(KeyValuePair<string,long> entry)
+        {
             var path = entry.Key;
             if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)
-                || path.StartsWith("//", StringComparison.Ordinal) || Timestamp(path) != entry.Value)
-            {
-                Volatile.Write(ref valid, false);
-                loop.Stop();
-            }
-        });
-        return valid;
+                || path.StartsWith("//", StringComparison.Ordinal)) return false;
+            return prefix != null && path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                && !path.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+                || Timestamp(path) == entry.Value;
+        }
     }
 
     internal static bool Current(IndexWriter writer, CoordinatorResult previous, CancellationToken token)
@@ -78,29 +84,28 @@ internal static class IncrementalSyncPlanner
         var rebuild = OptionsHash(options, root, options.Target) != optionsHash;
         var previous = rebuild ? [] : files.Where(f => !f.Deleted && f.Kind is not (IndexFileKinds.GeneratedSource or IndexFileKinds.PackageSource)).ToArray();
         CliIndexer.Inventory inventory;
-        var stats = new FileInfo[previous.Length];
+        var stats = new CliIndexer.ScannedEntry[previous.Length];
         var changed = new List<string>();
         const int batch = 128;
         var settings = new ParallelOptions { CancellationToken = token };
-        var checkExternal = rebuild ? null : Task.Run(() => ExternalUnchanged(external), token);
         try
         {
             inventory = (discovery ?? CliIndexer.DiscoverInputs(root, options.IndexPath, token))
                 .GetAwaiter().GetResult().Confirm(root, trackedKey, token);
-            if (!rebuild) Parallel.For(0, (previous.Length + batch - 1) / batch, settings, CheckBatch);
+            if (!rebuild && inventory.Entries != null)
+            {
+                for (var part = 0; part * batch < previous.Length; part++) CheckBatch(part);
+            }
+            else if (!rebuild) Parallel.For(0, (previous.Length + batch - 1) / batch, settings, CheckBatch);
         }
         catch (AggregateException error)
         {
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.Flatten().InnerExceptions[0]);
             throw;
         }
-        finally
-        {
-            if (checkExternal != null) rebuild = !checkExternal.GetAwaiter().GetResult();
-        }
         if (!rebuild && !options.RecheckContentHashes && changed.Count == 0)
             changed.AddRange(IndexPaths.DirtyInputs(root, previous, token));
-        var prior = new Dictionary<string, (IndexFile File, FileInfo Info)>(previous.Length, StringComparer.Ordinal);
+        var prior = new Dictionary<string, (IndexFile File, CliIndexer.ScannedEntry Info)>(previous.Length, StringComparer.Ordinal);
         for (var i = 0; i < previous.Length; i++) prior.Add(previous[i].RelativePath, (previous[i], stats[i]));
         var pathsFound = inventory.Paths;
         var git = inventory.Git;
@@ -122,23 +127,35 @@ internal static class IncrementalSyncPlanner
             }
             if (unchanged && documents == previous.Count(f => f.Kind == "markdown"))
             {
-                if (changed.Count == 0) return new(generation, [], [], false);
+                if (changed.Count == 0)
+                {
+                    if (ExternalUnchanged(external)) return new(generation, [], [], false);
+                    rebuild = true;
+                }
                 if (!missingPackages && changed is [var doc] && CliIndexer.IsMarkdown(doc))
-                    return new(generation, Array.ConvertAll(pathsFound, p => prior[p].Info.FullName), [doc], false, inventory.TrackedKey)
-                        { DirectoryTimes = inventory.DirectoryTimes };
+                    return Complete(Array.ConvertAll(pathsFound, p => prior[p].Info.FullName), [doc]);
             }
         }
         var inputs = git ? CliIndexer.ResolveGit(root, options.IndexPath, pathsFound, token, prior).ToArray() : pathsFound;
         if (rebuild)
             return new(generation, inputs, [], true, inventory.TrackedKey);
-        var discovered = inputs.Select(path => Path.GetRelativePath(root, path).Replace('\\', '/')).ToHashSet(StringComparer.Ordinal);
+        var discovered = !git && inventory.Entries != null ? inventory.Entries.Keys.ToHashSet(StringComparer.Ordinal)
+            : inputs.Select(path => Path.GetRelativePath(root, path).Replace('\\', '/')).ToHashSet(StringComparer.Ordinal);
         var paths = changed.Concat(discovered.Except(prior.Keys))
             .Concat(previous.Where(f => f.Kind == "markdown" && !discovered.Contains(f.RelativePath)).Select(f => f.RelativePath))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         rebuild = missingPackages || paths.Any(path => !CliIndexer.IsMarkdown(path) && !CliIndexer.IsJavaScript(path)
             && (!prior.TryGetValue(path, out var saved) || saved.File.Kind is not ("source" or "razor")
                 || !saved.Info.Exists));
-        return new(generation, inputs, paths, rebuild, inventory.TrackedKey) { DirectoryTimes = inventory.DirectoryTimes };
+        return Complete(inputs, paths);
+
+        SyncPlan Complete(string[] selected, string[] modified)
+        {
+            var plan = new SyncPlan(generation, selected, modified, rebuild, inventory.TrackedKey)
+                { DirectoryTimes = inventory.DirectoryTimes, Stamp = inventory.Stamp };
+            return !plan.Rebuild && !ExternalUnchanged(external, plan.MarkdownOnly ? root : null)
+                ? plan with { Rebuild = true, Changed = [] } : plan;
+        }
 
         void CheckBatch(int part)
         {
@@ -147,18 +164,18 @@ internal static class IncrementalSyncPlanner
             {
                 token.ThrowIfCancellationRequested();
                 var file = previous[i];
-                var info = stats[i] = inventory.Entries?.GetValueOrDefault(file.RelativePath) ??
-                    CliPaths.Input(root, file.RelativePath, directories);
+                var info = stats[i] = inventory.Entries != null && inventory.Entries.TryGetValue(file.RelativePath, out var entry)
+                    ? entry : CliIndexer.ScannedEntry.From(CliPaths.Input(root, file.RelativePath, directories));
                 if ((options.RecheckContentHashes || !HasSameStamp(file, info)) && !Matches(file, info))
                     lock (changed) changed.Add(file.RelativePath);
             }
         }
     }
 
-    internal static bool HasSameStamp(IndexFile file, FileInfo info) =>
-        info.Exists && file.ByteLength == info.Length && file.MtimeNs == (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100;
+    internal static bool HasSameStamp(IndexFile file, CliIndexer.ScannedEntry info) =>
+        info.Exists && file.ByteLength == info.Length && file.MtimeNs == info.MtimeNs;
 
-    private static bool Matches(IndexFile file, FileInfo info)
+    private static bool Matches(IndexFile file, CliIndexer.ScannedEntry info)
     {
         if (!info.Exists || file.ByteLength != info.Length) return false;
         CliPaths.RejectLinks(info.FullName);
@@ -179,7 +196,7 @@ internal static class IncrementalSyncPlanner
         foreach (var path in paths)
         {
             var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
-            if (!documents.Remove(relative, out var file) || !Matches(file, new FileInfo(path)))
+            if (!documents.Remove(relative, out var file) || !Matches(file, CliIndexer.ScannedEntry.From(new FileInfo(path))))
                 changed.Add(relative);
         }
         changed.AddRange(documents.Keys);
@@ -194,6 +211,7 @@ internal static class IncrementalSyncPlanner
             Plan = new(previous.Generation, paths, changed.ToArray(), false, inventory.TrackedKey)
             {
                 DocumentsOnly = true,
+                Stamp = inventory.Stamp,
                 DirectoryTimes = inventory.TrackedKey == previous.TrackedKey ? inventory.DirectoryTimes : null
             }
         };

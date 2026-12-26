@@ -80,7 +80,7 @@ internal static class CoordinatorProtocol
         if (owner.Protocol != Version) throw new CliFailure("COORDINATOR_PROTOCOL_MISMATCH", 6);
         if (owner.Instance == Guid.Empty || owner.WorkspaceUuid != uuid || !CliPaths.SamePath(owner.Root, root) || !CliPaths.SamePath(owner.IndexPath, indexPath)
             || owner.Endpoint != "sharpdeps-" + owner.Instance.ToString("N") || owner.ProcessId < 1
-            || !DateTime.TryParseExact(owner.ProcessStartUtc, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out _))
+            || !DateTimeOffset.TryParseExact(owner.ProcessStartUtc, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
             throw new CliFailure("COORDINATOR_OWNER_INVALID", 6);
         return owner;
     }

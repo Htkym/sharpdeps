@@ -39,7 +39,19 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
             }
             result = CliApplication.ManagedCommand;
         }
-        else result = CliApplication.TryStandaloneAsync(args, Console.Out, Console.Error, cancellation.Token).GetAwaiter().GetResult();
+        else
+        {
+            var reserved = windows && GC.TryStartNoGCRegion(16L << 20, 6L << 20, disallowFullBlockingGC: true);
+            try { result = CliApplication.TryStandaloneAsync(args, Console.Out, Console.Error, cancellation.Token).GetAwaiter().GetResult(); }
+            finally
+            {
+                if (reserved && System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion)
+                {
+                    try { GC.EndNoGCRegion(); }
+                    catch (InvalidOperationException) { }
+                }
+            }
+        }
     }
     catch (Exception ex) when (mcp && ex is not OutOfMemoryException)
     {

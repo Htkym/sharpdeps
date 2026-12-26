@@ -74,8 +74,12 @@ internal static class IndexPaths
         IReadOnlyDictionary<string, string>? storedBodies = null, Action<string,string>? recordText = null)
         => CheckInputs(root, files, token, storedBodies, recordText, null);
 
+    internal static Task VerifyRetainedAsync(string root, IndexFile[] files, CancellationToken token)
+        => Task.Run(() => CheckInputs(root, files, token, null, null, null,
+            Math.Max(1, Environment.ProcessorCount - 1)), token);
+
     private static void CheckInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
-        IReadOnlyDictionary<string, string>? storedBodies, Action<string,string>? recordText, List<string>? dirty)
+        IReadOnlyDictionary<string, string>? storedBodies, Action<string,string>? recordText, List<string>? dirty, int parallelism = -1)
     {
         var rootPrefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
         if (files.Count < 128)
@@ -86,14 +90,17 @@ internal static class IndexPaths
         {
             try
             {
-                const int batch = 64;
-                Parallel.For(0, (files.Count + batch - 1) / batch, new ParallelOptions { CancellationToken = token }, part =>
-                {
-                    var directories = new HashSet<string>(StringComparer.Ordinal);
-                    for (int i = part * batch; i < Math.Min((part + 1) * batch, files.Count); i++)
+                Parallel.For(0, files.Count,
+                    new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = parallelism },
+                    () => new HashSet<string>(StringComparer.Ordinal),
+                    (i, _, directories) =>
+                    {
                         Verify(files[i], directories);
-                    foreach (var directory in directories) ExistingAttributes(directory);
-                });
+                        return directories;
+                    }, directories =>
+                    {
+                        foreach (var directory in directories) ExistingAttributes(directory);
+                    });
             }
             catch (AggregateException error)
             {
@@ -165,8 +172,8 @@ internal static class IndexPaths
                             read = RandomAccess.Read(handle, buffer.AsSpan(count, size + 1 - count), count);
                         else if (!ReadFile(handle, ref buffer[count], size + 1 - count, out read, 0))
                             throw new IOException("Cannot read source input.", new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()));
-                        if (read == 0) break;
                         count += read;
+                        if (OperatingSystem.IsWindows() || read == 0) break;
                     }
                     if (count != size) Changed();
                     var bytes = buffer.AsSpan(0, size);

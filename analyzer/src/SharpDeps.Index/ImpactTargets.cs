@@ -53,6 +53,14 @@ internal sealed class ImpactTargets(int[] bySid, List<(int Group, string Label)>
         return stream.ToArray();
     }
 
+    internal static byte[]? Advance(object? stored, long prior, long epoch, CancellationToken token)
+    {
+        if (stored is not byte[] { Length: >= 24 and <= 67108864 } bytes || Decode(bytes,prior,token) == null)
+            return null;
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(4),epoch);
+        return bytes;
+    }
+
     internal static ImpactTargets Read(IndexReader reader, CancellationToken token)
     {
         using var query = reader.Command("""

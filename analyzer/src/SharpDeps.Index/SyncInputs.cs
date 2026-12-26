@@ -1,6 +1,8 @@
 namespace SharpDeps.Index;
 
 using System.Globalization;
+using System.Buffers;
+using SQLitePCL;
 
 internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Generation, HarnessCoverage Coverage,
     int NodeCount, int EdgeCount, string OptionsHash, IReadOnlyList<IndexFile> Files,
@@ -8,32 +10,83 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
 {
     internal static string ComputeManifestHash(IReadOnlyList<IndexFile> files)
     {
-        using var hash = SHA256.Create();
-        using var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
-        using (var json = new Utf8JsonWriter(stream))
+        for (var i = 1; i < files.Count; i++)
         {
-            json.WriteStartArray();
+            if (string.CompareOrdinal(files[i - 1].SourceId, files[i].SourceId) < 0) continue;
             var ordered = files.ToArray();
             Array.Sort(ordered, static (a,b) => string.CompareOrdinal(a.SourceId, b.SourceId));
-            foreach (var file in ordered)
-            {
-                json.WriteStartObject();
-                json.WriteString("sourceId"u8, file.SourceId);
-                json.WriteString("relativePath"u8, file.RelativePath);
-                json.WriteString("kind"u8, file.Kind);
-                json.WriteString("contentHash"u8, file.ContentHash);
-                json.WriteNumber("byteLength"u8, file.ByteLength);
-                if (file.Utf16Length is int length) json.WriteNumber("utf16Length"u8, length);
-                else json.WriteNull("utf16Length"u8);
-                json.WriteBoolean("deleted"u8, file.Deleted);
-                json.WriteNumber("mtimeNs"u8, 0);
-                json.WriteEndObject();
-                if (json.BytesPending >= 4096) json.Flush();
-            }
-            json.WriteEndArray();
+            files = ordered;
+            break;
         }
-        stream.FlushFinalBlock();
-        return Convert.ToHexStringLower(hash.Hash!);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var json = new ManifestWriter(hash, stackalloc byte[512]);
+        json.Write("["u8);
+        for (var i = 0; i < files.Count; i++)
+        {
+            var file = files[i];
+            if (i != 0) json.Write(","u8);
+            json.Write("{\"sourceId\":\""u8);
+            json.Text(file.SourceId);
+            json.Write("\",\"relativePath\":\""u8);
+            json.Text(file.RelativePath);
+            json.Write("\",\"kind\":\""u8);
+            json.Text(file.Kind);
+            json.Write("\",\"contentHash\":\""u8);
+            json.Text(file.ContentHash);
+            json.Write("\",\"byteLength\":"u8);
+            json.Number(file.ByteLength);
+            json.Write(",\"utf16Length\":"u8);
+            if (file.Utf16Length is int length) json.Number(length);
+            else json.Write("null"u8);
+            json.Write(file.Deleted ? ",\"deleted\":true,\"mtimeNs\":0}"u8 : ",\"deleted\":false,\"mtimeNs\":0}"u8);
+        }
+        json.Write("]"u8);
+        json.Flush();
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
+    private ref struct ManifestWriter(IncrementalHash hash, Span<byte> storage)
+    {
+        private readonly Span<byte> buffer = storage;
+        private static readonly SearchValues<char> Plain = SearchValues.Create(
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_./:()[]{}@#,!");
+        private int used;
+
+        internal void Flush()
+        {
+            hash.AppendData(buffer[..used]);
+            used = 0;
+        }
+
+        internal void Write(scoped ReadOnlySpan<byte> bytes)
+        {
+            if (bytes.Length > buffer.Length - used) Flush();
+            if (bytes.Length > buffer.Length) hash.AppendData(bytes);
+            else
+            {
+                bytes.CopyTo(buffer[used..]);
+                used += bytes.Length;
+            }
+        }
+
+        internal void Text(string value)
+        {
+            if (value.Length > buffer.Length || value.AsSpan().ContainsAnyExcept(Plain))
+                Write(JsonEncodedText.Encode(value).EncodedUtf8Bytes);
+            else
+            {
+                if (value.Length > buffer.Length - used) Flush();
+                used += Encoding.UTF8.GetBytes(value, buffer[used..]);
+            }
+        }
+
+        internal void Number(long value)
+        {
+            if (buffer.Length - used < 20) Flush();
+            if (!value.TryFormat(buffer[used..], out var written, provider: CultureInfo.InvariantCulture))
+                throw new InvalidDataException();
+            used += written;
+        }
     }
 
     internal static SyncInputs Load(string indexPath, Guid workspace, CancellationToken token = default)
@@ -102,9 +155,9 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
             var table = overlay ? "delta.meta" : "main.meta";
             using var command = database.Command($"SELECT value FROM {table} WHERE key=$key", ("$key", key));
             using var row = command.ExecuteReader();
-            if (!row.Read() || SQLitePCL.raw.sqlite3_column_type(row.Handle, 0) != SQLitePCL.raw.SQLITE_BLOB)
+            if (!row.Read() || raw.sqlite3_column_type(row.Handle, 0) != raw.SQLITE_BLOB)
                 throw InvalidSnapshot($"Invalid {key}.");
-            var data = SQLitePCL.raw.sqlite3_column_blob(row.Handle, 0);
+            var data = raw.sqlite3_column_blob(row.Handle, 0);
             if (recent is { } hit && data.SequenceEqual(hit.Source)) return hit.Value;
             var source = data.ToArray();
             var value = decode(source);

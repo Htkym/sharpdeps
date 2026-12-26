@@ -13,7 +13,7 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
     internal static string Layout(int[] starts)
         => $"{starts.Length}/" + Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes(starts.AsSpan())));
 
-    internal static byte[] Header(IndexSnapshot snapshot, CancellationToken token)
+    internal static byte[] Header(IndexSnapshot snapshot, bool markdownEdit, CancellationToken token)
     {
         var graph = snapshot.Graph;
         var header = graph with
@@ -21,7 +21,17 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
             Nodes = graph.Nodes.Where(n => n.Kind is HarnessNodeKind.Workspace or HarnessNodeKind.Project).ToArray(),
             SymbolOccurrences = [], Edges = [], Markdown = null
         };
-        return SavedEvidence.Encode(new IndexSnapshot(header, [], [], []) { OptionsHash = snapshot.OptionsHash }, token);
+        var data = SavedEvidence.Serialize(new IndexSnapshot(header, [], [], []) { OptionsHash = snapshot.OptionsHash },
+            token, null, null).Span;
+        if (!markdownEdit || data.Length > 65536) return IndexDatabase.CompressCache(data, quality: 3);
+        const int brotliUncompressed = 1 << 20, lengthOffset = 4;
+        const byte finalEmptyBlock = 3;
+        var literal = new byte[data.Length + 4];
+        var brotliBlock = brotliUncompressed | ((data.Length - 1) << lengthOffset);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(literal, brotliBlock);
+        data.CopyTo(literal.AsSpan(3));
+        literal[^1] = finalEmptyBlock;
+        return literal;
     }
 
     internal static EvidenceParts Encode(IndexSnapshot snapshot, IReadOnlyDictionary<string,int[]> lines,

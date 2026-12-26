@@ -87,11 +87,8 @@ public sealed partial class IndexWriter : IDisposable
         SqliteConnection? connection = null;
         try
         {
-            if (existing)
-            {
-                using var probe=IndexDatabase.Open(path, SqliteOpenMode.ReadOnly);
-                IndexDatabase.CheckIdentity(probe,null,workspace);
-            }
+            using var probe = existing ? IndexDatabase.Open(path, SqliteOpenMode.ReadOnly) : null;
+            if (probe != null) IndexDatabase.CheckIdentity(probe,null,workspace);
             connection=IndexDatabase.Open(path, existing ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadWriteCreate);
             if (existing) schemaVersion=IndexDatabase.CheckMetadata(connection,null,workspace);
             if (!string.Equals((string?)IndexDatabase.Scalar(connection,null,"PRAGMA journal_mode=WAL;"),"wal",StringComparison.OrdinalIgnoreCase))
@@ -171,13 +168,15 @@ public sealed partial class IndexWriter : IDisposable
             var verifyCode = markdownOnly && snapshot.WatchGuard == null ? Task.Run(() => IndexPaths.VerifyInputs(CanonicalRoot,
                 snapshot.Files.Where(file => !Selected(file)).ToArray(), cancellationToken, storedBodies), cancellationToken)
                 : Task.CompletedTask;
-            var encoding = Task.Run(() => EvidenceParts.Encode(snapshot, sourceLines, existing, cancellationToken, unicodeLines), cancellationToken);
+            Task<T> Prepare<T>(Func<T> work) => markdownOnly && snapshot.WatchGuard != null
+                ? Task.FromResult(work()) : Task.Run(work, cancellationToken);
+            var encoding = Prepare(() => EvidenceParts.Encode(snapshot, sourceLines, existing, cancellationToken, unicodeLines));
             var sameInputs = markdownOnly && previous!.Files.Count == snapshot.Files.Count &&
                 previous.Files.Zip(snapshot.Files).All(p => p.First.Kind == "markdown"
                     ? p.Second.Kind == "markdown" : p.First == p.Second);
-            var manifest = Task.Run(() => (Hash: SyncInputs.ComputeManifestHash(snapshot.Files),
+            var manifest = Prepare(() => (Hash: SyncInputs.ComputeManifestHash(snapshot.Files),
                 Files: sameInputs ? null : IndexDatabase.CompressCache(SyncInputs.EncodeManifest(snapshot.Files), quality: 4),
-                Documents: SyncInputs.DocumentManifest(snapshot.Files)), cancellationToken);
+                Documents: SyncInputs.DocumentManifest(snapshot.Files)));
             var statements = new Dictionary<string, sqlite3_stmt>(StringComparer.Ordinal);
             try
             {
@@ -273,7 +272,7 @@ public sealed partial class IndexWriter : IDisposable
                     var priorDocuments = loaded?.Documents.Where(p => !p.Key.StartsWith(':') || changed!.Contains(p.Key[1..])).ToDictionary()
                         ?? (markdownOnly ? IndexDatabase.DocumentIds(connection, transaction) : null);
                     GraphProjection.Write(snapshot, lookups, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
-                        previous?.Projects, priorDocuments,
+                        previous, priorDocuments,
                         loaded == null ? 0 : Convert.ToInt32(Scalar("SELECT coalesce(max(sid),0) FROM symbols")),
                         sql => IndexDatabase.Command(connection, transaction, sql));
 
@@ -310,7 +309,13 @@ public sealed partial class IndexWriter : IDisposable
                 }
                 else Execute("UPDATE meta SET value=$epoch || substr(value,instr(value,':')) WHERE key='catalog_verified_epoch'",
                     ("$epoch",graph.Generation));
-                if (snapshot.Overlay == null)
+                if (snapshot.Overlay == null && (markdownOnly || snapshot.ContentOnly) &&
+                    ImpactTargets.Advance(Scalar("""
+                        SELECT value FROM meta WHERE key='impact_targets_v1' AND typeof(value)='blob'
+                            AND length(value) BETWEEN 24 AND 67108864
+                        """), prior, graph.Generation, cancellationToken) is { } retained)
+                    Meta("impact_targets_v1", retained);
+                else if (snapshot.Overlay == null)
                 {
                     var targets = ImpactTargets.Collect(sql => IndexDatabase.Command(connection, transaction, sql), cancellationToken);
                     Meta("impact_targets_v1", targets.Encode(graph.Generation));
@@ -338,7 +343,7 @@ public sealed partial class IndexWriter : IDisposable
 
                 if (snapshot.DeferredNodeCount.HasValue || parts.Markdown != null &&
                     (parts.MarkdownInputs != null || Scalar("SELECT 1 FROM meta WHERE key='markdown_inputs'") != null))
-                    Meta("source_header", EvidenceParts.Header(snapshot, cancellationToken));
+                    Meta("source_header", EvidenceParts.Header(snapshot, sameInputs, cancellationToken));
                 if (parts.Code != null || snapshot.ContentOnly && previous!.EditProofs != snapshot.EditProofs)
                 {
                     if (snapshot.EditProofs is { } proofs && (proofs.Files.Count > 0 || proofs.Owners.Count > 0))
@@ -367,7 +372,11 @@ public sealed partial class IndexWriter : IDisposable
                 {
                     partition.Verify(key => ReadMeta(key) as byte[] ?? throw InvalidSnapshot("Missing document."), cancellationToken);
                     foreach (var doc in previous!.Documents.Where(d => changed!.Contains(d.RelativePath)))
-                        Execute("DELETE FROM meta WHERE key=$key", ("$key", "md:" + doc.DocumentUuid.ToString("N")));
+                    {
+                        var key = "md:" + doc.DocumentUuid.ToString("N");
+                        if (parts.DocumentParts?.ContainsKey(key) != true)
+                            Execute("DELETE FROM meta WHERE key=$key", ("$key", key));
+                    }
                 }
                 else if (!snapshot.DeferredNodeCount.HasValue) Execute("DELETE FROM meta WHERE key GLOB 'md:*'");
                 if (parts.Markdown != null)
@@ -403,7 +412,10 @@ public sealed partial class IndexWriter : IDisposable
 
                 object? ReadMeta(string key) => IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key=$key", ("$key",key));
                 object? Scalar(string sql) => IndexDatabase.Scalar(connection, transaction, sql);
-                void Meta(string key, object value) => Execute("INSERT OR REPLACE INTO meta VALUES($key,$value)", ("$key",key), ("$value",value));
+                void Meta(string key, object value) => Execute("""
+                    INSERT INTO meta(key,value) VALUES($key,$value)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE meta.value IS NOT excluded.value
+                    """, ("$key",key), ("$value",value));
                 void Execute(string sql, params ReadOnlySpan<(string Name, object? Value)> values)
                 {
                     cancellationToken.ThrowIfCancellationRequested();

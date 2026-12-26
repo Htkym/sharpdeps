@@ -403,7 +403,7 @@ public static partial class CliIndexer
                         publicationToken.ThrowIfCancellationRequested();
                         if (file.IsStored || markdownOnly && !deltaPaths.Contains(file.RelativePath))
                             continue;
-                        var info = CliPaths.Input(root, file.RelativePath, checkedDirectories);
+                        var info = ScannedEntry.From(CliPaths.Input(root, file.RelativePath, checkedDirectories));
                         if (!IncrementalSyncPlanner.HasSameStamp(file, info))
                             throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
                     }
@@ -711,14 +711,14 @@ public static partial class CliIndexer
         => GitPaths(root, token).Where(Included).ToArray();
 
     internal static IEnumerable<string> ResolveGit(string root, string indexPath, string[] names,
-        CancellationToken token, IReadOnlyDictionary<string, (IndexFile File, FileInfo Info)>? inspected = null)
+        CancellationToken token, IReadOnlyDictionary<string, (IndexFile File, ScannedEntry Info)>? inspected = null)
     {
         var directories = new HashSet<string>(StringComparer.Ordinal);
         foreach (var relative in names)
         {
             token.ThrowIfCancellationRequested();
             var info = inspected != null && inspected.TryGetValue(relative, out var existing)
-                ? existing.Info : CliPaths.Input(root, relative, directories);
+                ? existing.Info : ScannedEntry.From(CliPaths.Input(root, relative, directories));
             if (info.Exists && !IsIndexOutput(info.FullName, indexPath)) yield return info.FullName;
         }
     }
@@ -731,22 +731,22 @@ public static partial class CliIndexer
     private static Inventory LocalInventory(string root, string indexPath, CancellationToken token)
     {
         var times = new Dictionary<string, long>(PathComparer);
-        var files = new Dictionary<string, FileInfo>(StringComparer.Ordinal);
+        var files = new Dictionary<string, ScannedEntry>(StringComparer.Ordinal);
         var paths = WalkDirectories(root, indexPath, token, null, times, files).ToArray();
         return new(paths, false, Entries: files, DirectoryTimes: times);
     }
 
     private static IEnumerable<string> WalkDirectories(string root, string indexPath, CancellationToken token,
-        IReadOnlySet<string>? outputs, Dictionary<string, long>? times = null, Dictionary<string, FileInfo>? files = null)
+        IReadOnlySet<string>? outputs, Dictionary<string, long>? times = null, Dictionary<string, ScannedEntry>? files = null)
     {
-        var directories = new Stack<string>();
-        directories.Push(root);
+        var directories = new Stack<(string Path, long Mtime)>();
+        directories.Push((root, times == null ? 0 : IncrementalSyncPlanner.Timestamp(root)));
         var count = 0;
         while (directories.TryPop(out var directory))
         {
-            RejectLinks(directory);
-            if (times != null) times[directory] = IncrementalSyncPlanner.Timestamp(directory);
-            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+            RejectLinks(directory.Path);
+            if (times != null) times[directory.Path] = directory.Mtime;
+            foreach (var entry in ScanDirectory(directory.Path))
             {
                 token.ThrowIfCancellationRequested();
                 var path = entry.FullName;
@@ -755,15 +755,16 @@ public static partial class CliIndexer
                 if (IsIndexOutput(path, indexPath) || outputs?.Contains(path) == true)
                     continue;
                 var attributes = entry.Attributes;
-                if ((attributes & FileAttributes.Directory) != 0 && (entry.Name.StartsWith('.') || ExcludedDirectories.Contains(entry.Name)))
+                if ((attributes & FileAttributes.Directory) != 0 &&
+                    (Path.GetFileName(path.AsSpan()).StartsWith(".") || ExcludedDirectories.Contains(Path.GetFileName(path))))
                     continue;
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw new CliIndexException("CLI_LINK_INPUT_REJECTED");
                 if ((attributes & FileAttributes.Directory) != 0)
-                    directories.Push(path);
-                else if (entry is FileInfo file && IsInput(path))
+                    directories.Push((path, entry.MtimeNs));
+                else if (IsInput(path))
                 {
-                    files?.Add(Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/'), file);
+                    files?.Add(Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/'), entry);
                     yield return path;
                 }
             }
@@ -792,16 +793,27 @@ public static partial class CliIndexer
         string path, CancellationToken token, Action<long>? reserve = null)
     {
         RejectLinks(path);
-        using var stream = WorkspaceFile.OpenRead(path, useAsync: true);
+        var direct = OperatingSystem.IsWindows() && !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported && IsMarkdown(path);
+        using var stream = WorkspaceFile.OpenRead(path, useAsync: !direct);
         using var readMetrics = PhaseMetrics.ObserveRead(PhaseMetrics.ReadCategory.Workspace, stream);
         var length = stream.Length;
         if (length > IndexSnapshotValidator.MaximumInputFileBytes)
             throw CliIndexDiagnostics.Budget("file-bytes", IndexSnapshotValidator.MaximumInputFileBytes, length);
         reserve?.Invoke(length);
         var bytes = new byte[checked((int)length)];
-        await stream.ReadExactlyAsync(bytes, token);
-        if (await stream.ReadAsync(new byte[1], token) != 0)
-            throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+        if (direct)
+        {
+            token.ThrowIfCancellationRequested();
+            stream.ReadExactly(bytes);
+            if (stream.ReadByte() != -1) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+            token.ThrowIfCancellationRequested();
+        }
+        else
+        {
+            await stream.ReadExactlyAsync(bytes, token);
+            if (await stream.ReadAsync(new byte[1], token) != 0)
+                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+        }
         string text;
         try
         {

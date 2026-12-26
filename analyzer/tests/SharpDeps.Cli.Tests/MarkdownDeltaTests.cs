@@ -215,6 +215,25 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task MarkdownDeltaDefersExternalReferenceChecksUntilTheNextCodeScan()
+    {
+        using var writer = await RestoreAndOpenWriterAsync();
+        var original = await PublishInitialAsync(writer, token);
+        var external = new Dictionary<string, long> { [Root + ".dll"] = 0 };
+        SyncPlan Scan() => IncrementalSyncPlanner.Scan(options, original.Snapshot.Files,
+            original.Snapshot.Graph.Generation, original.Snapshot.OptionsHash, external, token);
+        Assert.True(Scan().Rebuild);
+        File.AppendAllText(GuidePath, "\n## Changed\n");
+        Assert.True(Scan().MarkdownOnly);
+        var assets = Path.Combine(Root, "App", "obj", "project.assets.json");
+        external[assets] = 0;
+        Assert.True(Scan().Rebuild);
+        external.Remove(assets);
+        File.AppendAllText(AppSourcePath, "\n");
+        Assert.True(Scan().Rebuild);
+    }
+
+    [Fact]
     public async Task StandaloneSyncRechecksUnreportedSourceEditsBeforePublishingMarkdown()
     {
         await Restore(token);
@@ -223,6 +242,8 @@ public sealed partial class IncrementalSyncTests
         Task<int> Sync() => CliApplication.TryStandaloneAsync(args, output, TextWriter.Null, token);
         Assert.Equal(CliApplication.ManagedCommand, await Sync());
         Assert.False(File.Exists(options.IndexPath));
+        var retained = Path.Combine(Root, "Other.md");
+        File.WriteAllText(retained, "# Before");
         using (var writer = OpenWriter())
         {
             await PublishInitialAsync(writer, token);
@@ -238,12 +259,16 @@ public sealed partial class IncrementalSyncTests
         using (var before = OpenReader(token))
             Assert.Equal(1, before.Generation);
         File.WriteAllBytes(LibrarySourcePath, original);
+        var savedTime = File.GetLastWriteTimeUtc(retained);
+        File.WriteAllText(retained, "# Hidden");
+        File.SetLastWriteTimeUtc(retained, savedTime);
         Assert.Equal(0, await Sync());
         using var result = JsonDocument.Parse(output.ToString());
         Assert.Equal("markdown-delta", result.RootElement.GetProperty("syncMode").GetString());
         using var after = OpenReader(token);
         Assert.Equal(2, after.Generation);
         Assert.Contains(after.Snapshot(token).Graph.Nodes, node => node.Anchor == "new-section");
+        Assert.Contains(after.Snapshot(token).Graph.Nodes, node => node.Anchor == "hidden");
     }
 
     private Task<int> RunSyncAsync(TextWriter output)

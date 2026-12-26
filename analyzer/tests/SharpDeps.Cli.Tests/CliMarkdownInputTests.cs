@@ -85,6 +85,9 @@ public sealed class CliMarkdownInputTests
         var refreshed = await Discover(baseline.TrackedKey);
         Assert.Contains("README.md", refreshed.Paths);
         Assert.Equal(baseline.TrackedKey, refreshed.TrackedKey);
+        using (new FileStream(Path.Combine(fixture.Root, ".git", "index.lock"), FileMode.CreateNew,
+            FileAccess.Write, FileShare.Read, 1, FileOptions.DeleteOnClose))
+            Assert.Null((await Discover(baseline.TrackedKey)).TrackedKey);
         await RunGit(fixture.Root, "update-index", "--force-remove", "--", "README.md");
         Assert.DoesNotContain("README.md", (await Discover(baseline.TrackedKey)).Paths);
         SdkProfileTestData.Write(fixture.Root, "ignored/Private.md", "# Private");
