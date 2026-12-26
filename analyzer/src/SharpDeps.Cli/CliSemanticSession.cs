@@ -216,36 +216,44 @@ internal sealed class CliSemanticSession : IDisposable
         if (!updating) lastUse = Environment.TickCount64;
         expiry ??= new(_ => Expire());
         var remaining = Remaining;
+        if (OperatingSystem.IsLinux() && remaining > Idle / 2) remaining -= Idle / 2;
         expiry.Change(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
     }
 
     private void Expire()
     {
+        ProjectBuildRecipeCache? compiler;
+        long observed;
         lock (gate)
         {
             if (expiry == null || updating) return;
+            compiler = cache;
+            observed = lastUse;
             var remaining = Remaining;
-            if (remaining > TimeSpan.Zero)
+            if (remaining <= TimeSpan.Zero) TrimCompilations();
+            else
             {
                 expiry.Change(remaining, Timeout.InfiniteTimeSpan);
-                return;
+                if (!OperatingSystem.IsLinux() || remaining > Idle / 2) return;
             }
-            TrimCompilations();
         }
-        ReleasePages();
+        ReleasePages(compiler, observed);
     }
 
-    private void ReleasePages(ProjectBuildRecipeCache? prepared = null)
+    private void ReleasePages(ProjectBuildRecipeCache? prepared, long? observed = null)
     {
         lock (gate)
-            if (disposed || updating || expiry != null || prepared != null && prepared != cache) return;
+            if (Busy()) return;
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
         lock (gate)
         {
-            if (disposed || updating || expiry != null || prepared != null && prepared != cache) return;
+            if (Busy()) return;
             if (OperatingSystem.IsWindows()) K32EmptyWorkingSet(-1);
             else if (OperatingSystem.IsLinux()) TrimLinux();
         }
+
+        bool Busy() => disposed || updating || prepared != cache ||
+            (observed.HasValue ? lastUse != observed : expiry != null);
     }
 
     private static void TrimLinux()
