@@ -15,9 +15,11 @@ internal sealed class CliSemanticSession : IDisposable
     private Dictionary<string, CSharpCompilation>? declarations;
     private Timer? expiry;
     private long lastUse;
+    private TimeSpan retention;
     private bool updating;
     private bool disposed;
     internal static readonly TimeSpan Idle = TimeSpan.FromSeconds(120);
+    private static readonly TimeSpan PreparationIdle = TimeSpan.FromMilliseconds(500);
 
     internal void Prepare(CliIndexOptions options, CancellationToken token)
     {
@@ -26,7 +28,9 @@ internal sealed class CliSemanticSession : IDisposable
         ProjectBuildRecipeCache? compiler;
         try { compiler = PrepareHeaders(options, token, out binding); }
         finally { binding?.GetAwaiter().GetResult(); }
-        if (compiler != null && binding != null) ReleasePages(compiler);
+        lock (gate)
+            if (compiler != null && compiler == cache && binding != null && !disposed && !updating && expiry == null)
+                Touch(PreparationIdle);
     }
 
     private ProjectBuildRecipeCache? PrepareHeaders(CliIndexOptions options, CancellationToken token, out Task? binding)
@@ -155,7 +159,7 @@ internal sealed class CliSemanticSession : IDisposable
             current = generation == epoch && !updating ? cache : null;
             if (current != null && declarations != null && declarations.TryGetValue(owner, out var warmed))
             {
-                Touch();
+                Touch(Idle);
                 return warmed;
             }
         }
@@ -166,7 +170,7 @@ internal sealed class CliSemanticSession : IDisposable
             if (current != null && current == cache && generation == epoch && !updating)
             {
                 (declarations ??= [])[owner] = compilation;
-                Touch();
+                Touch(Idle);
             }
         }
         return compilation;
@@ -200,22 +204,32 @@ internal sealed class CliSemanticSession : IDisposable
         lock (gate)
         {
             generation = epoch;
-            if (cache is null || mode is "noop" or "markdown-delta") return;
+            if (cache is null || mode == "noop") return;
+            if (mode == "markdown-delta")
+            {
+                if (expiry != null && !updating) Touch(retention);
+                return;
+            }
             projects = loaded;
             declarations = null;
             if (mode == "tier2-full") headers.Clear();
-            Touch();
+            Touch(Idle);
             updating = false;
         }
     }
 
-    private TimeSpan Remaining => Idle - TimeSpan.FromMilliseconds(Environment.TickCount64 - lastUse);
+    private TimeSpan Remaining => retention - TimeSpan.FromMilliseconds(Environment.TickCount64 - lastUse);
 
-    private void Touch()
+    private void Touch(TimeSpan keepFor)
     {
+        retention = keepFor;
         if (!updating) lastUse = Environment.TickCount64;
+        Schedule(Remaining);
+    }
+
+    private void Schedule(TimeSpan remaining)
+    {
         expiry ??= new(_ => Expire());
-        var remaining = Remaining;
         if (OperatingSystem.IsLinux() && remaining > Idle / 2) remaining -= Idle / 2;
         expiry.Change(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
     }
@@ -233,14 +247,14 @@ internal sealed class CliSemanticSession : IDisposable
             if (remaining <= TimeSpan.Zero) TrimCompilations();
             else
             {
-                expiry.Change(remaining, Timeout.InfiniteTimeSpan);
-                if (!OperatingSystem.IsLinux() || remaining > Idle / 2) return;
+                Schedule(remaining);
+                if (!OperatingSystem.IsLinux() || retention != Idle || remaining > Idle / 2) return;
             }
         }
         ReleasePages(compiler, observed);
     }
 
-    private void ReleasePages(ProjectBuildRecipeCache? prepared, long? observed = null)
+    private void ReleasePages(ProjectBuildRecipeCache? prepared, long observed)
     {
         lock (gate)
             if (Busy()) return;
@@ -252,8 +266,7 @@ internal sealed class CliSemanticSession : IDisposable
             else if (OperatingSystem.IsLinux()) TrimLinux();
         }
 
-        bool Busy() => disposed || updating || prepared != cache ||
-            (observed.HasValue ? lastUse != observed : expiry != null);
+        bool Busy() => disposed || updating || prepared != cache || lastUse != observed;
     }
 
     private static void TrimLinux()

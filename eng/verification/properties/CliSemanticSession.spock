@@ -1,6 +1,7 @@
 const REFRESH: Bool;
 const RECHECK_REVISION: Bool;
 const PIN: Bool;
+const CHECK_DEADLINE: Bool;
 
 type Phase =
     | Discovering
@@ -22,6 +23,8 @@ struct State {
     scanned: 0..=2,
     membership: Bool,
     foreground: Bool,
+    preparation_timer: Bool,
+    idle: Bool,
 }
 
 impl State {
@@ -35,6 +38,8 @@ impl State {
             scanned: 0,
             membership: false,
             foreground: false,
+            preparation_timer: false,
+            idle: false,
         }
     }
 
@@ -43,6 +48,7 @@ impl State {
         Self {
             ..self,
             tier: Warm,
+            preparation_timer: true,
         }
     }
 
@@ -72,6 +78,7 @@ impl State {
             ..self,
             phase: Building,
             tier: Active,
+            idle: false,
             captured: self.desired,
             scanned: current,
             membership: false,
@@ -98,8 +105,18 @@ impl State {
         }
     }
 
+    action idle_interval_passed(self) -> State {
+        require self.tier == Active && !self.idle;
+        Self {
+            ..self,
+            idle: true,
+        }
+    }
+
     action expire(self) -> State {
         require self.tier == Active;
+        require self.idle || self.preparation_timer;
+        require !CHECK_DEADLINE || self.idle;
         require !PIN || self.phase != Building;
         Self {
             ..self,
@@ -117,7 +134,7 @@ impl State {
 
     action next(self) -> State {
         require self.phase != Closed;
-        any { self.close(), self.expire(), self.while_pending() }
+        any { self.close(), self.idle_interval_passed(), self.expire(), self.while_pending() }
     }
 
     action while_pending(self) -> State {
@@ -141,6 +158,10 @@ impl State {
         self.phase != Building || self.tier == Active
     }
 
+    fn fresh_compilation(self) -> Bool {
+        self.phase != Published || self.idle || self.tier == Active
+    }
+
     fn closed(self) -> Bool {
         self.phase == Closed
     }
@@ -150,12 +171,14 @@ model fixed {
     const REFRESH = true;
     const RECHECK_REVISION = true;
     const PIN = true;
+    const CHECK_DEADLINE = true;
     init = State::init;
     next = State::next;
     terminal = State::closed;
     invariants = [
         State::current,
         State::retained,
+        State::fresh_compilation,
     ];
 }
 
@@ -175,4 +198,10 @@ model bug_idle_trim {
     ..fixed;
     const PIN = false;
     expect = invariant(State::retained);
+}
+
+model bug_preparation_timer {
+    ..fixed;
+    const CHECK_DEADLINE = false;
+    expect = invariant(State::fresh_compilation);
 }
