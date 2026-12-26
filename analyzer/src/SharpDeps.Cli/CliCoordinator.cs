@@ -279,6 +279,9 @@ internal sealed class CliCoordinator : IAsyncDisposable
                     if (!unchanged)
                     {
                         batch.VerifyWatchInputs?.Invoke(operation.Token);
+                        lock (gate)
+                            if (captured != desiredRevision)
+                                throw new CliFailure("COORDINATOR_SUPERSEDED", 3);
                         built = await build(batch.Update, operation.Token);
                         if (built.Snapshot.ContentOnly && monitor?.PublicationGuard(revision) is { } guard)
                             built = built with { Snapshot = built.Snapshot with { WatchGuard = guard } };

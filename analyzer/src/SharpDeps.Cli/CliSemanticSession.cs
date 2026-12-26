@@ -1,6 +1,7 @@
 namespace SharpDeps.Cli;
 
 using Microsoft.CodeAnalysis.CSharp;
+using System.Buffers;
 using System.IO.Compression;
 
 internal sealed class CliSemanticSession : IDisposable
@@ -21,14 +22,26 @@ internal sealed class CliSemanticSession : IDisposable
     internal void Prepare(CliIndexOptions options, CancellationToken token)
     {
         if (!SdkRoslyn.Available) return;
+        Task? binding = null;
+        ProjectBuildRecipeCache? compiler;
+        try { compiler = PrepareHeaders(options, token, out binding); }
+        finally { binding?.GetAwaiter().GetResult(); }
+        if (compiler != null && binding != null) ReleasePages(compiler);
+    }
+
+    private ProjectBuildRecipeCache? PrepareHeaders(CliIndexOptions options, CancellationToken token, out Task? binding)
+    {
+        binding = null;
         ProjectBuildRecipeCache compiler;
         IReadOnlyDictionary<string, long> external;
         var references = new HashSet<string>(StringComparer.Ordinal);
+        var directories = new HashSet<string>(StringComparer.Ordinal);
+        string? runtime = null;
         using (var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token))
         {
             lock (gate)
             {
-                if (disposed || cache != null || generation > reader.Generation) return;
+                if (disposed || cache != null || generation > reader.Generation) return null;
                 generation = reader.Generation;
                 compiler = cache = new();
             }
@@ -41,16 +54,17 @@ internal sealed class CliSemanticSession : IDisposable
             {
                 token.ThrowIfCancellationRequested();
                 var path = rows.GetString(0);
-                var packed = (byte[])rows[1];
-                using var stream = new BrotliStream(new MemoryStream(packed, false), CompressionMode.Decompress);
-                var length = stream.ReadAtLeast(prefix, prefix.Length, throwOnEndOfStream: false);
+                var packed = SQLitePCL.raw.sqlite3_column_blob(rows.Handle, 1);
+                using var decoder = new BrotliDecoder();
+                var status = decoder.Decompress(packed, prefix, out _, out var length);
+                if (status is not (OperationStatus.Done or OperationStatus.DestinationTooSmall)) throw new InvalidDataException();
                 if (length == 0) continue;
                 var bytes = length == prefix.Length ? prefix : prefix[..length];
                 ProjectCache.Header[] items;
                 try { items = ProjectCache.Headers(bytes, token); }
                 catch (Exception error) when (length == prefix.Length && SnapshotDecoder.Malformed(error))
                 {
-                    bytes = IndexDatabase.Expand(packed, remaining);
+                    bytes = IndexDatabase.Expand(packed.ToArray(), remaining);
                     items = ProjectCache.Headers(bytes, token);
                 }
                 remaining -= bytes.Length;
@@ -59,31 +73,37 @@ internal sealed class CliSemanticSession : IDisposable
                 var saved = new CachedHeaders(SHA256.HashData(packed), SHA256.HashData(bytes), bytes.Length, items);
                 lock (gate)
                 {
-                    if (cache != compiler || updating) return;
+                    if (cache != compiler || updating) return null;
                     headers[path] = saved;
                 }
                 foreach (var item in items)
-                    foreach (var reference in item.Recipe.References)
-                        references.Add(reference.Path);
+                foreach (var reference in item.Recipe.References)
+                {
+                    if (!references.Add(reference.Path) || runtime != null ||
+                        Path.GetFileName(reference.Path) != "System.Runtime.dll" || !Current(reference.Path)) continue;
+                    runtime = reference.Path;
+                    binding = Task.Factory.StartNew(() =>
+                    {
+                        Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                        compiler.PrepareBinding(runtime, token);
+                    }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                }
             }
         }
-        var directories = new HashSet<string>(StringComparer.Ordinal);
-        var prepared = false;
         foreach (var path in references)
         {
             token.ThrowIfCancellationRequested();
-            if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)
-                || path.StartsWith("//", StringComparison.Ordinal) || !external.TryGetValue(path, out var stamp)) continue;
-            CliPaths.RejectLinks(path, directories);
-            if (IncrementalSyncPlanner.Timestamp(path) != stamp) continue;
-            compiler.PrepareReference(path);
-            if (prepared || Path.GetFileName(path) != "System.Runtime.dll") continue;
-            lock (gate)
-                if (cache != compiler || updating || expiry != null) return;
-            compiler.PrepareBinding(path, token);
-            prepared = true;
+            if (path != runtime && Current(path)) compiler.PrepareReference(path);
         }
-        if (prepared) ReleasePages(compiler);
+        return compiler;
+
+        bool Current(string path)
+        {
+            if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)
+                || path.StartsWith("//", StringComparison.Ordinal) || !external.TryGetValue(path, out var stamp)) return false;
+            CliPaths.RejectLinks(path, directories);
+            return IncrementalSyncPlanner.Timestamp(path) == stamp;
+        }
     }
 
     internal ProjectCache.Header[] Headers(IndexReader reader, string path, CancellationToken token)
