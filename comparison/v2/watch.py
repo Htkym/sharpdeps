@@ -10,6 +10,22 @@ from queries import client, resident_bytes, summarize
 from verify import check_call, corpus, inputs, reference, sync
 
 
+def observed_save(db, root, path, content, epoch):
+    start = time.perf_counter_ns()
+    (root / path).write_bytes(content)
+    while True:
+        current = int(db.execute("SELECT value FROM meta WHERE key='state_epoch'").fetchone()[0])
+        elapsed = (time.perf_counter_ns() - start) / 1e6
+        if current != epoch:
+            break
+        assert elapsed < 15000, (path, epoch)
+        time.sleep(.001)
+    assert current == epoch + 1
+    saved = db.execute("SELECT sha256 FROM files WHERE path=?", (path,)).fetchone()
+    assert saved == (sha256(content).digest(),)
+    return elapsed
+
+
 def verify(root, cli, idle=False):
     corpus(root, reference(cli))
     epoch = sync(root, cli)["epoch"]
@@ -21,19 +37,8 @@ def verify(root, cli, idle=False):
 
         def save(path, content):
             nonlocal epoch
-            start = time.perf_counter_ns()
-            (root / path).write_bytes(content)
-            while True:
-                current = int(db.execute("SELECT value FROM meta WHERE key='state_epoch'").fetchone()[0])
-                elapsed = (time.perf_counter_ns() - start) / 1e6
-                if current != epoch:
-                    break
-                assert elapsed < 15000, (path, epoch)
-                time.sleep(.001)
-            assert current == epoch + 1
-            epoch = current
-            saved = db.execute("SELECT sha256 FROM files WHERE path=?", (path,)).fetchone()
-            assert saved == (sha256(content).digest(),)
+            elapsed = observed_save(db, root, path, content, epoch)
+            epoch += 1
             return elapsed
 
         for path in ("Guide0.md", "Area25/Device25.cs"):

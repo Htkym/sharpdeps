@@ -46,11 +46,16 @@ def client(root, cli, *flags, startup=None, opened=None):
             listed = rpc(process, "tools/list", {}, next(sequence))
             if startup is not None:
                 startup["discovery_ms"] = elapsed_ms(spawn)
-            size = len(json.dumps(listed, ensure_ascii=False, separators=(",", ":")).encode()) + len(init["instructions"].encode())
+            listing = len(json.dumps(listed, ensure_ascii=False, separators=(",", ":")).encode())
+            instructions = len(init["instructions"].encode())
+            size = listing + instructions
             assert size <= 5000
             if opened:
                 opened(process)
             yield call, size
+            if startup is not None:
+                startup.update(listing_bytes=listing, instructions_bytes=instructions, tool_count=len(listed["tools"]),
+                               tools_bytes=len(json.dumps(listed["tools"], ensure_ascii=False, separators=(",", ":")).encode()))
         finally:
             process.stdin.close()
             try:

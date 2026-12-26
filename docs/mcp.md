@@ -50,6 +50,8 @@ Use `locate` for a concept or route. Ask `inspect` about an interface to see its
 
 The server keeps compiler and graph data in process. A second client can ask the active watcher to refresh documents. Only trust a workspace after reviewing its build logic. Clients can select tools from their descriptions without loading a skill or server instructions.
 
+On Windows x64 and Linux x64 with glibc, the native launcher can answer MCP initialization before loading the .NET runtime. With a trusted saved index, the Linux launcher also reads the impact data and asks the OS to [prefetch runtime files](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html). The managed session checks the current index and workspace identity on its own connection before serving queries.
+
 ### What stays in memory
 
 A trusted owner prepares project headers and validated assembly references in the background. MCP enables file notifications immediately. If queries are arriving, the initial scan and compiler preparation wait for a 75 ms gap, for at most one second. A save or explicit sync starts this work immediately. It can warm Roslyn with a small in-memory expression before loading any workspace compilation. The first C# update or diagnostic request creates the project compilation it needs. After 120 idle seconds the owner drops cached compilations and syntax trees. It keeps reusable headers and assembly metadata for the next edit. An update in progress postpones the trim.
