@@ -48,21 +48,7 @@ export interface RequestTracking {
   evidencePage: string;
 }
 
-export function projectionRequestKey(state: ViewState): string {
-  return [
-    state.analysisId,
-    state.granularity,
-    state.scope.kind,
-    state.scope.id ?? '',
-    state.scope.depth ?? 1,
-    state.scope.targetId ?? '',
-    state.scope.gitDiff ?? '',
-    state.scope.dirtyRemapped === true,
-    JSON.stringify(state.filters),
-    state.search,
-    state.temporaryDisplayIds.join(',')
-  ].join('|');
-}
+export { projectionRequestKey } from './state';
 
 /** Binds list and projection replies to the active navigation, including empty searches. */
 export function searchScopeKey(state: ViewState): string {

@@ -897,7 +897,13 @@ describe('viewReducer navigation and selection', () => {
   });
 
   it('resets the projection when the granularity changes', () => {
-    const changed = viewReducer(withProjection(), {
+    const current = withProjection();
+    const same = viewReducer(current, {
+      type: 'granularityChanged',
+      granularity: current.granularity
+    });
+    expect(same.projection).toBe(current.projection);
+    const changed = viewReducer(same, {
       type: 'granularityChanged',
       granularity: 'namespace'
     });

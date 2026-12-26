@@ -332,8 +332,37 @@ function mergeEvidence(
   return merged;
 }
 
+export function projectionRequestKey(state: ViewState): string {
+  return JSON.stringify([
+    state.analysisId,
+    state.granularity,
+    state.scope.kind,
+    state.scope.id ?? '',
+    state.scope.depth ?? 1,
+    state.scope.targetId ?? '',
+    state.scope.gitDiff ?? '',
+    state.scope.dirtyRemapped === true,
+    state.filters,
+    state.search,
+    state.temporaryDisplayIds
+  ]);
+}
+
 export function viewReducer(state: ViewState, action: ViewAction): ViewState {
-  const next = reduceViewState(state, action);
+  let next = reduceViewState(state, action);
+  if (
+    state.projection &&
+    !next.projection &&
+    ['granularityChanged', 'scopeChanged', 'revealRequested', 'historyBack'].includes(
+      action.type
+    ) &&
+    projectionRequestKey(state) === projectionRequestKey(next)
+  )
+    next = {
+      ...next,
+      projection: state.projection,
+      projectionRequestId: state.projectionRequestId
+    };
   if (
     next.candidateInvestigation &&
     (candidateContextKey(next) !== candidateContextKey(state) ||
