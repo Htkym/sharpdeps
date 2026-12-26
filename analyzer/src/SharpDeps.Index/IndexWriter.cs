@@ -373,7 +373,11 @@ public sealed partial class IndexWriter : IDisposable
                 {
                     partition.Verify(key => ReadMeta(key) as byte[] ?? throw InvalidSnapshot("Missing document."), cancellationToken);
                     foreach (var doc in previous!.Documents.Where(d => changed!.Contains(d.RelativePath)))
-                        Execute("DELETE FROM meta WHERE key=$key", ("$key", "md:" + doc.DocumentUuid.ToString("N")));
+                    {
+                        var key = "md:" + doc.DocumentUuid.ToString("N");
+                        if (parts.DocumentParts?.ContainsKey(key) != true)
+                            Execute("DELETE FROM meta WHERE key=$key", ("$key", key));
+                    }
                 }
                 else if (!snapshot.DeferredNodeCount.HasValue) Execute("DELETE FROM meta WHERE key GLOB 'md:*'");
                 if (parts.Markdown != null)
@@ -409,7 +413,10 @@ public sealed partial class IndexWriter : IDisposable
 
                 object? ReadMeta(string key) => IndexDatabase.Scalar(connection, transaction, "SELECT value FROM meta WHERE key=$key", ("$key",key));
                 object? Scalar(string sql) => IndexDatabase.Scalar(connection, transaction, sql);
-                void Meta(string key, object value) => Execute("INSERT OR REPLACE INTO meta VALUES($key,$value)", ("$key",key), ("$value",value));
+                void Meta(string key, object value) => Execute("""
+                    INSERT INTO meta(key,value) VALUES($key,$value)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE meta.value IS NOT excluded.value
+                    """, ("$key",key), ("$value",value));
                 void Execute(string sql, params ReadOnlySpan<(string Name, object? Value)> values)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
