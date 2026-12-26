@@ -32,7 +32,9 @@ public static partial class CliApplication
     {
         if (tool == "sync" && !(input.TryGetProperty("checkOnly", out var check) && check.GetBoolean()))
             return host.Has("trusted") && host.Has("allow-mutations") ? null : new("MCP_MUTATIONS_DISABLED", 5);
-        if (tool == "read" && !host.Has("trusted")) return new("WORKSPACE_UNTRUSTED", 5);
+        if (!host.Has("trusted") && (tool == "read" ||
+            tool == "inspect" && input.TryGetProperty("includeDiagnostics", out var include) && include.GetBoolean()))
+            return new("WORKSPACE_UNTRUSTED", 5);
         return File.Exists(workspace.IndexPath) ? null : new("INDEX_MISSING", 3);
     }
 

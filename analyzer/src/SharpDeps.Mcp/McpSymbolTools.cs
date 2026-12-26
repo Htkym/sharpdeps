@@ -17,11 +17,12 @@ public sealed partial class McpQueryAdapter
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100}
             }, "additionalProperties": false, "required": ["queries"]}},
             {"name": "inspect", "title": "Inspect .NET symbols and dependencies",
-             "description": "型やメソッドの宣言、実装、呼び出し元をまとめて確認。Inspect C# symbols or #IDs for combined Blazor .razor and .razor.cs declarations, impl_bridge with DI registration sites, calls_via_interface and linked Markdown.",
+             "description": "宣言・実装・呼び出し元。Inspect C# symbols or #IDs for combined Blazor .razor and .razor.cs declarations, impl_bridge with DI registration sites, calls_via_interface and linked Markdown. Use includeDiagnostics for saved changes.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "queries": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "includeBody": {"type": "boolean"},
+                "includeDiagnostics": {"type": "boolean"},
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},

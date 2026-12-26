@@ -347,7 +347,7 @@ public sealed class OperationDependencyCollector
             {
                 _tree.Begin(input, tree, cancellationToken);
                 var model = _tree.Model;
-                foreach (var root in body is null ? BodyRoots(declarations) : [body])
+                foreach (var root in body is null ? BodyRoots(tree.GetRoot(cancellationToken).DescendantNodes(), declarations) : [body])
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (model.GetOperation(root, cancellationToken) is not { } operation) continue;
@@ -390,9 +390,29 @@ public sealed class OperationDependencyCollector
         return new(results.AsReadOnly(), stats) { Declarations = declarations?.Finish() ?? [] };
     }
 
-    private IEnumerable<SyntaxNode> BodyRoots(DeclarationDependencyCollector? declarations)
+    internal static IEnumerable<IMethodSymbol> MemberCalls(SemanticModel model, MemberDeclarationSyntax member, CancellationToken token)
     {
-        foreach (var node in _tree.Model.SyntaxTree.GetRoot(_tree.Token).DescendantNodes())
+        var nodes = member.DescendantNodesAndSelf(n => n == member || n is not BaseTypeDeclarationSyntax);
+        foreach (var root in BodyRoots(nodes, null))
+        {
+            token.ThrowIfCancellationRequested();
+            if (model.GetOperation(root, token) is not { } body) continue;
+            foreach (var operation in body.DescendantsAndSelf())
+            {
+                token.ThrowIfCancellationRequested();
+                if (operation is not IInvocationOperation call ||
+                    call.TargetMethod.MethodKind is MethodKind.LocalFunction or MethodKind.AnonymousFunction ||
+                    SymbolResolver.NormalizeHarnessMember(call.TargetMethod) is not IMethodSymbol target ||
+                    target.ContainingType is null or { TypeKind: TypeKind.Error or TypeKind.Dynamic } ||
+                    model.GetSymbolInfo(call.Syntax, token) is { Symbol: null, CandidateSymbols.IsEmpty: false }) continue;
+                yield return target;
+            }
+        }
+    }
+
+    private static IEnumerable<SyntaxNode> BodyRoots(IEnumerable<SyntaxNode> nodes, DeclarationDependencyCollector? declarations)
+    {
+        foreach (var node in nodes)
         {
             declarations?.Visit(node);
             switch (node)

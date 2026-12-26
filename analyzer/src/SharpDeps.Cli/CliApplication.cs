@@ -50,7 +50,7 @@ public static partial class CliApplication
             const string usage = """
                 sharpdeps sync [--trusted] [--target project|solution] [--full | --check] [--local-index]
                 sharpdeps locate <queries...> [--scope code|docs|all] [--limit N]
-                sharpdeps inspect <queries...> [--include-body] [--max-chars N]
+                sharpdeps inspect <queries...> [--include-body] [--include-diagnostics --trusted] [--max-chars N]
                 sharpdeps relations <symbol> [--direction both|incoming|outgoing] [--edge-kind K] [--depth 1|2] [--to symbol]
                 sharpdeps relations --map --json
                 sharpdeps relations --impact <symbols or paths...> [--limit N]

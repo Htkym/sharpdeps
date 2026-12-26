@@ -10,6 +10,7 @@ internal sealed record ImpactSelection(int[] Sids, string ChangeScope, bool Inco
 internal readonly record struct QueryRequest(Guid Workspace, JsonElement Arguments, bool Trusted, bool WorktreeReadonly)
 {
     internal Func<IndexReader,ImpactSelection>? GitDiff { get; init; }
+    internal Func<IndexReader,GraphQuery.Symbol,SourceFile,string?,CsrGraphCache,string>? Diagnostics { get; init; }
     internal QueryRequest(JsonElement args) : this(args.GetProperty("workspaceUuid").GetGuid(), args,
         args.TryGetProperty("trusted", out var trusted) && trusted.GetBoolean(),
         args.TryGetProperty("worktreeReadonly", out var shared) && shared.GetBoolean()) { }
@@ -134,7 +135,8 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             case "read":
                 var bodies = new StringBuilder();
                 if (tool == "inspect") qualifiers = [];
-                if (tool == "read" && !request.Trusted) throw new IndexStoreException("WORKSPACE_UNTRUSTED","Source access requires --trusted.");
+                if ((tool == "read" || Flag("includeDiagnostics")) && !request.Trusted)
+                    throw new IndexStoreException("WORKSPACE_UNTRUSTED","Source access requires --trusted.");
                 foreach (var query in Terms(tool == "read" ? "targets" : "queries"))
                 {
                     var symbol = Resolve(query);
@@ -565,6 +567,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
 
     private Symbol Source(Symbol symbol, bool read, StringBuilder bodies, int max)
     {
+        (string Path, SourceFile File, string? Signature)? target = null;
         using var cmd = reader.Command("""
             SELECT f.path,p.start_line,p.end_line,f.kind,f.sha256,f.size,p.outline_blob,p.role,
                    (SELECT signature FROM symbols WHERE sid=$id) FROM (
@@ -606,6 +609,9 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                 remapped = true;
             }
             if (partial) output.AppendLine($"partial: {path}:{first}-{last}" + (source.Changed && !read ? " [stale-lines]" : ""));
+            if (request.Diagnostics != null && !generated && path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) &&
+                (target == null || source.Changed && !target.Value.File.Changed))
+                target = (path, source, rows[8] as string);
             if (bodies.Length >= max) continue;
             if (!source.Changed && !read && !Flag("includeBody") && last-first >= 80)
             {
@@ -622,6 +628,13 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             var start = lines[first-1];
             var end = last == lines.Length ? text.Length : lines[last];
             bodies.AppendLine($"## {path}:{first}-{last}").Append(text.AsSpan(start,Math.Min(max,end-start))).AppendLine();
+        }
+        if (request.Diagnostics is { } evaluate)
+        {
+            output.AppendLine("## dirty_diagnostics");
+            output.AppendLine(target is { } item
+                ? evaluate(reader, symbol with { Path = item.Path }, item.File, item.Signature, Graph)
+                : "diagnostics: unavailable (choose a unique C# declaration)");
         }
         return symbol;
     }

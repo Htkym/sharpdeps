@@ -28,9 +28,9 @@
 | ツール | 必須引数 | 任意の引数 |
 | --- | --- | --- |
 | `locate` | `queries` 1～16 件 | `scope` は `all`、`code`、`docs`。`includeTests`、`limit`（既定 10） |
-| `inspect` | `queries` 1～8 件 | `includeBody`、`includeTests`、`maxChars`（既定 5000） |
+| `inspect` | `queries` 1～8 件 | `includeBody`、`includeDiagnostics`（信頼済みの環境のみ）、`includeTests`、`maxChars`（既定 5000） |
 | `relations` | `symbol` | `mode`、`direction`、`edgeKinds`、`depth`（1 または 2）、`to`、`includeTests`、`limit`（既定 50） |
-| `relations` による影響調査 | `mode:"impact"` と `symbol` または `symbols`（1～64 件） | `limit`（各項目 1～256 件） |
+| `relations` による影響調査 | `mode:"impact"` と、`symbol`、`symbols`（1～64 件）、`gitDiff`（1～256 文字、信頼済みの環境のみ）のいずれか 1 つ | `limit`（各項目 1～256 件） |
 | `read` | `targets` 1～8 件 | `startLine`、`endLine`、`includeGenerated`、`maxChars`（既定 8000） |
 | `check_docs` | なし | `checks` は `docs`、`cycles`、`di`、`routes` から 1～4 件の配列（既定は `["docs"]`）。`pathPrefix`、`checkUnlinkedPublicTypes` |
 | `sync` | なし | `full`、`checkOnly` |

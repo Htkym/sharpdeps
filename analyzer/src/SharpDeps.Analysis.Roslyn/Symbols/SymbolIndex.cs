@@ -313,7 +313,7 @@ public static class SymbolIndexBuilder
         | SymbolDisplayParameterOptions.IncludeParamsRefOut;
     private static readonly SymbolDisplayFormat ParameterFormat = DisplayFormat.WithParameterOptions(SignatureParameters);
 
-    private static string MemberSignatureOf(ISymbol member) => member switch
+    internal static string MemberSignatureOf(ISymbol member) => member switch
     {
         IMethodSymbol method =>
             (method.Arity == 0 ? "" : $"`{method.Arity}")

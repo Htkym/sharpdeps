@@ -8,7 +8,7 @@ internal sealed partial class CliArguments
     private static readonly HashSet<string> Switches = new(StringComparer.Ordinal)
     {
         "trusted", "quiet", "json", "allow-mutations", "local-index", "full", "check",
-        "impact", "map", "include-tests", "include-generated", "include-body", "check-unlinked-public-types"
+        "impact", "map", "include-tests", "include-generated", "include-body", "include-diagnostics", "check-unlinked-public-types"
     };
     private static readonly HashSet<string> Repeated = new(StringComparer.Ordinal) { "project", "edge-kind", "query", "checks" };
     private static readonly string[] Index =
@@ -62,7 +62,7 @@ internal sealed partial class CliArguments
             "watch" => Index,
             "mcp" => ["allow-mutations"],
             "locate" => ["query", "scope", "include-tests", "limit"],
-            "inspect" => ["query", "include-body", "include-tests", "max-chars"],
+            "inspect" => ["query", "include-body", "include-tests", "include-diagnostics", "max-chars"],
             "relations" => ["impact", "git-diff", "map", "symbol", "direction", "edge-kind", "depth", "to", "include-tests", "limit"],
             "read" => ["target", "start-line", "end-line", "include-generated", "max-chars"],
             "check" or "check-docs" => ["checks", "path-prefix", "check-unlinked-public-types"],

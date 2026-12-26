@@ -15,6 +15,9 @@ public sealed record HarnessProjectVariant(string Key, string ProjectId, string 
 /// <summary>Pure projection of the existing Roslyn collection; no file reads, UUID allocation or host activation.</summary>
 public static class HarnessGraphProjector
 {
+    internal static string MemberSignature(string type, string kind, string identity, int arity, string display)
+        => string.Join("|", type, kind, identity, arity.ToString(System.Globalization.CultureInfo.InvariantCulture), display);
+
     public static HarnessGraphEnvelope Project(Guid workspaceUuid, string snapshotId, long generation,
         HarnessCoverage coverage, IReadOnlyList<HarnessProjectVariant> projects,
         SymbolIndex index, IReadOnlyList<CollectedEvidence> evidence, OperationCollectionStats stats,
@@ -85,9 +88,8 @@ public static class HarnessGraphProjector
             if (!symbols.TryGetValue(member.TypeId, out var owner))
                 throw new ArgumentException("A member's declaring type is missing.", nameof(index));
             var type = typesById[member.TypeId];
-            var signature = string.Join("|", type.SymbolKey, member.Kind,
-                member.HarnessSignature ?? member.DocumentationId ?? member.Name,
-                member.Arity.ToString(System.Globalization.CultureInfo.InvariantCulture), member.Signature);
+            var signature = MemberSignature(type.SymbolKey, member.Kind,
+                member.HarnessSignature ?? member.DocumentationId ?? member.Name, member.Arity, member.Signature);
             var declarations = member.HarnessDeclarations ?? member.Declarations;
             if (group.Count() > 1 || declarations.Count > 1)
             {

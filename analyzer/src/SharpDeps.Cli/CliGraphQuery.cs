@@ -29,6 +29,7 @@ internal sealed partial class CliArguments
             ("start-line", "startLine"), ("end-line", "endLine") })
             if (Has(option)) input[property] = Number(option, 0, 1, int.MaxValue);
         foreach (var (option, property) in new[] { ("include-tests", "includeTests"), ("include-body", "includeBody"),
+            ("include-diagnostics", "includeDiagnostics"),
             ("include-generated", "includeGenerated"), ("check-unlinked-public-types", "checkUnlinkedPublicTypes") })
             if (Has(option)) input[property] = true;
         var result = JsonSerializer.SerializeToElement(input);
@@ -170,6 +171,12 @@ public static partial class CliApplication
                 return (Map(reader.MapSnapshot(workspace.OverlayPath, token)), false);
             }
             var request = new QueryRequest(uuid,input,trusted,workspace.WorktreeReadonly);
+            var diagnostics = tool == "inspect" && input.TryGetProperty("includeDiagnostics", out var include) && include.GetBoolean();
+            var shared = diagnostics && pending?.IsValueCreated == true
+                ? (await pending.Value.WaitAsync(token))?.SemanticSession : null;
+            using var local = diagnostics && shared == null ? new CliSemanticSession() : null;
+            if (diagnostics)
+                request = request with { Diagnostics = new DirtyDiagnosticEvaluator(workspace, uuid, shared ?? local!, token).Evaluate };
             if (tool == "relations" && input.TryGetProperty("gitDiff", out var git))
             {
                 if (host.Command == "mcp" && !trusted) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);

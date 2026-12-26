@@ -126,14 +126,22 @@ For `worktree-overlay`, `nodes` and `edges` count the searchable symbols and gro
 | --- | --- | --- |
 | `locate` | `{"queries":["OrderStore","保存"]}` | Ranked names, routes and Markdown sections |
 | `inspect` | `{"queries":["IOrderStore"]}` | Declarations, callers, implementations and linked docs for up to eight symbols |
+| `inspect` | `{"queries":["OrderStore.Save"],"includeDiagnostics":true}` | Diagnostics and call changes for a saved C# edit in a trusted workspace |
 | `relations` | `{"symbol":"OrderStore","direction":"incoming","edgeKinds":["calls"]}` | Named edges, counts and locations |
 | `relations` | `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` | Test classes, routes and Markdown files affected by a change |
+| `relations` | `{"mode":"impact","gitDiff":"HEAD"}` | Impact of changes since a Git revision in a trusted workspace |
 | `read` | `{"targets":["#42"],"startLine":6,"endLine":12}` | Verified source lines in a trusted workspace |
 | `check_docs` | `{"pathPrefix":"docs/"}` | Broken links and unresolved explicit symbol references |
 | `check_docs` | `{"checks":["cycles","di","routes"]}` | Dependency cycles, service registration issues and gaps in documentation |
 | `sync` | `{"checkOnly":true}` | Index epoch, freshness and database size |
 
 For an interface, `inspect` shows up to four implementations in `impl_bridge` and reports how many more it found. Use `relations` with `edgeKinds:["implements"]` to list them. Other filters include `binds_options`, `calls_js`, `serializes_polymorphic` and `persists_entity`.
+
+### Diagnose a C# edit before syncing
+
+Save the file, then run `sharpdeps inspect OrderStore.Save --include-diagnostics --trusted`. Over MCP, set `includeDiagnostics` to `true` on a trusted server. The command reads one declaration from disk and leaves the index unchanged. It needs a saved project compilation recipe. An untrusted request returns `WORKSPACE_UNTRUSTED`.
+
+Read `dirty_diagnostics` for up to 20 errors and warnings in the declaration. `+calls` and `-calls` compare outgoing workspace calls with the saved graph. After loading the compilation, SharpDeps allows 500 ms for diagnostics and the call comparison. `QUERY_TIMEOUT` indicates that the evaluation exceeded this limit. A clean result applies to the selected declaration, so sync before relying on callers or project-wide results.
 
 If an `inspect` response would exceed `maxChars`, SharpDeps shortens related member names to `Type.Member` where possible. Each link keeps its symbol ID and source location. The main declaration keeps its full name. If the response still exceeds the limit, use `read` or `relations` with the symbol ID.
 
@@ -153,6 +161,8 @@ Run `sharpdeps check` for all four checks. The CLI command `sharpdeps check-docs
 The DI check uses saved registration and injection sites. Verify runtime conditions and service keys before changing a lifetime. The report lists up to 100 findings and counts all matches.
 
 ### Select tests after an edit
+
+Run `sharpdeps relations --impact --git-diff` to compare the working tree with `HEAD`, including untracked input files. For a branch comparison, pass `--git-diff main...HEAD`. In a trusted MCP session, use `gitDiff` in place of `symbol` or `symbols`. Review the matched declarations in `seeds` and the estimated `changeScope` (`local`, `cascade` or `docs-only`). The `hops` map gives the shortest distance to each result. Unmatched input files can also set `truncated`.
 
 Run `sharpdeps relations --impact OrderStore.Save src/Orders.cs` or use the MCP example above. SharpDeps follows dependencies back up to eight hops from the named symbols, IDs or workspace-relative paths. Start with the closest class in `affectedTests`. Pass its fully qualified name to `--filter-class` if your test runner supports that option. Check `affectedEndpoints` for routes to exercise and `affectedDocs` for documents to review. The default JSON response fits in 2 KB. SharpDeps takes one result at a time from each list, starting with tests, so a long list of routes leaves room for other results. If `truncated` is true, narrow the inputs or set `limit` to request up to 256 results per category.
 
