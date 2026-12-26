@@ -14,6 +14,7 @@ public sealed class McpTests
         McpQueryAdapter.ValidateArguments("inspect", JsonElement.Parse("""{"queries":["A","B","C","D","E","F","G","H"]}"""));
         McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"impact","symbols":["A","B.cs"]}"""));
         McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"shortest_path","symbol":"A","to":"B"}"""));
+        McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"impact","gitDiff":"main...HEAD"}"""));
         foreach (var tool in tools)
         {
             var readOnly = tool.TryGetProperty("annotations", out var annotations) &&
@@ -33,6 +34,11 @@ public sealed class McpTests
     [InlineData("read", """{"targets":["Service"],"startLine":3,"endLine":2}""")]
     [InlineData("relations", """{"symbol":"A","edgeKinds":["unknown"]}""")]
     [InlineData("relations", """{"symbol":"A","depth":3}""")]
+    [InlineData("relations", """{"mode":"impact","gitDiff":"--stat"}""")]
+    [InlineData("relations", """{"mode":"impact","gitDiff":"a\nb"}""")]
+    [InlineData("relations", """{"mode":"impact","gitDiff":"HEAD","symbol":"A"}""")]
+    [InlineData("relations", """{"mode":"impact","gitDiff":"HEAD","symbols":["A"]}""")]
+    [InlineData("relations", """{"mode":"neighbors","gitDiff":"HEAD","symbol":"A"}""")]
     [InlineData("relations", """{"mode":"impact","symbols":[]}""")]
     [InlineData("relations", """{"mode":"impact","symbol":"A","to":"B"}""")]
     [InlineData("relations", """{"symbols":["A","B"]}""")]

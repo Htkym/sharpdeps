@@ -88,6 +88,19 @@ public sealed partial class CliTests
                 File.SetAttributes(file,FileAttributes.Normal);
         await OracleProcess.ExecuteAsync(main.Root,["restore","App.csproj","-v:q"],token);
         Assert.Equal(0,(await Run("sync","--trusted","--root",main.Root)).Exit);
+        var store = Path.Combine(main.Root,"Store.cs");
+        var code = File.ReadAllText(store);
+        File.WriteAllText(store,code.Replace("=> 1","=> 2"));
+        var local = await Run("relations","--impact","--git-diff","--root",main.Root);
+        Assert.True(local.Exit == 0,local.Json);
+        var impact = JsonElement.Parse(local.Json);
+        Assert.Equal("local", impact.GetProperty("changeScope").GetString());
+        Assert.Contains("Store.Get [#",Assert.Single(impact.GetProperty("seeds").EnumerateArray()).GetString());
+        File.WriteAllText(store,code.Replace("static class Store","public static class Store"));
+        var api = await Run("relations","--impact","--git-diff","HEAD","--root",main.Root);
+        Assert.Equal("cascade",JsonElement.Parse(api.Json).GetProperty("changeScope").GetString());
+        Assert.NotEqual(0,(await Run("relations","--impact","--git-diff","-p","--root",main.Root)).Exit);
+        File.WriteAllText(store,code);
         var before = File.ReadAllBytes(main.IndexPath);
         async Task<JsonElement> Query(params string[] args)
         {
@@ -113,6 +126,9 @@ public sealed partial class CliTests
         Assert.False(File.Exists(branch.IndexPath));
         Assert.True(new FileInfo(overlay).Length < 2_000_000);
         Assert.Contains("QueueReader.Load", await Incoming());
+        var diff = await Query("relations","--impact","--git-diff","HEAD");
+        Assert.Equal("worktree-overlay",diff.GetProperty("mode").GetString());
+        Assert.Contains(diff.GetProperty("seeds").EnumerateArray(),s => s.GetString()!.Contains("QueueReader.Load"));
         var found = await Query("locate","Queue");
         Assert.Contains("QueueReader",found.GetProperty("text").GetString());
         Assert.Contains("QueueReader.Load",(await Query("relations","Store.Get","--direction","incoming")).GetProperty("text").GetString());

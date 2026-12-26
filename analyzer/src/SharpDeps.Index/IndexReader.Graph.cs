@@ -5,8 +5,11 @@ using System.Collections;
 using System.Text.Json.Serialization;
 using Edge = SharpDeps.Index.CsrGraphCache.Edge;
 
+internal sealed record ImpactSelection(int[] Sids, string ChangeScope, bool Incomplete);
+
 internal readonly record struct QueryRequest(Guid Workspace, JsonElement Arguments, bool Trusted, bool WorktreeReadonly)
 {
+    internal Func<IndexReader,ImpactSelection>? GitDiff { get; init; }
     internal QueryRequest(JsonElement args) : this(args.GetProperty("workspaceUuid").GetGuid(), args,
         args.TryGetProperty("trusted", out var trusted) && trusted.GetBoolean(),
         args.TryGetProperty("worktreeReadonly", out var shared) && shared.GetBoolean()) { }
@@ -360,16 +363,43 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
     {
         var targets = cache.PrepareImpact(reader,token);
         List<string>[] groups = [[],[],[]];
-        var truncated = false;
-        const int budget = 1900;
+        var changed = request.GitDiff?.Invoke(reader);
+        var roots = changed?.Sids ?? Seeds().Distinct().ToArray();
+        var truncated = changed?.Incomplete == true;
+        var seeds = new List<string>();
+        var budget = 1850;
+        if (changed == null)
+        {
+            foreach (var seed in Terms("symbols","symbol")) AddSeed(seed);
+        }
+        else foreach (var sid in roots)
+        {
+            var symbol = Get(sid);
+            if (!AddSeed($"{symbol.FullName} [#{sid}]")) break;
+        }
+        var hops = new Dictionary<string,int>(StringComparer.Ordinal);
+        var distance = 0;
+        bool AddSeed(string value)
+        {
+            var length = JsonEncodedText.Encode(value).EncodedUtf8Bytes.Length + 3;
+            if (budget - length < 1350)
+            {
+                truncated = true;
+                return false;
+            }
+            budget -= length;
+            seeds.Add(value);
+            return true;
+        }
         var limit = Number("limit",0);
         var capacity = limit == 0 ? budget / 3 : limit;
         var distinct = new BitArray(targets.Labels.Count);
         var level = new List<int>();
         var remainingBytes = new[] {budget,budget,budget};
         byte needed = 224;
-        Graph.Impact(Seeds(), (sid,depth,resolved) =>
+        Graph.Impact(roots, (sid,depth,resolved) =>
         {
+            distance = depth;
             if (sid >= targets.BySid.Length) return;
             var rank = targets.BySid[sid] - 1;
             if (rank < 0) return;
@@ -388,12 +418,16 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                 if (distinct[id] || (needed & (32 << group)) == 0) continue;
                 distinct[id] = true;
                 if (groups[group].Count == capacity ||
-                    limit == 0 && (remainingBytes[group] -= cache.EncodeLabel(label).EncodedUtf8Bytes.Length + 3) < 0)
+                    limit == 0 && (remainingBytes[group] -= cache.EncodeLabel(label).EncodedUtf8Bytes.Length * 2 + 8) < 0)
                 {
                     truncated = true;
                     needed &= (byte)~(32 << group);
                 }
-                else groups[group].Add(label);
+                else
+                {
+                    groups[group].Add(label);
+                    hops.TryAdd(label, distance);
+                }
             }
             level.Clear();
             for (var g = 0; g < 3; g++)
@@ -408,7 +442,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             foreach (var group in groups)
             {
                 if (i >= group.Count) continue;
-                var bytes = cache.EncodeLabel(group[i]).EncodedUtf8Bytes.Length + 3;
+                var bytes = cache.EncodeLabel(group[i]).EncodedUtf8Bytes.Length * 2 + 8;
                 if (bytes <= remaining) remaining -= bytes;
                 else
                 {
@@ -423,12 +457,23 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             writer.WriteStartObject();
             writer.WriteNumber("epoch",epoch);
             writer.WriteString("mode",mode);
+            writer.WriteString("changeScope",changed?.ChangeScope ??
+                (seeds.Count > 0 && seeds.All(s => Path.GetExtension(s).ToLowerInvariant() is ".md" or ".mdx" or ".markdown")
+                    ? "docs-only" : "local"));
+            writer.WriteStartArray("seeds");
+            foreach (var seed in seeds) writer.WriteStringValue(seed);
+            writer.WriteEndArray();
             for (var i = 0; i < groups.Length; i++)
             {
                 writer.WriteStartArray(ImpactFields[i]);
                 foreach (var value in groups[i]) writer.WriteStringValue(cache.EncodeLabel(value));
                 writer.WriteEndArray();
             }
+            writer.WriteStartObject("hops");
+            foreach (var group in groups)
+                foreach (var label in group)
+                    if (hops.Remove(label,out var depth)) writer.WriteNumber(label,depth);
+            writer.WriteEndObject();
             writer.WriteBoolean("truncated",truncated);
             writer.WriteEndObject();
         }

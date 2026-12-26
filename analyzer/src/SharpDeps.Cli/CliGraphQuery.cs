@@ -11,6 +11,7 @@ internal sealed partial class CliArguments
         if (Has("impact"))
         {
             input["mode"] = "impact";
+            if (Get("git-diff") is { } reference) input["gitDiff"] = reference;
             if (Many("symbol") is { } symbols) input["symbols"] = symbols;
         }
         else if (Get("symbol") is { } symbol) input["symbol"] = symbol;
@@ -164,6 +165,11 @@ public static partial class CliApplication
                 return (Map(reader.MapSnapshot(workspace.OverlayPath, token)), false);
             }
             var request = new QueryRequest(uuid,input,trusted,workspace.WorktreeReadonly);
+            if (tool == "relations" && input.TryGetProperty("gitDiff", out var git))
+            {
+                if (host.Command == "mcp" && !trusted) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
+                request = request with { GitDiff = reader => GitDiffSeedExtractor.Extract(reader, workspace.Root, git.GetString()!, token) };
+            }
             var text = session is null
                 ? IndexTools.Query(workspace.Root, workspace.IndexPath, tool, request, host.Has("json"), token, workspace.OverlayPath)
                 : session.Query(workspace.Root, tool, request, host.Has("json"), token);

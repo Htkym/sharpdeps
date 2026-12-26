@@ -618,7 +618,7 @@ public static partial class CliIndexer
         }
     }
 
-    private static string GitExecutable()
+    internal static string GitExecutable()
     {
         if (!OperatingSystem.IsWindows()) return "git";
         var install = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Git");

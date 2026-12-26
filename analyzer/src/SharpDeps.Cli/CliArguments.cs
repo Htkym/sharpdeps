@@ -63,7 +63,7 @@ internal sealed partial class CliArguments
             "mcp" => ["allow-mutations"],
             "locate" => ["query", "scope", "include-tests", "limit"],
             "inspect" => ["query", "include-body", "include-tests", "max-chars"],
-            "relations" => ["impact", "map", "symbol", "direction", "edge-kind", "depth", "to", "include-tests", "limit"],
+            "relations" => ["impact", "git-diff", "map", "symbol", "direction", "edge-kind", "depth", "to", "include-tests", "limit"],
             "read" => ["target", "start-line", "end-line", "include-generated", "max-chars"],
             "check-docs" => ["path-prefix", "check-unlinked-public-types"],
             _ => throw new CliFailure("COMMAND_UNKNOWN", 2)
@@ -77,6 +77,8 @@ internal sealed partial class CliArguments
                 name = argument[2..];
                 if (!allowed.Contains(name)) throw new CliFailure("ARGUMENT_UNKNOWN", 2);
                 if (Switches.Contains(name)) value = "true";
+                else if (name == "git-diff" && (i + 1 == args.Length || args[i+1].StartsWith("--",StringComparison.Ordinal)))
+                    value = "HEAD";
                 else
                 {
                     if (++i >= args.Length) throw new CliFailure("ARGUMENT_REQUIRED", 2);
@@ -102,6 +104,7 @@ internal sealed partial class CliArguments
             list.Add(value);
         }
         ValidateRequestId(parsed.RequestId);
+        if (parsed.Has("git-diff") && !parsed.Has("impact")) throw new CliFailure("ARGUMENT_INVALID", 2);
         if (parsed.Has("map") && (!parsed.Has("json") || parsed.values.Keys.Any(key =>
             key is not ("map" or "json" or "root" or "index" or "quiet" or "request-id"))))
             throw new CliFailure("ARGUMENT_INVALID", 2);

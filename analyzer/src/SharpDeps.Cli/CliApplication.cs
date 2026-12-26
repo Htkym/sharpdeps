@@ -54,6 +54,7 @@ public static partial class CliApplication
                 sharpdeps relations <symbol> [--direction both|incoming|outgoing] [--edge-kind K] [--depth 1|2] [--to symbol]
                 sharpdeps relations --map --json
                 sharpdeps relations --impact <symbols or paths...> [--limit N]
+                sharpdeps relations --impact --git-diff [ref] [--limit N]
                 sharpdeps read <targets...> --trusted [--start-line N] [--end-line N] [--include-generated]
                 sharpdeps check-docs [--path-prefix path] [--check-unlinked-public-types]
                 sharpdeps watch --trusted [--target project|solution]
