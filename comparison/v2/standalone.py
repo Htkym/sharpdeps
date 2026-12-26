@@ -126,7 +126,7 @@ def builds_for(root, baseline, candidate):
             ("candidate", candidate, directory / "index.sqlite")]
 
 
-def compare(base, baseline, candidate, output):
+def compare(base, baseline, candidate, output, *, before_pair=None):
     if output.exists():
         raise FileExistsError(output)
     setup(base, candidate)
@@ -145,6 +145,8 @@ def compare(base, baseline, candidate, output):
             initial = {key: signature(db) for key, _, db in builds}
             assert len(set(initial.values())) == 1
             for i in range(8):
+                if before_pair:
+                    before_pair()
                 text, device = (before, "Device22") if i % 2 else (after, "Device44")
                 for key, cli, db in (reversed(builds) if i % 2 else builds):
                     sample = edit(root, cli, md.read_bytes(), text, device, *states[key], index=db)

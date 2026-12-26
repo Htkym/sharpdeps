@@ -11,13 +11,15 @@ from standalone import stored
 from verify import check_call
 
 
-def starts(base, baseline, candidate, output):
+def starts(base, baseline, candidate, output, *, before_pair=None):
     empty = base.parent / "empty"
     assert empty.is_dir() and not (empty / ".sharpdeps").exists()
     builds = [("baseline", baseline), ("candidate", candidate)]
     expected = {}
     with output.open("x", encoding="utf8") as stream:
         for pair in range(8):
+            if before_pair:
+                before_pair()
             for source in ("empty", "git", "plain") if pair % 2 == 0 else ("plain", "git", "empty"):
                 root = empty if source == "empty" else base / source
                 args = ["--allow-mutations"] if source == "empty" else ["--index", root / ".sharpdeps/index.sqlite"]
@@ -44,7 +46,7 @@ def starts(base, baseline, candidate, output):
             print("pair", pair + 1, flush=True)
 
 
-def edits(root, baseline, candidate, output):
+def edits(root, baseline, candidate, output, *, before_pair=None):
     builds = [("baseline", baseline), ("candidate", candidate)]
     index = root / ".sharpdeps/index.sqlite"
     guide = root / "Guide0.md"
@@ -55,6 +57,8 @@ def edits(root, baseline, candidate, output):
 
     with output.open("x", encoding="utf8") as stream, closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as db:
         for pair in range(8):
+            if before_pair:
+                before_pair()
             for key, cli in (reversed(builds) if pair % 2 else builds):
                 sample = dict(pair=pair, build=key)
                 with client(root, cli, "--allow-mutations", startup=sample) as (call, size):

@@ -10,7 +10,7 @@ import sys
 from queries import client, compare_impact, direct_impact
 
 
-def compare(index, baseline, candidate, output, first=None):
+def compare(index, baseline, candidate, output, first=None, *, before_pair=None):
     root = index.parent.parent
     assert index.parent.name == ".sharpdeps" and index.is_file()
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root).strip() == b"83d0d0e7f76e23e2e085c8ff67d28b772d35967d"
@@ -27,6 +27,8 @@ def compare(index, baseline, candidate, output, first=None):
             builds.append(("first", first))
         schedule = list(permutations(builds)) * (2 if first else 4)
         for pair, group in enumerate(schedule):
+            if before_pair:
+                before_pair()
             reverse = pair % 4 >= 2 if not first else (pair + pair // 6) % 2 == 1
             for label, cli in group:
                 sample = dict(pair=pair, build=label, epoch=epoch, order=[256, 0] if reverse else [0, 256])

@@ -10,7 +10,7 @@ import sys
 from queries import client, compare_impact, direct_impact
 
 
-def compare(index, baseline, candidate, output):
+def compare(index, baseline, candidate, output, *, before_pair=None):
     root = index.parent.parent
     source = "Emby.Server.Implementations/Sorting/ProductionYearComparer.cs"
     path = root / source
@@ -46,6 +46,8 @@ def compare(index, baseline, candidate, output):
                 db.backup(working)
     with output.open("x", encoding="utf8") as stream:
         for pair in range(8):
+            if before_pair:
+                before_pair()
             expected = {}
             content = original[:offset] + f"return {pair+1};".encode() + original[offset+len(marker):]
             for label, cli in (reversed(tools) if pair % 2 else tools):
