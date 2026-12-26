@@ -472,7 +472,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             writer.WriteStartObject("hops");
             foreach (var group in groups)
                 foreach (var label in group)
-                    if (hops.Remove(label,out var depth)) writer.WriteNumber(label,depth);
+                    if (hops.Remove(label,out var depth)) writer.WriteNumber(cache.EncodeLabel(label),depth);
             writer.WriteEndObject();
             writer.WriteBoolean("truncated",truncated);
             writer.WriteEndObject();
