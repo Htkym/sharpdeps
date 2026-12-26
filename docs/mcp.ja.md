@@ -132,14 +132,22 @@ sharpdeps mcp --index .sharpdeps/v6.sqlite
 sharpdeps locate 保存 --scope docs
 sharpdeps relations IOrderStore --direction incoming --edge-kind calls --include-tests
 sharpdeps relations --impact OrderStore.Save src/Orders.cs
+sharpdeps relations --impact --git-diff HEAD
+sharpdeps inspect OrderStore.Save --include-diagnostics --trusted
 sharpdeps read "#42" --trusted --start-line 6 --end-line 12
 sharpdeps check-docs --path-prefix docs/
-sharpdeps sync --check-only --json
+sharpdeps sync --check --json
 ```
 
 CLI の `check-docs` は MCP の `check_docs` に対応します。MCP の `sync` に `{"checkOnly":true}` を渡すと、ビルドせずに索引の状態を確認できます。
 
 `inspect` には名前や ID を 8 件まで渡せます。`impl_bridge` には実装先を最大 4 件と、残りの件数を表示します。ほかの実装先を調べるには `relations` に `edgeKinds:["implements"]` を指定してください。
+
+### 同期前に C# の編集箇所を診断する
+
+ファイルを保存してから `sharpdeps inspect OrderStore.Save --include-diagnostics --trusted` を実行します。MCP では信頼済みのサーバーで `inspect` に `{"queries":["OrderStore.Save"],"includeDiagnostics":true}` を渡します。診断には、プロジェクトのコンパイル情報が保存された索引が必要です。ディスク上の宣言を読み取り、索引は書き換えません。未信頼の環境では `WORKSPACE_UNTRUSTED` を返します。
+
+`dirty_diagnostics` には対象の宣言にあるエラーと警告が合わせて最大 20 件表示されます。`+calls` と `-calls` は、索引に保存した呼び出し先と比べて増減した作業ディレクトリ内の呼び出しです。コンパイル情報を読み込んだ後、診断と呼び出しの比較が 500 ミリ秒を超えると `QUERY_TIMEOUT` を返します。呼び出し元やプロジェクト全体を確認する前には再同期してください。
 
 `[stale-lines]` が付いた行番号は引用前に確認してください。信頼済みの作業ディレクトリでは、`read` と `inspect` が編集後の C# や Razor の宣言を探します。`dirty-remapped` が表示された場合、ソースの行番号は現在のものですが、呼び出し元の情報は再同期するまで変わりません。
 
@@ -157,6 +165,10 @@ CLI の `check-docs` は MCP の `check_docs` に対応します。MCP の `sync
 DI の検査は、索引に保存した登録箇所と注入箇所を使います。サービスの有効期間を変更する前に、実行時の条件と登録キーを確認してください。検査結果には最大 100 件の指摘と合計件数を表示します。
 
 ### 変更後に実行するテストを選ぶ
+
+`sharpdeps relations --impact --git-diff` は、`HEAD` との差分と未追跡の対象ファイルから変更箇所を探します。ブランチを比較する場合は `--git-diff main...HEAD` と指定します。信頼済みの MCP サーバーでは、`relations` に `{"mode":"impact","gitDiff":"HEAD"}` を渡してください。`gitDiff` は `symbol` や `symbols` と併用できません。
+
+`seeds` は起点、`changeScope` は推定した変更範囲（`local`、`cascade`、`docs-only`）、`hops` は各結果までの最短距離です。変更箇所を索引に照合できない場合にも `truncated` が `true` になります。
 
 CLI の `relations --impact` に対応する MCP の引数は `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` です。変更したシンボルやファイルを起点に、最大 8 ホップまで依存関係を逆にたどります。
 

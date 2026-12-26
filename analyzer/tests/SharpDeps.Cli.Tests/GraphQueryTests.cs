@@ -3,6 +3,98 @@ namespace SharpDeps.Cli.Tests;
 public sealed partial class IncrementalSyncTests
 {
     [Fact]
+    public async Task DirtyDiagnosticsReportOnlyTheSelectedMemberAndLeaveTheIndexUntouched()
+    {
+        const string initial = """
+            namespace Shop;
+            class Store
+            {
+                int Before() => 1;
+                int After() => 2;
+                int Keep() => 3; int Over(int value) => value; int Over(string value) => value.Length;
+                int Save() => Before() + Keep() + Library.Read() + Over(1); int Other() => 0;
+            }
+            """;
+        File.WriteAllText(AppSourcePath, initial);
+        using (var writer = await RestoreAndOpenWriterAsync()) await PublishInitialAsync(writer, token);
+        var digest = SHA256.HashData(File.ReadAllBytes(options.IndexPath));
+        var denied = await Inspect(5, "--include-diagnostics");
+        Assert.Equal("WORKSPACE_UNTRUSTED", denied.GetProperty("errors")[0].GetProperty("code").GetString());
+        var clean = await Inspect(0, "--include-diagnostics", "--trusted");
+        Assert.Contains("diagnostics: clean (synced epoch 1)", clean.GetProperty("text").GetString());
+
+        var dirty = initial.Replace("=> Before() + Keep() + Library.Read() + Over(1); int Other() => 0;",
+            """{ int value = "bad"; return After() + Keep() + Library.Read() + Over("x"); } int Other() => Missing;""");
+        File.WriteAllText(AppSourcePath, dirty);
+        var basic = await Inspect(0, "--trusted");
+        Assert.DoesNotContain("dirty_diagnostics", basic.GetProperty("text").GetString());
+        using (var session = new IndexToolSession(options.IndexPath))
+        await using (var owner = new CliCoordinator(OpenWriter()))
+        {
+            owner.SemanticSession!.Prepare(options, token);
+            var pending = new Lazy<Task<CliCoordinator?>>(() => Task.FromResult<CliCoordinator?>(owner));
+            _ = pending.Value;
+            var host = CliArguments.Parse(["mcp", "--root", Root, "--trusted"]);
+            var workspace = CliWorkspace.Resolve(host);
+            var request = JsonElement.Parse("""{"queries":["Store.Save"],"includeDiagnostics":true}""");
+            var blocked = await CliApplication.CallAsync(CliArguments.Parse(["mcp"]), workspace, "inspect", request, token, session);
+            Assert.True(blocked.Error);
+            Assert.StartsWith("WORKSPACE_UNTRUSTED", blocked.Text);
+            await using var adapter = new SharpDeps.Mcp.McpQueryAdapter((name, input, ct) =>
+                CliApplication.CallAsync(host, workspace, name, input, ct, session, pending));
+            var reply = await adapter.CallAsync("inspect", request, token);
+            Assert.False(reply.Error, reply.Text);
+            Assert.Contains("## dirty_diagnostics", reply.Text);
+            Assert.Contains("Error CS0029 App/App.cs:7:", reply.Text);
+            Assert.DoesNotContain("CS0103", reply.Text);
+            Assert.Contains("+calls Shop.Store.After", reply.Text);
+            Assert.Contains("-calls Shop.Store.Before", reply.Text);
+            Assert.Contains("+calls Shop.Store.Over", reply.Text);
+            Assert.Contains("-calls Shop.Store.Over", reply.Text);
+            Assert.DoesNotContain("calls Shop.Store.Keep", reply.Text.Split("facets:")[0]);
+            Assert.DoesNotContain("calls Library.Read", reply.Text.Split("facets:")[0]);
+
+            File.WriteAllText(AppSourcePath, dirty.Replace("int value = \"bad\";", string.Concat(
+                Enumerable.Range(1, 24).Select(i => $"int value{i} = \"bad\";"))));
+            var repeated = await adapter.CallAsync("inspect", request, token);
+            Assert.False(repeated.Error, repeated.Text);
+            Assert.Equal(20, repeated.Text.Split("Error CS0029").Length - 1);
+            File.WriteAllText(AppSourcePath, dirty.Replace("int value = \"bad\";", "int unused = 1;"));
+            var warning = await Inspect(0, "--include-diagnostics", "--trusted");
+            Assert.Contains("Warning CS0219", warning.GetProperty("text").GetString());
+            File.WriteAllText(AppSourcePath, initial);
+            var restored = await adapter.CallAsync("inspect", request, token);
+            Assert.Contains("diagnostics: clean (synced epoch 1)", restored.Text);
+        }
+        Assert.Equal(digest, SHA256.HashData(File.ReadAllBytes(options.IndexPath)));
+        using var current = OpenReader(token);
+        Assert.Equal(1, current.Generation);
+
+        async Task<JsonElement> Inspect(int expected, params string[] flags)
+        {
+            using var output = new StringWriter();
+            var exit = await CliApplication.RunAsync(["inspect", "Store.Save", "--root", Root, "--json", ..flags],
+                output, TextWriter.Null, token);
+            Assert.True(exit == expected, output.ToString());
+            return JsonElement.Parse(output.ToString());
+        }
+    }
+
+    [Fact]
+    public void DiagnosticTimeoutIsDistinctFromRequestCancellation()
+    {
+        var failure = Assert.Throws<CliFailure>(() => DirtyDiagnosticEvaluator.WithinDeadline(ct =>
+        {
+            Assert.True(ct.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)));
+            return "late";
+        }, token));
+        Assert.Equal("QUERY_TIMEOUT", failure.Code);
+        using var caller = new CancellationTokenSource();
+        caller.Cancel();
+        Assert.Throws<OperationCanceledException>(() => DirtyDiagnosticEvaluator.WithinDeadline(_ => "late", caller.Token));
+    }
+
+    [Fact]
     public async Task DirtyDeclarationsFollowTheirSignatureAndReportStaleCallersWithoutChangingTheIndex()
     {
         var app = CreateRazorApp();

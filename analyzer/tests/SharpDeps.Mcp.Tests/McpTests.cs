@@ -12,6 +12,7 @@ public sealed class McpTests
         var wire = JsonSerializer.SerializeToUtf8Bytes(new { tools });
         Assert.InRange(wire.Length + Encoding.UTF8.GetByteCount(McpHost.Instructions), 1, 5000);
         McpQueryAdapter.ValidateArguments("inspect", JsonElement.Parse("""{"queries":["A","B","C","D","E","F","G","H"]}"""));
+        McpQueryAdapter.ValidateArguments("inspect", JsonElement.Parse("""{"queries":["Order.Save"],"includeDiagnostics":true}"""));
         McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"impact","symbols":["A","B.cs"]}"""));
         McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"shortest_path","symbol":"A","to":"B"}"""));
         McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"impact","gitDiff":"main...HEAD"}"""));
@@ -31,6 +32,7 @@ public sealed class McpTests
     [Theory(DisplayName = "Malformed calls cannot reach storage or change host permissions")]
     [InlineData("locate", "{}")]
     [InlineData("inspect", """{"queries":["A","B","C","D","E","F","G","H","I"]}""")]
+    [InlineData("inspect", """{"queries":["A"],"includeDiagnostics":"true"}""")]
     [InlineData("locate", """{"queries":["Service"],"trusted":true}""")]
     [InlineData("read", """{"targets":["Service"],"startLine":3,"endLine":2}""")]
     [InlineData("relations", """{"symbol":"A","edgeKinds":["unknown"]}""")]

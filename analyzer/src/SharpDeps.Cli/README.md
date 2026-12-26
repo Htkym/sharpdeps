@@ -54,9 +54,11 @@ Add `--trusted` for source reads and automatic updates of a compatible index. Th
 | Is the index current? | `sync` | `{"checkOnly":true}` |
 | I know a term or route. Where should I start? | `locate` | `{"queries":["保存"]}` |
 | Which class implements this interface? | `inspect` | `{"queries":["IDraftService"]}` |
+| What errors or call changes did I save before syncing? | `inspect` | `{"queries":["OrderStore.Save"],"includeDiagnostics":true}` (trusted) |
 | Who calls this method? | `relations` | `{"symbol":"IDraftService.SaveAsync","direction":"incoming","edgeKinds":["calls"]}` |
 | How does this component reach a SignalR hub? | `relations` | `{"symbol":"LayoutEditor","to":"DisplayHub"}` |
 | Which tests, routes and docs could change? | `relations` | `{"mode":"impact","symbols":["IDraftService.SaveAsync","Drafts.cs"]}` |
+| What might the Git diff affect? | `relations` | `{"mode":"impact","gitDiff":"HEAD"}` (trusted) |
 | Can I cite the source? | `read` | `{"targets":["LayoutEditor.SaveDraft"]}` |
 | Which links or explicit symbol references are broken? | `check_docs` | `{"pathPrefix":"docs/"}` |
 | Where are dependency cycles, DI issues or undocumented routes? | `check_docs` | `{"checks":["cycles","di","routes"]}` |
@@ -70,8 +72,10 @@ After syncing, substitute a name from your solution. For the sample commands, in
 ```sh
 sharpdeps locate 保存 --scope docs
 sharpdeps inspect IDraftService
+sharpdeps inspect IDraftService.SaveAsync --include-diagnostics --trusted
 sharpdeps relations IDraftService.SaveAsync --direction incoming --edge-kind calls
 sharpdeps relations --impact IDraftService.SaveAsync Drafts.cs
+sharpdeps relations --impact --git-diff HEAD
 sharpdeps check-docs
 sharpdeps check --checks cycles,di
 ```

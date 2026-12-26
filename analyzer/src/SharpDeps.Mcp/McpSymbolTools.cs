@@ -22,6 +22,7 @@ public sealed partial class McpQueryAdapter
              "inputSchema": {"type": "object", "properties": {
                 "queries": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "includeBody": {"type": "boolean"},
+                "includeDiagnostics": {"type": "boolean"},
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},

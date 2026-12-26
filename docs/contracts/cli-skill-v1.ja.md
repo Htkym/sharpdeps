@@ -7,8 +7,10 @@
 | 鮮度の確認 | `sync --check --json` | `sync` に `{"checkOnly":true}` |
 | 機能名から検索 | `locate 保存 --scope docs` | `locate` に `{"queries":["保存"],"scope":"docs"}` |
 | 宣言と実装 | `inspect IDraftService` | `inspect` に `{"queries":["IDraftService"]}` |
+| 同期前の診断 | `inspect OrderStore.Save --include-diagnostics --trusted` | 信頼済みの `inspect` に `{"queries":["OrderStore.Save"],"includeDiagnostics":true}` |
 | 呼び出し元 | `relations IDraftService.SaveAsync --direction incoming --edge-kind calls` | `relations` に `{"symbol":"IDraftService.SaveAsync","direction":"incoming","edgeKinds":["calls"]}` |
 | 変更の影響 | `relations --impact Drafts.cs` | `relations` に `{"mode":"impact","symbols":["Drafts.cs"]}` |
+| Git の差分の影響 | `relations --impact --git-diff` | 信頼済みの `relations` に `{"mode":"impact","gitDiff":"HEAD"}` |
 | ソースの照合 | `read LayoutEditor.SaveDraft --trusted` | 信頼済みの `read` に `{"targets":["LayoutEditor.SaveDraft"]}` |
 | 文書の検査 | `check-docs` | `check_docs` |
 | 文書、循環依存、DI、ルートの検査 | `check` | `check_docs` に `{"checks":["docs","cycles","di","routes"]}` |

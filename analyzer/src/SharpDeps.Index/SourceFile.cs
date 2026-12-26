@@ -63,7 +63,8 @@ internal sealed class SourceFile(string text, bool changed)
         else if (path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase))
         {
             syntax ??= CSharpSyntaxTree.ParseText(Text,cancellationToken:token);
-            if (!Find(Declarations(syntax.GetCompilationUnitRoot(token),symbol.Name), 0)) return null;
+            if (Declaration(syntax, symbol, signature, token) is { } node)
+                return (GraphProjection.Line(Lines,node.SpanStart), GraphProjection.Line(Lines,node.Span.End - 1));
         }
         return match;
 
@@ -79,6 +80,19 @@ internal sealed class SourceFile(string text, bool changed)
             }
             return true;
         }
+    }
+
+    internal MemberDeclarationSyntax? Declaration(SyntaxTree tree, GraphQuery.Symbol symbol, string? signature, CancellationToken token)
+    {
+        MemberDeclarationSyntax? match = null;
+        foreach (var node in Declarations(tree.GetCompilationUnitRoot(token), symbol.Name))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!Matches(node, symbol, signature, false)) continue;
+            if (match != null) return null;
+            match = node;
+        }
+        return match;
     }
 
     private IEnumerable<MemberDeclarationSyntax> Declarations(CompilationUnitSyntax root, string name)
