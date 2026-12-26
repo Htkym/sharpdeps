@@ -87,11 +87,8 @@ public sealed partial class IndexWriter : IDisposable
         SqliteConnection? connection = null;
         try
         {
-            if (existing)
-            {
-                using var probe=IndexDatabase.Open(path, SqliteOpenMode.ReadOnly);
-                IndexDatabase.CheckIdentity(probe,null,workspace);
-            }
+            using var probe = existing ? IndexDatabase.Open(path, SqliteOpenMode.ReadOnly) : null;
+            if (probe != null) IndexDatabase.CheckIdentity(probe,null,workspace);
             connection=IndexDatabase.Open(path, existing ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadWriteCreate);
             if (existing) schemaVersion=IndexDatabase.CheckMetadata(connection,null,workspace);
             if (!string.Equals((string?)IndexDatabase.Scalar(connection,null,"PRAGMA journal_mode=WAL;"),"wal",StringComparison.OrdinalIgnoreCase))
