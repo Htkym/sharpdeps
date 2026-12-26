@@ -171,13 +171,15 @@ public sealed partial class IndexWriter : IDisposable
             var verifyCode = markdownOnly && snapshot.WatchGuard == null ? Task.Run(() => IndexPaths.VerifyInputs(CanonicalRoot,
                 snapshot.Files.Where(file => !Selected(file)).ToArray(), cancellationToken, storedBodies), cancellationToken)
                 : Task.CompletedTask;
-            var encoding = Task.Run(() => EvidenceParts.Encode(snapshot, sourceLines, existing, cancellationToken, unicodeLines), cancellationToken);
+            Task<T> Prepare<T>(Func<T> work) => markdownOnly && snapshot.WatchGuard != null
+                ? Task.FromResult(work()) : Task.Run(work, cancellationToken);
+            var encoding = Prepare(() => EvidenceParts.Encode(snapshot, sourceLines, existing, cancellationToken, unicodeLines));
             var sameInputs = markdownOnly && previous!.Files.Count == snapshot.Files.Count &&
                 previous.Files.Zip(snapshot.Files).All(p => p.First.Kind == "markdown"
                     ? p.Second.Kind == "markdown" : p.First == p.Second);
-            var manifest = Task.Run(() => (Hash: SyncInputs.ComputeManifestHash(snapshot.Files),
+            var manifest = Prepare(() => (Hash: SyncInputs.ComputeManifestHash(snapshot.Files),
                 Files: sameInputs ? null : IndexDatabase.CompressCache(SyncInputs.EncodeManifest(snapshot.Files), quality: 4),
-                Documents: SyncInputs.DocumentManifest(snapshot.Files)), cancellationToken);
+                Documents: SyncInputs.DocumentManifest(snapshot.Files)));
             var statements = new Dictionary<string, sqlite3_stmt>(StringComparer.Ordinal);
             try
             {

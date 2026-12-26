@@ -1,17 +1,19 @@
 namespace SharpDeps.Cli;
 
+using System.Globalization;
+
 public static partial class CliApplication
 {
     internal const int ManagedCommand = -1;
 
-    private sealed class SourceVerification(string root, string path, Guid workspace, CancellationToken token) : IDisposable
+    private sealed class SourceVerification(string root, string path, CancellationToken token) : IDisposable
     {
         private FileSystemWatcher? watcher;
         private Task verification = Task.CompletedTask;
-        private volatile SyncInputs.SourceManifest? manifest;
+        private IndexFile[]? retained;
         private volatile bool invalid;
 
-        internal void Start(Task<CliIndexer.Inventory> discovery)
+        internal void Watch()
         {
             try
             {
@@ -30,21 +32,21 @@ public static partial class CliApplication
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
             {
-                return;
+                invalid = true;
             }
-            verification = Task.Factory.StartNew(() =>
-            {
-                token.ThrowIfCancellationRequested();
-                SyncInputs.ReadAhead(path, workspace, file =>
-                    !discovery.IsCompletedSuccessfully || discovery.Result.Entries is not { } entries ||
-                    !entries.TryGetValue(file.RelativePath, out var current) || !IncrementalSyncPlanner.HasSameStamp(file, current),
-                    saved =>
-                    {
-                        if (invalid) return;
-                        manifest = saved;
-                        IndexPaths.VerifyInputs(root, saved.Sources, token);
-                    }, token);
-            }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+
+        private static IEnumerable<IndexFile> Retained(IReadOnlyList<IndexFile> files, string[] changed)
+        {
+            var excluded = changed.ToHashSet(StringComparer.Ordinal);
+            return files.Where(f => !f.IsStored && !excluded.Contains(f.RelativePath));
+        }
+
+        internal void Begin(SyncInputs inputs, SyncPlan plan)
+        {
+            if (invalid) return;
+            retained = Retained(inputs.Files, plan.Changed).ToArray();
+            verification = IndexPaths.VerifyRetainedAsync(root, retained, token);
         }
 
         private void Changed(object sender, FileSystemEventArgs change)
@@ -57,18 +59,13 @@ public static partial class CliApplication
         internal CliIndexBuild Attach(CliIndexBuild built)
         {
             var snapshot = built.Snapshot;
-            if (manifest is not { } saved || invalid || snapshot.WatchGuard != null ||
-                built.PreviousSnapshot is not { } prior || prior.Graph.Generation != saved.Generation ||
-                prior.Graph.SnapshotId != saved.SnapshotId ||
-                !snapshot.Files.Where(f => !f.IsStored && f.Kind != "markdown").SequenceEqual(saved.Sources)) return built;
+            if (retained == null || invalid || snapshot.WatchGuard != null ||
+                !Retained(snapshot.Files, built.ChangedPaths).SequenceEqual(retained)) return built;
             return built with { Snapshot = snapshot with { WatchGuard = Verify } };
 
             void Verify()
             {
                 verification.GetAwaiter().GetResult();
-                if (snapshot.Partition != null)
-                    IndexPaths.VerifyInputs(root, snapshot.Files.Where(f => f.Kind == "markdown")
-                        .ExceptBy(built.ChangedPaths, f => f.RelativePath).ToArray(), token);
                 if (invalid) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
             }
         }
@@ -90,6 +87,7 @@ public static partial class CliApplication
             options = CliArguments.Parse(args);
             if (options.Command != "sync" || !options.Has("trusted") || options.Has("full") || options.Has("check")
                 || options.Has("metrics-directory") || options.Has("timeout-seconds")) return ManagedCommand;
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
             var workspace = CliWorkspace.Resolve(options);
             var root = workspace.Root;
             var path = workspace.IndexPath;
@@ -98,14 +96,14 @@ public static partial class CliApplication
             deadline.CancelAfter(TimeSpan.FromSeconds(selection.Options.TimeoutSeconds));
             var uuid = CliWorkspaceState.Open(root, false).WorkspaceUuid;
             var update = WithWorkspace(selection, uuid);
-            using var check = OperatingSystem.IsWindows() ? new SourceVerification(root, path, uuid, deadline.Token) : null;
+            using var check = OperatingSystem.IsWindows() ? new SourceVerification(root, path, deadline.Token) : null;
             IndexWriter lease;
             try
             {
                 lease = IndexWriter.Open(root, path, uuid, true, () =>
                 {
                     discovery = CliIndexer.DiscoverInputs(root, path, deadline.Token);
-                    check?.Start(discovery);
+                    check?.Watch();
                     _ = CoordinatorProtocol.Discover(root, path, uuid);
                 });
             }
@@ -129,6 +127,7 @@ public static partial class CliApplication
                                 break;
                             }
                             if (update.Options.Plan is not { MarkdownOnly: true }) return ManagedCommand;
+                            if (attempt == 0) check?.Begin(inputs, update.Options.Plan);
                             if (!options.Has("quiet") && attempt == 0)
                                 await stderr.WriteLineAsync("sharpdeps: extraction started (no automatic restore)");
                             built = await CliIndexer.BuildDocumentsAsync(update.Options, reader, deadline.Token);

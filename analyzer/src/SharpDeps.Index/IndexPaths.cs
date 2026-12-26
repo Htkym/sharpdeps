@@ -74,8 +74,12 @@ internal static class IndexPaths
         IReadOnlyDictionary<string, string>? storedBodies = null, Action<string,string>? recordText = null)
         => CheckInputs(root, files, token, storedBodies, recordText, null);
 
+    internal static Task VerifyRetainedAsync(string root, IndexFile[] files, CancellationToken token)
+        => Task.Factory.StartNew(() => CheckInputs(root, files, token, null, null, null,
+            Math.Max(1, Environment.ProcessorCount - 2)), token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
     private static void CheckInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
-        IReadOnlyDictionary<string, string>? storedBodies, Action<string,string>? recordText, List<string>? dirty)
+        IReadOnlyDictionary<string, string>? storedBodies, Action<string,string>? recordText, List<string>? dirty, int parallelism = -1)
     {
         var rootPrefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
         if (files.Count < 128)
@@ -86,14 +90,17 @@ internal static class IndexPaths
         {
             try
             {
-                const int batch = 32;
-                Parallel.For(0, (files.Count + batch - 1) / batch, new ParallelOptions { CancellationToken = token }, part =>
-                {
-                    var directories = new HashSet<string>(StringComparer.Ordinal);
-                    for (int i = part * batch; i < Math.Min((part + 1) * batch, files.Count); i++)
+                Parallel.For(0, files.Count,
+                    new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = parallelism },
+                    () => new HashSet<string>(StringComparer.Ordinal),
+                    (i, _, directories) =>
+                    {
                         Verify(files[i], directories);
-                    foreach (var directory in directories) ExistingAttributes(directory);
-                });
+                        return directories;
+                    }, directories =>
+                    {
+                        foreach (var directory in directories) ExistingAttributes(directory);
+                    });
             }
             catch (AggregateException error)
             {

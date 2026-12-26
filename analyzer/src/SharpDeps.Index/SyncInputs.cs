@@ -157,59 +157,12 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
             using var row = command.ExecuteReader();
             if (!row.Read() || raw.sqlite3_column_type(row.Handle, 0) != raw.SQLITE_BLOB)
                 throw InvalidSnapshot($"Invalid {key}.");
-            return Read(raw.sqlite3_column_blob(row.Handle, 0));
-        }
-
-        internal T Read(ReadOnlySpan<byte> data)
-        {
+            var data = raw.sqlite3_column_blob(row.Handle, 0);
             if (recent is { } hit && data.SequenceEqual(hit.Source)) return hit.Value;
             var source = data.ToArray();
             var value = decode(source);
             recent = new(source, value);
             return value;
-        }
-    }
-
-    internal sealed record SourceManifest(long Generation, string SnapshotId, IndexFile[] Sources);
-
-    internal static void ReadAhead(string path, Guid workspace, Func<IndexFile,bool> changed,
-        Action<SourceManifest> verify, CancellationToken token)
-    {
-        IndexPaths.RejectLinks(path + "-wal");
-        IndexPaths.RejectLinks(path + "-shm");
-        IndexDatabase.InspectHeader(path);
-        using var provider = new SqliteConnection();
-        var status = raw.sqlite3_open_v2(path, out var database, raw.SQLITE_OPEN_READONLY | raw.SQLITE_OPEN_PRIVATECACHE, null);
-        using (database)
-        {
-            if (status != raw.SQLITE_OK || raw.sqlite3_busy_timeout(database, 10) != raw.SQLITE_OK ||
-                raw.sqlite3_exec(database, "PRAGMA trusted_schema=OFF") != raw.SQLITE_OK) return;
-            var prepared = raw.sqlite3_prepare_v2(database, """
-                SELECT CAST(e.value AS INTEGER),s.value,m.value,d.value FROM main.meta e,main.meta s,main.meta m,main.meta d
-                WHERE e.key='state_epoch' AND s.key='snapshot_id' AND m.key='manifest_files' AND d.key='manifest_documents'
-                    AND typeof(s.value)='text' AND length(s.value) BETWEEN 1 AND 256
-                    AND typeof(m.value)='blob' AND length(m.value) BETWEEN 2 AND 67108864
-                    AND typeof(d.value)='blob' AND length(d.value) BETWEEN 2 AND 67108864
-                    AND (SELECT value FROM main.meta WHERE key='schema_version')='6'
-                    AND (SELECT value FROM main.meta WHERE key='workspace_id')=?1
-                """, out var row);
-            using (row)
-            {
-                if (prepared != raw.SQLITE_OK || raw.sqlite3_bind_text(row, 1, HarnessIdentity.WorkspaceId(workspace)) != raw.SQLITE_OK ||
-                    raw.sqlite3_step(row) != raw.SQLITE_ROW) return;
-                var files = manifest.Read(raw.sqlite3_column_blob(row, 2));
-                var docs = DecodeManifest(raw.sqlite3_column_blob(row, 3).ToArray(), false);
-                if (!docs.Any(file => file is { Kind: "markdown" } && changed(file))) return;
-                var saved = new SourceManifest(raw.sqlite3_column_int64(row, 0), raw.sqlite3_column_text(row, 1).utf8_to_string(),
-                    files.OfType<IndexFile>().Where(file => !file.IsStored && file.Kind != "markdown").ToArray());
-                var preparation = Task.Run(() => MarkdownBindings.Prepare(database, token), token);
-                try { verify(saved); }
-                finally
-                {
-                    try { preparation.GetAwaiter().GetResult(); }
-                    catch (Exception error) when (SnapshotDecoder.Malformed(error)) { }
-                }
-            }
         }
     }
 
