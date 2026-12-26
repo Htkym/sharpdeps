@@ -15,11 +15,19 @@ from verify import check_call, launch
 from watch import observed_save
 
 
+def verify_owner(database, process):
+    owner = json.loads(Path(str(database) + ".owner.json").read_text(encoding="utf-8-sig"))
+    assert owner["processId"] == process.pid and Path(owner["indexPath"]) == database
+
+
 def memory(root, cli):
     hosts = []
     sample = {}
-    with client(root, cli, "--index", root / ".sharpdeps/index.sqlite", startup=sample, opened=hosts.append) as (call, size):
+    database = root / ".sharpdeps/index.sqlite"
+    with client(root, cli, "--index", database, startup=sample, opened=hosts.append) as (call, size):
         process = hosts[0]
+        verify_owner(database, process)
+        sample["owner_at_discovery"] = True
         sample["size"] = size
         sample["ms"] = []
         for _ in range(4):
@@ -58,8 +66,7 @@ def dedicated(root, cli):
         try:
             banner = process.stderr.readline()
             assert "watching workspace changes" in banner, banner
-            owner = json.loads(Path(str(database) + ".owner.json").read_text(encoding="utf-8-sig"))
-            assert owner["processId"] == process.pid and Path(owner["indexPath"]) == database
+            verify_owner(database, process)
             confirm()
             with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
                 for key, path, original, change in (
