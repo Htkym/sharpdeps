@@ -193,11 +193,18 @@ static void PrefetchGraph(CliWorkspace workspace)
 
 static void PrefetchRuntime(string runtime, string directory)
 {
-    string[] framework = ["System.Private.CoreLib.dll", "libcoreclr.so", "libclrjit.so", "System.Data.Common.dll",
-        "System.Text.Json.dll", "System.Text.RegularExpressions.dll", "System.ComponentModel.TypeConverter.dll",
-        "System.Console.dll", "System.Collections.dll", "System.Linq.dll", "System.Text.Encodings.Web.dll"];
-    string[] tool = ["SharpDeps.Cli.dll", "SharpDeps.Index.dll", "SharpDeps.Mcp.dll", "libe_sqlite3.so",
-        "Microsoft.Data.Sqlite.dll", "SQLitePCLRaw.core.dll", "SQLitePCLRaw.provider.e_sqlite3.dll"];
+    string[] framework = ["libhostpolicy.so", "Microsoft.NETCore.App.runtimeconfig.json", "Microsoft.NETCore.App.deps.json",
+        "libcoreclr.so", "System.Private.CoreLib.dll", "libcoreclrtraceptprovider.so", "libSystem.Native.so",
+        "libclrjit.so", "System.Console.dll", "System.Runtime.dll", "System.Runtime.InteropServices.dll",
+        "System.Collections.dll", "System.Linq.dll", "System.Memory.dll", "System.Text.Json.dll", "System.IO.Pipelines.dll",
+        "System.Data.Common.dll", "System.ComponentModel.TypeConverter.dll", "System.Text.RegularExpressions.dll",
+        "System.Text.Encodings.Web.dll", "System.Security.Cryptography.dll", "libSystem.Security.Cryptography.Native.OpenSsl.so",
+        "System.Diagnostics.Process.dll", "System.IO.Pipes.dll", "System.Net.Primitives.dll", "System.Net.Sockets.dll",
+        "System.Diagnostics.DiagnosticSource.dll"];
+    string[] tool = ["SharpDeps.Cli.runtimeconfig.json", "SharpDeps.Cli.deps.json", "SharpDeps.Cli.dll", "SharpDeps.Index.dll",
+        "SharpDeps.Mcp.dll", "libe_sqlite3.so", "Microsoft.Data.Sqlite.dll", "SQLitePCLRaw.core.dll",
+        "SQLitePCLRaw.provider.e_sqlite3.dll", "SharpDeps.Analysis.Core.dll", "SharpDeps.Analysis.Markdown.dll",
+        "Syntamark.dll", "SharpDeps.Analysis.Contracts.dll"];
     Parallel.For(0, framework.Length + tool.Length, i =>
     {
         const int willNeed = 3, block = 2 << 20;
