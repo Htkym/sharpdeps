@@ -905,7 +905,7 @@ public sealed class IndexStoreTests
                 new[] {1,4,11,20}[n % 4])).Distinct().ToArray();
             var targets = new ImpactTargets([0,1,2,3,0,0,0,0,0,0,0,0,0],[(0,"Test"),(1,"Route"),(2,"Doc")]);
             var data = Pack(edges);
-            var saved = CsrGraphCache.BuildIndex(data,[0,0],targets,1,token,out var layers);
+            var saved = CsrGraphCache.BuildIndex(data,[0,0],targets,1,token);
             var live = edges.ToDictionary(e => e.Key);
             using (var transaction = db.BeginTransaction())
             {
@@ -913,8 +913,7 @@ public sealed class IndexStoreTests
                     DELETE FROM csr_overrides;
                     UPDATE meta SET value=$data WHERE key='csr_rows';
                     UPDATE meta SET value=$saved WHERE key='csr_index_v2';
-                    UPDATE meta SET value=$layers WHERE key='impact_layers_v1';
-                    """, ("$data",data),("$saved",saved),("$layers",layers));
+                    """, ("$data",data),("$saved",saved));
                 foreach (var n in input.Skip(40).Take(input[0] % 3 == 0 ? 0 : 8))
                 {
                     var e = n % 2 == 0 ? edges[n % edges.Length] with { Hits = 0 } : new CsrGraphCache.Edge(n / 48 + 1, n / 4 % 12 + 1,4);
@@ -966,7 +965,7 @@ public sealed class IndexStoreTests
     {
         var token = TestContext.Current.CancellationToken;
         var rows = Pack([new(2,1,4),new(3,1,4)]);
-        var index = CsrGraphCache.BuildIndex(rows,[0],new([0,0,0,1],[(0,"Test")]),1,token,out _);
+        var index = CsrGraphCache.BuildIndex(rows,[0],new([0,0,0,1],[(0,"Test")]),1,token);
         var flags = new System.Collections.BitArray(4);
         Assert.NotNull(CsrGraphCache.TryLoad(rows,index,flags,1,token));
         Assert.Null(CsrGraphCache.TryLoad(rows,index,flags,2,token));

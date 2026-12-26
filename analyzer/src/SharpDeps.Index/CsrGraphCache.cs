@@ -28,7 +28,6 @@ internal sealed class CsrGraphCache
     private const byte OutgoingChange = 8, IncomingChange = 16;
     private readonly byte[] impactDirections;
     private bool hasMasks;
-    private byte[]? layers;
     private byte[]? changes;
     private const int MaximumEdges = MaximumCollectionItems * 2;
     private readonly Dictionary<int,List<Edge>> outgoingChanges = [], incomingChanges = [];
@@ -109,15 +108,6 @@ internal sealed class CsrGraphCache
             graph.changes = new byte[maximum + 1];
             foreach (var id in graph.outgoingChanges.Keys) graph.changes[id] |= OutgoingChange;
             foreach (var id in graph.incomingChanges.Keys) graph.changes[id] |= IncomingChange;
-        }
-        if (graph.hasMasks)
-        {
-            var length = sizeof(long) + graph.impactDirections.Length * 8;
-            using var saved = reader.Command("""
-                SELECT value FROM main.meta WHERE key='impact_layers_v1' AND typeof(value)='blob' AND length(value)=$length
-                """, ("$length",length));
-            if (saved.ExecuteScalar() is byte[] layers && MemoryMarshal.Read<long>(layers) == graph.BaseEpoch)
-                graph.layers = layers;
         }
         return graph;
 
@@ -247,8 +237,7 @@ internal sealed class CsrGraphCache
         for (var i = length - 1; i >= 0; i--) incoming[--reverse[Target(edges[i])]] = i;
     }
 
-    internal static byte[] BuildIndex(byte[] rows, byte[] flags, ImpactTargets targets, long epoch, CancellationToken token,
-        out byte[] layers)
+    internal static byte[] BuildIndex(byte[] rows, byte[] flags, ImpactTargets targets, long epoch, CancellationToken token)
     {
         var graph = new CsrGraphCache(rows, token, new BitArray(flags), targets.BySid.Length - 1);
         var mask = graph.impactDirections;
@@ -257,15 +246,12 @@ internal sealed class CsrGraphCache
                 mask[sid] |= (byte)(32 << targets.Labels[id - 1].Group);
         var edges = graph.Edges;
         var next = new byte[mask.Length];
-        layers = new byte[sizeof(long) + mask.Length * 8];
-        MemoryMarshal.Write(layers, in epoch);
         for (var depth = 0; depth <= 8; depth++)
         {
             token.ThrowIfCancellationRequested();
             foreach (var edge in edges)
                 if (Kind(edge) == 20) mask[Source(edge)] |= (byte)(mask[Target(edge)] & 224);
             if (depth == 8) break;
-            mask.CopyTo(layers, sizeof(long) + depth * mask.Length);
             mask.CopyTo(next, 0);
             foreach (var edge in edges)
             {
@@ -276,11 +262,7 @@ internal sealed class CsrGraphCache
                 next[dst] |= (byte)(mask[src] & 224);
                 if (kind is 1 or 3 or 11) next[src] |= (byte)(mask[dst] & 224);
             }
-            if (mask.AsSpan().SequenceEqual(next))
-            {
-                for (var i = depth + 1; i < 8; i++) mask.CopyTo(layers, sizeof(long) + i * mask.Length);
-                break;
-            }
+            if (mask.AsSpan().SequenceEqual(next)) break;
             (mask,next) = (next,mask);
         }
         using var stream = new MemoryStream(24 + (graph.forward.Length * 2 + edges.Length) * 4 + mask.Length + flags.Length);
@@ -454,7 +436,7 @@ internal sealed class CsrGraphCache
                 {
                     token.ThrowIfCancellationRequested();
                     var (id, viaImplementation, first) = queue[start];
-                    if (Skip(id, depth)) continue;
+                    if (Skip(id)) continue;
                     var resolved = (seen[id] & certain) != 0;
                     for (var side = HasOutgoing(id, first ? FollowOutgoing : SelfImplements) ? 0 : 1; side <= 1; side++)
                     {
@@ -483,14 +465,8 @@ internal sealed class CsrGraphCache
             Volatile.Write(ref spareQueue, queue);
         }
 
-        bool Skip(int id, int depth)
-        {
-            if (!prune || id >= impactDirections.Length) return false;
-            var mask = layers != null && depth > 0
-                ? layers[sizeof(long) + (8 - depth) * impactDirections.Length + id]
-                : impactDirections[id];
-            return (mask & needed) == 0;
-        }
+        bool Skip(int id)
+            => prune && id < impactDirections.Length && (impactDirections[id] & needed) == 0;
 
         bool HasOutgoing(int id, byte direction)
             => id < impactDirections.Length && (impactDirections[id] & direction) != 0 ||
@@ -499,7 +475,7 @@ internal sealed class CsrGraphCache
         void Visit(int id, bool includeMembers, bool viaImplementation, bool resolved)
         {
             if (id is < 1 or > MaximumSid) throw Invalid();
-            if (Skip(id, nextDepth)) return;
+            if (Skip(id)) return;
             if (id >= seen.Length) Array.Resize(ref seen, Math.Max(id + 1, seen.Length * 2));
             var state = seen[id];
             if (state == 0 || !viaImplementation && (state & direct) == 0)
