@@ -369,7 +369,8 @@ internal sealed class CsrGraphCache
         private readonly List<Edge>? delta = graph.Changed(sid, inbound ? IncomingChange : OutgoingChange)
             ? (inbound ? graph.incomingChanges : graph.outgoingChanges)[sid] : null;
 
-        internal bool Next(out int other, out int kind, out bool resolved)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        internal bool Next(ReadOnlySpan<ulong> rows, out int other, out int kind, out bool resolved)
         {
             if (delta != null && j < delta.Count)
             {
@@ -385,7 +386,7 @@ internal sealed class CsrGraphCache
                 resolved = false;
                 return false;
             }
-            var packed = graph.Edges[inbound ? graph.incoming[i] : i];
+            var packed = rows[inbound ? graph.incoming[i] : i];
             i++;
             other = inbound ? Source(packed) : Target(packed);
             kind = Kind(packed);
@@ -433,6 +434,7 @@ internal sealed class CsrGraphCache
         var prune = hasMasks && neededMask != null;
         try
         {
+            var rows = Edges;
             foreach (var root in roots) Visit(root, true, false, true);
             var start = 0;
             for (var depth = 0; depth <= 8 && start < count && needed != 0; depth++)
@@ -457,7 +459,7 @@ internal sealed class CsrGraphCache
                     for (var side = HasOutgoing(id, first ? FollowOutgoing : SelfImplements) ? 0 : 1; side <= 1; side++)
                     {
                         var cursor = new Cursor(this,id,side == 1);
-                        while (cursor.Next(out var other, out var kind, out var edgeResolved))
+                        while (cursor.Next(rows, out var other, out var kind, out var edgeResolved))
                         {
                             if (!first && kind is not (1 or 3 or 20)) continue;
                             if (side == 0 && other != id)
@@ -512,8 +514,9 @@ internal sealed class CsrGraphCache
             seen[id] |= members;
             if (resolved) seen[id] |= resolvedMembers;
             if (!HasOutgoing(id, ContainsMembers)) return;
+            var rows = Edges;
             var cursor = new Cursor(this,id,false);
-            while (cursor.Next(out var other, out var kind, out var edgeResolved))
+            while (cursor.Next(rows, out var other, out var kind, out var edgeResolved))
                 if (kind == 20) Visit(other,false,false,resolved && edgeResolved);
         }
     }
