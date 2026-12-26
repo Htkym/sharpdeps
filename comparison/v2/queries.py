@@ -39,6 +39,8 @@ def client(root, cli, *flags, startup=None, opened=None):
         try:
             init = rpc(process, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                        "clientInfo": {"name": "sharpdeps-query-verification", "version": "2"}}, next(sequence))
+            if startup is not None:
+                startup["initialize_ms"] = elapsed_ms(spawn)
             rpc(process, "notifications/initialized", {})
             listed = rpc(process, "tools/list", {}, next(sequence))
             if startup is not None:
