@@ -150,7 +150,7 @@ internal static class GraphProjection
         var targets = graph.Edges.Where(e => e.Kind is "documents_symbol" or "mentions_symbol")
             .ToLookup(e => e.SourceNodeId);
         var priorDocs = markdownOnly ? prior!.Graph.Nodes.Where(n =>
-            n.Kind is HarnessNodeKind.Document or HarnessNodeKind.Section).ToDictionary(n => n.Id) : null;
+            n.Kind is HarnessNodeKind.Document or HarnessNodeKind.Section or HarnessNodeKind.SourceFile).ToDictionary(n => n.Id) : null;
         var priorText = markdownOnly ? prior!.SearchText.ToDictionary(t => t.NodeId) : null;
         SymbolRow? Prepare(HarnessNode node)
         {
@@ -195,15 +195,20 @@ internal static class GraphProjection
             var kind = SymbolKind(node, metadata);
             var write = changed == null || !previous!.ContainsKey(node.Id) ||
                 locations.Any(p => changed.Contains(p.Path) || Role(p) == 4);
-            if (write && priorDocs != null && locations.Length == 1 && metadata != null &&
+            var oldText = priorText?.GetValueOrDefault(node.Id);
+            if (write && priorDocs != null && locations.Length == 1 &&
                 priorDocs.TryGetValue(node.Id, out var old) && old.Kind == node.Kind && old.Name == node.Name &&
                 old.Anchor == node.Anchor && old.Signature == node.Signature && old.Outline == node.Outline &&
-                old.Location?.SourceId == primary.Source && priorText!.GetValueOrDefault(node.Id) == metadata &&
+                old.Location?.SourceId == primary.Source &&
+                (oldText == metadata || oldText != null && metadata != null && oldText with { Body = metadata.Body } == metadata) &&
                 previous!.TryGetValue(node.Id, out var persisted) && previous.GetValueOrDefault(":" + primary.Path) == fileIds[primary.Source])
             {
                 insert("""
                     UPDATE symbols SET start_line=$first,end_line=$last WHERE sid=$sid AND (start_line<>$first OR end_line<>$last)
                     """, ("$first",primary.First), ("$last",primary.Last), ("$sid",persisted));
+                if (oldText?.Body != metadata?.Body)
+                    insert("UPDATE search_fts SET body_tokens=$body WHERE rowid=$sid",
+                        ("$body",SearchTokenizer.Index(metadata?.Signature, metadata?.Body, primary.Path)), ("$sid",persisted));
                 write = false;
             }
             return new(node, locations, name, fullName, kind, isTest, metadata,
