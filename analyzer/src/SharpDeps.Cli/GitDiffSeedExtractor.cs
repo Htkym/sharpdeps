@@ -104,12 +104,9 @@ internal static class GitDiffSeedExtractor
             }
             foreach (var change in hunks)
             {
-                if (change.Added != 0)
-                {
-                    if (!Select(current,change.Start,change.Added) && !Select(declarations,change.Old,Math.Max(1,change.Removed)))
-                        incomplete = true;
-                }
-                else if (!Select(declarations,change.Old,change.Removed)) incomplete = true;
+                var removed = change.Removed > 0 && Select(declarations,change.Old,change.Removed);
+                var added = change.Added > 0 && Select(current,change.Start,change.Added);
+                if (!removed && !added) incomplete = true;
             }
 
             bool Select(List<Declaration> candidates, int start, int length)

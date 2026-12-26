@@ -79,6 +79,9 @@ public sealed partial class CliTests
         File.WriteAllText(Path.Combine(main.Root,"App.cs"),"class App { public int Run() => Store.Get(); }");
         File.WriteAllText(Path.Combine(main.Root,"Store.cs"),"static class Store { public static int Get() => 1; }");
         File.WriteAllText(Path.Combine(main.Root,"Old.cs"),"class ObsoleteWidget { }");
+        var pair = Path.Combine(main.Root,"Pair.cs");
+        var originalPair = "class Pair {\n public int Old() => 1;\n public int Keep() => 2;\n}";
+        File.WriteAllText(pair, originalPair);
         await Git("init","-q");
         await Git("add",".");
         await Git("-c","user.name=Fixture","-c","user.email=test@example.invalid","-c","commit.gpgsign=false","commit","-qm","Seed");
@@ -101,6 +104,12 @@ public sealed partial class CliTests
         Assert.Equal("cascade",JsonElement.Parse(api.Json).GetProperty("changeScope").GetString());
         Assert.NotEqual(0,(await Run("relations","--impact","--git-diff","-p","--root",main.Root)).Exit);
         File.WriteAllText(store,code);
+        File.WriteAllText(pair,"class Pair {\n public int Keep() => 3;\n}");
+        var replacement = await Run("relations","--impact","--git-diff","HEAD","--root",main.Root);
+        var changed = JsonElement.Parse(replacement.Json).GetProperty("seeds").EnumerateArray().Select(s => s.GetString()).ToArray();
+        Assert.Contains(changed,name => name!.StartsWith("Pair.Old [#"));
+        Assert.Contains(changed,name => name!.StartsWith("Pair.Keep [#"));
+        File.WriteAllText(pair,originalPair);
         var before = File.ReadAllBytes(main.IndexPath);
         async Task<JsonElement> Query(params string[] args)
         {
