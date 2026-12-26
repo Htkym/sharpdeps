@@ -108,6 +108,14 @@ def measure(root, cli, epoch):
             first, first_ms = call("relations", cases[2][2])
             expected = check_impact(first, epoch)
 
+            def impact(seed, test_hops, endpoint_hops, doc_hops):
+                hops = dict.fromkeys(expected["affectedDocs"], doc_hops)
+                hops["Area25.DashboardTests"] = test_hops
+                hops["GET /dashboard"] = endpoint_hops
+                return {**expected, "changeScope": "local", "seeds": [seed], "hops": hops}
+
+            by_query = {"impact_symbol": impact(symbol, 3, 5, 2), "impact_file": impact(path, 1, 3, 1)}
+            assert expected == by_query["impact_symbol"], first
             for i in range(warmup + edits):
                 shift = 1 + i % 3
                 current = declaration.replace(b"100", str(101 + i).encode())
@@ -116,7 +124,7 @@ def measure(root, cli, epoch):
                 for label, tool, arguments in (cases if i % 2 == 0 else reversed(cases)):
                     text, ms = call(tool, arguments)
                     if tool == "relations":
-                        assert json.loads(text) == expected, text
+                        assert json.loads(text) == by_query[label], text
                     else:
                         assert "[dirty-remapped: run sync to refresh callers]" in text, text
                         assert f"{path}:{line}-{line}" in text and current.decode() in text, text
