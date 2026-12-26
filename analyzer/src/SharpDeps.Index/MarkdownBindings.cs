@@ -3,7 +3,7 @@ namespace SharpDeps.Index;
 internal static class MarkdownBindings
 {
     private sealed record Binding(IndexReuseSymbol Symbol, HarnessNodeKind Kind, int Sid);
-    private sealed record Catalog(string Workspace, byte[] Revision, Dictionary<string,int> Paths, Group[] Groups);
+    private sealed record Catalog(string Workspace, byte[] Revision, Lazy<Dictionary<string,int>> Paths, Group[] Groups);
     private static volatile Catalog? recent;
     private const int GroupSize = 128;
     private const int FilterSize = 2048;
@@ -100,7 +100,7 @@ internal static class MarkdownBindings
         var packed = (byte[])meta("symbol_ids");
         var data = (byte[])meta("markdown_bindings");
         if (!Digest(packed, data).AsSpan().SequenceEqual((byte[])meta("markdown_hash"))) throw new InvalidDataException();
-        var paths = IndexJson.Expand<Dictionary<string,int>>(packed)!;
+        var paths = new Lazy<Dictionary<string,int>>(() => IndexJson.Expand<Dictionary<string,int>>(packed)!);
         using var reader = new SnapshotDecoder(data, token);
         var workspace = reader.Required();
         long remaining = MaximumInputTotalBytes;
@@ -125,7 +125,7 @@ internal static class MarkdownBindings
         var cache = Read(meta, token);
         if (cache.Workspace != graph.WorkspaceId) throw new InvalidDataException();
         var workspace = Guid.ParseExact(graph.WorkspaceId[3..], "N");
-        var ids = new Dictionary<string,int>(cache.Paths);
+        Dictionary<string,int> ids = links.Count == 0 ? [] : new(cache.Paths.Value);
         var projects = graph.Variants.ToDictionary(v => v.Id, v => v.ProjectId);
         var sources = files.ToDictionary(f => f.SourceId);
         if (links.Count > 0)

@@ -310,7 +310,13 @@ public sealed partial class IndexWriter : IDisposable
                 }
                 else Execute("UPDATE meta SET value=$epoch || substr(value,instr(value,':')) WHERE key='catalog_verified_epoch'",
                     ("$epoch",graph.Generation));
-                if (snapshot.Overlay == null)
+                if (snapshot.Overlay == null && (markdownOnly || snapshot.ContentOnly) &&
+                    ImpactTargets.Advance(Scalar("""
+                        SELECT value FROM meta WHERE key='impact_targets_v1' AND typeof(value)='blob'
+                            AND length(value) BETWEEN 24 AND 67108864
+                        """), prior, graph.Generation, cancellationToken) is { } retained)
+                    Meta("impact_targets_v1", retained);
+                else if (snapshot.Overlay == null)
                 {
                     var targets = ImpactTargets.Collect(sql => IndexDatabase.Command(connection, transaction, sql), cancellationToken);
                     Meta("impact_targets_v1", targets.Encode(graph.Generation));
