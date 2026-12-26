@@ -23,15 +23,16 @@
       <_Launcher>$(SharpDepsStartupDir)/$(RuntimeIdentifier)</_Launcher>
       <_Payload>tools/$(TargetFramework)/$(RuntimeIdentifier)/</_Payload>
       <_Optimization>--Ot</_Optimization>
-      <_Optimization Condition="'$(_TargetOs)' == 'windows' and Exists('$(_Launcher)/sharpdeps.exe')">--Os</_Optimization>
+      <_Optimization Condition="Exists('$(_Launcher)/sharpdeps.exe') or Exists('$(_Launcher)/sharpdeps')">--Os</_Optimization>
       <_References>$(NuGetPackageRoot)/microsoft.netcore.app.runtime.$(RuntimeIdentifier)/$(BundledNETCoreAppPackageVersion)/runtimes/$(RuntimeIdentifier)/lib/$(TargetFramework)/</_References>
       <_Crossgen>$(NuGetPackageRoot)/$(_CrossgenId.ToLowerInvariant())/$(BundledNETCoreAppPackageVersion)/tools/crossgen2</_Crossgen>
       <_Crossgen Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(_Crossgen).exe</_Crossgen>
     </PropertyGroup>
     <ItemGroup>
       <_Startup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SharpDeps.Analysis.Markdown.dll;$(PublishDir)SharpDeps.Analysis.Roslyn.dll" />
-      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Core.dll"
-                Condition="'$(_TargetOs)' != 'windows' or '$(SharpDepsStartupDir)' == '' or !Exists('$(_Launcher)/sharpdeps.exe')" />
+      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)Microsoft.Data.Sqlite.dll" />
+      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Contracts.dll;$(PublishDir)SQLitePCLRaw.core.dll;$(PublishDir)SQLitePCLRaw.provider.e_sqlite3.dll"
+                Condition="'$(_TargetOs)' == 'windows'" />
     </ItemGroup>
     <MakeDir Directories="$(_Directory)" />
     <Exec Command="&quot;$(_Crossgen)&quot; &quot;%(_Startup.FullPath)&quot; -r:&quot;$(_References)*.dll&quot; -r:&quot;$(PublishDir)*.dll&quot; -r:&quot;$(MSBuildBinPath)/Microsoft.Build*.dll&quot; -r:&quot;$(MSBuildBinPath)/Roslyn/bincore/Microsoft.CodeAnalysis*.dll&quot; --targetos $(_TargetOs) --targetarch x64 -O $(_Optimization) --strip-debug-info --strip-inlining-info --compilebubblegenerics -o &quot;$(_Directory)%(_Startup.Filename).dll&quot;" />
