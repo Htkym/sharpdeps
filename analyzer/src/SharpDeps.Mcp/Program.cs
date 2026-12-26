@@ -210,21 +210,30 @@ public sealed partial class McpHost
                 return;
             }
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
-            var task = Task.Run(async () =>
-            {
-                try
-                {
-                    var result = await adapter!.DispatchAsync(name,arguments,cancellation.Token);
-                    ToolReply(id, modern, result, cancellation.Token);
-                }
-                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-                catch (McpArgumentException error) { Error(id,-32602,error.Message, token:cancellation.Token); }
-                catch (Exception error) when (error is not OutOfMemoryException)
-                { Error(id,-32603,"Tool call failed.", token:cancellation.Token); }
-            });
+            var task = ExecuteAsync(adapter!, name, arguments, id, modern, cancellation.Token);
             calls.Add(key, new(task,cancellation));
         }
     }
+
+    internal static Task PrepareImpactAsync(McpQueryAdapter adapter, string symbol, CancellationToken token)
+    {
+        var arguments = JsonElement.Parse($$"""{"mode":"impact","symbol":"{{JsonEncodedText.Encode(symbol)}}"}""");
+        return new McpHost(Stream.Null).ExecuteAsync(adapter, "relations", arguments, JsonElement.Parse("0"u8), false, token);
+    }
+
+    private Task ExecuteAsync(McpQueryAdapter adapter, string name, JsonElement arguments, JsonElement id, bool modern,
+        CancellationToken token) => Task.Run(async () =>
+    {
+        try
+        {
+            var result = await adapter.DispatchAsync(name,arguments,token);
+            ToolReply(id, modern, result, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (McpArgumentException error) { Error(id,-32602,error.Message, token:token); }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        { Error(id,-32603,"Tool call failed.", token:token); }
+    });
 
     private void ToolReply(JsonElement id, bool modern, (string Text, bool Error) result, CancellationToken token) =>
         Reply(id,modern,w =>

@@ -52,10 +52,7 @@ public static partial class CliApplication
                     {
                         var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
                         if (session.Prepare(uuid, token, warmup: true) is { } name)
-                        {
-                            var query = JsonElement.Parse($$"""{"mode":"impact","symbol":"{{JsonEncodedText.Encode(name)}}"}""");
-                            await adapter.CallAsync("relations", query, token);
-                        }
+                            await McpHost.PrepareImpactAsync(adapter, name, token);
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
                     { PhaseMetrics.Decision("query.prepare","deferred"); }
