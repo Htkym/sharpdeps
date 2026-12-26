@@ -147,6 +147,7 @@ internal sealed class CliSemanticSession : IDisposable
             if (generation != expected) Clear();
             generation = expected;
             updating = true;
+            lastUse = Environment.TickCount64;
             expiry?.Change(Timeout.Infinite, Timeout.Infinite);
             return cache ??= new();
         }
@@ -170,16 +171,19 @@ internal sealed class CliSemanticSession : IDisposable
             projects = loaded;
             declarations = null;
             if (mode == "tier2-full") headers.Clear();
-            updating = false;
             Touch();
+            updating = false;
         }
     }
 
+    private TimeSpan Remaining => Idle - TimeSpan.FromMilliseconds(Environment.TickCount64 - lastUse);
+
     private void Touch()
     {
-        lastUse = Environment.TickCount64;
+        if (!updating) lastUse = Environment.TickCount64;
         expiry ??= new(_ => Expire());
-        expiry.Change(Idle, Timeout.InfiniteTimeSpan);
+        var remaining = Remaining;
+        expiry.Change(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
     }
 
     private void Expire()
@@ -187,7 +191,7 @@ internal sealed class CliSemanticSession : IDisposable
         lock (gate)
         {
             if (expiry == null || updating) return;
-            var remaining = Idle - TimeSpan.FromMilliseconds(Environment.TickCount64 - lastUse);
+            var remaining = Remaining;
             if (remaining > TimeSpan.Zero)
             {
                 expiry.Change(remaining, Timeout.InfiniteTimeSpan);
