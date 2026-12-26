@@ -120,12 +120,12 @@ internal static class MarkdownBindings
 
     internal static Dictionary<string,int> Select(HarnessGraphEnvelope graph, HashSet<string> names,
         Dictionary<string,HarnessNode> nodes, List<IndexReuseSymbol> catalog, List<HarnessSymbolOccurrence> occurrences,
-        IReadOnlyList<IndexFile> files, HashSet<string> links, Func<string,object> meta, CancellationToken token)
+        IReadOnlyList<IndexFile> files, HashSet<string> links, bool retainedLinks, Func<string,object> meta, CancellationToken token)
     {
         var cache = Read(meta, token);
         if (cache.Workspace != graph.WorkspaceId) throw new InvalidDataException();
         var workspace = Guid.ParseExact(graph.WorkspaceId[3..], "N");
-        Dictionary<string,int> ids = links.Count == 0 ? [] : new(cache.Paths.Value);
+        Dictionary<string,int> ids = retainedLinks || links.Count != 0 ? new(cache.Paths.Value) : [];
         var projects = graph.Variants.ToDictionary(v => v.Id, v => v.ProjectId);
         var sources = files.ToDictionary(f => f.SourceId);
         if (links.Count > 0)
@@ -179,7 +179,8 @@ public sealed partial class IndexReader
             var occurrences = new List<HarnessSymbolOccurrence>();
             if (!int.TryParse((string)Meta("markdown_group_count"), out var count) || count + docs.Graph.Nodes.Count + (docs.Partition?.Nodes ?? 0) != NodeCount)
                 throw Invalid();
-            var all = MarkdownBindings.Select(header.Graph, names, nodes, catalog, occurrences, Files(token), links, Meta, token);
+            var retainedLinks = docs.Partition?.Retained.Count > 0 && Scalar("SELECT 1 FROM doc_links WHERE link_kind=1 LIMIT 1") != null;
+            var all = MarkdownBindings.Select(header.Graph, names, nodes, catalog, occurrences, Files(token), links, retainedLinks, Meta, token);
             var documentIds = IndexDatabase.DocumentIds(connection, transaction, changed);
             foreach (var pair in documentIds) all.Add(pair.Key,pair.Value);
             if (nodes.Count > NodeCount) throw Invalid();
