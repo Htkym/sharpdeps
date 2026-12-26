@@ -48,7 +48,9 @@ Use `locate` for a concept or route. Ask `inspect` about an interface to see its
 | `mcp --trusted` | Also read source and refresh Markdown. When the default target matches the saved settings, the server can own the index and automatically run MSBuild and generators after saves. |
 | `mcp --trusted --allow-mutations` | Also accept explicit `sync` requests to create, refresh or fully rebuild the index. |
 
-In a trusted workspace with a matching index, the server tries to start the watcher while preparing the graph for the first tool list. An existing watcher keeps ownership. The server keeps compiler and graph data in process. A second client can ask the active watcher to refresh documents. Only trust a workspace after reviewing its build logic. Clients can select tools from their descriptions without loading a skill or server instructions.
+In a trusted workspace with a matching index, the server prepares the graph and tries to acquire the writer lease in parallel. An existing watcher keeps ownership. When this server takes the lease, clients can read the saved graph as soon as the local endpoint is listening and the graph is ready. Updates wait for the watcher to finish registering directories.
+
+The server keeps compiler and graph data in process. A second client can ask the active watcher to refresh documents. Only trust a workspace after reviewing its build logic. Clients can select tools from their descriptions without loading a skill or server instructions.
 
 On Windows x64 and Linux x64 with glibc, the native launcher can answer MCP initialization before loading the .NET runtime. With a trusted saved index, the Linux launcher also reads the impact data and asks the OS to [prefetch runtime files](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html). The managed session checks the current index and workspace identity on its own connection before serving queries.
 
