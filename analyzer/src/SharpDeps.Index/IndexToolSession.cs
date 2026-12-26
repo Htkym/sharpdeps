@@ -24,6 +24,15 @@ public sealed class IndexToolSession(string indexPath, string? overlayPath = nul
         {
             cache.PrepareImpact(reader, token);
             if (!warmup || reader.HasOverlay) return null;
+            var sid = cache.Adjacency(reader, token).ImpactSample();
+            if (sid != 0)
+            {
+                using var name = reader.Command("""
+                    SELECT full_name FROM exact_catalog WHERE sid=$sid
+                    AND length(full_name) BETWEEN 1 AND 1024 AND instr(full_name,'/')=0
+                    """, ("$sid", sid));
+                if (name.ExecuteScalar() is string symbol) return symbol;
+            }
             using var sample = reader.Command("""
                 SELECT full_name FROM exact_catalog
                 WHERE full_name IS NOT NULL AND length(full_name) BETWEEN 1 AND 1024 AND instr(full_name,'/')=0 LIMIT 1
