@@ -6,6 +6,30 @@ internal sealed class ImpactTargets(int[] bySid, List<(int Group, string Label)>
     internal readonly List<(int Group, string Label)> Labels = labels;
     internal readonly int[] Totals = [labels.Count(t => t.Group == 0), labels.Count(t => t.Group == 1), labels.Count(t => t.Group == 2)];
 
+    internal sealed record Ranked(int[] BySid, int[] LabelIds, List<(int Group, string Label)> Labels, int[] Totals);
+
+    internal Ranked Rank(CsrGraphCache graph, CancellationToken token)
+    {
+        var candidates = new List<(int Sid, int Degree, string Label)>();
+        for (var sid = 1; sid < BySid.Length; sid++)
+        {
+            if ((sid & 4095) == 0) token.ThrowIfCancellationRequested();
+            if (BySid[sid] is > 0 and var id)
+                candidates.Add((sid, graph.InDegree(sid), Labels[id - 1].Label));
+        }
+        candidates.Sort(static (a,b) => a.Degree != b.Degree
+            ? b.Degree.CompareTo(a.Degree) : string.CompareOrdinal(a.Label,b.Label));
+        var ranks = new int[BySid.Length];
+        var ids = new int[candidates.Count];
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            var sid = candidates[i].Sid;
+            ranks[sid] = i + 1;
+            ids[i] = BySid[sid] - 1;
+        }
+        return new(ranks,ids,Labels,Totals);
+    }
+
     internal byte[] Encode(long epoch)
     {
         using var stream = new MemoryStream();

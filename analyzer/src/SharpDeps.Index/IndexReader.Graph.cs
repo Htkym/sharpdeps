@@ -42,7 +42,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
     internal sealed class Cache
     {
         internal readonly Dictionary<int,Symbol> Symbols = [];
-        private ImpactTargets? impactTargets;
+        private ImpactTargets.Ranked? impactTargets;
         private readonly Dictionary<string,JsonEncodedText> encodedLabels = new(StringComparer.Ordinal);
 
         internal JsonEncodedText EncodeLabel(string label)
@@ -62,11 +62,11 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             return Graph;
         }
 
-        internal ImpactTargets PrepareImpact(IndexReader reader, CancellationToken token)
+        internal ImpactTargets.Ranked PrepareImpact(IndexReader reader, CancellationToken token)
         {
             if (impactTargets != null) return impactTargets;
-            Adjacency(reader,token);
-            return impactTargets = ImpactTargets.Read(reader, token);
+            var graph = Adjacency(reader,token);
+            return impactTargets = ImpactTargets.Read(reader, token).Rank(graph, token);
         }
 
         internal (string Path, SourceFile? File) LastEdit;
@@ -365,30 +365,26 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         var limit = Number("limit",0);
         var capacity = limit == 0 ? budget / 3 : limit;
         var distinct = new BitArray(targets.Labels.Count);
-        var level = new List<(int Id, bool Resolved, int Degree, string Label)>();
+        var level = new List<int>();
         var remainingBytes = new[] {budget,budget,budget};
         byte needed = 224;
         Graph.Impact(Seeds(), (sid,depth,resolved) =>
         {
             if (sid >= targets.BySid.Length) return;
-            var id = targets.BySid[sid] - 1;
-            if (id < 0 || distinct[id]) return;
-            var (group,label) = targets.Labels[id];
-            if ((needed & (32 << group)) != 0)
-                level.Add((id, resolved, Graph.InDegree(sid), label));
+            var rank = targets.BySid[sid] - 1;
+            if (rank < 0) return;
+            var id = targets.LabelIds[rank];
+            if (!distinct[id] && (needed & (32 << targets.Labels[id].Group)) != 0)
+                level.Add(resolved ? rank : rank + targets.LabelIds.Length);
         }, token, CompleteLevel);
 
         byte CompleteLevel()
         {
-            level.Sort(static (a,b) =>
+            level.Sort();
+            foreach (var priority in level)
             {
-                var order = b.Resolved.CompareTo(a.Resolved);
-                if (order == 0) order = b.Degree.CompareTo(a.Degree);
-                return order != 0 ? order : string.CompareOrdinal(a.Label,b.Label);
-            });
-            foreach (var (id,_,_,label) in level)
-            {
-                var group = targets.Labels[id].Group;
+                var id = targets.LabelIds[priority % targets.LabelIds.Length];
+                var (group,label) = targets.Labels[id];
                 if (distinct[id] || (needed & (32 << group)) == 0) continue;
                 distinct[id] = true;
                 if (groups[group].Count == capacity ||
