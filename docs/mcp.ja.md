@@ -98,7 +98,7 @@ sharpdeps relations LayoutEditor --to DisplayHub --root "$PWD"
 
 復元ファイルや対象の SDK がない場合、`sharpdeps sync --trusted` は Markdown、C# の宣言、明示した型への参照を `Partial` として保存し、`cli.fallbackSyntaxOnly` を返します。`dotnet restore` の後、同じコマンドで同期すると意味解析をやり直します。コードや文書に未解決の参照が残ることがあるため、JSON 応答の `coverage` を確認してください。
 
-CI では `sharpdeps sync --trusted --require-complete --json` を使います。`CompleteWithinScope` に達しなければ失敗し、直前の索引を保持します。
+CI では `sharpdeps sync --trusted --require-complete --json` を使います。構文だけの解析に切り替えずに全件を解析します。`CompleteWithinScope` に達しなければ失敗し、直前の索引を保持します。
 
 ## 旧版からの移行
 
@@ -144,7 +144,9 @@ sharpdeps mcp --index .sharpdeps/v6.sqlite
 
 `worktree-overlay` の `nodes` と `edges` は、差分を重ねた後に検索できるシンボルと、集約した関係の件数です。通常の同期では、解析で得たノードと個々の参照を数えます。作業ツリー間で入力ファイル数を比べるときは `files` を使います。
 
-メイン側の索引が更新され、`WORKTREE_BASE_CHANGED` が返ったときは、作業ツリーでもう一度同期します。作業ツリーで独立した索引を使う場合や常時監視する場合は、先に `sync --trusted --local-index` を実行してください。入れ子のソリューションを指定する場合は `--root` に絶対パスを渡します。
+メイン側の索引が更新され、`WORKTREE_BASE_CHANGED` が返ったときは、作業ツリーでもう一度同期します。入れ子のソリューションを指定する場合は `--root` に絶対パスを渡します。
+
+リンクされた作業ツリーで `watch`、`sync --upgrade`、`sync --require-complete` を使うには、独立した索引が必要です。例えば CI で全件を検査するには、`sharpdeps sync --trusted --local-index --require-complete` を実行します。共有元の索引を移行する場合は、メインの作業ツリーで `--upgrade` を指定してください。
 
 ## 照会の例
 

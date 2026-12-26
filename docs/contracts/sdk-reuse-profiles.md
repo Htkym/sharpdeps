@@ -11,7 +11,7 @@ The schema 6 index stores a compiler recipe per project variant in `projects.bui
 | Only Markdown changed | Resolve document changes against saved symbols. |
 | Reusable compiler inputs and unchanged API hash | Recompile the affected project and reuse unaffected dependents. |
 | Changed public signatures or constants | Reconsider dependent projects. |
-| Missing or incompatible recipe, changed build inputs or `--full` | Reconstruct compiler inputs through a full analysis. |
+| Missing or incompatible recipe, changed build inputs, `--full` or `--require-complete` | Reconstruct compiler inputs through a full analysis. |
 
 If an SDK or restore input is missing, look for `cli.fallbackSyntaxOnly` and `Partial` coverage. Restore the project and sync again to retry semantic analysis. Use `--require-complete` to prevent publication of partial results.
 

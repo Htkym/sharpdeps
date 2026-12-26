@@ -94,7 +94,7 @@ Run `sharpdeps doctor --json` to check the .NET 11 SDK, Roslyn assemblies, the n
 
 If restore assets or the target SDK are missing, trusted sync can save a `Partial` index with `cli.fallbackSyntaxOnly`. It includes Markdown, C# declarations and explicit type references. Run `dotnet restore` and then `sharpdeps sync --trusted` to retry semantic analysis. Check `coverage` in the JSON reply. Unresolved code or Markdown references can still limit coverage.
 
-For CI, use `sharpdeps sync --trusted --require-complete --json`. It requires `CompleteWithinScope` before publication and leaves the previous generation intact on failure.
+For CI, use `sharpdeps sync --trusted --require-complete --json`. This runs a full analysis with syntax-only fallback disabled. It requires `CompleteWithinScope` before publication and leaves the previous generation intact on failure.
 
 ## Upgrade to SharpDeps 2.1
 
@@ -136,7 +136,9 @@ A sync can return `noop`, `markdown-delta`, `tier1a-local` for a local edit, `ti
 
 ### Linked Git worktrees
 
-A worktree without a local index reads the main checkout’s default index. Run `sharpdeps sync --trusted` in the worktree to create `.sharpdeps/overlay.sqlite`. It masks removed or replaced files and stores changed symbols and edges. The main database stays read-only. Sync again if the main snapshot changes and you see `WORKTREE_BASE_CHANGED`. For an independent index or a dedicated watch process, use `sync --trusted --local-index` first. Use an absolute directory for `--root` in a nested solution.
+A worktree without a local index reads the main checkout’s default index. Run `sharpdeps sync --trusted` in the worktree to create `.sharpdeps/overlay.sqlite`. It masks removed or replaced files and stores changed symbols and edges. The main database stays read-only. Sync again if the main snapshot changes and you see `WORKTREE_BASE_CHANGED`. Use an absolute directory for `--root` in a nested solution.
+
+To run `watch`, `sync --upgrade` or `sync --require-complete` in a linked worktree, use an independent local index. For example, run `sharpdeps sync --trusted --local-index --require-complete` for a full CI check. To upgrade the shared index, run the upgrade in the main checkout.
 
 For `worktree-overlay`, `nodes` and `edges` count the searchable symbols and grouped relations in the merged view. A local sync counts all analysis nodes and individual edges, including evidence that maps to the same relation. Compare `files` across modes to track changes to workspace inputs.
 
