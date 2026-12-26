@@ -25,11 +25,12 @@ public sealed partial class McpQueryAdapter
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "relations", "description": "Use symbol and to for bidirectional shortest paths across methods, DI, HTTP and SignalR (up to 8 hops). Filter neighbors with edgeKinds to limit high fan-in. For affected tests, routes and docs use mode impact with symbols (names, #IDs or file paths).",
+            {"name": "relations", "description": "Use symbol and to for bidirectional shortest paths across methods, DI, HTTP and SignalR (up to 8 hops). Use edgeKinds to filter high fan-in neighbors. For affected tests, routes and docs use mode impact with symbols (names, #IDs or file paths) or gitDiff (trusted, e.g. main...HEAD).",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
-                "symbol": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Required unless using symbols for impact."},
+                "symbol": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Use symbol, symbols or gitDiff for impact."},
                 "mode": {"type": "string", "enum": ["neighbors", "shortest_path", "impact"]},
+                "gitDiff": {"type": "string", "minLength": 1, "maxLength": 256},
                 "symbols": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "direction": {"type": "string", "enum": ["both", "incoming", "outgoing"]},
                 "edgeKinds": {"type": "array", "minItems": 1, "maxItems": 26, "items": {"type": "string", "enum": ["implements", "inherits", "overrides", "calls", "instantiates", "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute", "binds_options", "calls_js", "serializes_polymorphic", "persists_entity"]}},
@@ -77,7 +78,7 @@ public sealed partial class McpQueryAdapter
         foreach (var argument in request.EnumerateObject())
         {
             var name = argument.Name;
-            if (name is not ("mode" or "symbol" or "symbols" or "limit")) impactFields = false;
+            if (name is not ("mode" or "symbol" or "symbols" or "gitDiff" or "limit")) impactFields = false;
             if (!fields.TryGetProperty(name, out var field))
                 throw Invalid($"Allowed {operation} fields: {string.Join(", ", fields.EnumerateObject().Select(p => p.Name))}.");
             if (!Matches(argument.Value, field))
@@ -91,12 +92,14 @@ public sealed partial class McpQueryAdapter
             var to = request.TryGetProperty("to", out _);
             var symbol = request.TryGetProperty("symbol", out _);
             var symbols = request.TryGetProperty("symbols", out _);
+            var git = request.TryGetProperty("gitDiff", out var reference);
             if (mode == "impact")
             {
-                if (symbol == symbols || !impactFields)
-                    throw Invalid("Impact accepts symbol or symbols and an optional limit.");
+                if ((symbol ? 1 : 0) + (symbols ? 1 : 0) + (git ? 1 : 0) != 1 || !impactFields ||
+                    git && reference.GetString()!.StartsWith('-'))
+                    throw Invalid("Use one of symbol, symbols or gitDiff and an optional limit. Git refs cannot start with '-'.");
             }
-            else if (!symbol || symbols || mode == "shortest_path" && !to || mode == "neighbors" && to)
+            else if (!symbol || symbols || git || mode == "shortest_path" && !to || mode == "neighbors" && to)
                 throw Invalid("Use symbol for neighbors or symbol and to for shortest_path.");
         }
         if (request.TryGetProperty("startLine", out var start) && request.TryGetProperty("endLine", out var end)

@@ -222,6 +222,8 @@ public sealed partial class IncrementalSyncTests
         Assert.Equal(["GET /prices", "GET /orders"], result.GetProperty("affectedEndpoints").Deserialize<string[]>()!);
         Assert.Equal(["Guide.md"], result.GetProperty("affectedDocs").Deserialize<string[]>()!);
         Assert.False(result.GetProperty("truncated").GetBoolean());
+        Assert.Equal(1,result.GetProperty("hops").GetProperty("Sales.Direct").GetInt32());
+        Assert.Equal(8,result.GetProperty("hops").GetProperty("Sales.Eight").GetInt32());
 
         using var session = new IndexToolSession(options.IndexPath);
         var batch = JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, mode = "impact",
@@ -251,7 +253,9 @@ public sealed partial class IncrementalSyncTests
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(compact) <= 2048);
         var preview = JsonElement.Parse(compact);
         Assert.True(preview.GetProperty("truncated").GetBoolean());
-        Assert.Contains("Sales.Direct", preview.GetProperty("affectedTests").Deserialize<string[]>()!);
+        var previewTests = preview.GetProperty("affectedTests").Deserialize<string[]>()!;
+        Assert.Contains("Sales.Direct", previewTests);
+        Assert.DoesNotContain("Sales.Eight", previewTests);
         Assert.NotEmpty(preview.GetProperty("affectedEndpoints").EnumerateArray());
         Assert.Equal(["Guide.md"], preview.GetProperty("affectedDocs").Deserialize<string[]>()!);
 
