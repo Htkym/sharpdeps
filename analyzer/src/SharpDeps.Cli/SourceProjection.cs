@@ -93,7 +93,10 @@ public static partial class CliIndexer
             || rewritten.Except(declarations.Where(o => o.Declarations!.All(d => d.SourceId == source))
                 .Select(o => o.LogicalSymbolId)).Any())) return null;
         var delta = new SourcePartition(source, input.Text.Length, prior.Length, edges, declarations)
-        { References = new(added, removed), Rewritten = rewritten, MovedLines = moved };
+        {
+            References = new(added, removed), Rewritten = rewritten, MovedLines = moved,
+            SameExternalEdges = SameExternalEdges()
+        };
         var names = delta.References.ReferenceNames().ToHashSet();
         if (names.Count != 0 && previous.Documents.Any(d => d.BindingNames == null || d.BindingNames.Any(names.Contains))) return null;
         return delta.Fits ? delta : null;
@@ -101,6 +104,16 @@ public static partial class CliIndexer
         bool InFile(SymbolDeclarationLocation d) => d.DocumentId == source;
         bool Here(CollectedEvidence e) => e.Evidence.DocumentId == source;
         bool FromFile(HarnessEdge e) => e.Evidence?.SourceId == source;
+
+        bool SameExternalEdges()
+        {
+            if (rewritten.Count == 0) return true;
+            var types = last.Nodes.Where(n => n.Kind == HarnessNodeKind.Member && n.ParentId != null)
+                .ToDictionary(n => n.Id, n => n.ParentId!);
+            bool External((string Source, string Target, string Kind, HarnessCertainty Certainty, int Line) edge)
+                => types.GetValueOrDefault(edge.Source, edge.Source) != types.GetValueOrDefault(edge.Target, edge.Target);
+            return rewritten.All(id => oldEdges[id].Where(External).SequenceEqual(newEdges[id].Where(External)));
+        }
 
         HarnessGraphEnvelope Project(CollectedEvidence[] rows, SymbolSites sites) =>
             HarnessGraphProjector.Project(workspace, graph.SnapshotId, graph.Generation, graph.Coverage,

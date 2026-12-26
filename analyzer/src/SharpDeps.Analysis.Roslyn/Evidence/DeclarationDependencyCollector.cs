@@ -67,13 +67,14 @@ public sealed class DeclarationDependencyCollector
         Attributes(owner, type.AttributeLists);
         if (type is not TypeDeclarationSyntax named) return;
         Constraints(owner, named.ConstraintClauses);
-        if (named is RecordDeclarationSyntax { ParameterList.Parameters: [var first, ..] } record)
-        {
-            var constructor = _tree.Resolver.ResolveMemberId(_tree.Model.GetDeclaredSymbol(first, _tree.Token), _tree.Variant);
-            Signature(new(id, constructor, constructor, owner.PublicSurface), null, record.ParameterList.Parameters);
-        }
-        else if (named is UnionDeclarationSyntax { ParameterList: { } cases })
+        if (named is UnionDeclarationSyntax { ParameterList: { } cases })
             Signature(owner, null, cases.Parameters);
+        else if (named.ParameterList is { Parameters: [var first, ..] } primary)
+        {
+            var parameter = _tree.Model.GetDeclaredSymbol(first, _tree.Token);
+            var constructor = _tree.Resolver.ResolveMemberId(parameter?.ContainingSymbol, _tree.Variant);
+            Signature(new(id, constructor, constructor, owner.PublicSurface), null, primary.Parameters);
+        }
         foreach (var member in named.Members) CollectMember(member, id);
     }
 

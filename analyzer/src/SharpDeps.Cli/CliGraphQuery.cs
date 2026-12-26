@@ -5,6 +5,8 @@ using Microsoft.Data.Sqlite;
 
 internal sealed partial class CliArguments
 {
+    internal string GraphTool => Command switch { "sync" => "status", "check" or "check-docs" => "check_docs", _ => Command };
+
     internal JsonElement GraphRequest()
     {
         var input = new Dictionary<string, object>();
@@ -15,6 +17,9 @@ internal sealed partial class CliArguments
             if (Many("symbol") is { } symbols) input["symbols"] = symbols;
         }
         else if (Get("symbol") is { } symbol) input["symbol"] = symbol;
+        if (Many("checks") is { } checks)
+            input["checks"] = checks.SelectMany(value => value.Split(',', StringSplitOptions.TrimEntries));
+        else if (Command == "check") input["checks"] = new[] { "docs", "cycles", "di", "routes" };
         foreach (var (option, property) in new[] { ("scope", "scope"),
             ("path-prefix", "pathPrefix"), ("direction", "direction"), ("to", "to") })
             if (Get(option) is { } value) input[property] = value;
@@ -28,7 +33,7 @@ internal sealed partial class CliArguments
             if (Has(option)) input[property] = true;
         var result = JsonSerializer.SerializeToElement(input);
         if (Command != "sync" && !Has("map"))
-            McpQueryAdapter.ValidateArguments(Command.Replace('-', '_'), result);
+            McpQueryAdapter.ValidateArguments(GraphTool, result);
         return result;
     }
 }

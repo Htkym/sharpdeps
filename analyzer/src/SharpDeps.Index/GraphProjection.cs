@@ -441,6 +441,16 @@ internal static class GraphProjection
                         ("$hits",value.Hits), ("$certainty",value.Certainty));
         }
         if (markdownOnly) return;
+        using (PhaseMetrics.Measure("projection.cycles"))
+        {
+            var cycles = new ArchitectureCycles(token);
+            foreach (var row in symbolRows)
+                if (!row.IsTest) cycles.AddSymbol(ids[row.Node.Id], row.Node.Id, nodes);
+            foreach (var ((from,to,kind),site) in ordered)
+                cycles.AddEdge(from, to, kind, site.File, site.Line, site.Hits);
+            var summary = cycles.Summary(fileIds.ToDictionary(p => p.Value, p => files[p.Key].RelativePath));
+            insert("INSERT OR REPLACE INTO meta VALUES('scc_summary_v1',$data)", ("$data",ArchitectureCycles.Encode(summary, graph.Generation)));
+        }
         if (changed == null)
         {
             using var adjacency = PhaseMetrics.Measure("projection.adjacency");

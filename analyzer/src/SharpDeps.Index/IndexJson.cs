@@ -13,6 +13,7 @@ using System.Text.Json.Serialization.Metadata;
 [JsonSerializable(typeof(ReferenceChanges))]
 [JsonSerializable(typeof(SourceEdits))]
 [JsonSerializable(typeof(SourcePartition))]
+[JsonSerializable(typeof(ArchitectureCycle[]))]
 [JsonSerializable(typeof(string[]))]
 internal partial class IndexJson : JsonSerializerContext
 {

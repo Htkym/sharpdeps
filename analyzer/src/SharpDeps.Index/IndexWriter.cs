@@ -190,6 +190,18 @@ public sealed partial class IndexWriter : IDisposable
                 {
                     if (snapshot.ContentOnly) UpdateContent();
                     else ProjectGraph();
+                    if (snapshot.SourcePartition is { Rewritten.Count: > 0, SameExternalEdges: false })
+                    {
+                        var cycles = ArchitectureCycles.Recompute(sql => IndexDatabase.Command(connection, transaction, sql),
+                            false, cancellationToken);
+                        Meta(ArchitectureCycles.Key, ArchitectureCycles.Encode(cycles, graph.Generation));
+                    }
+                    else if ((markdownOnly || snapshot.ContentOnly) && ReadMeta(ArchitectureCycles.Key) is byte[] summary
+                        && ArchitectureCycles.Current(summary, prior))
+                    {
+                        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(summary, graph.Generation);
+                        Meta(ArchitectureCycles.Key, summary);
+                    }
                 }
 
                 void UpdateContent()

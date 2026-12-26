@@ -10,7 +10,7 @@ internal sealed partial class CliArguments
         "trusted", "quiet", "json", "allow-mutations", "local-index", "full", "check",
         "impact", "map", "include-tests", "include-generated", "include-body", "check-unlinked-public-types"
     };
-    private static readonly HashSet<string> Repeated = new(StringComparer.Ordinal) { "project", "edge-kind", "query" };
+    private static readonly HashSet<string> Repeated = new(StringComparer.Ordinal) { "project", "edge-kind", "query", "checks" };
     private static readonly string[] Index =
         ["target", "configuration", "platform", "project", "tfm", "timeout-seconds", "metrics-directory", "local-index"];
     public string Command { get; private set; } = "help";
@@ -65,7 +65,7 @@ internal sealed partial class CliArguments
             "inspect" => ["query", "include-body", "include-tests", "max-chars"],
             "relations" => ["impact", "git-diff", "map", "symbol", "direction", "edge-kind", "depth", "to", "include-tests", "limit"],
             "read" => ["target", "start-line", "end-line", "include-generated", "max-chars"],
-            "check-docs" => ["path-prefix", "check-unlinked-public-types"],
+            "check" or "check-docs" => ["checks", "path-prefix", "check-unlinked-public-types"],
             _ => throw new CliFailure("COMMAND_UNKNOWN", 2)
         });
         for (var i = 1; i < args.Length; i++)

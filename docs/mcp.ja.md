@@ -143,6 +143,19 @@ CLI の `check-docs` は MCP の `check_docs` に対応します。MCP の `sync
 
 `[stale-lines]` が付いた行番号は引用前に確認してください。信頼済みの作業ディレクトリでは、`read` と `inspect` が編集後の C# や Razor の宣言を探します。`dirty-remapped` が表示された場合、ソースの行番号は現在のものですが、呼び出し元の情報は再同期するまで変わりません。
 
+### 依存関係と文書を検査する
+
+`sharpdeps check` は 4 項目をすべて検査します。CLI の `sharpdeps check-docs` と MCP の `check_docs` は、既定では `docs` だけを検査します。循環依存と DI の登録をまとめて調べるには、`sharpdeps check --checks cycles,di` を実行するか、MCP の `check_docs` に `{"checks":["cycles","di"]}` を渡してください。
+
+| 検査 | 確認する内容 |
+| --- | --- |
+| `docs` | `broken_link` と `unresolved_symbol` は、リンク切れや未解決のシンボル参照がある Markdown の位置と参照先を示します。 |
+| `cycles` | `cycle_project` と `cycle_namespace` は、循環経路と、その強連結成分の中で参照回数が最も少ない依存関係を示します。 |
+| `di` | `di_captive_dependency` は、シングルトンやホステッドサービスがスコープ付きサービスを直接保持する箇所を示します。`di_unregistered_interface` は、注入先があっても索引に登録が見当たらないインターフェイスを示します。 |
+| `routes` | `unlinked_route` と `unlinked_options` は、Markdown からの参照が索引にないルートやオプション型を示します。 |
+
+DI の検査は、索引に保存した登録箇所と注入箇所を使います。サービスの有効期間を変更する前に、実行時の条件と登録キーを確認してください。検査結果には最大 100 件の指摘と合計件数を表示します。
+
 ### 変更後に実行するテストを選ぶ
 
 CLI の `relations --impact` に対応する MCP の引数は `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` です。変更したシンボルやファイルを起点に、最大 8 ホップまで依存関係を逆にたどります。

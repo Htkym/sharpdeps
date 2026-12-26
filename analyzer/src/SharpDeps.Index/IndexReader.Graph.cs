@@ -629,6 +629,15 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
     private void CheckDocs()
     {
         var prefix = Text("pathPrefix");
+        var checks = Terms("checks").ToHashSet(StringComparer.Ordinal);
+        var issues = checks.Count == 0 || checks.Contains("docs") ? DocumentationIssues(prefix) : 0;
+        foreach (var issue in ArchitectureChecker.Check(reader, checks, prefix, token))
+            if (++issues <= 100) output.AppendLine(issue);
+        output.AppendLine($"issues: {issues}");
+    }
+
+    private int DocumentationIssues(string prefix)
+    {
         using var command = reader.Command("""
             SELECT path,line,raw_target,status FROM doc_links d JOIN all_files f ON d.doc_file_id=f.file_id
             WHERE d.status<>1 AND instr(path,$prefix)=1 ORDER BY path,line
@@ -646,6 +655,6 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                 if (!Graph.Adjacent(id,"incoming").Any(e => e.Kind is 16 or 17) && Allowed(Get(id)) &&
                     Get(id).Path.StartsWith(prefix,StringComparison.Ordinal) && ++issues <= 100)
                     output.AppendLine($"unlinked {Get(id)}");
-        output.AppendLine($"issues: {issues}");
+        return issues;
     }
 }

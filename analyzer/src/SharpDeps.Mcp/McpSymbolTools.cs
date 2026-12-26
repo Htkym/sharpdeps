@@ -50,6 +50,7 @@ public sealed partial class McpQueryAdapter
             }, "additionalProperties": false, "required": ["targets"]}},
             {"name": "check_docs", "description": "Check Markdown links and symbols.",
              "inputSchema": {"type": "object", "properties": {
+                "checks": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "enum": ["docs", "cycles", "di", "routes"]}},
                 "pathPrefix": {"type": "string", "minLength": 1, "maxLength": 1024},
                 "checkUnlinkedPublicTypes": {"type": "boolean"}
             }, "additionalProperties": false}},
