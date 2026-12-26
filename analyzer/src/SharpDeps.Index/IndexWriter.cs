@@ -338,7 +338,7 @@ public sealed partial class IndexWriter : IDisposable
 
                 if (snapshot.DeferredNodeCount.HasValue || parts.Markdown != null &&
                     (parts.MarkdownInputs != null || Scalar("SELECT 1 FROM meta WHERE key='markdown_inputs'") != null))
-                    Meta("source_header", EvidenceParts.Header(snapshot, cancellationToken));
+                    Meta("source_header", EvidenceParts.Header(snapshot, sameInputs, cancellationToken));
                 if (parts.Code != null || snapshot.ContentOnly && previous!.EditProofs != snapshot.EditProofs)
                 {
                     if (snapshot.EditProofs is { } proofs && (proofs.Files.Count > 0 || proofs.Owners.Count > 0))

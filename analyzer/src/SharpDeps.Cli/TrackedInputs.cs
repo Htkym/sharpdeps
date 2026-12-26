@@ -1,14 +1,40 @@
 namespace SharpDeps.Cli;
 
 using System.Buffers.Binary;
+using System.IO.Enumeration;
 
 public static partial class CliIndexer
 {
+    internal readonly record struct ScannedEntry(string FullName, FileAttributes Attributes, long Length, long MtimeNs)
+    {
+        internal bool Exists => Attributes != (FileAttributes)(-1) && (Attributes & FileAttributes.Directory) == 0;
+
+        internal static ScannedEntry From(FileInfo file) => file.Exists
+            ? new(file.FullName, file.Attributes, file.Length, (file.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100)
+            : new(file.FullName, (FileAttributes)(-1), 0, 0);
+    }
+
+    private static readonly EnumerationOptions ScanOptions = new()
+    {
+        AttributesToSkip = 0, IgnoreInaccessible = false, BufferSize = 64 * 1024
+    };
+
+    private static FileSystemEnumerable<ScannedEntry> ScanDirectory(string path) =>
+        new(path, static (ref FileSystemEntry entry) => new(entry.ToFullPath(), entry.Attributes,
+            entry.Length, (entry.LastWriteTimeUtc.UtcTicks - DateTime.UnixEpoch.Ticks) * 100), ScanOptions);
+
+    internal readonly record struct GitIndexStamp(long ByteLength, long MtimeNs, string Digest);
+    internal readonly record struct GitInputsStamp(GitIndexStamp Index, GitIndexStamp Config)
+    {
+        internal string Digest => Index.Digest + Config.Digest;
+    }
+
     internal sealed record Inventory(string[] Paths, bool Git, string? TrackedKey = null,
-        Dictionary<string, FileInfo>? Entries = null, Dictionary<string, long>? DirectoryTimes = null)
+        Dictionary<string, ScannedEntry>? Entries = null, Dictionary<string, long>? DirectoryTimes = null,
+        GitInputsStamp? Stamp = null)
     {
         internal Inventory Confirm(string root, string? expected, CancellationToken token)
-            => !Git || Entries == null || TrackedKey == expected ? this : GitInventory(root, token);
+            => !Git || Entries == null || TrackedKey == expected ? this : GitInventory(root, token, Stamp);
 
         internal string[] MarkdownPaths(string root, string indexPath, string? expected, CancellationToken token)
         {
@@ -26,7 +52,7 @@ public static partial class CliIndexer
     private static void VerifyMembership(CliIndexOptions options, SyncPlan plan,
         IReadOnlyDictionary<string, long> external, CancellationToken token)
     {
-        if (!IncrementalSyncPlanner.ExternalUnchanged(external))
+        if (!IncrementalSyncPlanner.ExternalUnchanged(external, plan.MarkdownOnly ? options.Root : null))
             throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
         if (plan.VerifyChanges != null)
         {
@@ -34,7 +60,7 @@ public static partial class CliIndexer
             return;
         }
         if (plan.DirectoryTimes is { } times &&
-            (plan.TrackedKey == null || GitStamp(options.Root) is { } stamp && plan.TrackedKey.StartsWith(stamp, StringComparison.Ordinal)) &&
+            (plan.TrackedKey == null || GitStamp(options.Root, plan.Stamp) is { } stamp && plan.TrackedKey.StartsWith(stamp.Digest, StringComparison.Ordinal)) &&
             IncrementalSyncPlanner.ExternalUnchanged(times))
             return;
         var paths = WalkInputs(options.Root, options.IndexPath, token, null);
@@ -43,13 +69,13 @@ public static partial class CliIndexer
             throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
     }
 
-    private static Inventory GitInventory(string root, CancellationToken token)
+    private static Inventory GitInventory(string root, CancellationToken token, GitInputsStamp? prior = null)
     {
-        var stamp = GitStamp(root);
+        var stamp = GitStamp(root, prior);
         var paths = GitPaths(root, token, stamp == null ? null : () => stamp = null)
             .Where(Included).Distinct(StringComparer.Ordinal).ToArray();
-        if (stamp != null && stamp == GitStamp(root))
-            return new(paths, true, Fingerprint(stamp, paths.Order(StringComparer.Ordinal)));
+        if (stamp is { } before && GitStamp(root, before) is { } after && before.Digest == after.Digest)
+            return new(paths, true, Fingerprint(after.Digest, paths.Order(StringComparer.Ordinal)), Stamp: after);
         return new(paths, true);
     }
 
@@ -59,7 +85,7 @@ public static partial class CliIndexer
     private static string Fingerprint(string stamp, IEnumerable<string> sortedPaths)
         => stamp + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0', sortedPaths))));
 
-    private static string? GitStamp(string root)
+    private static GitInputsStamp? GitStamp(string root, GitInputsStamp? prior = null)
     {
         try
         {
@@ -72,17 +98,29 @@ public static partial class CliIndexer
                 return null;
             var index = CliPaths.InRoot(root, ".git/index");
             var config = CliPaths.InRoot(root, ".git/config");
-            if (!File.Exists(index) || !File.Exists(config) || File.Exists(Path.Combine(git, "index.lock"))
+            if (Path.Exists(Path.Combine(git, "index.lock"))
                 || File.Exists(Path.Combine(root, ".gitmodules")) || File.Exists(Path.Combine(git, "commondir"))
                 || Directory.EnumerateFiles(git, "sharedindex.*").Any()) return null;
-            return Digest(index, 64 * 1024 * 1024, indexFile: true) + Digest(config, 65536);
+            var current = new GitInputsStamp(Capture(index, 64 * 1024 * 1024, prior?.Index, true),
+                Capture(config, 65536, prior?.Config, false));
+            return Path.Exists(Path.Combine(git, "index.lock")) ? null : current;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or CliFailure) { return null; }
 
-        static string Digest(string path, int limit, bool indexFile = false)
+        static GitIndexStamp Capture(string path, int limit, GitIndexStamp? prior, bool indexFile)
         {
+            var info = ScannedEntry.From(new FileInfo(path));
+            if (!info.Exists || info.Length > limit) throw new IOException();
+            if (prior is { } cached && cached.ByteLength == info.Length && cached.MtimeNs == info.MtimeNs) return cached;
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (file.Length > limit) throw new IOException();
+            if (file.Length != info.Length) throw new IOException();
+            var digest = Digest(file, indexFile);
+            if (info != ScannedEntry.From(new FileInfo(path))) throw new IOException();
+            return new(info.Length, info.MtimeNs, digest);
+        }
+
+        static string Digest(FileStream file, bool indexFile)
+        {
             if (!indexFile) return Convert.ToHexStringLower(SHA256.HashData(file));
             var bytes = new byte[file.Length];
             file.ReadExactly(bytes);
@@ -116,37 +154,38 @@ public static partial class CliIndexer
     private static Inventory? TrackedInventory(string root, CancellationToken token)
     {
         if (GitStamp(root) is not { } stamp) return null;
-        var files = new Dictionary<string, FileInfo>(StringComparer.Ordinal);
+        var files = new Dictionary<string, ScannedEntry>(StringComparer.Ordinal);
         var times = new Dictionary<string, long>(PathComparer);
         var options = new ParallelOptions { CancellationToken = token };
-        var dirs = new List<DirectoryInfo> { new(root) };
+        var dirs = new List<(string Path, long Mtime)> { (root, IncrementalSyncPlanner.Timestamp(root)) };
         var remaining = MaximumWalkEntries;
         try
         {
             while (dirs.Count != 0)
             {
-                var pending = new List<DirectoryInfo>();
+                var pending = new List<(string Path, long Mtime)>();
                 Parallel.ForEach(dirs, options, dir =>
                 {
-                    var timestamp = (dir.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100;
-                    var names = new List<FileInfo>();
-                    var subdirs = new List<DirectoryInfo>();
-                    foreach (var entry in dir.EnumerateFileSystemInfos())
+                    var names = new List<ScannedEntry>();
+                    var subdirs = new List<(string, long)>();
+                    foreach (var entry in ScanDirectory(dir.Path))
                     {
                         token.ThrowIfCancellationRequested();
-                        if (Interlocked.Decrement(ref remaining) < 0 || !OperatingSystem.IsWindows() && entry.Name.Contains('\\') ||
-                            entry.Name.Equals(".git", StringComparison.OrdinalIgnoreCase) && dir.FullName != root ||
+                        var name = Path.GetFileName(entry.FullName.AsSpan());
+                        if (Interlocked.Decrement(ref remaining) < 0 || !OperatingSystem.IsWindows() && name.Contains('\\') ||
+                            name.Equals(".git", StringComparison.OrdinalIgnoreCase) && dir.Path != root ||
                             (entry.Attributes & FileAttributes.ReparsePoint) != 0)
                             throw new IOException();
-                        if (entry is DirectoryInfo child)
+                        if ((entry.Attributes & FileAttributes.Directory) != 0)
                         {
-                            if (!ExcludedDirectories.Contains(child.Name)) subdirs.Add(child);
+                            if (!ExcludedDirectories.GetAlternateLookup<ReadOnlySpan<char>>().Contains(name))
+                                subdirs.Add((entry.FullName, entry.MtimeNs));
                         }
-                        else if (entry is FileInfo file && IsInput(file.FullName)) names.Add(file);
+                        else if (IsInput(entry.FullName)) names.Add(entry);
                     }
                     lock (pending)
                     {
-                        times.Add(dir.FullName, timestamp);
+                        times.Add(dir.Path, dir.Mtime);
                         pending.AddRange(subdirs);
                         foreach (var file in names)
                             files.Add(string.Create(file.FullName.Length - root.Length - 1, file.FullName, static (destination, name) =>
@@ -161,8 +200,8 @@ public static partial class CliIndexer
         }
         catch (AggregateException error) when (error.Flatten().InnerExceptions.All(e => e is IOException or UnauthorizedAccessException))
         { return null; }
-        if (stamp != GitStamp(root)) return null;
+        if (GitStamp(root, stamp) is not { } after || after.Digest != stamp.Digest) return null;
         var paths = files.Keys.Order(StringComparer.Ordinal).ToArray();
-        return new(paths, true, Fingerprint(stamp, paths), files, times);
+        return new(paths, true, Fingerprint(after.Digest, paths), files, times, after);
     }
 }

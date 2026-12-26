@@ -215,6 +215,25 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task MarkdownDeltaDefersExternalReferenceChecksUntilTheNextCodeScan()
+    {
+        using var writer = await RestoreAndOpenWriterAsync();
+        var original = await PublishInitialAsync(writer, token);
+        var external = new Dictionary<string, long> { [Root + ".dll"] = 0 };
+        SyncPlan Scan() => IncrementalSyncPlanner.Scan(options, original.Snapshot.Files,
+            original.Snapshot.Graph.Generation, original.Snapshot.OptionsHash, external, token);
+        Assert.True(Scan().Rebuild);
+        File.AppendAllText(GuidePath, "\n## Changed\n");
+        Assert.True(Scan().MarkdownOnly);
+        var assets = Path.Combine(Root, "App", "obj", "project.assets.json");
+        external[assets] = 0;
+        Assert.True(Scan().Rebuild);
+        external.Remove(assets);
+        File.AppendAllText(AppSourcePath, "\n");
+        Assert.True(Scan().Rebuild);
+    }
+
+    [Fact]
     public async Task StandaloneSyncRechecksUnreportedSourceEditsBeforePublishingMarkdown()
     {
         await Restore(token);
