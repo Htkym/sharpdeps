@@ -27,6 +27,7 @@ internal sealed class CsrGraphCache
     private const byte FollowOutgoing = 1, ContainsMembers = 2, SelfImplements = 4;
     private const byte OutgoingChange = 8, IncomingChange = 16;
     private readonly byte[] impactDirections;
+    private bool hasMasks;
     private byte[]? changes;
     private const int MaximumEdges = MaximumCollectionItems * 2;
     private readonly Dictionary<int,List<Edge>> outgoingChanges = [], incomingChanges = [];
@@ -49,16 +50,21 @@ internal sealed class CsrGraphCache
         largeCounts = previous.largeCounts;
         BaseEpoch = previous.BaseEpoch;
         tests = flags;
+        hasMasks = previous.hasMasks;
     }
 
     internal static CsrGraphCache Load(IndexReader reader, CancellationToken token, CsrGraphCache? previous = null)
     {
         token.ThrowIfCancellationRequested();
-        var flags = ReadFlags(reader,token);
+
         CsrGraphCache graph;
         using (var query = reader.Command($"""
             SELECT CAST(b.value AS INTEGER),
-                CASE WHEN CAST(b.value AS INTEGER)<>$previous THEN g.value END
+                CASE WHEN CAST(b.value AS INTEGER)<>$previous THEN g.value END,
+                CASE WHEN CAST(b.value AS INTEGER)<>$previous THEN
+                    (SELECT value FROM main.meta WHERE key='csr_index_v2' AND typeof(value)='blob'
+                        AND length(value) BETWEEN 24 AND {MaximumSid * 10 + MaximumEdges * 4 + 64}) END,
+                (SELECT value FROM meta WHERE key='csr_tests' AND length(value)<={MaximumSid / 8 + 1})
             FROM meta b,meta g WHERE b.key='csr_base' AND g.key='csr_rows' AND typeof(g.value)='blob'
                 AND length(g.value) BETWEEN {sizeof(int)} AND {MaximumEdges * 12 + sizeof(int)}
             """, ("$previous",previous?.BaseEpoch ?? 0)))
@@ -69,16 +75,23 @@ internal sealed class CsrGraphCache
                 using var count = reader.Command("SELECT count(*) FROM edges");
                 var length = (long)count.ExecuteScalar()!;
                 if (length > MaximumEdges) throw Invalid();
-                return new(PackOrdered((int)length, ReadEdges("edges")), token, flags);
+                return new(PackOrdered((int)length, ReadEdges("edges")), token, ReadFlags(reader,token));
             }
             var epoch = row.GetInt64(0);
             if (epoch < 1 || epoch > reader.Generation) throw Invalid();
+            var flags = row[3] is byte[] bits ? new BitArray(bits) : ReadFlags(reader,token);
             if (previous?.BaseEpoch == epoch)
             {
                 graph = new(previous,flags);
                 PhaseMetrics.Count("query.csr-reused",1);
             }
-            else graph = new((byte[])row[1],token,flags) { BaseEpoch = epoch };
+            else
+            {
+                var data = (byte[])row[1];
+                graph = row[2] is byte[] saved && TryLoad(data, saved, flags, epoch, token) is { } indexed
+                    ? indexed : new(data,token,flags) { BaseEpoch = epoch };
+            }
+            graph.hasMasks &= epoch == reader.Generation && !reader.HasOverlay;
         }
         var countChanges = 0;
         var maximum = 0;
@@ -91,6 +104,7 @@ internal sealed class CsrGraphCache
         }
         if (maximum != 0)
         {
+            graph.hasMasks = false;
             graph.changes = new byte[maximum + 1];
             foreach (var id in graph.outgoingChanges.Keys) graph.changes[id] |= OutgoingChange;
             foreach (var id in graph.incomingChanges.Keys) graph.changes[id] |= IncomingChange;
@@ -174,7 +188,7 @@ internal sealed class CsrGraphCache
             | ((ulong)(edge.Certainty - 1) << CertaintyShift) | ((ulong)hits << HitsShift);
     }
 
-    internal CsrGraphCache(byte[] data, CancellationToken token, BitArray? flags = null)
+    internal CsrGraphCache(byte[] data, CancellationToken token, BitArray? flags = null, int capacity = 0)
     {
         this.data = data;
         if (data.Length < sizeof(int) || data.Length % sizeof(int) != 0) throw Invalid();
@@ -183,7 +197,6 @@ internal sealed class CsrGraphCache
         incoming = new int[length];
         var edges = Edges;
         var extra = MemoryMarshal.Cast<byte,int>(data.AsSpan(sizeof(int) + sizeof(ulong) * length));
-        var capacity = 0;
         foreach (var edge in edges)
             capacity = Math.Max(capacity, Math.Max(Source(edge), Target(edge)));
         if (capacity > MaximumSid) throw Invalid();
@@ -224,6 +237,96 @@ internal sealed class CsrGraphCache
         for (var i = length - 1; i >= 0; i--) incoming[--reverse[Target(edges[i])]] = i;
     }
 
+    internal static byte[] BuildIndex(byte[] rows, byte[] flags, ImpactTargets targets, long epoch, CancellationToken token)
+    {
+        var graph = new CsrGraphCache(rows, token, new BitArray(flags), targets.BySid.Length - 1);
+        var mask = graph.impactDirections;
+        for (var sid = 1; sid < targets.BySid.Length; sid++)
+            if (targets.BySid[sid] is > 0 and var id)
+                mask[sid] |= (byte)(32 << targets.Labels[id - 1].Group);
+        var edges = graph.Edges;
+        var next = new byte[mask.Length];
+        for (var depth = 0; depth <= 8; depth++)
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var edge in edges)
+                if (Kind(edge) == 20) mask[Source(edge)] |= (byte)(mask[Target(edge)] & 224);
+            if (depth == 8) break;
+            mask.CopyTo(next, 0);
+            foreach (var edge in edges)
+            {
+                var kind = Kind(edge);
+                if (kind is 18 or 21 or 22) continue;
+                var src = Source(edge);
+                var dst = Target(edge);
+                next[dst] |= (byte)(mask[src] & 224);
+                if (kind is 1 or 3 or 11) next[src] |= (byte)(mask[dst] & 224);
+            }
+            if (mask.AsSpan().SequenceEqual(next)) break;
+            (mask,next) = (next,mask);
+        }
+        using var stream = new MemoryStream(24 + (graph.forward.Length * 2 + edges.Length) * 4 + mask.Length + flags.Length);
+        using var writer = new BinaryWriter(stream);
+        writer.Write("CSI2"u8);
+        writer.Write(epoch);
+        writer.Write(mask.Length - 1);
+        writer.Write(edges.Length);
+        writer.Write(flags.Length);
+        writer.Write(MemoryMarshal.AsBytes(graph.forward.AsSpan()));
+        writer.Write(MemoryMarshal.AsBytes(graph.reverse.AsSpan()));
+        writer.Write(MemoryMarshal.AsBytes(graph.incoming.AsSpan()));
+        writer.Write(mask);
+        writer.Write(flags);
+        return stream.ToArray();
+    }
+
+    private CsrGraphCache(byte[] rows, BitArray flags, int[] outgoing, int[] inbound, int[] indices, byte[] directions)
+    {
+        data = rows;
+        tests = flags;
+        forward = outgoing;
+        reverse = inbound;
+        incoming = indices;
+        impactDirections = directions;
+        hasMasks = true;
+    }
+
+    internal static CsrGraphCache? TryLoad(byte[] rows, byte[] index, BitArray flags, long epoch, CancellationToken token)
+    {
+        if (index.Length < 24 || rows.Length < 4 || !index.AsSpan(0,4).SequenceEqual("CSI2"u8) ||
+            MemoryMarshal.Read<long>(index.AsSpan(4)) != epoch) return null;
+        var header = MemoryMarshal.Cast<byte,int>(index.AsSpan(12,12));
+        var maximum = header[0];
+        var count = header[1];
+        var bytes = header[2];
+        if (maximum is < 0 or > MaximumSid || count is < 0 or > MaximumEdges || bytes is < 0 or > MaximumSid / 8 + 1 ||
+            count != MemoryMarshal.Read<int>(rows) || rows.Length != 4 + 8 * count ||
+            index.Length != 24 + (maximum + 2) * 8 + count * 4 + maximum + 1 + bytes) return null;
+        var arrays = MemoryMarshal.Cast<byte,int>(index.AsSpan(24));
+        var forward = arrays[..(maximum + 2)];
+        var reverse = arrays.Slice(maximum + 2, maximum + 2);
+        var incoming = arrays.Slice((maximum + 2) * 2, count);
+        if (forward[0] != 0 || reverse[0] != 0 || forward[^1] != count || reverse[^1] != count) return null;
+        for (var i = 1; i < forward.Length; i++)
+            if (forward[i] < forward[i - 1] || reverse[i] < reverse[i - 1]) return null;
+        var edges = MemoryMarshal.Cast<byte,ulong>(rows.AsSpan(4));
+        for (var i = 0; i < count; i++)
+        {
+            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+            var edge = edges[i];
+            var source = Source(edge);
+            var offset = incoming[i];
+            if ((uint)offset >= (uint)count || (edge >> HitsShift) == 0 ||
+                source < 1 || source > maximum || i < forward[source] || i >= forward[source + 1] ||
+                Kind(edge) < 1 || Kind(edge) >= GraphProjection.Kinds.Length) return null;
+            var target = Target(edges[offset]);
+            if (target < 1 || target > maximum || i < reverse[target] || i >= reverse[target + 1] ||
+                i > reverse[target] && incoming[i - 1] >= offset) return null;
+        }
+        var mask = index.AsSpan(index.Length - maximum - 1 - bytes, maximum + 1);
+        return new(rows, flags, forward.ToArray(), reverse.ToArray(), incoming.ToArray(), mask.ToArray()) { BaseEpoch = epoch };
+    }
+
     private static int Source(ulong edge) => (int)edge & IdMask;
     private static int Target(ulong edge) => (int)(edge >> IdBits) & IdMask;
     private static int Kind(ulong edge) => (int)(edge >> KindShift) & KindMask;
@@ -248,24 +351,28 @@ internal sealed class CsrGraphCache
         private readonly List<Edge>? delta = graph.Changed(sid, inbound ? IncomingChange : OutgoingChange)
             ? (inbound ? graph.incomingChanges : graph.outgoingChanges)[sid] : null;
 
-        internal bool Next(out int other, out int kind)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        internal bool Next(ReadOnlySpan<ulong> rows, out int other, out int kind, out bool resolved)
         {
             if (delta != null && j < delta.Count)
             {
                 var found = Next(out var edge);
                 other = inbound ? edge.Source : edge.Target;
                 kind = edge.Kind;
+                resolved = edge.Certainty == 1;
                 return found;
             }
             if (i >= end)
             {
                 other = kind = 0;
+                resolved = false;
                 return false;
             }
-            var packed = graph.Edges[inbound ? graph.incoming[i] : i];
+            var packed = rows[inbound ? graph.incoming[i] : i];
             i++;
             other = inbound ? Source(packed) : Target(packed);
             kind = Kind(packed);
+            resolved = ((packed >> CertaintyShift) & 1) == 0;
             return true;
         }
 
@@ -295,53 +402,80 @@ internal sealed class CsrGraphCache
     }
 
     internal void Impact(IEnumerable<int> roots, Action<int> reached, CancellationToken token)
+        => Impact(roots, (sid,_,_) => reached(sid), token);
+
+    internal void Impact(IEnumerable<int> roots, Action<int,int,bool> reached, CancellationToken token,
+        Func<byte>? neededMask = null)
     {
-        const byte via = 1, direct = 2, members = 4;
+        const byte resolvedMembers = 1, direct = 2, members = 4, certain = 8;
         var seen = Interlocked.Exchange(ref spareSeen, null) ?? new byte[forward.Length];
         var queue = Interlocked.Exchange(ref spareQueue, null) ?? new ImpactStep[256];
         var count = 0;
-        foreach (var root in roots) Visit(root, true);
-        var start = 0;
-        for (var depth = 0; depth <= 8 && start < count; depth++)
+        var nextDepth = 0;
+        var needed = neededMask?.Invoke() ?? 224;
+        var prune = hasMasks && neededMask != null;
+        try
         {
-            var end = count;
-            for (; start < end; start++)
+            var rows = Edges;
+            foreach (var root in roots) Visit(root, true, false, true);
+            var start = 0;
+            for (var depth = 0; depth <= 8 && start < count && needed != 0; depth++)
             {
-                token.ThrowIfCancellationRequested();
-                var (id, viaImplementation, first) = queue[start];
-                if (first) reached(id);
-                if (depth == 8) continue;
-                for (var side = HasOutgoing(id, first ? FollowOutgoing : SelfImplements) ? 0 : 1; side <= 1; side++)
+                var end = count;
+                for (var i = start; i < end; i++)
                 {
-                    var cursor = new Cursor(this,id,side == 1);
-                    while (cursor.Next(out var other, out var kind))
+                    token.ThrowIfCancellationRequested();
+                    var step = queue[i];
+                    if (step.First) reached(step.Sid, depth, (seen[step.Sid] & certain) != 0);
+                }
+                token.ThrowIfCancellationRequested();
+                needed = neededMask?.Invoke() ?? 224;
+                if (depth == 8 || needed == 0) break;
+                nextDepth = depth + 1;
+                for (; start < end; start++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var (id, viaImplementation, first) = queue[start];
+                    if (Skip(id)) continue;
+                    var resolved = (seen[id] & certain) != 0;
+                    for (var side = HasOutgoing(id, first ? FollowOutgoing : SelfImplements) ? 0 : 1; side <= 1; side++)
                     {
-                        if (!first && kind is not (1 or 3 or 20)) continue;
-                        if (side == 0 && other != id)
+                        var cursor = new Cursor(this,id,side == 1);
+                        while (cursor.Next(rows, out var other, out var kind, out var edgeResolved))
                         {
-                            if (kind is 1 or 3 or 11) Visit(other, false, kind != 11);
-                            continue;
+                            if (!first && kind is not (1 or 3 or 20)) continue;
+                            if (side == 0 && other != id)
+                            {
+                                if (kind is 1 or 3 or 11) Visit(other, false, kind != 11, resolved && edgeResolved);
+                                continue;
+                            }
+                            if (side == 1 && other == id || kind is 18 or 21 or 22 ||
+                                viaImplementation && kind is 1 or 3) continue;
+                            Visit(other, kind is 1 or 2 or 14 or 15 or >= 23,
+                                kind is >= 6 and <= 10 || viaImplementation && kind == 20, resolved && edgeResolved);
                         }
-                        if (side == 1 && other == id || kind is 18 or 21 or 22 ||
-                            viaImplementation && kind is 1 or 3) continue;
-                        Visit(other, kind is 1 or 2 or 14 or 15 or >= 23,
-                            kind is >= 6 and <= 10 || viaImplementation && kind == 20);
                     }
                 }
             }
         }
+        finally
+        {
+            for (var k = 0; k < count; k++) seen[queue[k].Sid] = 0;
+            Volatile.Write(ref spareSeen, seen);
+            Volatile.Write(ref spareQueue, queue);
+        }
 
-        Array.Clear(seen);
-        Volatile.Write(ref spareSeen, seen);
-        Volatile.Write(ref spareQueue, queue);
+        bool Skip(int id)
+            => prune && id < impactDirections.Length && (impactDirections[id] & needed) == 0;
 
         bool HasOutgoing(int id, byte direction)
             => id < impactDirections.Length && (impactDirections[id] & direction) != 0 ||
                 Changed(id,OutgoingChange);
 
-        void Visit(int id, bool includeMembers, bool viaImplementation = false)
+        void Visit(int id, bool includeMembers, bool viaImplementation, bool resolved)
         {
             if (id is < 1 or > MaximumSid) throw Invalid();
+            if (Skip(id)) return;
             if (id >= seen.Length) Array.Resize(ref seen, Math.Max(id + 1, seen.Length * 2));
             var state = seen[id];
             if (state == 0 || !viaImplementation && (state & direct) == 0)
@@ -349,13 +483,17 @@ internal sealed class CsrGraphCache
                 if (count == queue.Length) Array.Resize(ref queue, count * 2);
                 queue[count++] = new(id,viaImplementation,state == 0);
             }
-            seen[id] |= viaImplementation ? via : direct;
-            if (!includeMembers || (state & members) != 0) return;
+            if (!viaImplementation) seen[id] |= direct;
+            if (state == 0) seen[id] |= (byte)(nextDepth << 4);
+            if (resolved && seen[id] >> 4 == nextDepth) seen[id] |= certain;
+            if (!includeMembers || (state & (resolved ? resolvedMembers : members)) != 0) return;
             seen[id] |= members;
+            if (resolved) seen[id] |= resolvedMembers;
             if (!HasOutgoing(id, ContainsMembers)) return;
+            var rows = Edges;
             var cursor = new Cursor(this,id,false);
-            while (cursor.Next(out var other, out var kind))
-                if (kind == 20) Visit(other,false);
+            while (cursor.Next(rows, out var other, out var kind, out var edgeResolved))
+                if (kind == 20) Visit(other,false,false,resolved && edgeResolved);
         }
     }
 

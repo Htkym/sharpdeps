@@ -10,6 +10,7 @@ namespace SharpDeps.Analysis.Roslyn;
 /// </remarks>
 public static class SemanticEnvironment
 {
+    private static readonly Lock registrationGate = new();
     private static Microsoft.Build.Locator.VisualStudioInstance? registeredInstance;
 
     internal static string? RegisteredSdkPath => registeredInstance?.MSBuildPath;
@@ -29,6 +30,7 @@ public static class SemanticEnvironment
         failureReason = null;
         try
         {
+            using var registration = registrationGate.EnterScope();
             if (!Microsoft.Build.Locator.MSBuildLocator.IsRegistered)
             {
                 var selected = Microsoft.Build.Locator.MSBuildLocator.QueryVisualStudioInstances(

@@ -289,6 +289,34 @@ public sealed partial class IndexWriter : IDisposable
                 Meta("workspace_root", CanonicalRoot);
                 Meta("updated_utc", DateTimeOffset.UtcNow.ToString("o"));
                 Meta("state_epoch", graph.Generation);
+                if (changed == null || ReadMeta("catalog_verified_epoch") == null)
+                {
+                    foreach (var table in new[] { "symbols", "exact_catalog" })
+                        foreach (var operation in new[] { "INSERT", "DELETE" })
+                            Execute($"""
+                                CREATE TRIGGER IF NOT EXISTS verify_{table}_{operation} AFTER {operation} ON {table}
+                                BEGIN DELETE FROM meta WHERE key IN ('catalog_verified_epoch','impact_targets_v1'); END;
+                                """);
+                    Execute("""
+                        CREATE TRIGGER IF NOT EXISTS impact_path AFTER UPDATE OF path ON files
+                        BEGIN DELETE FROM meta WHERE key='impact_targets_v1'; END;
+                        CREATE TRIGGER IF NOT EXISTS impact_symbol AFTER UPDATE OF kind,file_id,full_name,sid ON symbols
+                        BEGIN DELETE FROM meta WHERE key='impact_targets_v1'; END;
+                        """);
+                    var count = (long)Scalar("SELECT count(*) FROM symbols")!;
+                    if (Scalar("SELECT count(*) FROM exact_catalog") is not long entries || entries != count)
+                        throw InvalidSnapshot("Document lookup data is incomplete.");
+                    Meta("catalog_verified_epoch", $"{graph.Generation}:{count}");
+                }
+                else Execute("UPDATE meta SET value=$epoch || substr(value,instr(value,':')) WHERE key='catalog_verified_epoch'",
+                    ("$epoch",graph.Generation));
+                if (snapshot.Overlay == null)
+                {
+                    var targets = ImpactTargets.Collect(sql => IndexDatabase.Command(connection, transaction, sql), cancellationToken);
+                    Meta("impact_targets_v1", targets.Encode(graph.Generation));
+                    if (changed == null && ReadMeta("csr_rows") is byte[] rows && ReadMeta("csr_tests") is byte[] flags)
+                        Meta("csr_index_v2", CsrGraphCache.BuildIndex(rows, flags, targets, graph.Generation, cancellationToken));
+                }
                 Meta("snapshot_id", graph.SnapshotId);
                 var inputs = manifest.GetAwaiter().GetResult();
                 Meta("manifest", inputs.Hash);
