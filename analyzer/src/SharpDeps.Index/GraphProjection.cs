@@ -78,13 +78,16 @@ internal static class GraphProjection
             priorProjects.Select(p => p.Path).SequenceEqual(snapshot.Projects.Select(p => p.Path));
         if (!stableProjects) insert("DELETE FROM projects");
         var compressed = new byte[]?[snapshot.Projects.Count];
-        using (PhaseMetrics.Measure("projection.recipes"))
-        Parallel.For(0, compressed.Length, new ParallelOptions { CancellationToken = token }, i =>
+        if (!ReferenceEquals(priorProjects, snapshot.Projects))
         {
-            var project = snapshot.Projects[i];
-            if (!stableProjects || !ReferenceEquals(project, priorProjects![i]))
-                compressed[i] = project.EncodeCache();
-        });
+            using var encoding = PhaseMetrics.Measure("projection.recipes");
+            Parallel.For(0, compressed.Length, new ParallelOptions { CancellationToken = token }, i =>
+            {
+                var project = snapshot.Projects[i];
+                if (!stableProjects || !ReferenceEquals(project, priorProjects![i]))
+                    compressed[i] = project.EncodeCache();
+            });
+        }
         var projectIds = new Dictionary<string,int>();
         foreach (var project in snapshot.Projects)
         {

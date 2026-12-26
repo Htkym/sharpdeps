@@ -793,16 +793,27 @@ public static partial class CliIndexer
         string path, CancellationToken token, Action<long>? reserve = null)
     {
         RejectLinks(path);
-        using var stream = WorkspaceFile.OpenRead(path, useAsync: true);
+        var direct = OperatingSystem.IsWindows() && !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported && IsMarkdown(path);
+        using var stream = WorkspaceFile.OpenRead(path, useAsync: !direct);
         using var readMetrics = PhaseMetrics.ObserveRead(PhaseMetrics.ReadCategory.Workspace, stream);
         var length = stream.Length;
         if (length > IndexSnapshotValidator.MaximumInputFileBytes)
             throw CliIndexDiagnostics.Budget("file-bytes", IndexSnapshotValidator.MaximumInputFileBytes, length);
         reserve?.Invoke(length);
         var bytes = new byte[checked((int)length)];
-        await stream.ReadExactlyAsync(bytes, token);
-        if (await stream.ReadAsync(new byte[1], token) != 0)
-            throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+        if (direct)
+        {
+            token.ThrowIfCancellationRequested();
+            stream.ReadExactly(bytes);
+            if (stream.ReadByte() != -1) throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+            token.ThrowIfCancellationRequested();
+        }
+        else
+        {
+            await stream.ReadExactlyAsync(bytes, token);
+            if (await stream.ReadAsync(new byte[1], token) != 0)
+                throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
+        }
         string text;
         try
         {

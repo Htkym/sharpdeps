@@ -25,26 +25,25 @@ internal static class IncrementalSyncPlanner
 
     internal static bool ExternalUnchanged(IReadOnlyDictionary<string, long> files, string? markdownRoot = null)
     {
-        var valid = true;
         var prefix = markdownRoot == null || Path.EndsInDirectorySeparator(markdownRoot)
             ? markdownRoot : markdownRoot + Path.DirectorySeparatorChar;
+        if (prefix != null)
+            return files.All(Current);
         var entries = files.ToArray();
-        Parallel.For(0, entries.Length, (i, loop) =>
+        return Parallel.For(0, entries.Length, (i, loop) =>
         {
-            var entry = entries[i];
+            if (!Current(entries[i])) loop.Stop();
+        }).IsCompleted;
+
+        bool Current(KeyValuePair<string,long> entry)
+        {
             var path = entry.Key;
-            if (Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\", StringComparison.Ordinal)
-                && !path.StartsWith("//", StringComparison.Ordinal))
-            {
-                if (prefix != null && path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-                    && !path.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                    return;
-                if (Timestamp(path) == entry.Value) return;
-            }
-            Volatile.Write(ref valid, false);
-            loop.Stop();
-        });
-        return valid;
+            if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)
+                || path.StartsWith("//", StringComparison.Ordinal)) return false;
+            return prefix != null && path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                && !path.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+                || Timestamp(path) == entry.Value;
+        }
     }
 
     internal static bool Current(IndexWriter writer, CoordinatorResult previous, CancellationToken token)
@@ -93,7 +92,11 @@ internal static class IncrementalSyncPlanner
         {
             inventory = (discovery ?? CliIndexer.DiscoverInputs(root, options.IndexPath, token))
                 .GetAwaiter().GetResult().Confirm(root, trackedKey, token);
-            if (!rebuild) Parallel.For(0, (previous.Length + batch - 1) / batch, settings, CheckBatch);
+            if (!rebuild && inventory.Entries != null)
+            {
+                for (var part = 0; part * batch < previous.Length; part++) CheckBatch(part);
+            }
+            else if (!rebuild) Parallel.For(0, (previous.Length + batch - 1) / batch, settings, CheckBatch);
         }
         catch (AggregateException error)
         {
@@ -136,7 +139,8 @@ internal static class IncrementalSyncPlanner
         var inputs = git ? CliIndexer.ResolveGit(root, options.IndexPath, pathsFound, token, prior).ToArray() : pathsFound;
         if (rebuild)
             return new(generation, inputs, [], true, inventory.TrackedKey);
-        var discovered = inputs.Select(path => Path.GetRelativePath(root, path).Replace('\\', '/')).ToHashSet(StringComparer.Ordinal);
+        var discovered = !git && inventory.Entries != null ? inventory.Entries.Keys.ToHashSet(StringComparer.Ordinal)
+            : inputs.Select(path => Path.GetRelativePath(root, path).Replace('\\', '/')).ToHashSet(StringComparer.Ordinal);
         var paths = changed.Concat(discovered.Except(prior.Keys))
             .Concat(previous.Where(f => f.Kind == "markdown" && !discovered.Contains(f.RelativePath)).Select(f => f.RelativePath))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
