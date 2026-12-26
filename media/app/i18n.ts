@@ -1,6 +1,22 @@
 import japanese from './ja.json';
 
 const savedQueryJapanese: Record<string, string> = {
+  impact: '影響範囲',
+  shortestPath: '最短経路',
+  'Show impact': '影響範囲を表示',
+  'Impact of changes since HEAD': 'HEAD からの変更による影響',
+  'Shortest path to…': '最短経路の終点を選択',
+  'No path found within 8 hops.': '8 ホップ以内に経路が見つかりません。',
+  'Choose Projects or Namespaces to inspect cycles.':
+    '循環を確認するには、プロジェクトまたは名前空間を選んでください。',
+  'No cycles in this view.': 'この表示範囲には循環がありません。',
+  '1 hop': '1 ホップ',
+  '{0} hops': '{0} ホップ',
+  Start: '起点',
+  Route: 'ルート',
+  Test: 'テスト',
+  'dirty-remapped · Unsaved cursor mapped to the saved index':
+    'dirty-remapped · 未保存のカーソル位置を保存済み索引に照合しました',
   'The relationship is unconfirmed; check declaration existence separately.':
     '関係は未確定、宣言の存在を別途確認',
   'Investigate declaration: {0}': '候補の宣言を調べる: {0}',
@@ -86,6 +102,12 @@ const savedQueryJapanese: Record<string, string> = {
 
 export type Language = 'en' | 'ja';
 export type Translator = (message: string, ...values: (string | number)[]) => string;
+
+export const categories = { code: 'Code', test: 'Test', doc: 'Markdown', route: 'Route' };
+
+export function hopLabel(language: Language, hops: number): string {
+  return translate(language, hops === 0 ? 'Start' : hops === 1 ? '1 hop' : '{0} hops', hops);
+}
 
 /** UI text only: code, paths, entity names and protocol values are not translated. */
 export function translate(

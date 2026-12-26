@@ -40,7 +40,7 @@ public sealed class IndexToolSession(string indexPath, string? overlayPath = nul
             return sample.ExecuteScalar() as string;
         });
 
-    private T Access<T>(Guid workspace, CancellationToken token, Func<IndexReader, GraphQuery.Cache, T> action)
+    internal T Access<T>(Guid workspace, CancellationToken token, Func<IndexReader, GraphQuery.Cache, T> action)
     {
         token.ThrowIfCancellationRequested();
         var path = IndexPaths.Absolute(indexPath);

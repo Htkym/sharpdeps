@@ -55,6 +55,9 @@ export function projectionRequestKey(state: ViewState): string {
     state.scope.kind,
     state.scope.id ?? '',
     state.scope.depth ?? 1,
+    state.scope.targetId ?? '',
+    state.scope.gitDiff ?? '',
+    state.scope.dirtyRemapped === true,
     JSON.stringify(state.filters),
     state.search,
     state.temporaryDisplayIds.join(',')
@@ -746,12 +749,17 @@ function readScope(value: unknown): Scope {
     'type',
     'dependencies',
     'dependents',
-    'cycle'
+    'cycle',
+    'impact',
+    'shortestPath'
   ] as const;
   const resolved = allowed.find((entry) => entry === kind) ?? 'root';
   return {
     kind: resolved,
     id: typeof value.id === 'string' ? value.id : null,
+    ...(typeof value.targetId === 'string' ? { targetId: value.targetId } : {}),
+    ...(typeof value.gitDiff === 'string' ? { gitDiff: value.gitDiff } : {}),
+    ...(value.dirtyRemapped === true ? { dirtyRemapped: true } : {}),
     depth: numberOrUndefined(value.depth) ?? null
   };
 }
@@ -807,6 +815,20 @@ function readEntities(value: unknown): EntitySummary[] {
           : undefined,
       projectName: typeof entity.projectName === 'string' ? entity.projectName : undefined,
       inCycle: entity.inCycle === true,
+      hops:
+        typeof entity.hops === 'number' &&
+        Number.isInteger(entity.hops) &&
+        entity.hops >= 0 &&
+        entity.hops <= 8
+          ? entity.hops
+          : undefined,
+      category:
+        entity.category === 'test' ||
+        entity.category === 'route' ||
+        entity.category === 'doc' ||
+        entity.category === 'code'
+          ? entity.category
+          : undefined,
       isExternal: entity.isExternal === true,
       isGenerated: entity.isGenerated === true
     }));

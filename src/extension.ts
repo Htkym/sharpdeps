@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import type { HostToWebviewMessage, SavedUpdatePhase } from './view/protocolV2';
+import type { HostToWebviewMessage, SavedUpdatePhase, Scope } from './view/protocolV2';
 import * as vscode from 'vscode';
 import { ensureSavedQueryDotnet, DotnetNotAvailableError } from './runtime/ensureDotnet';
 import { QueryClient, QueryClientError } from './analyzer/queryClient';
@@ -238,8 +238,9 @@ export function activate(context: vscode.ExtensionContext) {
     const config = vscode.workspace.getConfiguration('sharpdeps');
     const enabled = () =>
       vscode.workspace.isTrusted &&
-      vscode.workspace.workspaceFolders?.length === 1 &&
-      vscode.workspace.workspaceFolders[0].uri.fsPath === launch?.root &&
+      launch !== undefined &&
+      inWorkspace(launch.root) &&
+      savedProvider?.root === launch.root &&
       vscode.workspace.getConfiguration('sharpdeps').get<boolean>('savedIndexAutoRefresh', false);
     if (!launch || !savedProvider || !enabled()) return;
     savedAutoRefresh = new SavedIndexAutoRefresh({
@@ -451,18 +452,20 @@ export function activate(context: vscode.ExtensionContext) {
   async function showTypeFromEditor(kind: 'dependencies' | 'dependents'): Promise<void> {
     if (!requireTrustedWorkspace()) return;
     const editor = vscode.window.activeTextEditor;
-    if (!editor || editor.document.uri.scheme !== 'file' || editor.document.isDirty) {
-      void vscode.window.showInformationMessage(
-        'SharpDeps: Save and select an indexed source file.'
-      );
+    if (!editor || editor.document.uri.scheme !== 'file') {
+      void vscode.window.showInformationMessage('SharpDeps: Select an indexed source file.');
       return;
     }
     const version = editor.document.version;
+    const dirty = editor.document.isDirty;
+    const inputs = inputVersion;
     const position = editor.selection.active;
     const current = () =>
       vscode.workspace.isTrusted &&
       vscode.window.activeTextEditor === editor &&
       editor.document.version === version &&
+      editor.document.isDirty === dirty &&
+      inputVersion === inputs &&
       editor.selection.active.isEqual(position);
     const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
     if (!folder) return;
@@ -474,9 +477,9 @@ export function activate(context: vscode.ExtensionContext) {
     const resolve = async (provider: SavedQueryProvider) => {
       if (!current()) return;
       try {
-        const id = await provider.typeAt(relative, offset, text);
+        const id = await provider.typeAt(relative, offset, text, dirty);
         if (!current()) return;
-        if (id) return { kind, id, depth: 1 } as const;
+        if (id) return { kind, id, depth: 1, dirtyRemapped: dirty } as const;
         void vscode.window.showInformationMessage(
           'SharpDeps: No indexed type declaration at the cursor.'
         );
@@ -494,8 +497,16 @@ export function activate(context: vscode.ExtensionContext) {
       await showSavedIndex(folder.uri, { resolve });
       return;
     }
+    const ticket = ++requestGeneration;
+    closePendingSavedClient();
     const scope = await resolve(provider);
-    if (scope && current() && savedProvider === provider)
+    if (
+      scope &&
+      current() &&
+      savedProvider === provider &&
+      requestGeneration === ticket &&
+      inWorkspace(provider.root)
+    )
       CodeMapPanel.show(context.extensionUri, panelHost()).revealEntity(scope.id, scope, 'type');
   }
 
@@ -508,9 +519,7 @@ export function activate(context: vscode.ExtensionContext) {
     }: {
       expected?: SavedUpdateResult;
       updateInputVersion?: number;
-      resolve?: (
-        provider: SavedQueryProvider
-      ) => Promise<{ kind: 'dependencies' | 'dependents'; id: string; depth: 1 } | undefined>;
+      resolve?: (provider: SavedQueryProvider) => Promise<(Scope & { id: string }) | undefined>;
     } = {}
   ): Promise<void> {
     const savedStartVersion = inputVersion;
@@ -526,6 +535,7 @@ export function activate(context: vscode.ExtensionContext) {
       const launch = {
         dotnetPath: dotnet.dotnetPath,
         cliPath: cliPath(),
+        trusted: vscode.workspace.isTrusted,
         root,
         cwd: context.extensionUri.fsPath,
         timeoutSeconds: config.get<number>('analysisTimeoutSeconds', 180)
@@ -557,7 +567,12 @@ export function activate(context: vscode.ExtensionContext) {
           throw new SavedUpdateError('SAVED_UPDATE_READBACK_CHANGED');
       }
       const scope = await resolve?.(candidate);
-      if (ticket !== requestGeneration || !inWorkspace(root) || (resolve && !scope)) {
+      if (
+        ticket !== requestGeneration ||
+        !inWorkspace(root) ||
+        launch.trusted !== vscode.workspace.isTrusted ||
+        (resolve && (!scope || inputVersion !== savedStartVersion || !vscode.workspace.isTrusted))
+      ) {
         candidate.dispose();
         return;
       }
@@ -619,6 +634,31 @@ export function activate(context: vscode.ExtensionContext) {
   }
 
   context.subscriptions.push(
+    vscode.window.registerUriHandler({
+      async handleUri(uri) {
+        if (uri.path !== '/reveal' || uri.fragment || !vscode.workspace.isTrusted) return;
+        const query = new URLSearchParams(uri.query);
+        const sid = Number(query.get('sid'));
+        const to = query.has('to') ? Number(query.get('to')) : undefined;
+        if (
+          query.size !== 2 ||
+          !query.has('sid') ||
+          (to === undefined ? query.get('mode') !== 'impact' : !query.has('to')) ||
+          [...query].some(
+            ([key, value]) =>
+              key !== 'mode' && (!/^[1-9]\d{0,6}$/.test(value) || Number(value) > 8_000_000)
+          )
+        )
+          return;
+        await showSavedIndex(undefined, {
+          resolve: async (provider) => ({
+            ...(await provider.reveal(sid, to)),
+            kind: to ? 'shortestPath' : 'impact',
+            depth: 8
+          })
+        });
+      }
+    }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       cancelAnalysis();
       const provider = savedProvider;

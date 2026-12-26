@@ -46,6 +46,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
     internal sealed class Cache
     {
         internal readonly Dictionary<int,Symbol> Symbols = [];
+        internal SavedQueryGraph? SavedGraph;
         private ImpactTargets.Ranked? impactTargets;
         private readonly Dictionary<string,JsonEncodedText> encodedLabels = new(StringComparer.Ordinal);
 

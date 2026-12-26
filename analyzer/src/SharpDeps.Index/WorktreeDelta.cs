@@ -114,13 +114,21 @@ public sealed partial class IndexReader
 
     internal static IndexStoreException BaseChanged() => new("WORKTREE_BASE_CHANGED", "The main snapshot changed. Sync this worktree.");
 
-    internal IndexSnapshot MapSnapshot(string? path, CancellationToken token)
+    internal IndexSnapshot MapSnapshot(string? path, CancellationToken token, bool queryOnly = false)
     {
-        var saved = Snapshot(token);
+        if (HasOverlay)
+        {
+            using var main = OpenSaved(IndexPath, (string)Meta("workspace_id"), token);
+            var merged = main.MapSnapshot(path, token, queryOnly);
+            if (merged.Graph.Generation != Generation || merged.Graph.SnapshotId != (string)Meta("snapshot_id"))
+                throw BaseChanged();
+            return merged;
+        }
+        var saved = queryOnly ? ReadSnapshot(false, false, token, queryOnly: true) : Snapshot(token);
         if (path == null || !File.Exists(path)) return saved;
         using var reader = OpenSaved(path, saved.Graph.WorkspaceId, token);
         if (reader.OverlayBase() != saved.Graph.SnapshotId) throw BaseChanged();
-        var added = reader.Snapshot(token);
+        var added = queryOnly ? reader.ReadSnapshot(false, false, token, queryOnly: true) : reader.Snapshot(token);
         var masked = reader.Masked("main", token);
         var hidden = saved.Files.Where(f => masked.Contains(f.RelativePath)).Select(f => f.SourceId).ToHashSet();
         bool Live(HarnessLocation? location) => location == null || !hidden.Contains(location.SourceId);

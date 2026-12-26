@@ -34,7 +34,7 @@ it('loads only a committed SQLite generation and never builds missing inputs on 
   const client = new QueryClient(launch);
   await expect(client.ready).rejects.toMatchObject({ code: 'INDEX_MISSING' });
   expect(fs.existsSync(path.join(launch.root, '.sharpdeps'))).toBe(false);
-  client.dispose();
+  await client.dispose();
 });
 
 it('uses the same CLI index for command-line search, VS Code navigation and trusted updates', async () => {
@@ -176,8 +176,8 @@ it('uses the same CLI index for command-line search, VS Code navigation and trus
     type: 'searchResults',
     items: expect.arrayContaining([expect.objectContaining({ name: 'Consumer.NextGateway' })])
   });
-  refreshed.dispose();
-  provider.dispose();
+  await refreshed.dispose();
+  await provider.dispose();
 }, 120000);
 
 it('keeps incoming and outgoing call chains within the matched target framework', async () => {
@@ -248,7 +248,7 @@ public static class End {public static int Read()=>1; public static int Follow()
       );
     }
   } finally {
-    client.dispose();
+    await client.dispose();
   }
 }, 120000);
 
@@ -367,9 +367,9 @@ it('shares the main snapshot with VS Code and refreshes only the worktree overla
   const latest = fs.readFileSync(mainDb);
   const stale = new QueryClient(work);
   await expect(stale.ready).rejects.toMatchObject({ code: 'WORKTREE_BASE_CHANGED' });
-  stale.dispose();
+  await stale.dispose();
   expect(provider.analysisState('worktree').queryMetadata).toMatchObject(first);
-  provider.dispose();
+  await provider.dispose();
   const extra =
     'namespace Demo; public partial class Shared { public int Third() => new Added().Use(); }';
   write(work.root, 'Extra.cs', extra);
@@ -416,7 +416,7 @@ it('shares the main snapshot with VS Code and refreshes only the worktree overla
   fs.copyFileSync(path.join(work.root, '.sharpdeps', 'overlay.sqlite'), copied);
   const foreign = new QueryClient(sibling);
   await expect(foreign.ready).rejects.toMatchObject({ code: 'INDEX_INVALID_SNAPSHOT' });
-  foreign.dispose();
+  await foreign.dispose();
   await expect(sync(sibling.root)).rejects.toMatchObject({ code: 'INDEX_INVALID_SNAPSHOT' });
-  refreshed.dispose();
+  await refreshed.dispose();
 }, 120000);

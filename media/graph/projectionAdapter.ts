@@ -32,6 +32,8 @@ function toNode(node: EntitySummary): GraphNodeInput {
     kind: kindOf(node),
     projectKind: node.projectKind ?? (node.granularity === 'project' ? node.kind : undefined),
     inCycle: node.inCycle === true,
+    hops: node.hops,
+    category: node.category,
     isExternal: node.isExternal === true,
     isGenerated: node.isGenerated === true
   };
@@ -42,6 +44,9 @@ export function projectKindColor(kind: string): string {
     web: 'var(--vscode-charts-blue, #3794ff)',
     library: 'var(--vscode-charts-purple, #b180d7)',
     test: 'var(--vscode-charts-green, #89d185)',
+    route: 'var(--vscode-charts-orange, #d18616)',
+    doc: 'var(--vscode-charts-purple, #b180d7)',
+    code: 'var(--vscode-charts-blue, #3794ff)',
     desktop: 'var(--vscode-charts-orange, #d18616)',
     app: 'var(--vscode-charts-yellow, #cca700)'
   };
@@ -90,7 +95,14 @@ export function projectionKey(projection: GraphProjection): string {
   return JSON.stringify({
     granularity: projection.granularity,
     scopeLabel: projection.scopeLabel,
-    nodes: projection.nodes.map((node) => [node.id, node.label, node.sublabel]),
-    edges: projection.edges.map((edge) => [edge.id, edge.sourceId, edge.targetId])
+    nodes: projection.nodes.map((node) => [
+      node.id,
+      node.label,
+      node.sublabel,
+      node.inCycle,
+      node.hops,
+      node.category
+    ]),
+    edges: projection.edges.map((edge) => [edge.id, edge.sourceId, edge.targetId, edge.inCycle])
   });
 }

@@ -8,7 +8,7 @@ internal sealed partial class CliArguments
     private static readonly HashSet<string> Switches = new(StringComparer.Ordinal)
     {
         "trusted", "quiet", "json", "allow-mutations", "local-index", "full", "check", "upgrade", "require-complete",
-        "impact", "map", "include-tests", "include-generated", "include-body", "include-diagnostics", "check-unlinked-public-types"
+        "impact", "map", "serve-query", "include-tests", "include-generated", "include-body", "include-diagnostics", "check-unlinked-public-types"
     };
     private static readonly HashSet<string> Repeated = new(StringComparer.Ordinal) { "project", "edge-kind", "query", "checks" };
     private static readonly string[] Index =
@@ -63,7 +63,7 @@ internal sealed partial class CliArguments
             "mcp" => ["allow-mutations"],
             "locate" => ["query", "scope", "include-tests", "limit"],
             "inspect" => ["query", "include-body", "include-tests", "include-diagnostics", "max-chars"],
-            "relations" => ["impact", "git-diff", "map", "symbol", "direction", "edge-kind", "depth", "to", "include-tests", "limit"],
+            "relations" => ["impact", "git-diff", "map", "serve-query", "symbol", "direction", "edge-kind", "depth", "to", "include-tests", "limit"],
             "read" => ["target", "start-line", "end-line", "include-generated", "max-chars"],
             "check" or "check-docs" => ["checks", "path-prefix", "check-unlinked-public-types"],
             _ => throw new CliFailure("COMMAND_UNKNOWN", 2)
@@ -105,6 +105,9 @@ internal sealed partial class CliArguments
         }
         ValidateRequestId(parsed.RequestId);
         if (parsed.Has("git-diff") && !parsed.Has("impact")) throw new CliFailure("ARGUMENT_INVALID", 2);
+        if (parsed.Has("serve-query") && parsed.values.Keys.Any(key =>
+            key is not ("serve-query" or "root" or "index" or "trusted")))
+            throw new CliFailure("ARGUMENT_INVALID", 2);
         if (parsed.Has("map") && (!parsed.Has("json") || parsed.values.Keys.Any(key =>
             key is not ("map" or "json" or "root" or "index" or "quiet" or "request-id"))))
             throw new CliFailure("ARGUMENT_INVALID", 2);

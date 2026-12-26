@@ -176,7 +176,7 @@ exports.run = async function () {
       )
       .toBeGreaterThan(0);
     const initialState = await frame.evaluate(() => window.sharpdepsApp.getState());
-    assert.equal(initialState.granularity, 'type');
+    assert.equal(initialState.granularity, installed ? 'project' : 'type');
     const state = () => frame.evaluate(() => window.sharpdepsApp.getState());
     if (!installed) {
       await expect.poll(async () => (await state()).scope.kind).toBe('dependencies');
@@ -184,10 +184,11 @@ exports.run = async function () {
         .poll(async () => (await state()).projection?.nodes.some((n) => n.name === 'Utf8'))
         .toBe(true);
       record('opens dependencies directly from an indexed C# cursor');
-    } else assert(initialState.projection.edges.length);
+    } else assert(initialState.projection.nodes.length);
     for (const kind of ['project', 'namespace', 'type']) {
       await frame.locator('#sd-granularity').selectOption(kind);
       await expect.poll(async () => (await state()).projection?.nodes[0]?.granularity).toBe(kind);
+      if (installed && kind === 'type') assert((await state()).projection.edges.length);
     }
     await expect(frame.locator('.sd-error-bar')).toBeHidden();
     assert.equal(api.getCurrentAnalysisId(), initialState.analysisId);

@@ -540,7 +540,7 @@ describe('viewReducer status transitions', () => {
       queryMetadata: savedMetadata
     });
     expect(state.status).toBe('partial');
-    expect(state.granularity).toBe('type');
+    expect(state.granularity).toBe('project');
     expect(state.queryMetadata?.coverage).toBe('CompleteWithinScope');
     state = viewReducer(state, {
       type: 'projectionReceived',

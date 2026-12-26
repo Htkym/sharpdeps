@@ -132,7 +132,13 @@ export function buildSavedQueryExport(input: SavedQueryExportInput): SavedQueryE
     analysisId: input.analysisId,
     snapshot: copySnapshot(input.pinned),
     selectedVariantId: input.selectedVariantId,
-    scope: { kind: input.scope.kind, id: input.scope.id, depth: input.scope.depth },
+    scope: {
+      kind: input.scope.kind,
+      id: input.scope.id,
+      depth: input.scope.depth,
+      ...(input.scope.targetId ? { targetId: input.scope.targetId } : {}),
+      ...(input.scope.gitDiff ? { gitDiff: input.scope.gitDiff } : {})
+    },
     ...(input.filters
       ? {
           filters: {

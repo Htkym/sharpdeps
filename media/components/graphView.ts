@@ -252,6 +252,7 @@ export function createGraphView(options: GraphViewOptions): GraphView {
       element.dataset.direction = next.direction;
     },
     update: (nextProjection, scopeLabel) => {
+      element.dataset.scope = nextProjection.scope.kind;
       edgeRepresentatives.clear();
       for (const edge of nextProjection.edges)
         for (const id of edge.underlyingRelationIds ?? [edge.id])

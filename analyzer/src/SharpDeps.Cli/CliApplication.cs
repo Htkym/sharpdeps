@@ -55,6 +55,7 @@ public static partial class CliApplication
                 sharpdeps inspect <queries...> [--include-body] [--include-diagnostics --trusted] [--max-chars N]
                 sharpdeps relations <symbol> [--direction both|incoming|outgoing] [--edge-kind K] [--depth 1|2] [--to symbol]
                 sharpdeps relations --map --json
+                sharpdeps relations --serve-query --root <directory> [--index <file>] [--trusted]
                 sharpdeps relations --impact <symbols or paths...> [--limit N]
                 sharpdeps relations --impact --git-diff [ref] [--limit N]
                 sharpdeps read <targets...> --trusted [--start-line N] [--end-line N] [--include-generated]
@@ -71,6 +72,11 @@ public static partial class CliApplication
         }
         if (options.Command == "doctor")
             return await Reply(stdout, options, Doctor(options));
+        if (options.Has("serve-query"))
+        {
+            using var stdin = Console.OpenStandardInput();
+            return await ServeQueryAsync(options, stdin, stdout, token);
+        }
         var input = options.GraphRequest();
         var (result, _) = await CallAsync(options, CliWorkspace.Resolve(options), options.GraphTool, input, token);
         await stdout.WriteLineAsync(result);

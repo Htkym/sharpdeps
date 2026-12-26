@@ -24,10 +24,11 @@ export function estimateNodeSize(node: GraphNodeInput): NodeSize {
   const labelChars = Math.min(node.label.length, NODE_METRICS.maxLabelChars);
   const width = clamp(
     labelChars * NODE_METRICS.charWidth + NODE_METRICS.horizontalPadding * 2,
-    NODE_METRICS.minWidth,
+    node.category ? 156 : NODE_METRICS.minWidth,
     NODE_METRICS.maxWidth
   );
-  const height = NODE_METRICS.baseHeight + (node.sublabel ? NODE_METRICS.sublabelHeight : 0);
+  const height =
+    NODE_METRICS.baseHeight + (node.sublabel || node.category ? NODE_METRICS.sublabelHeight : 0);
   return { width: Math.round(width), height: Math.round(height) };
 }
 

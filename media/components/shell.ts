@@ -88,6 +88,7 @@ export interface ShellElements {
   mapSummary: HTMLElement;
   statusText: HTMLElement;
   errorBar: HTMLElement;
+  dirtyBanner: HTMLElement;
   footer: HTMLElement;
   inspectorPane: HTMLElement;
   inspectorTitle: HTMLElement;
@@ -524,7 +525,10 @@ export function buildShell(root: HTMLElement, handlers: ShellHandlers): ShellEle
   const footer = element('footer', 'sd-footer');
 
   const inspectorToggle = button('sd-inspector-toggle', 'Details');
-  root.append(topBar, errorBar, body, footer);
+  const dirtyBanner = element('div', 'sd-dirty-banner');
+  dirtyBanner.hidden = true;
+  dirtyBanner.setAttribute('role', 'status');
+  root.append(topBar, dirtyBanner, errorBar, body, footer);
   topBar.append(inspectorToggle);
 
   analyzeButton.addEventListener('click', () => handlers.onAnalyze());
@@ -577,6 +581,7 @@ export function buildShell(root: HTMLElement, handlers: ShellHandlers): ShellEle
     mapSummary,
     statusText,
     errorBar,
+    dirtyBanner,
     footer,
     inspectorPane,
     inspectorTitle,

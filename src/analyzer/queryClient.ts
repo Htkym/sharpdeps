@@ -1,5 +1,6 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import * as path from 'node:path';
+import type { ProjectionCycleGroup } from '../view/protocolV2';
 
 export type QueryCertainty = 'Resolved' | 'Candidate' | 'Unresolved';
 export interface QueryLocation {
@@ -47,6 +48,9 @@ export interface QueryItem {
   edge?: QueryEdge;
   displaySource?: string;
   displayTarget?: string;
+  inCycle?: boolean;
+  hops?: number;
+  category?: 'test' | 'route' | 'doc' | 'code';
   occurrence?: QueryOccurrence;
   evidence?: QueryLocation;
 }
@@ -61,6 +65,7 @@ export interface QuerySnapshot {
   resultFilterVersion?: number;
   symbolDeclarationRowsVersion?: number;
   namespaceBrowseVersion?: number;
+  cycleWitness?: boolean;
 }
 export interface QueryWireReply {
   apiVersion: '1';
@@ -72,15 +77,16 @@ export interface QueryWireReply {
   truncated: boolean;
   truncationReasons: string[];
   nextCursor?: string;
+  cycleGroups?: ProjectionCycleGroup[];
+  contentHash?: string;
   diagnostics: { code: string; message: string }[];
   errors: { code: string; message: string }[];
 }
 export interface SavedQueryClient {
   readonly ready: Promise<QueryWireReply>;
   request(request: Selection): Promise<QueryWireReply>;
-  fileAt?(path: string): FileEntry | undefined;
-  typeAt?(relativePath: string, offset: number, variants: string[]): QueryItem | undefined;
-  dispose(): void;
+
+  dispose(): void | Promise<void>;
 }
 
 export class QueryClientError extends Error {
@@ -90,13 +96,14 @@ export class QueryClientError extends Error {
 }
 
 export interface Selection extends Record<string, unknown> {
-  kind: 'Status' | 'Browse' | 'Search' | 'Impact' | 'Symbol';
+  kind: 'Status' | 'Browse' | 'Search' | 'Impact' | 'Symbol' | 'TypeAt' | 'File';
   requestId: string;
   scope: {
     variantIds: string[];
     kind?: string;
     projectId?: string;
     parentId?: string;
+    cycleId?: string;
     resultKinds?: string[];
     includeExternal?: boolean;
   };
@@ -106,539 +113,166 @@ export interface Selection extends Record<string, unknown> {
   cursor?: string;
   ids?: string[];
   nodeId?: string;
+  path?: string;
+  offset?: number;
+  text?: string;
+  lens?: 'impact' | 'shortestPath';
+  targetId?: string;
+  gitDiff?: string;
   dependents?: boolean;
   includeDeclarationRows?: boolean;
   budget?: { maxNodes: number; maxEdges: number; maxDepth: number };
 }
 
-type Variant = { id: string; projectId: string; targetFramework: string; configuration: string };
-type FileEntry = { sourceId: string; relativePath?: string; contentHash: string };
-
 function requireValue(condition: unknown): asserts condition {
   if (!condition) throw new QueryClientError('QUERY_PROTOCOL_INVALID');
 }
 
-function rows(value: unknown): Record<string, unknown>[] {
-  requireValue(Array.isArray(value) && value.length <= 1_000_000 && value.every(isRecord));
-  return value;
-}
-
-function at<T>(items: T[], ordinal: unknown): T {
-  requireValue(
-    typeof ordinal === 'number' &&
-      Number.isSafeInteger(ordinal) &&
-      ordinal >= 0 &&
-      ordinal < items.length
-  );
-  return items[ordinal];
-}
-
-function group<T>(groups: Map<string, T[]>, key: string, value: T) {
-  const list = groups.get(key);
-  if (list) list.push(value);
-  else groups.set(key, [value]);
-}
-
 export class QueryClient implements SavedQueryClient {
   readonly ready: Promise<QueryWireReply>;
-  private readonly stop = new AbortController();
-  private readonly nodes = new Map<string, QueryNode>();
-  private readonly bySource = new Map<string, FileEntry>();
-  private readonly occurrences = new Map<string, QueryOccurrence[]>();
-  private readonly incoming = new Map<string, QueryEdge[]>();
-  private readonly outgoing = new Map<string, QueryEdge[]>();
-  private readonly edges: QueryEdge[] = [];
-  private readonly children = new Map<string, string[]>();
-  private readonly variants = new Map<string, Variant>();
+  private child?: ReturnType<typeof spawn>;
+  private closed = Promise.resolve();
+  private disposed = false;
+  private readonly pending = new Map<
+    string,
+    {
+      resolve: (reply: QueryWireReply) => void;
+      reject: (error: QueryClientError) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
 
-  constructor(options: {
-    dotnetPath: string;
-    cliPath: string;
-    root: string;
-    cwd: string;
-    timeoutSeconds: number;
-  }) {
+  constructor(
+    private readonly options: {
+      dotnetPath: string;
+      cliPath: string;
+      root: string;
+      cwd: string;
+      timeoutSeconds: number;
+      trusted?: boolean;
+      index?: string;
+    }
+  ) {
     if (
       ![options.dotnetPath, options.cliPath, options.root, options.cwd].every(
         (v) => path.isAbsolute(v) && !v.includes('\0')
       ) ||
       path.extname(options.cliPath).toLowerCase() !== '.dll' ||
+      (options.index !== undefined && (!options.index || options.index.includes('\0'))) ||
       !Number.isInteger(options.timeoutSeconds) ||
       options.timeoutSeconds < 1 ||
       options.timeoutSeconds > 3600
     )
       throw new QueryClientError('QUERY_ARGUMENT_INVALID');
-    this.ready = new Promise((resolve, reject) => {
-      execFile(
-        options.dotnetPath,
-        [options.cliPath, 'relations', '--map', '--json', '--root', options.root],
-        {
-          cwd: options.cwd,
-          windowsHide: true,
-          encoding: 'buffer',
-          timeout: options.timeoutSeconds * 1000,
-          maxBuffer: 256 * 1024 * 1024,
-          signal: this.stop.signal
-        },
-        (error, stdout) => {
-          try {
-            if (this.stop.signal.aborted) throw new QueryClientError('QUERY_SESSION_CLOSED');
-            if (error && !stdout.length) throw new QueryClientError('QUERY_CLI_UNAVAILABLE');
-            const data: unknown = JSON.parse(
-              new TextDecoder('utf-8', { fatal: true }).decode(stdout)
-            );
-            if (error)
-              throw new QueryClientError(
-                isRecord(data) && Array.isArray(data.errors) && data.errors.length
-                  ? readIssue(data.errors[0])
-                  : 'QUERY_CLI_UNAVAILABLE'
-              );
-            resolve(this.load(data));
-          } catch (error) {
-            reject(
-              error instanceof QueryClientError
-                ? error
-                : new QueryClientError('QUERY_PROTOCOL_INVALID')
-            );
-          }
-        }
-      );
-    });
+    this.ready = this.send({ requestId: 'ready', kind: 'Status', scope: { variantIds: [] } });
   }
 
-  private load(data: unknown): QueryWireReply {
-    requireValue(
-      isRecord(data) &&
-        isText(data.workspaceId) &&
-        isText(data.snapshotId) &&
-        typeof data.generation === 'number' &&
-        Number.isSafeInteger(data.generation) &&
-        data.generation > 0 &&
-        ['CompleteWithinScope', 'Partial', 'Failed'].includes(String(data.coverage))
+  private connect() {
+    const { dotnetPath, cliPath, root, cwd, trusted, index } = this.options;
+    const child = spawn(
+      dotnetPath,
+      [
+        cliPath,
+        'relations',
+        '--serve-query',
+        '--root',
+        root,
+        ...(trusted ? ['--trusted'] : []),
+        ...(index ? ['--index', index] : [])
+      ],
+      { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }
     );
-    const files = rows(data.files).map((file) => {
-      requireValue(
-        isText(file.sourceId) &&
-          (file.relativePath === undefined ||
-            (isText(file.relativePath) &&
-              !/[\\:]/.test(file.relativePath) &&
-              file.relativePath.split('/').every((p) => p && p !== '.' && p !== '..'))) &&
-          isText(file.contentHash) &&
-          /^[0-9a-f]{64}$/.test(file.contentHash) &&
-          !this.bySource.has(file.sourceId)
-      );
-      this.bySource.set(file.sourceId, file as FileEntry);
-      return file as FileEntry;
-    });
-    const resolveLocation = (value: unknown): QueryLocation | undefined => {
-      if (value === undefined) return undefined;
-      requireValue(isRecord(value));
-      const { start, length } = value;
-      const { sourceId, contentHash } = at(files, value.file);
-      requireValue(
-        typeof start === 'number' &&
-          typeof length === 'number' &&
-          start >= 0 &&
-          length >= 0 &&
-          Number.isSafeInteger(start) &&
-          Number.isSafeInteger(length) &&
-          start + length <= 64 * 1024 * 1024
-      );
-      return { sourceId, contentHash, rawSpan: { start, length, end: start + length } };
+    this.child = child;
+    this.closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    const ended = () => {
+      if (this.child === child) this.close('QUERY_CLI_UNAVAILABLE');
     };
-    const nodes = rows(data.nodes).map((n) => {
-      requireValue(
-        isText(n.id) &&
-          isText(n.kind) &&
-          typeof n.name === 'string' &&
-          n.name.length <= 65536 &&
-          optionalText(n.parentId) &&
-          optionalText(n.signature) &&
-          !this.nodes.has(n.id)
-      );
-      const node: QueryNode = {
-        id: n.id,
-        kind: n.kind,
-        name: n.name,
-        parentId: n.parentId,
-        signature: n.signature,
-        location: resolveLocation(n.location)
-      };
-      this.nodes.set(node.id, node);
-      if (node.kind === 'Member' && node.parentId) group(this.children, node.parentId, node.id);
-      return node;
-    });
-    const variants = rows(data.variants).map((v) => {
-      requireValue(
-        isText(v.id) &&
-          /^hvar_[0-9a-f]{64}$/.test(v.id) &&
-          isText(v.projectId) &&
-          this.nodes.get(v.projectId)?.kind === 'Project' &&
-          isText(v.targetFramework) &&
-          isText(v.configuration) &&
-          !this.variants.has(v.id)
-      );
-      this.variants.set(v.id, v as Variant);
-      return v as Variant;
-    });
-    const occurrences = rows(data.occurrences).map((o) => {
-      requireValue(isText(o.id) && /^hocc_[0-9a-f]{64}$/.test(o.id));
-      const logicalSymbolId = at(nodes, o.symbol).id;
-      const variantId = at(variants, o.variant).id;
-      const declarations = rows(o.declarations).map((location) => resolveLocation(location)!);
-      const occurrence: QueryOccurrence = {
-        id: o.id,
-        logicalSymbolId,
-        variantId,
-        location: declarations[0],
-        declarations
-      };
-      group(this.occurrences, logicalSymbolId, occurrence);
-      return occurrence;
-    });
-    const ids = new Set<string>();
-    for (const e of rows(data.edges)) {
-      requireValue(
-        isText(e.id) &&
-          !ids.has(e.id) &&
-          isText(e.kind) &&
-          isText(e.producer) &&
-          ['Resolved', 'Candidate', 'Unresolved'].includes(String(e.certainty))
-      );
-      ids.add(e.id);
-      const source = at(nodes, e.source);
-      const target = at(nodes, e.target);
-      const from =
-        e.sourceOccurrence === undefined ? undefined : at(occurrences, e.sourceOccurrence);
-      const to = e.targetOccurrence === undefined ? undefined : at(occurrences, e.targetOccurrence);
-      const variantId = e.variant === undefined ? undefined : at(variants, e.variant).id;
-      requireValue(
-        (!from || (from.logicalSymbolId === source.id && variantId === from.variantId)) &&
-          (!to || to.logicalSymbolId === target.id)
-      );
-      const edge: QueryEdge = {
-        id: e.id,
-        sourceNodeId: source.id,
-        targetNodeId: target.id,
-        sourceOccurrenceId: from?.id,
-        targetOccurrenceId: to?.id,
-        variantId,
-        kind: e.kind,
-        certainty: e.certainty as QueryCertainty,
-        producer: e.producer,
-        evidence: resolveLocation(e.evidence)
-      };
-      this.edges.push(edge);
-      group(this.incoming, target.id, edge);
-      group(this.outgoing, source.id, edge);
-    }
-    const snapshot: QuerySnapshot = {
-      workspaceId: data.workspaceId,
-      id: data.snapshotId,
-      generation: data.generation,
-      variantCount: variants.length,
-      variantIds: [...this.variants.keys()],
-      coverage: data.coverage as QuerySnapshot['coverage'],
-      freshness: 'unverified',
-      resultFilterVersion: 1,
-      symbolDeclarationRowsVersion: 1,
-      namespaceBrowseVersion: 1
-    };
-    return this.empty(snapshot, 'ready');
-  }
-
-  private empty(snapshot: QuerySnapshot, requestId: string): QueryWireReply {
-    return {
-      apiVersion: '1',
-      snapshot,
-      requestId,
-      items: [],
-      candidates: [],
-      unresolved: [],
-      diagnostics: [],
-      errors: [],
-      truncated: false,
-      truncationReasons: []
-    };
-  }
-
-  private ancestor(id: string, kind: string): string | undefined {
-    let node = this.nodes.get(id);
-    for (let i = 0; node && i < 128; i++) {
-      if (node.kind === kind) return node.id;
-      node = node.parentId ? this.nodes.get(node.parentId) : undefined;
-    }
-    if (node) throw new QueryClientError('QUERY_PARENT_CYCLE');
-    return undefined;
-  }
-
-  private nodeItem(
-    node: QueryNode,
-    variants: Set<string>,
-    certainty: QueryCertainty = 'Resolved'
-  ): QueryItem {
-    const matching = this.occurrences.get(node.id)?.find((o) => variants.has(o.variantId));
-    const location = matching?.location ?? node.location;
-    const path = location ? this.bySource.get(location.sourceId)?.relativePath : undefined;
-    const resultKind = [
-      'Document',
-      'Section',
-      'FrontMatter',
-      'CodeFence',
-      'LinkTarget',
-      'SymbolMention'
-    ].includes(node.kind)
-      ? 'Docs'
-      : ['Workspace', 'SourceFile'].includes(node.kind)
-        ? 'Other'
-        : 'Code';
-    return {
-      id: node.id,
-      kind: node.kind,
-      label: node.name,
-      certainty,
-      resultKind,
-      path,
-      node: { ...node, location }
-    };
-  }
-
-  fileAt(path: string): FileEntry | undefined {
-    for (const file of this.bySource.values()) if (file.relativePath === path) return file;
-  }
-
-  typeAt(relativePath: string, offset: number, variants: string[]): QueryItem | undefined {
-    let best: QueryItem | undefined;
-    const selected = new Set(variants);
-    for (const [id, rows] of this.occurrences) {
-      const node = this.nodes.get(id)!;
-      if (node.kind !== 'Type') continue;
-      for (const occurrence of rows) {
-        if (!selected.has(occurrence.variantId)) continue;
-        for (const location of occurrence.declarations ?? []) {
-          const span = location.rawSpan;
-          if (
-            !span ||
-            this.bySource.get(location.sourceId)?.relativePath !== relativePath ||
-            span.start > offset ||
-            span.end <= offset
-          )
-            continue;
-          if (best && span.length >= best.node!.location!.rawSpan!.length) continue;
-          best = {
-            ...this.nodeItem(node, selected),
-            path: relativePath,
-            node: { ...node, location }
-          };
+    child.on('error', ended);
+    child.on('close', ended);
+    child.stdin.on('error', ended);
+    child.stdout.on('error', ended);
+    let chunks: Buffer[] = [];
+    let length = 0;
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (this.child !== child) return;
+      try {
+        for (let start = 0; start < chunk.length;) {
+          const lf = chunk.indexOf(10, start);
+          const part = chunk.subarray(start, lf < 0 ? chunk.length : lf);
+          length += part.length;
+          requireValue(length <= 16 * 1024 * 1024);
+          chunks.push(part);
+          if (lf < 0) return;
+          const body = new TextDecoder('utf-8', { fatal: true }).decode(
+            Buffer.concat(chunks, length)
+          );
+          chunks = [];
+          length = 0;
+          start = lf + 1;
+          const data: unknown = JSON.parse(body);
+          requireValue(isRecord(data) && data.apiVersion === '1' && isText(data.requestId));
+          const pending = this.pending.get(data.requestId);
+          requireValue(pending);
+          const error =
+            Array.isArray(data.errors) && data.errors.length
+              ? new QueryClientError(readIssue(data.errors[0]))
+              : undefined;
+          const reply = error ? undefined : validateQueryReply(data);
+          clearTimeout(pending.timer);
+          this.pending.delete(data.requestId);
+          if (error) pending.reject(error);
+          else pending.resolve(reply!);
         }
+      } catch {
+        this.close('QUERY_PROTOCOL_INVALID');
       }
-    }
-    return best;
+    });
+    return child;
+  }
+
+  private send(request: Selection): Promise<QueryWireReply> {
+    return new Promise((resolve, reject) => {
+      if (this.disposed) throw new QueryClientError('QUERY_SESSION_CLOSED');
+      if (
+        !request.requestId ||
+        request.requestId.length > 128 ||
+        this.pending.has(request.requestId)
+      )
+        throw new QueryClientError('QUERY_ARGUMENT_INVALID');
+      const body = JSON.stringify(request);
+      if (Buffer.byteLength(body) > 64 * 1024) throw new QueryClientError('QUERY_INPUT_LIMIT');
+      if (this.pending.size >= 64) throw new QueryClientError('QUERY_SESSION_LIMIT');
+      const child = this.child ?? this.connect();
+      const timer = setTimeout(
+        () => this.close('QUERY_TIMEOUT'),
+        this.options.timeoutSeconds * 1000
+      );
+      this.pending.set(request.requestId, { resolve, reject, timer });
+      child.stdin!.write(body + '\n');
+    });
   }
 
   async request(request: Selection): Promise<QueryWireReply> {
-    const ready = await this.ready;
-    if (this.stop.signal.aborted) throw new QueryClientError('QUERY_SESSION_CLOSED');
-    const { scope, kind, nodeId, budget } = request;
-    const selected = new Set(scope.variantIds);
-    if ([...selected].some((id) => !this.variants.has(id)))
-      throw new QueryClientError('QUERY_VARIANT_UNKNOWN');
-    const combined = selected.size === this.variants.size;
-    const selectedProjects = new Set([...selected].map((id) => this.variants.get(id)!.projectId));
-    const reply = this.empty(
-      { ...ready.snapshot, variantIds: [...selected], variantCount: selected.size },
-      request.requestId
-    );
-    if (kind === 'Status') return reply;
-    const maxNodes = budget?.maxNodes ?? 100;
-    const maxEdges = budget?.maxEdges ?? 200;
-    const project = scope.projectId;
-    const visible = new Map<string, QueryItem>();
-    const shown = new Set<string>();
-    const grouped = new Map<string, string | undefined>();
-    const cap = (reason: string) => {
-      reply.truncated = true;
-      if (!reply.truncationReasons.includes(reason)) reply.truncationReasons.push(reason);
-    };
-    const match = (node: QueryNode) => {
-      if (node.kind === 'Workspace' || node.kind === 'SourceFile') return;
-      if (!combined) {
-        const occurrences = this.occurrences.get(node.id);
-        if (occurrences && !occurrences.some((o) => selected.has(o.variantId))) return;
-        const owner = this.ancestor(node.id, 'Project');
-        if (owner && !selectedProjects.has(owner)) return;
-      }
-      if (scope.includeExternal === false && node.kind === 'ExternalSymbol') return;
-      if (scope.kind && node.kind !== scope.kind) return;
-      if (scope.parentId && node.parentId !== scope.parentId) return;
-      if (project && this.ancestor(node.id, 'Project') !== project) return;
-      const item = this.nodeItem(node, selected);
-      if (scope.resultKinds && !scope.resultKinds.includes(item.resultKind!)) return;
-      return item;
-    };
-    const add = (item: QueryItem) => {
-      if (item.certainty === 'Candidate') reply.candidates.push(item);
-      else if (item.certainty === 'Unresolved') reply.unresolved.push(item);
-      else reply.items.push(item);
-    };
-    const appendEdge = (edge: QueryEdge, source: string, target: string) => {
-      if (shown.has(edge.id)) return;
-      if (shown.size >= maxEdges) {
-        cap('EDGE_LIMIT');
-        return;
-      }
-      shown.add(edge.id);
-      add({
-        id: edge.id,
-        kind: edge.kind,
-        label: edge.kind,
-        edge,
-        certainty: edge.certainty,
-        displaySource: source,
-        displayTarget: target,
-        path: edge.evidence ? this.bySource.get(edge.evidence.sourceId)?.relativePath : undefined
-      });
-    };
-    const allowed = (edge: QueryEdge) =>
-      combined || !edge.variantId || selected.has(edge.variantId);
-    if (kind === 'Symbol') {
-      for (const id of request.ids ?? (nodeId ? [nodeId] : [])) {
-        const node = this.nodes.get(id);
-        const item = node && match(node);
-        if (!item) continue;
-        add(item);
-        if (!request.includeDeclarationRows) continue;
-        for (const occurrence of this.occurrences.get(id) ?? []) {
-          if (!selected.has(occurrence.variantId)) continue;
-          for (const [index, location] of (occurrence.declarations ?? []).entries()) {
-            if (index >= (request.pageSize ?? 16)) {
-              cap('DECLARATION_LIMIT');
-              break;
-            }
-            add({
-              id: occurrence.id + '/' + index,
-              kind: 'declaration',
-              label: node!.name,
-              certainty: 'Resolved',
-              resultKind: item.resultKind,
-              occurrence: { ...occurrence, location, declarations: [location] },
-              path: this.bySource.get(location.sourceId)?.relativePath,
-              evidence: location
-            });
-          }
-        }
-      }
-      return reply;
-    }
-    if (kind === 'Impact' && nodeId) {
-      const origin = this.nodes.get(nodeId);
-      if (!origin) throw new QueryClientError('QUERY_ENTITY_UNKNOWN');
-      visible.set(nodeId, this.nodeItem(origin, selected));
-      const incoming = request.dependents;
-      const adjacent = incoming ? this.incoming : this.outgoing;
-      type Hop = { id: string; occurrence?: QueryOccurrence };
-      let frontier: Hop[] = [{ id: nodeId }];
-      const expanded = new Set<string>();
-      const occurrenceOf = (id: string, occurrenceId: string | undefined) =>
-        occurrenceId === undefined
-          ? undefined
-          : this.occurrences.get(id)?.find((o) => o.id === occurrenceId);
-      for (let depth = 0; depth < (budget?.maxDepth ?? 1) && frontier.length; depth++) {
-        const next: Hop[] = [];
-        for (const { id, occurrence } of frontier) {
-          const key = occurrence?.id ?? id;
-          if (expanded.has(key)) continue;
-          expanded.add(key);
-          for (const sourceId of [id, ...(this.children.get(id) ?? [])]) {
-            for (const edge of adjacent.get(sourceId) ?? []) {
-              if (!allowed(edge) || shown.has(edge.id)) continue;
-              if (occurrence) {
-                const atSource = incoming ? edge.targetOccurrenceId : edge.sourceOccurrenceId;
-                if (
-                  id === sourceId
-                    ? occurrence.id !== atSource
-                    : occurrence.variantId !== occurrenceOf(sourceId, atSource)?.variantId
-                )
-                  continue;
-              }
-              const other = incoming ? edge.sourceNodeId : edge.targetNodeId;
-              const node = this.nodes.get(other)!;
-              const item = match(node);
-              if (!item) continue;
-              if (shown.size >= maxEdges) {
-                cap('EDGE_LIMIT');
-                break;
-              }
-              if (!visible.has(other)) {
-                if (visible.size >= maxNodes) {
-                  cap('NODE_LIMIT');
-                  continue;
-                }
-                visible.set(other, { ...item, certainty: edge.certainty });
-              }
-              if (edge.certainty === 'Resolved') {
-                const atTarget = incoming ? edge.sourceOccurrenceId : edge.targetOccurrenceId;
-                next.push({ id: other, occurrence: occurrenceOf(other, atTarget) });
-              }
-              appendEdge(edge, incoming ? other : id, incoming ? id : other);
-            }
-          }
-        }
-        frontier = next;
-      }
-    } else {
-      const term = request.term?.toLowerCase().trim();
-      const page = Math.min(maxNodes, request.pageSize ?? maxNodes);
-      const first = Number(request.cursor ?? 0);
-      let count = 0;
-      for (const node of this.nodes.values()) {
-        const item = match(node);
-        if (!item) continue;
-        if (
-          term &&
-          ![node.name, node.signature, item.path].some((x) => x?.toLowerCase().includes(term))
-        )
-          continue;
-        if (count++ < first) continue;
-        if (visible.size >= page) {
-          reply.nextCursor = String(first + page);
-          cap('NODE_LIMIT');
-          break;
-        }
-        visible.set(node.id, item);
-      }
-      if (!request.pageSize) {
-        const display = (id: string) => {
-          if (visible.has(id)) return id;
-          if (!scope.kind) return;
-          if (!grouped.has(id)) grouped.set(id, this.ancestor(id, scope.kind));
-          const parent = grouped.get(id);
-          return parent && visible.has(parent) ? parent : undefined;
-        };
-        for (const edge of this.edges) {
-          if (!allowed(edge) || edge.kind === 'contains') continue;
-          const a = display(edge.sourceNodeId);
-          const b = display(edge.targetNodeId);
-          if (!a || !b || a === b) continue;
-          appendEdge(edge, a, b);
-          if (reply.truncationReasons.includes('EDGE_LIMIT')) break;
-        }
-      }
-    }
-    for (const item of visible.values()) add(item);
-    return reply;
+    await this.ready;
+    return this.send(request);
   }
 
-  dispose(): void {
-    this.stop.abort();
-    this.bySource.clear();
-    this.nodes.clear();
-    this.occurrences.clear();
-    this.incoming.clear();
-    this.outgoing.clear();
-    this.edges.length = 0;
-    this.children.clear();
-    this.variants.clear();
+  private close(code: string): void {
+    const child = this.child;
+    this.child = undefined;
+    child?.stdin?.end();
+    if (code !== 'QUERY_SESSION_CLOSED' || this.pending.size) child?.kill();
+    for (const { timer, reject } of this.pending.values()) {
+      clearTimeout(timer);
+      reject(new QueryClientError(code));
+    }
+    this.pending.clear();
+  }
+
+  dispose(): Promise<void> {
+    this.disposed = true;
+    this.close('QUERY_SESSION_CLOSED');
+    return this.closed;
   }
 }
 
@@ -738,6 +372,30 @@ function locationKey(value: unknown): string {
   ]);
 }
 
+function cycleGroups(value: unknown): boolean {
+  const ids = (list: unknown, max: number) =>
+    Array.isArray(list) && list.length <= max && list.every(isText);
+  return (
+    Array.isArray(value) &&
+    value.length <= 500 &&
+    value.every(
+      (group) =>
+        isRecord(group) &&
+        isText(group.id) &&
+        /^cyc_[0-9a-f]{16}$/.test(group.id) &&
+        (group.scope === 'project' || group.scope === 'namespace') &&
+        group.basis === 'savedIndex' &&
+        ids(group.memberIds, 500) &&
+        ids(group.internalRelationIds, 1000) &&
+        typeof group.truncated === 'boolean' &&
+        (group.witness == null ||
+          (isRecord(group.witness) &&
+            ids(group.witness.memberIds, 501) &&
+            ids(group.witness.relationIds, 500)))
+    )
+  );
+}
+
 /** The transport and focused boundary tests use the same bounded wire validator. */
 export function validateQueryReply(value: unknown): QueryWireReply {
   if (!isRecord(value)) throw new QueryClientError('QUERY_PROTOCOL_INVALID');
@@ -748,6 +406,10 @@ export function validateQueryReply(value: unknown): QueryWireReply {
     !isRecord(snapshot) ||
     !isText(snapshot.workspaceId) ||
     !isText(snapshot.id) ||
+    (snapshot.cycleWitness !== undefined && typeof snapshot.cycleWitness !== 'boolean') ||
+    (value.cycleGroups !== undefined && !cycleGroups(value.cycleGroups)) ||
+    (value.contentHash !== undefined &&
+      (!isText(value.contentHash) || !/^[0-9a-f]{64}$/.test(value.contentHash))) ||
     !Number.isSafeInteger(snapshot.generation) ||
     (snapshot.generation as number) < 0 ||
     (snapshot.resultFilterVersion !== undefined &&
@@ -792,6 +454,16 @@ export function validateQueryReply(value: unknown): QueryWireReply {
       !['Resolved', 'Candidate', 'Unresolved'].includes(String(item.certainty)) ||
       !optionalText(item.path) ||
       !optionalText(item.reason) ||
+      !optionalText(item.displaySource) ||
+      !optionalText(item.displayTarget) ||
+      (item.inCycle !== undefined && typeof item.inCycle !== 'boolean') ||
+      (item.hops !== undefined &&
+        (typeof item.hops !== 'number' ||
+          !Number.isInteger(item.hops) ||
+          item.hops < 0 ||
+          item.hops > 8)) ||
+      (item.category !== undefined &&
+        !['test', 'route', 'doc', 'code'].includes(String(item.category))) ||
       (item.resultKind !== undefined &&
         !['Code', 'Docs', 'Other'].includes(String(item.resultKind))) ||
       !location(item.evidence) ||

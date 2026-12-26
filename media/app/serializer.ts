@@ -318,7 +318,9 @@ function sanitizeScope(value: unknown): Scope | undefined {
     'type',
     'dependencies',
     'dependents',
-    'cycle'
+    'cycle',
+    'impact',
+    'shortestPath'
   ];
   const kind = allowed.find((entry) => entry === scope.kind);
   if (!kind) {
@@ -327,14 +329,26 @@ function sanitizeScope(value: unknown): Scope | undefined {
 
   const id = stringOf(scope.id, 64) ?? null;
   const depth = numberOf(scope.depth);
+  const targetId = stringOf(scope.targetId, 64);
+  const gitDiff = stringOf(scope.gitDiff, 256);
 
   // A local scope without an id would be meaningless (and would silently show the whole
   // graph), so it degrades to root instead.
-  if (kind !== 'root' && !id) {
+  if (
+    (kind !== 'root' && !id && !(kind === 'impact' && gitDiff)) ||
+    (kind === 'shortestPath' && !targetId)
+  ) {
     return { kind: 'root', id: null, depth: null };
   }
 
-  return { kind, id, depth: depth === undefined ? null : depth };
+  return {
+    kind,
+    id,
+    depth: depth === undefined ? null : depth,
+    ...(kind === 'shortestPath' ? { targetId } : {}),
+    ...(kind === 'impact' && gitDiff ? { gitDiff } : {}),
+    ...(scope.dirtyRemapped === true ? { dirtyRemapped: true } : {})
+  };
 }
 
 function stringArray(value: unknown, limit: number): string[] | undefined {

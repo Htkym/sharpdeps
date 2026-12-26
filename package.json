@@ -40,6 +40,7 @@
   ],
   "icon": "resources/icon.png",
   "activationEvents": [
+    "onUri",
     "onWebviewPanel:sharpdeps.codeMap"
   ],
   "capabilities": {
@@ -142,7 +143,7 @@
           "type": "boolean",
           "default": false,
           "scope": "window",
-          "markdownDescription": "Read committed index generations after CLI or MCP updates. Requires one trusted local workspace folder."
+          "markdownDescription": "Read new committed index generations for the displayed folder in a trusted local workspace."
         },
         "sharpdeps.savedIndexVariant": {
           "type": "string",
