@@ -50,6 +50,12 @@ Use `locate` for a concept or route. Ask `inspect` about an interface to see its
 
 The server keeps compiler and graph data in process. A second client can ask the active watcher to refresh documents. Only trust a workspace after reviewing its build logic. Clients can select tools from their descriptions without loading a skill or server instructions.
 
+### What stays in memory
+
+A trusted owner prepares project headers and validated assembly references in the background. It can warm Roslyn with a small in-memory expression before loading any workspace compilation. The first C# update or diagnostic request creates the project compilation it needs. After 120 idle seconds the owner drops cached compilations and syntax trees. It keeps reusable headers and assembly metadata for the next edit. An update in progress postpones the trim.
+
+After warm-up and idle cleanup, SharpDeps asks the OS to reclaim cold pages from this process. [Windows working set trimming](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-emptyworkingset) and [Linux page reclamation](https://man7.org/linux/man-pages/man2/madvise.2.html) can lower resident memory. Linux may move pages to swap. The next query may have to read those pages back. A standalone `sync` exits after it finishes.
+
 ## Use SharpDeps without Skills over MCP
 
 **MCP tools only.** Keep the stdio configuration above. Ask the assistant to call `inspect` with `{"queries":["IDraftService"]}`. Look for `impl_bridge` and the registration site. For direct callers, use `relations` with `{"symbol":"IDraftService.SaveAsync","direction":"incoming","edgeKinds":["calls"]}`. Replace the example names with your own. The [six tools](#query-tools) work independently of skill loading.
