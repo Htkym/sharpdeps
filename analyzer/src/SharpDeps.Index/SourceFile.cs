@@ -37,8 +37,10 @@ internal sealed class SourceFile(string text, bool changed)
     {
         if (offset < 0 || offset >= Text.Length) return false;
         if (path.EndsWith(".razor", StringComparison.OrdinalIgnoreCase))
-            return Locate(path, symbol, null, token) is { } range &&
-                GraphProjection.Line(Lines, offset) is var line && range.First <= line && line <= range.Last;
+        {
+            var line = GraphProjection.Line(Lines, offset);
+            return Locate(path, symbol, null, token) is { } range && range.First <= line && line <= range.Last;
+        }
         if (!path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) return false;
         syntax ??= CSharpSyntaxTree.ParseText(Text, cancellationToken: token);
         var node = syntax.GetRoot(token).FindToken(offset).Parent?.AncestorsAndSelf()

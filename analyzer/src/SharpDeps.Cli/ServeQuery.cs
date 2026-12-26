@@ -51,9 +51,11 @@ public static partial class CliApplication
                     session ??= new(workspace.IndexPath, workspace.OverlayPath);
                     var result = session.Access(uuid, token, (reader, cache) =>
                     {
-                        var seeds = request.GitDiff is { } reference
-                            ? GitDiffSeedExtractor.Extract(reader, workspace.Root, reference, token).Sids : null;
-                        return request.Run(reader, cache, workspace.OverlayPath, seeds, token);
+                        var changes = request.GitDiff is { } reference
+                            ? GitDiffSeedExtractor.Extract(reader, workspace.Root, reference, token) : null;
+                        var reply = request.Run(reader, cache, workspace.OverlayPath, changes?.Sids, token);
+                        if (changes?.Incomplete == true) reply.TruncationReasons.Add("PARTIAL_GIT_DIFF");
+                        return reply;
                     });
                     await output.WriteLineAsync(JsonSerializer.Serialize(result, Json));
                 }

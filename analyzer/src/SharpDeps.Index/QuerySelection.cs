@@ -32,6 +32,7 @@ internal sealed class QuerySelection
         public string? ProjectId { get; init; }
         public string? ParentId { get; init; }
         public string? CycleId { get; init; }
+        public bool CyclesOnly { get; init; }
         public string[]? ResultKinds { get; init; }
         public bool IncludeExternal { get; init; } = true;
     }
@@ -54,17 +55,26 @@ internal sealed class QuerySelection
             Cursor != null && (!int.TryParse(Cursor, NumberStyles.None, CultureInfo.InvariantCulture, out var n)
                 || n > MaximumCollectionItems) ||
             Ids is { Length: > 64 } || Ids?.Any(string.IsNullOrWhiteSpace) == true ||
-            Lens is not (null or "impact" or "shortestPath") || Lens != null && Kind != "Impact" ||
-            Kind == "Impact" && (string.IsNullOrWhiteSpace(NodeId) == (GitDiff == null) ||
-                (Lens == "shortestPath") != (TargetId != null)) ||
-            GitDiff != null && (Lens != "impact" || GitDiff.Length is 0 or > 256 || GitDiff.StartsWith('-') ||
-                GitDiff.Any(char.IsControl)) ||
             Text != null && Kind != "TypeAt" || Kind == "TypeAt" && (Offset is null or < 0 || Offset > Text?.Length) ||
             Kind is "TypeAt" or "File" && string.IsNullOrWhiteSpace(Path))
             throw new JsonException();
+        if (Kind != "Impact")
+        {
+            if (Lens != null || GitDiff != null || TargetId != null) throw new JsonException();
+            return;
+        }
+        if (Lens is not (null or "impact" or "shortestPath") ||
+            (Lens == "shortestPath") != (TargetId != null) || TargetId != null && string.IsNullOrWhiteSpace(TargetId))
+            throw new JsonException();
+        if (GitDiff == null)
+        {
+            if (string.IsNullOrWhiteSpace(NodeId)) throw new JsonException();
+        }
+        else if (NodeId != null || Lens != "impact" || string.IsNullOrWhiteSpace(GitDiff) ||
+            GitDiff.Length > 256 || GitDiff.StartsWith('-') || GitDiff.Any(char.IsControl)) throw new JsonException();
     }
 
-    internal object Run(IndexReader reader, GraphQuery.Cache cache, string? overlay, int[]? seeds, CancellationToken token)
+    internal QueryWireReply Run(IndexReader reader, GraphQuery.Cache cache, string? overlay, int[]? seeds, CancellationToken token)
     {
         var summary = reader.ReadSummary();
         var variants = Scope.VariantIds;
@@ -82,8 +92,8 @@ internal sealed class QuerySelection
         if (Kind == "Status") return response;
         if (Kind == "File")
         {
-            var file = reader.Files(token).FirstOrDefault(f => !f.Deleted && !f.IsStored && f.RelativePath == Path);
-            response.ContentHash = file?.ContentHash;
+            using var query = reader.Command("SELECT lower(hex(sha256)) FROM files WHERE path=$path", ("$path", Path));
+            response.ContentHash = query.ExecuteScalar() as string;
             return response;
         }
         var graph = cache.SavedGraph ??= new(reader, overlay, token);

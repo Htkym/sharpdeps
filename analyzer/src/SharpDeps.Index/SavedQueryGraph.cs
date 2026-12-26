@@ -15,6 +15,7 @@ internal sealed class SavedQueryGraph
     private readonly ArchitectureCycle[] cycles;
     private readonly Dictionary<(HarnessNodeKind Kind, string Name), int> membership = [];
     private ILookup<string, HarnessEdge>? incoming, outgoing;
+    private VariantGraph? scoped;
 
     internal SavedQueryGraph(IndexReader reader, string? overlay, CancellationToken token)
     {
@@ -60,6 +61,74 @@ internal sealed class SavedQueryGraph
     private static IEnumerable<HarnessLocation> Locations(HarnessSymbolOccurrence occurrence)
         => occurrence.Declarations ?? (occurrence.Location is { } location ? [location] : []);
 
+    private string ProjectedSource(HarnessEdge edge)
+    {
+        var id = edge.SourceNodeId;
+        return edge.Kind is "documents_symbol" or "mentions_symbol"
+            ? Ancestor(nodes[id], Section) ?? Ancestor(nodes[id], Document) ?? id : id;
+    }
+
+    private sealed class VariantGraph
+    {
+        internal readonly HashSet<string> Selected;
+        internal readonly CsrGraphCache Adjacency;
+        internal readonly List<int> Symbols = [0];
+        internal readonly ILookup<int,int> Occurrences;
+        private readonly Dictionary<string,int> ids = [];
+
+        internal VariantGraph(SavedQueryGraph graph, IndexReader reader, HashSet<string> selected, CancellationToken token)
+        {
+            Selected = selected;
+            var links = new List<CsrGraphCache.Edge>();
+            using var query = reader.Command("SELECT sid,node_id FROM exact_catalog");
+            using var rows = query.ExecuteReader();
+            while (rows.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var id = rows.GetString(1);
+                var sid = rows.GetInt32(0);
+                if (!graph.declarations.Contains(id)) Register(id, sid);
+                else foreach (var occurrence in graph.declarations[id])
+                    if (selected.Contains(occurrence.VariantId)) Register(occurrence.Id, sid);
+            }
+            Occurrences = Enumerable.Range(1, Symbols.Count - 1).ToLookup(i => Symbols[i]);
+            foreach (var edge in graph.edges)
+            {
+                token.ThrowIfCancellationRequested();
+                var kind = GraphProjection.EdgeKind(edge.Kind);
+                if (kind == 0 || edge.VariantId != null && !selected.Contains(edge.VariantId)) continue;
+                var source = ids.GetValueOrDefault(edge.SourceOccurrenceId ?? graph.ProjectedSource(edge));
+                if (source == 0) continue;
+                if (ids.TryGetValue(edge.TargetOccurrenceId ?? edge.TargetNodeId, out var target))
+                    links.Add(new(source, target, kind, Certainty: edge.Certainty == Resolved ? 1 : 2));
+                else if (edge.TargetOccurrenceId == null && kind is 16 or 17)
+                    foreach (var occurrence in graph.declarations[edge.TargetNodeId])
+                        if (ids.TryGetValue(occurrence.Id, out target))
+                            links.Add(new(source, target, kind, Certainty: edge.Certainty == Resolved ? 1 : 2));
+            }
+            foreach (var type in graph.members)
+            foreach (var parent in graph.declarations[type.Key])
+            {
+                if (!ids.TryGetValue(parent.Id, out var owner)) continue;
+                foreach (var member in type)
+                foreach (var occurrence in graph.declarations[member.Id])
+                    if (occurrence.VariantId == parent.VariantId && ids.TryGetValue(occurrence.Id, out var child))
+                        links.Add(new(owner, child, 20));
+            }
+            Adjacency = new(CsrGraphCache.PackOrdered(links.Count, links.OrderBy(e => e.Key)), token, capacity: Symbols.Count - 1);
+
+            void Register(string id, int sid)
+            {
+                ids.Add(id, Symbols.Count);
+                Symbols.Add(sid);
+            }
+        }
+
+        internal bool Reached(HarnessEdge edge, HashSet<int> reached) =>
+            (edge.SourceOccurrenceId == null || reached.Contains(ids.GetValueOrDefault(edge.SourceOccurrenceId))) &&
+            (edge.TargetOccurrenceId == null || reached.Contains(ids.GetValueOrDefault(edge.TargetOccurrenceId)));
+    }
+
     internal void Select(QuerySelection request, QueryWireReply reply, IndexReader reader,
         GraphQuery.Cache cache, int[]? seeds, CancellationToken token)
     {
@@ -73,6 +142,8 @@ internal sealed class SavedQueryGraph
         var relations = new List<(string Id, string Source, string Target)>();
         var grouping = scope.Kind != null && Enum.TryParse<HarnessNodeKind>(scope.Kind, out var kind) ? kind : (HarnessNodeKind?)null;
         var hasLens = request.Lens != null;
+        HashSet<(string Source, string Target, int Kind)>? pathEdges = null;
+        HashSet<int>? visited = null;
         var adjacency = hasLens ? cache.Adjacency(reader, token) : null;
 
         bool Allowed(HarnessEdge e) => combined || e.VariantId == null || selected.Contains(e.VariantId);
@@ -83,6 +154,7 @@ internal sealed class SavedQueryGraph
                 scope.ParentId != null && node.ParentId != scope.ParentId || !scope.IncludeExternal && node.Kind == ExternalSymbol ||
                 scope.ProjectId != null && Ancestor(node, Project) != scope.ProjectId ||
                 scope.ResultKinds != null && !scope.ResultKinds.Contains(Result(node)) ||
+                scope.CyclesOnly && Group(node) < 0 ||
                 scope.CycleId != null && (Group(node) < 0 || CycleId(Group(node)) != scope.CycleId)) return false;
             if (combined) return true;
             if (declarations.Contains(node.Id) && !declarations[node.Id].Any(o => selected.Contains(o.VariantId))) return false;
@@ -117,7 +189,7 @@ internal sealed class SavedQueryGraph
             shown.Add(edge.Id);
             var file = File(edge.Evidence);
             var group = Group(visible[from]);
-            var inCycle = group >= 0 && group == Group(visible[to]) && edge.Kind is not ("contains" or "documents_symbol" or "mentions_symbol");
+            var inCycle = group >= 0 && group == Group(visible[to]) && GraphProjection.EdgeKind(edge.Kind) is not (0 or 16 or 17 or 20);
             if (inCycle) relations.Add((edge.Id, from, to));
             reply.Add(new
             {
@@ -242,11 +314,24 @@ internal sealed class SavedQueryGraph
                 ancestors[id] = parent = Ancestor(nodes[id], grouping.Value);
             return parent != null && visible.ContainsKey(parent) ? parent : null;
         }
+        if (hasLens)
+        {
+            foreach (var node in visible.Values)
+            {
+                if (node.Kind != Member || node.ParentId is not { } parent || !visible.ContainsKey(parent) ||
+                    pathEdges?.Remove((parent, node.Id, 20)) == false) continue;
+                Edge(new("contains:" + node.Id, parent, node.Id, null, null, null, "contains", Resolved,
+                    "SharpDeps.Index", Location(node)), parent, node.Id);
+            }
+        }
         foreach (var edge in edges)
         {
             token.ThrowIfCancellationRequested();
-            if (!Allowed(edge) || !hasLens && edge.Kind == "contains" || Display(edge.SourceNodeId) is not { } a ||
-                Display(edge.TargetNodeId) is not { } b || a == b) continue;
+            if (!Allowed(edge) || edge.Kind == "contains" || Display(edge.TargetNodeId) is not { } b) continue;
+            if (visited != null && !scoped!.Reached(edge, visited)) continue;
+            var source = hasLens ? ProjectedSource(edge) : edge.SourceNodeId;
+            if (Display(source) is not { } a || a == b || pathEdges != null &&
+                (edge.Certainty != Resolved || !pathEdges.Remove((a, b, GraphProjection.EdgeKind(edge.Kind))))) continue;
             Edge(edge, a, b);
             if (reply.TruncationReasons.Contains("EDGE_LIMIT")) break;
         }
@@ -316,26 +401,53 @@ internal sealed class SavedQueryGraph
                 return command.ExecuteScalar() is long sid ? checked((int)sid)
                     : throw new IndexStoreException("QUERY_ENTITY_UNKNOWN", "Unknown saved symbol.");
             }
+            var graph = adjacency!;
             var roots = seeds ?? [Sid(request.NodeId!)];
+            if (!combined || projects.Count != selected.Count)
+            {
+                if (scoped == null || !scoped.Selected.SetEquals(selected))
+                    scoped = new(this, reader, selected, token);
+                graph = scoped.Adjacency;
+                visited = [];
+                roots = roots.SelectMany(sid => scoped.Occurrences[sid]).ToArray();
+            }
+            int Logical(int id) => visited == null ? id : scoped!.Symbols[id];
             var reached = new Dictionary<int, (int Hops, bool Resolved)>();
+            CsrGraphCache.Edge[]? path = null;
             if (request.TargetId != null)
             {
-                var source = roots[0];
-                var path = adjacency!.Shortest(source, Sid(request.TargetId), "both", e => e.Certainty == 1, token).FirstOrDefault();
+                var target = Sid(request.TargetId);
+                var source = 0;
+                IEnumerable<int> targets = visited == null ? [target] : scoped!.Occurrences[target];
+                foreach (var start in roots)
+                foreach (var end in targets)
+                {
+                    var route = graph.Shortest(start, end, "both", e => e.Certainty == 1, token).FirstOrDefault();
+                    if (route != null && (path == null || route.Length < path.Length))
+                        (source, path) = (start, route);
+                }
                 if (path == null || path.Length > budget.MaxDepth) return;
-                reached[source] = (0, true);
+                visited?.Add(source);
+                reached[Logical(source)] = (0, true);
                 foreach (var (index, edge) in path.Index())
                 {
                     source = edge.Other(source);
-                    reached[source] = (index + 1, true);
+                    visited?.Add(source);
+                    reached[Logical(source)] = (index + 1, true);
                 }
             }
             else
             {
-                adjacency!.Impact(roots, (sid, depth, resolved) =>
+                graph.Impact(roots, (sid, depth, resolved) =>
                 {
                     if (depth > budget.MaxDepth) return;
-                    if (reached.Count < budget.MaxNodes) reached.TryAdd(sid, (depth, resolved));
+                    visited?.Add(sid);
+                    var logical = Logical(sid);
+                    if (reached.TryGetValue(logical, out var prior))
+                    {
+                        if (resolved && prior.Hops == depth) reached[logical] = (depth, true);
+                    }
+                    else if (reached.Count < budget.MaxNodes) reached.Add(logical, (depth, resolved));
                     else reply.TruncationReasons.Add("NODE_LIMIT");
                 }, token);
             }
@@ -344,6 +456,11 @@ internal sealed class SavedQueryGraph
             using var rows = command.ExecuteReader();
             var ids = new Dictionary<int, string>();
             while (rows.Read()) ids.Add(rows.GetInt32(0), rows.GetString(1));
+            if (path != null)
+            {
+                if (ids.Count != reached.Count || ids.Values.Any(id => !nodes.TryGetValue(id, out var node) || !Matches(node))) return;
+                pathEdges = path.Select(e => (ids[Logical(e.Source)], ids[Logical(e.Target)], e.Kind)).ToHashSet();
+            }
             foreach (var (sid, (hops, resolved)) in reached)
             {
                 if (!ids.TryGetValue(sid, out var id) || !nodes.TryGetValue(id, out var n) || !Matches(n)) continue;

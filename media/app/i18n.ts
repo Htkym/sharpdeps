@@ -6,7 +6,8 @@ const savedQueryJapanese: Record<string, string> = {
   'Show impact': '影響範囲を表示',
   'Impact of changes since HEAD': 'HEAD からの変更による影響',
   'Shortest path to…': '最短経路の終点を選択',
-  'No path found within 8 hops.': '8 ホップ以内に経路が見つかりません。',
+  'Depth {0}': '深さ {0}',
+  'No path found within depth {0}.': '深さ {0} までに経路が見つかりません。',
   'Choose Projects or Namespaces to inspect cycles.':
     '循環を確認するには、プロジェクトまたは名前空間を選んでください。',
   'No cycles in this view.': 'この表示範囲には循環がありません。',

@@ -184,6 +184,37 @@ exports.run = async function () {
         .poll(async () => (await state()).projection?.nodes.some((n) => n.name === 'Utf8'))
         .toBe(true);
       record('opens dependencies directly from an indexed C# cursor');
+      const initialScope = (await state()).scope;
+      const editor = await vscode.window.showTextDocument(
+        vscode.Uri.file(path.join(root, 'Relay.cs'))
+      );
+      const original = editor.document.getText();
+      const remap = original.indexOf('public sealed class Relay');
+      assert(remap >= 0);
+      assert(
+        await editor.edit((edit) =>
+          edit.insert(
+            editor.document.positionAt(remap),
+            'class Unsaved { public string Title => "未保存"; }\n\n'
+          )
+        )
+      );
+      const cursor = editor.document.positionAt(editor.document.getText().indexOf('Create'));
+      editor.selection = new vscode.Selection(cursor, cursor);
+      assert(editor.document.isDirty);
+      await vscode.commands.executeCommand('sharpdeps.showTypeDependencies');
+      await mapFrame();
+      await expect(frame.locator('.sd-dirty-banner')).toContainText('dirty-remapped');
+      await expect.poll(async () => (await state()).scope.id).toBe(initialScope.id);
+      assert.equal(api.getCurrentSnapshot().generation, first.epoch);
+      assert.equal(fs.readFileSync(path.join(root, 'Relay.cs'), 'utf8'), original);
+      await vscode.window.showTextDocument(editor.document);
+      await vscode.commands.executeCommand('undo');
+      assert.equal(editor.document.getText(), original);
+      assert(!editor.document.isDirty);
+      await vscode.commands.executeCommand('workbench.action.previousEditor');
+      await mapFrame();
+      record('remaps an unsaved cursor without publishing the buffer or changing the index');
     } else assert(initialState.projection.nodes.length);
     for (const kind of ['project', 'namespace', 'type']) {
       await frame.locator('#sd-granularity').selectOption(kind);

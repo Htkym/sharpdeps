@@ -739,7 +739,7 @@ function renderTopBar(elements: ShellElements, state: ViewState): void {
   elements.dirtyBanner.textContent = state.scope.dirtyRemapped
     ? tr('dirty-remapped · Unsaved cursor mapped to the saved index')
     : '';
-  const extended = state.scope.kind === 'impact';
+  const extended = state.scope.kind === 'impact' || state.scope.kind === 'shortestPath';
   if (extended && elements.depthSelect.options.length === 3) {
     for (let depth = 4; depth <= 8; depth++)
       elements.depthSelect.add(new Option('', String(depth)));
@@ -748,7 +748,7 @@ function renderTopBar(elements: ShellElements, state: ViewState): void {
     const depth = Number(option.value);
     if (depth <= 3) continue;
     option.hidden = option.disabled = !extended;
-    option.textContent = tr('{0} hops', depth);
+    option.textContent = tr('Depth {0}', depth);
   }
   elements.depthSelect.value = String(
     extended ? (state.scope.depth ?? 8) : Math.min(state.scope.depth ?? 1, 3)
@@ -1407,7 +1407,9 @@ function renderCenter(
   if (state.scope.kind === 'shortestPath' && !state.projection.nodes.length) {
     elements.graphHost.hidden = true;
     elements.mapContent.hidden = false;
-    elements.mapContent.append(message(tr('No path found within 8 hops.'), 'sd-empty'));
+    elements.mapContent.append(
+      message(tr('No path found within depth {0}.', state.scope.depth ?? 8), 'sd-empty')
+    );
     return;
   }
 

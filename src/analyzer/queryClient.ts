@@ -104,6 +104,7 @@ export interface Selection extends Record<string, unknown> {
     projectId?: string;
     parentId?: string;
     cycleId?: string;
+    cyclesOnly?: boolean;
     resultKinds?: string[];
     includeExternal?: boolean;
   };

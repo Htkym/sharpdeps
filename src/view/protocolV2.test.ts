@@ -5,11 +5,32 @@ import { PROTOCOL_VERSION, validateHostMessage, validateWebviewMessage } from '.
 
 const requestId = 'req_0123456789abcdef';
 const analysisId = 'an_0123456789abcdef';
+const schema = new Ajv2020({ strict: false }).compile(
+  JSON.parse(readFileSync('schemas/protocol-v2.schema.json', 'utf8'))
+);
+
+it('accepts one impact origin or two path endpoints and preserves the legacy depth limit', () => {
+  const id = 'ty_1111111111111111';
+  const targetId = 'ty_2222222222222222';
+  function check(scope: object, expected: boolean) {
+    const message = { type: 'getProjection', requestId, analysisId, scope, granularity: 'type' };
+    expect(validateWebviewMessage(message).ok).toBe(expected);
+    expect(schema(message), JSON.stringify(schema.errors)).toBe(expected);
+  }
+  check({ kind: 'impact', id, depth: 8 }, true);
+  check({ kind: 'impact', gitDiff: 'main...HEAD' }, true);
+  check({ kind: 'shortestPath', id, targetId, depth: 8 }, true);
+  check({ kind: 'cycle', id: 'cyc_0000000000000001' }, true);
+  check({ kind: 'shortestPath', id }, false);
+  check({ kind: 'impact', id, gitDiff: 'HEAD' }, false);
+  check({ kind: 'impact', gitDiff: '--output=x' }, false);
+  check({ kind: 'impact', gitDiff: 'name\nx' }, false);
+  check({ kind: 'impact', id, depth: 9 }, false);
+  check({ kind: 'dependencies', id, depth: 4 }, false);
+  check({ kind: 'root', targetId }, false);
+});
 
 describe('candidate investigation contract', () => {
-  const schema = new Ajv2020({ strict: false }).compile(
-    JSON.parse(readFileSync('schemas/protocol-v2.schema.json', 'utf8'))
-  );
   const origin = {
     originId: `ci_${'1'.repeat(32)}`,
     relationId: 'rel_1111111111111111',

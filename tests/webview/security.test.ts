@@ -3,10 +3,37 @@
 
 import { describe, expect, it } from 'vitest';
 import { isInsideRoot, isOutsideRoot, sanitizeSingleLine } from '../../src/security/paths';
-import { trustDecision } from '../../src/security/trust';
+import { readRevealUri, trustDecision } from '../../src/security/trust';
 import { buildWebviewCsp } from '../../src/view/csp';
 import { MAX_QUERY_LENGTH, validateWebviewMessage } from '../../src/view/protocolV2';
 import { buildMermaid } from '../../src/export/contextExport';
+
+it('limits trusted reveal links to local symbol IDs in the displayed workspace', () => {
+  const link = {
+    scheme: 'vscode',
+    authority: 'htkym.sharpdeps',
+    path: '/reveal',
+    query: 'sid=142&mode=impact',
+    fragment: ''
+  };
+  const read = (query: string, trusted = true) =>
+    readRevealUri({ ...link, query }, trusted, link.scheme, link.authority);
+  expect(read(link.query)).toEqual({ sid: 142 });
+  expect(read('to=305&sid=142')).toEqual({ sid: 142, to: 305 });
+  expect(read(link.query, false)).toBeUndefined();
+  expect(
+    readRevealUri({ ...link, authority: 'other' }, true, link.scheme, link.authority)
+  ).toBeUndefined();
+  for (const query of [
+    'sid=1&mode=impact&root=D:/other',
+    'sid=2&sid=3',
+    'sid=1&to=2.5',
+    'sid=1&to=8000001',
+    'sid=1&mode=sync',
+    'sid=1&to=0'
+  ])
+    expect(read(query)).toBeUndefined();
+});
 
 describe('trust decision', () => {
   it('refuses analyzer work in an untrusted workspace', () => {

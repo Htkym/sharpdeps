@@ -1108,7 +1108,8 @@ function checkField(
       if (
         scope.id !== undefined &&
         scope.id !== null &&
-        !(scope.kind === 'cycle' ? PATTERNS.cycleGroupId : PATTERNS.entityId).test(String(scope.id))
+        (typeof scope.id !== 'string' ||
+          !(scope.kind === 'cycle' ? PATTERNS.cycleGroupId : PATTERNS.entityId).test(scope.id))
       ) {
         return fail('scope.id must be an entity id');
       }
@@ -1128,7 +1129,9 @@ function checkField(
           !scope.gitDiff.trim() ||
           scope.gitDiff.length > 256 ||
           scope.gitDiff.startsWith('-') ||
-          [...scope.gitDiff].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127))
+          [...scope.gitDiff].some(
+            (ch) => ch.charCodeAt(0) < 32 || (ch.charCodeAt(0) >= 127 && ch.charCodeAt(0) <= 159)
+          ))
       )
         return fail('invalid gitDiff reference');
       if (scope.kind === 'impact' && !!scope.id === !!scope.gitDiff)

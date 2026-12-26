@@ -10,7 +10,7 @@ import { CodeMapPanel } from './view/codeMapPanel';
 import { openSavedLocation } from './commands/openSavedLocation';
 import { updateSavedIndex } from './commands/updateSavedIndex';
 import { SavedUpdateError, type SavedUpdateResult } from './analyzer/savedUpdateClient';
-import { trustDecision } from './security/trust';
+import { readRevealUri, trustDecision } from './security/trust';
 
 export function activate(context: vscode.ExtensionContext) {
   const output = vscode.window.createOutputChannel('SharpDeps');
@@ -486,14 +486,16 @@ export function activate(context: vscode.ExtensionContext) {
       } catch (error) {
         if (current())
           void vscode.window.showWarningMessage(
-            error instanceof Error
-              ? error.message
-              : 'SharpDeps: The cursor location is unavailable.'
+            error instanceof QueryClientError && error.code === 'QUERY_INPUT_LIMIT'
+              ? 'SharpDeps: The unsaved file exceeds the 64 KiB query limit. Save it and update the index.'
+              : error instanceof Error
+                ? error.message
+                : 'SharpDeps: The cursor location is unavailable.'
           );
       }
     };
     const provider = savedProvider;
-    if (provider?.root !== folder.uri.fsPath) {
+    if (provider?.root !== folder.uri.fsPath || !savedQueryOptions?.trusted) {
       await showSavedIndex(folder.uri, { resolve });
       return;
     }
@@ -636,20 +638,14 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.window.registerUriHandler({
       async handleUri(uri) {
-        if (uri.path !== '/reveal' || uri.fragment || !vscode.workspace.isTrusted) return;
-        const query = new URLSearchParams(uri.query);
-        const sid = Number(query.get('sid'));
-        const to = query.has('to') ? Number(query.get('to')) : undefined;
-        if (
-          query.size !== 2 ||
-          !query.has('sid') ||
-          (to === undefined ? query.get('mode') !== 'impact' : !query.has('to')) ||
-          [...query].some(
-            ([key, value]) =>
-              key !== 'mode' && (!/^[1-9]\d{0,6}$/.test(value) || Number(value) > 8_000_000)
-          )
-        )
-          return;
+        const selection = readRevealUri(
+          uri,
+          vscode.workspace.isTrusted,
+          vscode.env.uriScheme,
+          context.extension.id
+        );
+        if (!selection) return;
+        const { sid, to } = selection;
         await showSavedIndex(undefined, {
           resolve: async (provider) => ({
             ...(await provider.reveal(sid, to)),

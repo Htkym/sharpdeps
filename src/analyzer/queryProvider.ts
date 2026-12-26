@@ -132,6 +132,7 @@ export class SavedQueryProvider {
     variant?: string,
     limits: { maxNodes: number; maxEdges: number; maxProjects?: number } = {
       maxNodes: 100,
+      maxProjects: 60,
       maxEdges: 200
     }
   ): Promise<SavedQueryProvider> {
@@ -423,7 +424,7 @@ export class SavedQueryProvider {
     return reply;
   }
 
-  private id(sourceId: string, prefix: 'prj' | 'ns' | 'ty' | 'rel' | 'ev' = 'ty'): string {
+  private id(sourceId: string, prefix: 'prj' | 'ns' | 'ty' | 'rel' | 'ev' | 'cyc' = 'ty'): string {
     const key = `${prefix}:${sourceId}`;
     const existing = this.opaque.get(key);
     if (existing) return existing;
@@ -674,6 +675,8 @@ export class SavedQueryProvider {
     const cycle = scope.kind === 'cycle';
     if (cycle && !this.capabilities.cycleWitness)
       throw new QueryClientError('QUERY_OPERATION_UNSUPPORTED');
+    const cycleId = cycle && scope.id ? this.reverse.get(scope.id) : undefined;
+    if (cycle && scope.id && !cycleId) throw new QueryClientError('QUERY_CYCLE_UNKNOWN');
     if (request.search && request.search.length > 128)
       throw new QueryClientError('QUERY_TERM_LIMIT');
     const origin = scope.id && !cycle ? this.selected(scope.id) : undefined;
@@ -713,7 +716,8 @@ export class SavedQueryProvider {
             scope: cycle
               ? {
                   ...this.scope(request.granularity, undefined, request.filters),
-                  cycleId: scope.id ?? undefined
+                  cycleId,
+                  cyclesOnly: true
                 }
               : this.scope(
                   request.search?.trim() && request.granularity === 'type'
@@ -821,6 +825,7 @@ export class SavedQueryProvider {
         const relation = (id: string) => this.id(id, 'rel');
         return {
           ...group,
+          id: this.id(group.id, 'cyc'),
           memberIds: group.memberIds.map(node),
           internalRelationIds: group.internalRelationIds.map(relation),
           witness: group.witness
@@ -841,7 +846,7 @@ export class SavedQueryProvider {
         analysisId: this.analysisId,
         pinned: this.readyReply.snapshot,
         selectedVariantId: this.variant,
-        scope: { ...scope, id: cycle ? scope.id : (origin ?? null), targetId: target },
+        scope: { ...scope, id: cycleId ?? origin ?? null, targetId: target },
         filters: request.filters,
         includedNodeIds: included ?? [],
         display: {

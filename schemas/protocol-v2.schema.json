@@ -917,7 +917,7 @@
           "type": ["string", "null"],
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^(?!-)[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^(?!-)(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
         },
         "dirtyRemapped": { "type": "boolean" },
         "depth": {
@@ -926,8 +926,35 @@
           "maximum": 8
         }
       },
-      "if": { "properties": { "kind": { "enum": ["impact", "shortestPath"] } } },
-      "else": { "properties": { "depth": { "maximum": 3 } } }
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "enum": ["impact", "shortestPath"] } } },
+          "else": { "properties": { "depth": { "maximum": 3 } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "cycle" } } },
+          "then": { "properties": { "id": { "pattern": "^cyc_" } } },
+          "else": { "properties": { "id": { "pattern": "^(?!cyc_)" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "shortestPath" } } },
+          "then": {
+            "required": ["id", "targetId"],
+            "properties": { "id": { "type": "string" }, "targetId": { "type": "string" } }
+          },
+          "else": { "properties": { "targetId": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "impact" } } },
+          "then": {
+            "oneOf": [
+              { "required": ["id"], "properties": { "id": { "type": "string" } } },
+              { "required": ["gitDiff"], "properties": { "gitDiff": { "type": "string" } } }
+            ]
+          },
+          "else": { "properties": { "gitDiff": { "type": "null" } } }
+        }
+      ]
     },
     "filters": {
       "type": "object",

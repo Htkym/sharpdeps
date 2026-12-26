@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,6 +35,36 @@ it('loads only a committed SQLite generation and never builds missing inputs on 
   await expect(client.ready).rejects.toMatchObject({ code: 'INDEX_MISSING' });
   expect(fs.existsSync(path.join(launch.root, '.sharpdeps'))).toBe(false);
   await client.dispose();
+});
+
+it('bounds individual UTF-8 requests and rejects mutation flags on a read-only session', () => {
+  const { root } = fixture();
+  const args = [cliPath, 'relations', '--serve-query', '--root', root];
+  const call = JSON.stringify({ kind: 'Status', requestId, scope: { variantIds: [] } });
+  const run = (input: string, ...extra: string[]) =>
+    spawnSync(dotnetPath, [...args, ...extra], {
+      input,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15000
+    });
+  const malformed = run('{"x":1,"x":2}\n' + call.padEnd(65536) + '\n' + call);
+  expect(malformed.status).toBe(0);
+  const replies = malformed.stdout
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  expect(replies.map((r) => r.errors[0].code)).toEqual([
+    'QUERY_ARGUMENT_INVALID',
+    'INDEX_MISSING',
+    'INDEX_MISSING'
+  ]);
+  expect(replies[2].requestId).toEqual(requestId);
+  const oversized = run('あ'.repeat(21846) + '\n');
+  expect(oversized.status).toBe(2);
+  expect(JSON.parse(oversized.stdout).errors[0].code).toBe('QUERY_INPUT_LIMIT');
+  expect(run('', '--allow-mutations').status).toBe(2);
+  expect(fs.existsSync(path.join(root, '.sharpdeps'))).toBe(false);
 });
 
 it('uses the same CLI index for command-line search, VS Code navigation and trusted updates', async () => {
@@ -91,7 +121,7 @@ it('uses the same CLI index for command-line search, VS Code navigation and trus
     })
   );
   expect(cli.epoch).toBe(first.generation);
-  const client = new QueryClient(launch);
+  const client = new QueryClient({ ...launch, trusted: true, index: '.sharpdeps/index.sqlite' });
   const provider = await SavedQueryProvider.create(client, root);
   const snapshot = provider.analysisState('fixture').queryMetadata!;
   expect(snapshot).toMatchObject(first);
@@ -124,6 +154,80 @@ it('uses the same CLI index for command-line search, VS Code navigation and trus
   }
   const id = await provider.typeAt('Consumer/Use.cs', caller.indexOf('Start'), caller);
   expect(id).toBeTruthy();
+  const unsaved = caller.replace(
+    'public class Gateway',
+    'public class Unrelated {} public class Gateway'
+  );
+  expect(await provider.typeAt('Consumer/Use.cs', unsaved.indexOf('Start'), unsaved, true)).toBe(
+    id
+  );
+  expect(
+    await provider.typeAt('Consumer/Use.cs', unsaved.indexOf('Unrelated'), unsaved, true)
+  ).toBeUndefined();
+  const untrusted = await SavedQueryProvider.create(new QueryClient(launch), root);
+  await expect(untrusted.typeAt('Consumer/Use.cs', 0, unsaved, true)).rejects.toMatchObject({
+    code: 'WORKSPACE_UNTRUSTED'
+  });
+  await untrusted.dispose();
+  await expect(
+    provider.typeAt('Consumer/Use.cs', 0, 'あ'.repeat(30000), true)
+  ).rejects.toMatchObject({ code: 'QUERY_INPUT_LIMIT' });
+  expect((await provider.reveal(cli.results[0].sid)).id).toEqual(id);
+  const sid = (term: string) =>
+    JSON.parse(
+      execFileSync(dotnetPath, [cliPath, 'locate', term, '--json', '--root', root], {
+        encoding: 'utf8',
+        windowsHide: true
+      })
+    ).results[0].sid;
+  const endpoints = await provider.reveal(sid('Core.Device.Read'), sid('Consumer.Gateway.Start'));
+  const lens = (kind: 'impact' | 'shortestPath') =>
+    provider.handle({
+      type: 'getProjection',
+      analysisId,
+      requestId,
+      granularity: 'type',
+      scope: {
+        kind,
+        id: endpoints.id,
+        ...(kind === 'shortestPath' ? { targetId: endpoints.targetId } : {}),
+        depth: 8
+      }
+    });
+  for (const kind of ['impact', 'shortestPath'] as const) {
+    const result = await lens(kind);
+    expect(result).toMatchObject({
+      type: 'projection',
+      projection: {
+        nodes: expect.arrayContaining([
+          expect.objectContaining({ id: endpoints.id, hops: 0, category: 'code' }),
+          expect.objectContaining({ id: endpoints.targetId, hops: 1, category: 'code' })
+        ]),
+        edges: expect.arrayContaining([
+          expect.objectContaining({
+            sourceId: endpoints.targetId,
+            targetId: endpoints.id,
+            kinds: ['calls']
+          })
+        ])
+      }
+    });
+  }
+  const ownerPath = await provider.handle({
+    type: 'getProjection',
+    analysisId,
+    requestId,
+    granularity: 'type',
+    scope: { kind: 'shortestPath', id, targetId: endpoints.targetId, depth: 8 }
+  });
+  expect(ownerPath).toMatchObject({
+    type: 'projection',
+    projection: {
+      edges: [
+        expect.objectContaining({ sourceId: id, targetId: endpoints.targetId, kinds: ['contains'] })
+      ]
+    }
+  });
   const source = provider.resolveSource({
     type: 'openDeclaration',
     analysisId,
@@ -162,6 +266,7 @@ it('uses the same CLI index for command-line search, VS Code navigation and trus
   });
   const second = await sync();
   expect(second.generation).toBeGreaterThan(first.generation);
+  expect(await map('project')).toMatchObject({ type: 'error', code: 'QUERY_GENERATION_CHANGED' });
   expect(provider.analysisState('fixture').queryMetadata).toMatchObject(first);
   const refreshed = await SavedQueryProvider.create(new QueryClient(launch), root);
   expect(refreshed.analysisState('fixture').queryMetadata).toMatchObject(second);
@@ -212,6 +317,11 @@ return End.Follow();
 }}
 public static class End {public static int Read()=>1; public static int Follow()=>2;}`
   );
+  fs.writeFileSync(
+    path.join(root, 'Cycle.cs'),
+    'namespace First { public class A { public Second.B Make() => new Second.B(); } }\n' +
+      'namespace Second { public class B { public First.A Make() => new First.A(); } }\n'
+  );
   execFileSync(dotnetPath, ['restore', target, '--verbosity', 'quiet'], {
     cwd: root,
     windowsHide: true,
@@ -226,12 +336,55 @@ public static class End {public static int Read()=>1; public static int Follow()
   });
   const client = new QueryClient(launch);
   try {
+    const provider = await SavedQueryProvider.create(client, root);
+    expect(provider.analysisState('Multi').capabilities?.cycleWitness).toBe(true);
+    const project = (id?: string) =>
+      provider.handle({
+        type: 'getProjection',
+        analysisId: provider.analysisId,
+        requestId,
+        scope: id ? { kind: 'cycle', id } : { kind: 'root' },
+        granularity: 'namespace'
+      });
+    const overview = await project();
+    if (overview.type !== 'projection') throw new Error(JSON.stringify(overview));
+    const group = overview.projection.cycleGroups!.find((g) => g.scope === 'namespace')!;
+    expect(group.witness?.relationIds).toHaveLength(2);
+    expect(group.witness?.memberIds[0]).toEqual(group.witness?.memberIds[2]);
+    const focused = await project(group.id);
+    if (focused.type !== 'projection') throw new Error(JSON.stringify(focused));
+    expect(focused.projection.nodes.map((n) => n.name).sort()).toEqual(['First', 'Second']);
+    expect(focused.projection.nodes.every((n) => n.inCycle)).toBe(true);
+    expect(focused.projection.edges.every((e) => e.inCycle)).toBe(true);
+    expect(
+      await provider.handle({
+        type: 'getCycleWitness',
+        analysisId: provider.analysisId,
+        requestId,
+        cycleGroupId: group.id
+      })
+    ).toMatchObject({ type: 'cycleWitness', witness: group.witness });
     const { variantIds } = (await client.ready).snapshot;
     expect(variantIds).toHaveLength(2);
     const scope = { variantIds, includeExternal: false };
     const members = (
       await client.request({ kind: 'Browse', requestId, scope: { ...scope, kind: 'Member' } })
     ).items.filter((i) => i.node);
+    const member = (name: string) => members.find((i) => i.label === name)!.id;
+    for (const lens of ['impact', 'shortestPath'] as const) {
+      const from = async (name: string) =>
+        client.request({
+          kind: 'Impact',
+          requestId,
+          scope,
+          lens,
+          nodeId: member(name),
+          ...(lens === 'shortestPath' ? { targetId: member('Start') } : {}),
+          budget: { maxDepth: 2, maxNodes: 20, maxEdges: 20 }
+        });
+      expect((await from('Follow')).items.some((item) => item.id === member('Start'))).toBe(true);
+      expect((await from('Read')).items.some((item) => item.id === member('Start'))).toBe(false);
+    }
     for (const dependents of [false, true]) {
       const start = dependents ? 'Read' : 'Start';
       const nodeId = members.find((i) => i.label === start)!.id;
@@ -341,10 +494,26 @@ it('shares the main snapshot with VS Code and refreshes only the worktree overla
   expect(fs.statSync(path.join(work.root, '.sharpdeps', 'overlay.sqlite')).size).toBeLessThan(
     2_000_000
   );
-  const provider = await SavedQueryProvider.create(new QueryClient(work), work.root);
+  const provider = await SavedQueryProvider.create(
+    new QueryClient({ ...work, trusted: true }),
+    work.root
+  );
   expect(provider.analysisState('worktree').queryMetadata).toMatchObject(first);
   const id = await provider.typeAt('Added.cs', added.indexOf('Use'), added);
   expect(id).toBeTruthy();
+  const changes = await provider.handle({
+    type: 'getProjection',
+    analysisId: provider.analysisId,
+    requestId,
+    granularity: 'type',
+    scope: { kind: 'impact', gitDiff: 'HEAD', depth: 8 }
+  });
+  expect(changes).toMatchObject({
+    type: 'projection',
+    projection: {
+      nodes: expect.arrayContaining([expect.objectContaining({ name: 'Use', hops: 0 })])
+    }
+  });
   const details = await provider.handle({
     type: 'getEntityDetails',
     analysisId: provider.analysisId,
