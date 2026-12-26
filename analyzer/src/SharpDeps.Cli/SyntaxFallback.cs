@@ -22,7 +22,10 @@ public static partial class CliIndexer
             var registry = new SourceDocumentRegistry(Identity.WorkspaceRootId(root),root,workspaceId);
             var units = new List<SymbolIndexInput>();
             var owners = new Dictionary<string,List<SyntaxTree>>(PathComparer);
-            foreach (var path in paths.Where(p => p.EndsWith(".csproj",StringComparison.OrdinalIgnoreCase)).OrderByDescending(p => p.Length))
+            var folders = paths.Where(p => p.EndsWith(".csproj",StringComparison.OrdinalIgnoreCase))
+                .GroupBy(p => Path.GetDirectoryName(p)! + Path.DirectorySeparatorChar,PathComparer)
+                .OrderByDescending(group => group.Key.Length).ToArray();
+            foreach (var path in folders.SelectMany(group => group))
             {
                 if (selected.Count != 0 && !selected.Contains(path)) continue;
                 if (selected.Count == 0 && target != path)
@@ -51,8 +54,9 @@ public static partial class CliIndexer
                     else if (IsConfiguration(path)) await Capture(path,"configuration");
                     continue;
                 }
-                var owner = owners.Keys.FirstOrDefault(p => path.StartsWith(Path.GetDirectoryName(p)! + Path.DirectorySeparatorChar,
-                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+                var owner = folders.FirstOrDefault(group => path.StartsWith(group.Key,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                    ?.FirstOrDefault(owners.ContainsKey);
                 if (owner == null) continue;
                 var input = await Capture(path,"source");
                 var document = registry.RegisterCaptured(path,input.File.ContentHash,input.File.ByteLength);

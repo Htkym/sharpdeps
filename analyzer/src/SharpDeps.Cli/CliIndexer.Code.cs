@@ -237,9 +237,9 @@ public static partial class CliIndexer
                 if (loaded.Report.Diagnostics.Any(d => d.Message.Contains("NETSDK1045",StringComparison.Ordinal) ||
                     d.Message.Contains("MSB4236",StringComparison.Ordinal)))
                     throw new CliIndexException("CLI_TARGET_SDK_UNAVAILABLE");
-                if (required.Any(v => !File.Exists(prepared?.Projects.FirstOrDefault(p => PathComparer.Equals(p.FullPath,v.ProjectPath))
-                    ?.GetPropertyValue("ProjectAssetsFile") is { Length: > 0 } assets ? assets
-                    : Path.Combine(Path.GetDirectoryName(v.ProjectPath)!,"obj","project.assets.json"))) ||
+                if (required.Any(v => v.TargetFramework is { Length: > 0 } framework &&
+                    !CliPackageSource.Restored(v.ProjectPath, framework, options.Configuration, options.Platform,
+                        prepared?.Projects.FirstOrDefault(p => PathComparer.Equals(p.FullPath,v.ProjectPath))?.GetPropertyValue("ProjectAssetsFile"))) ||
                     loaded.Report.Diagnostics.Any(d => d.Message.Contains("NETSDK1004",StringComparison.Ordinal)))
                     throw new CliIndexException("CLI_RESTORE_REQUIRED");
             }

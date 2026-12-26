@@ -41,6 +41,32 @@ public sealed partial class CliTests
     }
 
     [Fact]
+    public async Task SelectedProjectWithCustomAssetsDoesNotFallBackOrIncludeChildProjects()
+    {
+        using var fixture = new Fixture(false);
+        var token = TestContext.Current.CancellationToken;
+        const string name = "LongProjectName.csproj";
+        File.WriteAllText(Path.Combine(fixture.Root,"Directory.Build.props"),
+            "<Project><PropertyGroup><BaseIntermediateOutputPath>.custom/</BaseIntermediateOutputPath></PropertyGroup></Project>");
+        File.WriteAllText(Path.Combine(fixture.Root,name),
+            """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup><ItemGroup><Compile Remove="sub/**" /></ItemGroup></Project>""");
+        File.WriteAllText(Path.Combine(fixture.Root,"Main.cs"),"public class MainType {}");
+        var child = Directory.CreateDirectory(Path.Combine(fixture.Root,"sub")).FullName;
+        File.Copy(Path.Combine(fixture.Root,name),Path.Combine(child,"B.csproj"));
+        File.WriteAllText(Path.Combine(child,"Other.cs"),"public class NestedType {}");
+        PinRegisteredSdk(fixture.Root);
+        var args = new[] {"sync","--trusted","--root",fixture.Root,"--target",name,"--project",name};
+        var first = await Run(args);
+        Assert.Contains("cli.fallbackSyntaxOnly",first.Json);
+        Assert.DoesNotContain("Other.cs",(await Run("locate","NestedType","--root",fixture.Root)).Json);
+        await OracleProcess.ExecuteAsync(fixture.Root,["restore",name,"-v:q"],token);
+        Assert.True(File.Exists(Path.Combine(fixture.Root,".custom","project.assets.json")));
+        var complete = await Run([..args,"--require-complete"]);
+        Assert.True(complete.Exit == 0,complete.Json);
+        Assert.Contains("CompleteWithinScope",complete.Json);
+    }
+
+    [Fact]
     public async Task UpgradeArchivesOnlyRecognizedOlderSchemas()
     {
         var token = TestContext.Current.CancellationToken;
