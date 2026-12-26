@@ -1,5 +1,7 @@
 namespace SharpDeps.Index;
 
+using SQLitePCL;
+
 internal static class MarkdownBindings
 {
     private sealed record Binding(IndexReuseSymbol Symbol, HarnessNodeKind Kind, int Sid);
@@ -90,6 +92,22 @@ internal static class MarkdownBindings
             INSERT OR REPLACE INTO meta VALUES('symbol_ids',$paths),('markdown_bindings',$data),('markdown_hash',$hash),
                 ('markdown_group_count',$count),('markdown_revision',$revision)
             """, ("$paths", packed), ("$data", data), ("$hash", Digest(packed, data)), ("$count", count), ("$revision", revision));
+    }
+
+    internal static void Prepare(sqlite3 database, CancellationToken token)
+    {
+        var status = raw.sqlite3_prepare_v2(database,
+            "SELECT value FROM main.meta WHERE key=?1 AND typeof(value)='blob' AND length(value) BETWEEN 1 AND 67108864", out var row);
+        using (row)
+        {
+            if (status != raw.SQLITE_OK) return;
+            _ = Read(key =>
+            {
+                if (raw.sqlite3_reset(row) != raw.SQLITE_OK || raw.sqlite3_bind_text(row, 1, key) != raw.SQLITE_OK ||
+                    raw.sqlite3_step(row) != raw.SQLITE_ROW) throw new InvalidDataException();
+                return raw.sqlite3_column_blob(row, 0).ToArray();
+            }, token);
+        }
     }
 
     private static Catalog Read(Func<string,object> meta, CancellationToken token)

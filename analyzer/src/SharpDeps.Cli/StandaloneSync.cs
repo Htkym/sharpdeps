@@ -35,12 +35,15 @@ public static partial class CliApplication
             verification = Task.Factory.StartNew(() =>
             {
                 token.ThrowIfCancellationRequested();
-                var saved = SyncInputs.ReadAhead(path, workspace, file =>
+                SyncInputs.ReadAhead(path, workspace, file =>
                     !discovery.IsCompletedSuccessfully || discovery.Result.Entries is not { } entries ||
-                    !entries.TryGetValue(file.RelativePath, out var current) || !IncrementalSyncPlanner.HasSameStamp(file, current));
-                if (saved == null || invalid) return;
-                manifest = saved;
-                IndexPaths.VerifyInputs(root, saved.Sources, token);
+                    !entries.TryGetValue(file.RelativePath, out var current) || !IncrementalSyncPlanner.HasSameStamp(file, current),
+                    saved =>
+                    {
+                        if (invalid) return;
+                        manifest = saved;
+                        IndexPaths.VerifyInputs(root, saved.Sources, token);
+                    }, token);
             }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
 
