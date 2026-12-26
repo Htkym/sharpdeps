@@ -1,6 +1,6 @@
 # Historical multihop comparison, November 18, 2026
 
-> **Historical study.** The commands, tool names and outcomes below belong to the original study. Use the [SharpDeps 2.0 tools](mcp.md#query-tools) and [2.1 measurements](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/sharpdeps-2.1.md) for the current release.
+> **Historical study.** The commands, tool names and outcomes below belong to the original study. Use the [current SharpDeps tools](mcp.md#query-tools) and [2.1 measurements](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/sharpdeps-2.1.md) for the current release.
 
 This is the natural-use cohort `multihop20261118v1`, not the later forced-verification diagnostic or the F4 checklist pilot. It measured product commit `46fe3551a3bf61778b8628522150e1ebb15e1378`, before routing-v5. No new model run was performed for this publication.
 

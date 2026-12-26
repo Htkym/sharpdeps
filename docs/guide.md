@@ -11,7 +11,7 @@ SharpDeps 2.1 shows the C# and Markdown relationships saved by the [CLI and MCP 
 | A CLI or MCP index | Open the folder used as `--root` and run **SharpDeps: Show Dependency Map**. |
 | A new workspace | Review the project and [create the index](#create-or-update-an-index). |
 | A newer generation published by another client | Run **SharpDeps: Refresh Dependency Map**. |
-| An index from an earlier release | [Check the schema and migrate](mcp.md#upgrade-to-sharpdeps-20). |
+| An index from an earlier release | [Check the schema and migrate](mcp.md#upgrade-to-sharpdeps-21). |
 
 ## Read a saved index
 

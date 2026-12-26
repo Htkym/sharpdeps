@@ -1,4 +1,4 @@
-# SharpDeps 2.0 の依存関係マップの更新と信頼
+# SharpDeps 2.1 の依存関係マップの更新と信頼
 
 **SharpDeps: Show Dependency Map** で開き、別のクライアントが更新した場合は **SharpDeps: Refresh Dependency Map** を実行します。保存した変更を索引に反映する操作は **SharpDeps: Update Saved Index** です。
 

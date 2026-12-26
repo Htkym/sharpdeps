@@ -1,4 +1,4 @@
-# SharpDeps 2.0 の識別子 v1 とグラフ JSON v2
+# SharpDeps 2.1 の識別子 v1 とグラフ JSON v2
 
 [CLI](cli-skill-v1.ja.md) が解析結果をグラフにまとめ、[SQLite 索引](index-storage-v2.ja.md)に保存します。製品のバージョン、グラフの形式、識別子の形式、SQLite のスキーマは独立して管理します。
 

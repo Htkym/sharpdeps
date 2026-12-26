@@ -1,4 +1,4 @@
-# SharpDeps 2.0 and experimental OpenCode context reuse
+# Experimental OpenCode context reuse with SharpDeps
 
 For routine C# searches, connect the [SharpDeps MCP server](mcp.md#connect-the-mcp-server) and start with `locate` or `inspect`. The six tools and the bundled skill work without an HTTP adapter. Follow this document only to reproduce the separate context reuse experiment.
 

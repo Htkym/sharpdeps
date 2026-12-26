@@ -98,7 +98,7 @@ sharpdeps relations LayoutEditor --to DisplayHub --root "$PWD"
 
 復元ファイルや対象の SDK がない場合、`sharpdeps sync --trusted` は Markdown、C# の宣言、明示した型への参照を `Partial` として保存し、`cli.fallbackSyntaxOnly` を返します。`dotnet restore` の後、同じコマンドで同期すると意味解析をやり直します。コードや文書に未解決の参照が残ることがあるため、JSON 応答の `coverage` を確認してください。
 
-CI では `sharpdeps sync --trusted --require-complete --json` を使います。`CompleteWithinScope` に達しなければ失敗し、直前の索引を保持します。
+CI では `sharpdeps sync --trusted --require-complete --json` を使います。構文だけの解析に切り替えずに全件を解析します。`CompleteWithinScope` に達しなければ失敗し、直前の索引を保持します。
 
 ## 旧版からの移行
 
@@ -120,7 +120,7 @@ sharpdeps mcp --index .sharpdeps/v6.sqlite
 
 以降のコマンドとクライアントには同じ `--index` を指定します。旧版の作業ディレクトリを残して VS Code と索引を共有するには、別のチェックアウトで `--index` を省いて実行します。0.x の個別ツールを使っていた場合は、`SharpDeps` の導入前に `dotnet tool list --global` で `sharpdeps` コマンドの重複を確認してください。
 
-| 旧版のコマンド | 2.0 での操作 |
+| 旧版のコマンド | 2.1 での操作 |
 | --- | --- |
 | `status`、`sync --check-only` | `sync --check` |
 | `index`、`update` | `sync --trusted`。すべて再解析する場合は `--full` を追加 |
@@ -144,7 +144,9 @@ sharpdeps mcp --index .sharpdeps/v6.sqlite
 
 `worktree-overlay` の `nodes` と `edges` は、差分を重ねた後に検索できるシンボルと、集約した関係の件数です。通常の同期では、解析で得たノードと個々の参照を数えます。作業ツリー間で入力ファイル数を比べるときは `files` を使います。
 
-メイン側の索引が更新され、`WORKTREE_BASE_CHANGED` が返ったときは、作業ツリーでもう一度同期します。作業ツリーで独立した索引を使う場合や常時監視する場合は、先に `sync --trusted --local-index` を実行してください。入れ子のソリューションを指定する場合は `--root` に絶対パスを渡します。
+メイン側の索引が更新され、`WORKTREE_BASE_CHANGED` が返ったときは、作業ツリーでもう一度同期します。入れ子のソリューションを指定する場合は `--root` に絶対パスを渡します。
+
+リンクされた作業ツリーで `watch`、`sync --upgrade`、`sync --require-complete` を使うには、独立した索引が必要です。例えば CI で全件を検査するには、`sharpdeps sync --trusted --local-index --require-complete` を実行します。共有元の索引を移行する場合は、メインの作業ツリーで `--upgrade` を指定してください。
 
 ## 照会の例
 
@@ -192,7 +194,7 @@ DI の検査は、索引に保存した登録箇所と注入箇所を使いま�
 
 CLI の `relations --impact` に対応する MCP の引数は `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` です。変更したシンボルやファイルを起点に、最大 8 ホップまで依存関係を逆にたどります。
 
-`affectedTests` には変更箇所に近い順にテストクラスの完全修飾名が並びます。`--filter-class` に対応するテストランナーでは、この名前を指定してください。確認するルートは `affectedEndpoints`、見直す文書は `affectedDocs` で分かります。既定の応答は 2 KB 以内です。容量の許す範囲で、テスト、ルート、文書からそれぞれ先頭の 1 件を確保し、残りは種類を問わずホップ数が少ない順に選びます。`truncated` が `true` なら起点を絞るか、`limit` で項目ごとの件数を 256 件まで指定してください。
+`affectedTests` には変更箇所に近い順にテストクラスの完全修飾名が並びます。`--filter-class` に対応するテストランナーでは、この名前を指定してください。確認するルートは `affectedEndpoints`、見直す文書は `affectedDocs` で分かります。既定の応答は 2 KiB 以内です。容量の許す範囲で、テスト、ルート、文書からそれぞれ先頭の 1 件を確保し、残りは種類を問わずホップ数が少ない順に選びます。`truncated` が `true` なら起点を絞るか、`limit` で項目ごとの件数を 256 件まで指定してください。
 
 ほかの検索では既定でテストを除外します。対象プロジェクトの選択や動的に構築されるルートによっては、依存関係の一部が表示されません。
 

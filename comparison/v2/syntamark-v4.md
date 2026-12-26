@@ -1,6 +1,6 @@
 # SharpDeps 2.0 with Syntamark 4
 
-This migration run precedes the [final V2 comparison](carbon-final.md). Follow the [upgrade instructions](../../docs/mcp.md#upgrade-to-sharpdeps-20) for a saved index.
+This migration run precedes the [final V2 comparison](carbon-final.md). Follow the [upgrade instructions](../../docs/mcp.md#upgrade-to-sharpdeps-21) for a saved index.
 
 **The Markdown parser meets the migration targets. Several v2 performance targets remain unmet.** In a fresh CLI process on Windows, all 12 ordinary Markdown edits took more than 80 ms. In Ubuntu on WSL 2, all 12 finished within 50 ms. The first impact request on Windows, some high-degree searches and the Windows startup check also exceeded their limits.
 
