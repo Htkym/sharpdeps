@@ -38,7 +38,7 @@ internal static class IndexDatabase
         try
         {
             connection.Open();
-            Execute(connection, null, "PRAGMA trusted_schema=OFF;");
+            Execute(connection, null, "PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF;");
             if (mode == SqliteOpenMode.ReadOnly) Execute(connection, null, "PRAGMA query_only=ON;");
             if (mode == SqliteOpenMode.ReadWriteCreate) Execute(connection, null, "PRAGMA auto_vacuum=INCREMENTAL;");
             return connection;

@@ -5,7 +5,7 @@ public sealed class IndexToolSession(string indexPath, string? overlayPath = nul
     private readonly Lock gate = new();
     private Slot? idle;
     private bool disposed;
-    private long lastRead;
+    private long lastRead = Environment.TickCount64;
     internal long LastReadTick => Volatile.Read(ref lastRead);
 
     public string Query(string root, string tool, JsonElement arguments, bool json = false,

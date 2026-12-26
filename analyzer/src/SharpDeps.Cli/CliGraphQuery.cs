@@ -50,15 +50,16 @@ public static partial class CliApplication
                     return await McpHost.RunAsync(adapter, token, prefix);
                 var preparation = Task.Run(async () =>
                 {
+                    var owner = workspace.WorktreeReadonly ? null : pending.Value;
                     try
                     {
                         var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
                         if (session.Prepare(uuid, token, warmup: true) is { } name)
                             await McpHost.PrepareImpactAsync(adapter, name, token);
+                        if (owner != null) await owner;
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
                     { PhaseMetrics.Decision("query.prepare","deferred"); }
-                    if (!workspace.WorktreeReadonly) _ = pending.Value;
                 }, token);
                 try { return await McpHost.RunAsync(adapter, token, prefix, preparation); }
                 finally { await preparation; }

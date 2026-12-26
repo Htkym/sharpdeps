@@ -94,7 +94,7 @@ public sealed partial class IndexWriter : IDisposable
             if (!string.Equals((string?)IndexDatabase.Scalar(connection,null,"PRAGMA journal_mode=WAL;"),"wal",StringComparison.OrdinalIgnoreCase))
                 throw new IndexStoreException("INDEX_WAL_UNAVAILABLE", "This index requires WAL mode on a local filesystem.");
             IndexDatabase.Execute(connection, null, """
-                PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-65536;
+                PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536;
                 PRAGMA wal_autocheckpoint=8192; PRAGMA journal_size_limit=8388608;
                 """);
             if (!existing) IndexDatabase.Create(connection,workspace,schemaVersion);
