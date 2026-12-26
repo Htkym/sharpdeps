@@ -314,9 +314,14 @@ internal sealed class CsrGraphCache
         {
             if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
             var edge = edges[i];
-            if ((uint)incoming[i] >= (uint)count || (edge >> HitsShift) == 0 ||
-                Source(edge) < 1 || Source(edge) > maximum || Target(edge) < 1 || Target(edge) > maximum ||
+            var source = Source(edge);
+            var offset = incoming[i];
+            if ((uint)offset >= (uint)count || (edge >> HitsShift) == 0 ||
+                source < 1 || source > maximum || i < forward[source] || i >= forward[source + 1] ||
                 Kind(edge) < 1 || Kind(edge) >= GraphProjection.Kinds.Length) return null;
+            var target = Target(edges[offset]);
+            if (target < 1 || target > maximum || i < reverse[target] || i >= reverse[target + 1] ||
+                i > reverse[target] && incoming[i - 1] >= offset) return null;
         }
         var mask = index.AsSpan(index.Length - maximum - 1 - bytes, maximum + 1);
         return new(rows, flags, forward.ToArray(), reverse.ToArray(), incoming.ToArray(), mask.ToArray()) { BaseEpoch = epoch };
@@ -405,6 +410,7 @@ internal sealed class CsrGraphCache
         var seen = Interlocked.Exchange(ref spareSeen, null) ?? new byte[forward.Length];
         var queue = Interlocked.Exchange(ref spareQueue, null) ?? new ImpactStep[256];
         var count = 0;
+        var nextDepth = 0;
         var needed = neededMask?.Invoke() ?? 224;
         var prune = hasMasks && neededMask != null;
         try
@@ -423,6 +429,7 @@ internal sealed class CsrGraphCache
                 token.ThrowIfCancellationRequested();
                 needed = neededMask?.Invoke() ?? 224;
                 if (depth == 8 || needed == 0) break;
+                nextDepth = depth + 1;
                 for (; start < end; start++)
                 {
                     token.ThrowIfCancellationRequested();
@@ -474,7 +481,8 @@ internal sealed class CsrGraphCache
                 queue[count++] = new(id,viaImplementation,state == 0);
             }
             seen[id] |= viaImplementation ? via : direct;
-            if (resolved) seen[id] |= certain;
+            if (state == 0) seen[id] |= (byte)(nextDepth << 4);
+            if (resolved && seen[id] >> 4 == nextDepth) seen[id] |= certain;
             if (!includeMembers || (state & members) != 0) return;
             seen[id] |= members;
             if (!HasOutgoing(id, ContainsMembers)) return;

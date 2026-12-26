@@ -940,6 +940,32 @@ public sealed class IndexStoreTests
     }
 
     [Fact]
+    public void LongerResolvedPathDoesNotUpgradeTheCertaintyOfAShorterCandidate()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var graph = new CsrGraphCache(Pack([new(2,1,4),new(3,1,4,1,2),new(3,2,4),new(4,3,4)]),token);
+        var visits = new Dictionary<int,(int,bool)>();
+        graph.Impact([1],(id,depth,resolved) => visits.Add(id,(depth,resolved)),token);
+        Assert.Equal((1,false),visits[3]);
+        Assert.Equal((2,false),visits[4]);
+    }
+
+    [Fact]
+    public void DuplicateIncomingOffsetInvalidatesTheOptionalCache()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var rows = Pack([new(2,1,4),new(3,1,4)]);
+        var index = CsrGraphCache.BuildIndex(rows,[0],new([0,0,0,1],[(0,"Test")]),1,token);
+        var flags = new System.Collections.BitArray(4);
+        Assert.NotNull(CsrGraphCache.TryLoad(rows,index,flags,1,token));
+        Assert.Null(CsrGraphCache.TryLoad(rows,index,flags,2,token));
+        Assert.Null(CsrGraphCache.TryLoad(rows,index[..^1],flags,1,token));
+        var start = 24 + 2 * 5 * sizeof(int);
+        index.AsSpan(start,sizeof(int)).CopyTo(index.AsSpan(start+sizeof(int)));
+        Assert.Null(CsrGraphCache.TryLoad(rows,index,flags,1,token));
+    }
+
+    [Fact]
     public void InterruptedAndOverlappingImpactQueriesDoNotShareVisitedNodes()
     {
         var token = TestContext.Current.CancellationToken;
