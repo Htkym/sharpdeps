@@ -11,7 +11,7 @@ internal partial class Program
         {
             var args = new string[count];
             for (var i = 0; i < count; i++)
-                args[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size))!;
+                args[i] = Marshal.PtrToStringAuto(Marshal.ReadIntPtr(argv, i * IntPtr.Size))!;
             var prefix = new byte[size];
             Marshal.Copy(data, prefix, 0, size);
             return RunAsync(args, prefix).GetAwaiter().GetResult();

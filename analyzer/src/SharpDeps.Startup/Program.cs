@@ -10,7 +10,9 @@ var directory = Path.Combine(Path.GetDirectoryName(executable)!, ".store", "shar
     version, "tools", "net11.0", rid);
 
 ReadOnlyMemory<byte> prefix = default;
-var mcp = windows && args is ["mcp", ..];
+CliWorkspace? trustedIndex = null;
+var mcp = args is ["mcp", ..];
+if (mcp && OperatingSystem.IsLinux()) AppContext.SetSwitch("System.Globalization.Invariant", true);
 if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains("--full") && !args.Contains("--check"))
 {
     NativeLibrary.SetDllImportResolver(typeof(SQLitePCL.SQLite3Provider_e_sqlite3).Assembly, (name, _, _) =>
@@ -29,7 +31,10 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
             using var output = Console.OpenStandardOutput();
             var transport = new McpHost(output);
             if (host.Has("trusted") && File.Exists(workspace.IndexPath))
+            {
+                trustedIndex = workspace;
                 prefix = transport.InitializeAsync(input, cancellation.Token).GetAwaiter().GetResult();
+            }
             else
             {
                 prefix = transport.DiscoverAsync(input,
@@ -66,11 +71,18 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
     if (result != CliApplication.ManagedCommand) return result;
     if (cancellation.IsCancellationRequested) return 130;
 }
+var graph = OperatingSystem.IsLinux() && trustedIndex != null ? Task.Run(() => PrefetchGraph(trustedIndex)) : null;
+Task? assemblies = null;
 try { return LaunchManaged(); }
 catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
 {
     Console.Error.WriteLine($"sharpdeps: unable to load the .NET host. {error.Message}");
     return 1;
+}
+finally
+{
+    graph?.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
+    assemblies?.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
 }
 
 unsafe int LaunchManaged()
@@ -88,15 +100,21 @@ unsafe int LaunchManaged()
     var fxr = Marshal.PtrToStringAuto((nint)buffer)!;
     var dotnet = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(fxr)!, "..", "..", ".."));
     var app = Path.Combine(directory, "SharpDeps.Cli.dll");
-    var values = new nint[args.Length + 3];
+    if (OperatingSystem.IsLinux() && trustedIndex != null)
+    {
+        var runtime = Path.Combine(dotnet, "shared", "Microsoft.NETCore.App", Path.GetFileName(Path.GetDirectoryName(fxr))!);
+        assemblies = Task.Run(() => PrefetchRuntime(runtime, directory));
+    }
+    var values = new nint[args.Length + 6];
     try
     {
         fixed (nint* argv = values)
         {
-            var first = windows ? 1 : 2;
-            argv[0] = Marshal.StringToCoTaskMemAuto(windows ? executable : Path.Combine(dotnet, "dotnet"));
+            var replaceProcess = !windows && !mcp;
+            var first = replaceProcess ? 2 : 1;
+            argv[0] = Marshal.StringToCoTaskMemAuto(replaceProcess ? Path.Combine(dotnet, "dotnet") : executable);
             for (var i = 0; i < args.Length; i++) argv[first + i] = Marshal.StringToCoTaskMemAuto(args[i]);
-            if (!windows)
+            if (replaceProcess)
             {
                 var exec = (delegate* unmanaged<nint, nint*, int>)NativeLibrary.GetExport(NativeLibrary.GetMainProgramHandle(), "execv");
                 argv[1] = Marshal.StringToCoTaskMemUTF8(app);
@@ -105,14 +123,17 @@ unsafe int LaunchManaged()
                 return 1;
             }
             var handle = NativeLibrary.Load(fxr);
-            fixed (char* root = dotnet, path = app)
+            var root = values[^4] = Marshal.StringToCoTaskMemAuto(dotnet);
+            var path = values[^3] = Marshal.StringToCoTaskMemAuto(app);
+            if (!prefix.IsEmpty)
             {
-                if (!prefix.IsEmpty)
-                    return Resume(handle, argv, root, path);
-                var host = (delegate* unmanaged[Cdecl]<int, nint*, nint, char*, char*, int>)
-                    NativeLibrary.GetExport(handle, "hostfxr_main_startupinfo");
-                return host(args.Length + 1, argv, argv[0], root, path);
+                var type = values[^2] = Marshal.StringToCoTaskMemAuto("Program, SharpDeps.Cli");
+                var method = values[^1] = Marshal.StringToCoTaskMemAuto("ResumeMcp");
+                return Resume(handle, argv, root, path, type, method);
             }
+            var host = (delegate* unmanaged[Cdecl]<int, nint*, nint, nint, nint, int>)
+                NativeLibrary.GetExport(handle, "hostfxr_main_startupinfo");
+            return host(args.Length + 1, argv, argv[0], root, path);
         }
     }
     finally
@@ -121,14 +142,14 @@ unsafe int LaunchManaged()
     }
 }
 
-unsafe int Resume(nint host, nint* argv, char* root, char* path)
+unsafe int Resume(nint host, nint* argv, nint root, nint path, nint type, nint method)
 {
     const int getFunctionPointer = 6;
-    var initialize = (delegate* unmanaged[Cdecl]<int, char**, nint*, nint*, int>)
+    var initialize = (delegate* unmanaged[Cdecl]<int, nint*, nint*, nint*, int>)
         NativeLibrary.GetExport(host, "hostfxr_initialize_for_dotnet_command_line");
     var get = (delegate* unmanaged[Cdecl]<nint, int, nint*, int>)NativeLibrary.GetExport(host, "hostfxr_get_runtime_delegate");
     var close = (delegate* unmanaged[Cdecl]<nint, int>)NativeLibrary.GetExport(host, "hostfxr_close");
-    nint* parameters = stackalloc nint[] { 3 * IntPtr.Size, argv[0], (nint)root };
+    nint* parameters = stackalloc nint[] { 3 * IntPtr.Size, argv[0], root };
     nint context;
     var result = initialize(1, &path, parameters, &context);
     if (result != 0) return result;
@@ -137,13 +158,49 @@ unsafe int Resume(nint host, nint* argv, char* root, char* path)
         nint resolve;
         result = get(context, getFunctionPointer, &resolve);
         if (result != 0) return result;
-        var lookup = (delegate* unmanaged[Stdcall]<char*, char*, nint, nint, nint, nint*, int>)resolve;
+        var lookup = (delegate* unmanaged[Stdcall]<nint, nint, nint, nint, nint, nint*, int>)resolve;
         nint entry;
-        fixed (char* type = "Program, SharpDeps.Cli", method = "ResumeMcp")
-            result = lookup(type, method, -1, 0, 0, &entry);
+        result = lookup(type, method, -1, 0, 0, &entry);
         if (result != 0) return result;
         fixed (byte* bytes = prefix.Span)
             return ((delegate* unmanaged<nint*, int, byte*, int, int>)entry)(argv + 1, args.Length, bytes, prefix.Length);
     }
     finally { close(context); }
 }
+
+static void PrefetchGraph(CliWorkspace workspace)
+{
+    var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
+    using var reader = IndexReader.Open(workspace.IndexPath, uuid);
+    using var command = reader.Command("""
+        SELECT value FROM meta WHERE key IN ('csr_rows','csr_index_v2','impact_targets_v1')
+            AND typeof(value)='blob' AND length(value)<=8388608
+        """);
+    using var rows = command.ExecuteReader();
+    while (rows.Read()) { }
+}
+
+static void PrefetchRuntime(string runtime, string directory)
+{
+    string[] framework = ["System.Private.CoreLib.dll", "libcoreclr.so", "libclrjit.so", "System.Data.Common.dll",
+        "System.Text.Json.dll", "System.Text.RegularExpressions.dll", "System.ComponentModel.TypeConverter.dll",
+        "System.Console.dll", "System.Collections.dll", "System.Linq.dll", "System.Text.Encodings.Web.dll"];
+    string[] tool = ["SharpDeps.Cli.dll", "SharpDeps.Index.dll", "SharpDeps.Mcp.dll", "libe_sqlite3.so",
+        "Microsoft.Data.Sqlite.dll", "SQLitePCLRaw.core.dll", "SQLitePCLRaw.provider.e_sqlite3.dll"];
+    Parallel.For(0, framework.Length + tool.Length, i =>
+    {
+        const int willNeed = 3, block = 2 << 20;
+        var path = i < framework.Length ? Path.Combine(runtime, framework[i]) : Path.Combine(directory, tool[i - framework.Length]);
+        try
+        {
+            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            var length = Math.Min(RandomAccess.GetLength(file), 32L << 20);
+            for (long offset = 0; offset < length; offset += block)
+                posix_fadvise(file, offset, block, willNeed);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    });
+}
+
+[DllImport("libc", ExactSpelling = true)]
+static extern int posix_fadvise(Microsoft.Win32.SafeHandles.SafeFileHandle file, long offset, long length, int advice);
