@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import time
 
-from queries import client, check_impact
+from queries import client, check_impact, check_hops
 from standalone import stored
 from verify import check_call
 
@@ -17,7 +17,7 @@ def starts(base, baseline, candidate, output):
     builds = [("baseline", baseline), ("candidate", candidate)]
     expected = {}
     with output.open("x", encoding="utf8") as stream:
-        for pair in range(6):
+        for pair in range(8):
             for source in ("empty", "git", "plain") if pair % 2 == 0 else ("plain", "git", "empty"):
                 root = empty if source == "empty" else base / source
                 args = ["--allow-mutations"] if source == "empty" else ["--index", root / ".sharpdeps/index.sqlite"]
@@ -34,10 +34,12 @@ def starts(base, baseline, candidate, output):
                         else:
                             text, ms = call("relations", {"mode": "impact", "symbol": "Area25.Device25.Normalize"})
                             check_impact(text, epoch)
-                            assert text == expected.setdefault(source, text)
+                            assert text == expected.setdefault((source, key), text)
+                            if key == "candidate":
+                                check_hops(json.loads(text))
                             row.update(ms=ms, bytes=len(text.encode()), sha256=sha256(text.encode()).hexdigest())
                     row["exit_ms"] = (time.perf_counter_ns() - start) / 1e6
-                    assert size == 4562
+                    assert size == (4562 if key == "baseline" else 4810)
                     print(json.dumps(row), file=stream, flush=True)
             print("pair", pair + 1, flush=True)
 
@@ -52,7 +54,7 @@ def edits(root, baseline, candidate, output):
     epoch = stored(root, docs, "Device22")[0]
 
     with output.open("x", encoding="utf8") as stream, closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as db:
-        for pair in range(6):
+        for pair in range(8):
             for key, cli in (reversed(builds) if pair % 2 else builds):
                 sample = dict(pair=pair, build=key)
                 with client(root, cli, "--allow-mutations", startup=sample) as (call, size):

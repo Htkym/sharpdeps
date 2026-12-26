@@ -76,6 +76,38 @@ def resident_bytes(process):
         return counts.working_set
 
 
+def check_hops(reply):
+    hops = reply["hops"]
+    assert reply["seeds"] and reply["changeScope"] in {"local", "cascade", "docs-only"}
+    names = set()
+    for group in ("affectedTests", "affectedEndpoints", "affectedDocs"):
+        labels = reply[group]
+        assert len(set(labels)) == len(labels)
+        distances = [hops[label] for label in labels]
+        assert distances == sorted(distances) and all(0 <= d <= 8 for d in distances)
+        names.update(labels)
+    assert names == set(hops)
+
+
+def compare_impact(expected, label, sid, limit, text):
+    assert text == expected.setdefault((label, sid, limit), text), (label, sid, limit)
+    reply = json.loads(text)
+    if label == "candidate":
+        check_hops(reply)
+    other = expected.get(("candidate" if label == "baseline" else "baseline", sid, limit))
+    if other:
+        prior = json.loads(other)
+        for field in ("affectedTests", "affectedEndpoints", "affectedDocs"):
+            if not reply["truncated"] and not prior["truncated"]:
+                assert set(reply[field]) == set(prior[field])
+            assert bool(reply[field]) == bool(prior[field])
+    if label == "candidate" and (label, sid, 0) in expected and (label, sid, 256) in expected:
+        compact = json.loads(expected[label, sid, 0])
+        extended = json.loads(expected[label, sid, 256])
+        for field in ("affectedTests", "affectedEndpoints", "affectedDocs"):
+            assert compact[field] == extended[field][:len(compact[field])]
+
+
 def check_impact(first, epoch):
     expected = json.loads(first)
     assert expected["epoch"] == epoch and not expected["truncated"]

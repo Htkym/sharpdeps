@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 import sys
 
-from queries import client
+from queries import client, compare_impact
 
 
 def compare(index, baseline, candidate, output, first=None):
@@ -38,15 +38,15 @@ def compare(index, baseline, candidate, output, first=None):
                         text, elapsed = call("relations", args)
                         response = json.loads(text)
                         assert response["epoch"] == epoch and (limit or len(text.encode()) <= 2048)
-                        assert text == expected.setdefault((sid, limit), text), (pair, label, sid, limit)
+                        compare_impact(expected, label, sid, limit, text)
                         return elapsed
 
                     sample["schema_bytes"] = size
                     sample["warmup_ms"] = [impact(sid, 0) for sid in targets[100:]]
                     for limit in sample["order"]:
                         sample[str(limit)] = [impact(sid, limit) for sid in targets[:100]]
-                    assert len(expected) == 204
-                    sample["responses_sha256"] = sha256(b"\n".join(t.encode() for t in expected.values())).hexdigest()
+                    assert sum(key == label for key, _, _ in expected) == 204
+                    sample["responses_sha256"] = sha256(b"\n".join(t.encode() for (key, _, _), t in expected.items() if key == label)).hexdigest()
                 print(json.dumps(sample), file=log, flush=True)
             print("pair", pair + 1, flush=True)
         assert int(db.execute("SELECT value FROM meta WHERE key='state_epoch'").fetchone()[0]) == epoch

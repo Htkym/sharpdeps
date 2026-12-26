@@ -144,7 +144,7 @@ def compare(base, baseline, candidate, output):
             states = {key: stored(root, before, "Device22", db)[:2] for key, _, db in builds}
             initial = {key: signature(db) for key, _, db in builds}
             assert len(set(initial.values())) == 1
-            for i in range(6):
+            for i in range(8):
                 text, device = (before, "Device22") if i % 2 else (after, "Device44")
                 for key, cli, db in (reversed(builds) if i % 2 else builds):
                     sample = edit(root, cli, md.read_bytes(), text, device, *states[key], index=db)
