@@ -11,7 +11,7 @@ CLI、MCP サーバー、VS Code 拡張機能で同じワークスペースの�
 | Task | English | 日本語 |
 | --- | --- | --- |
 | Installation | [Install and sync](mcp.md#create-a-saved-index) | [導入と初回同期](mcp.ja.md) |
-| Migration | [Move to schema 6](mcp.md#upgrade-to-sharpdeps-20) | [旧版からの移行](mcp.ja.md#旧版からの移行) |
+| Migration | [Upgrade to SharpDeps 2.1](mcp.md#upgrade-to-sharpdeps-21) | [旧版からの移行](mcp.ja.md#旧版からの移行) |
 | AI clients | [Connect MCP](mcp.md#connect-the-mcp-server) | [MCP クライアントの接続](mcp.ja.md#mcp-サーバーを接続する) |
 | Agent instructions | [Bundled skill](../skills/sharpdeps-query/SKILL.md) | [同梱スキル](../skills/sharpdeps-query/SKILL.ja.md) |
 | Changed code | [Impact and test selection](mcp.md#select-tests-after-an-edit) | [変更後のテスト選択](mcp.ja.md#変更後に実行するテストを選ぶ) |
@@ -41,6 +41,6 @@ The numbers in contract filenames identify individual formats or document series
 
 ## Archive · 旧版の記録
 
-The following studies preserve the commands and results from their original runs. 旧版のコマンドと実測値を当時のまま収録しています。V2 の導入手順は上のガイドを参照してください。
+The following studies preserve the commands and results from their original runs. 旧版のコマンドと実測値を当時のまま収録しています。現行版の導入手順は上のガイドを参照してください。
 
 [Multihop study](multihop-comparison-results.md) · [Forced verification](forced-verification-results.md) · [MCP 比較手順](../comparison/connected-queries.ja.md) · [MCP 比較結果](../comparison/connected-query-results.ja.md) · [Native AOT 比較](../comparison/native-graph-benchmark.ja.md)

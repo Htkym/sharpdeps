@@ -13,7 +13,7 @@
 
 ### English
 
-**Migration required.** The CLI, MCP server and VS Code map share SQLite schema 6. Stop older owners, keep the old database with its sidecars and build a fresh index. `--full` cannot convert an older schema. The Quick, Semantic and Query report hosts have been retired. [Migration guide](docs/mcp.md#upgrade-to-sharpdeps-20)
+**Migration required.** The CLI, MCP server and VS Code map share SQLite schema 6. Stop older owners, keep the old database with its sidecars and build a fresh index. `--full` cannot convert an older schema. The Quick, Semantic and Query report hosts have been retired. [Migration guide](docs/mcp.md#upgrade-to-sharpdeps-21)
 
 - Install `SharpDeps` with the .NET 11 SDK. Windows x64 and Linux x64 with glibc have a native launcher for standalone Markdown updates. [Offline package list](docs/mcp.md#create-a-saved-index)
 - Use `sync --check` for freshness and `sync --trusted` for creation and incremental updates. Linked Git worktrees can store changes in an overlay. Trusted MCP sessions can update a compatible index after saves.

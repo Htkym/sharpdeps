@@ -1,4 +1,4 @@
-# SharpDeps 2.0 の差分同期
+# SharpDeps 2.1 の差分同期
 
 更新後は `syncMode` と `epoch` を組み合わせて確認します。複数のクライアントが同じ更新を待てるため、要求の回数と公開された世代数は一致しないことがあります。[ローカル IPC](coordinator-ipc-v1.ja.md)と[計測方法](../metrics.md)も参照してください。
 
@@ -17,6 +17,12 @@
 Windows で .NET 11 SDK と実行環境がそろっている場合は、設計時ビルドと並行して SDK 付属のコード生成器を初期化できます。実際のソース生成にはプロジェクトのコンパイラ引数と参照を使います。初回同期ではコードのコンパイル中に Markdown の見出しを解析し、シンボルが確定してから文書内の参照を解決します。
 
 `projects.build_cache_blob` はソースの一覧、参照、ジェネレーター、コンパイラーの設定を保持します。形式が合わないときはキャッシュを作り直します。`projects.api_hash` は公開 API の変更を調べるために使います。
+
+## SDK や復元結果がそろわない場合
+
+対象の SDK や復元済みの依存関係が見つからない場合、同期結果に `cli.fallbackSyntaxOnly` が出ることがあります。解析範囲は `Partial` です。C# の宣言や明示した型の参照、Markdown は検索できます。呼び出し元や実装の調査には、SDK をそろえて `dotnet restore` を実行し、再度同期してください。通常の同期で意味解析を再試行します。
+
+`sharpdeps sync --trusted --require-complete --json` は、結果が `CompleteWithinScope` の場合だけ新しい世代を公開します。失敗しても直前に確定した世代は残ります。復旧手順は `sharpdeps doctor --json` の `result.actions` で確認できます。
 
 ## 変更の判定
 

@@ -1,4 +1,4 @@
-# SharpDeps 2.0 の Markdown 解析とグラフへの反映
+# SharpDeps 2.1 の Markdown 解析とグラフへの反映
 
 文書の保存後に同期し、CLI では `sharpdeps check-docs`、MCP では `check_docs` でリンクを検査します。見出しに移動できないときは、保存された ID の大文字と小文字、重複時の接尾辞、相対パスを確認します。
 

@@ -1,4 +1,4 @@
-# SharpDeps 2.0 の型とメンバーの依存関係
+# SharpDeps 2.1 の型とメンバーの依存関係
 
 `HarnessGraphProjector.Project` は Roslyn の `SymbolIndex`、宣言、`IOperation` の解析結果を `HarnessGraphEnvelope` にまとめます。呼び出し側がワークスペースの UUID、プロジェクト ID、対象フレームワークや構成、スナップショットと世代、解析範囲を渡します。投影処理はファイルの読み込みや UUID の割り当てを行いません。[保存](index-storage-v2.ja.md)した関係は[検索](query-context-v1.ja.md)から確認できます。
 

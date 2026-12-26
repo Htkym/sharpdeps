@@ -1,4 +1,4 @@
-# SharpDeps 2.0 の CLI とエージェントの操作
+# SharpDeps 2.1 の CLI とエージェントの操作
 
 [CLI と MCP の操作ガイド](../mcp.ja.md)に導入手順、[MCP の仕様](mcp-stdio-v2.ja.md)にツールの権限と入力制限があります。
 

@@ -1,4 +1,4 @@
-# SharpDeps 2.0 の MCP stdio の照会仕様
+# SharpDeps 2.1 の MCP stdio の照会仕様
 
 ## 接続と入力
 
@@ -39,7 +39,13 @@
 
 `relations` の既定の動作は近傍探索（`neighbors`）です。`to` に到達先を指定すると最短経路（`shortest_path`）を双方向に最大 8 ホップまで探索します。`edgeKinds` には `implements`、`binds_options`、`calls_js`、`serializes_polymorphic`、`persists_entity` などを配列で指定できます。
 
-`impact` はシンボル名、ID、作業ディレクトリからの相対パスを起点に、依存関係を最大 8 ホップまで逆にたどります。応答の JSON にはテストクラスの完全修飾名（`affectedTests`）、ルート（`affectedEndpoints`）、Markdown のパス（`affectedDocs`）が含まれます。`limit` を省略した場合の応答は 2 KB 以内です。すべての結果が収まらない場合は `truncated` が `true` になります。
+`includeDiagnostics: true` は、同期前に保存した C# の宣言をディスクから読み、保存済みのコンパイル情報を使って調べます。索引は変更しません。`dirty_diagnostics` はエラーと警告を合わせて最大 20 件、`+calls` と `-calls` は呼び出し先の増減を示します。コンパイル情報を読み込んだ後、診断と比較に 500 ミリ秒を超えると `QUERY_TIMEOUT` を返します。
+
+`impact` はシンボル名、ID、ワークスペースからの相対パスを起点に、依存関係を最大 8 ホップまで逆にたどります。信頼済みのサーバーでは `{"mode":"impact","gitDiff":"HEAD"}` で Git の差分から起点を選べます。未追跡の対象ファイルも含みます。
+
+`seeds` は選んだ起点、`changeScope` は変更範囲の推定（`local`、`cascade`、`docs-only`）、`hops` は各結果への最短距離です。応答の JSON にはテストクラスの完全修飾名（`affectedTests`）、ルート（`affectedEndpoints`）、Markdown のパス（`affectedDocs`）が含まれます。`limit` を省略した場合の影響調査の JSON は 2 KiB 以内です。結果が収まらない場合や差分を起点に対応付けられない場合に `truncated` が `true` になることがあります。
+
+`check_docs` は既定で文書を検査します。`{"checks":["cycles","di","routes"]}` はプロジェクトや名前空間の循環依存、DI の有効期間や未登録のインターフェイス、文書から参照されていないルートとオプション型を調べます。検出件数と最大 100 件の指摘を返します。
 
 `locate` と `inspect` の `[stale-lines]` は保存済みの位置が古い可能性を示します。信頼済みの `read` と `inspect` で `dirty-remapped` が表示された場合、宣言の行番号は編集後の位置です。呼び出し元の位置は再同期後に確認してください。
 
