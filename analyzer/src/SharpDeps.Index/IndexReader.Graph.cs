@@ -43,6 +43,15 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
     {
         internal readonly Dictionary<int,Symbol> Symbols = [];
         private ImpactTargets? impactTargets;
+        private readonly Dictionary<string,JsonEncodedText> encodedLabels = new(StringComparer.Ordinal);
+
+        internal JsonEncodedText EncodeLabel(string label)
+        {
+            ref var value = ref CollectionsMarshal.GetValueRefOrAddDefault(encodedLabels, label, out var found);
+            if (!found) value = JsonEncodedText.Encode(label);
+            return value;
+        }
+
         internal readonly Dictionary<Edge,(string Path, int Line)> Sites = [];
         internal CsrGraphCache? Graph;
         internal CsrGraphCache? PreviousGraph;
@@ -383,7 +392,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                 if (distinct[id] || (needed & (32 << group)) == 0) continue;
                 distinct[id] = true;
                 if (groups[group].Count == capacity ||
-                    limit == 0 && (remainingBytes[group] -= JsonEncodedText.Encode(label).EncodedUtf8Bytes.Length + 3) < 0)
+                    limit == 0 && (remainingBytes[group] -= cache.EncodeLabel(label).EncodedUtf8Bytes.Length + 3) < 0)
                 {
                     truncated = true;
                     needed &= (byte)~(32 << group);
@@ -403,7 +412,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             foreach (var group in groups)
             {
                 if (i >= group.Count) continue;
-                var bytes = JsonEncodedText.Encode(group[i]).EncodedUtf8Bytes.Length + 3;
+                var bytes = cache.EncodeLabel(group[i]).EncodedUtf8Bytes.Length + 3;
                 if (bytes <= remaining) remaining -= bytes;
                 else
                 {
@@ -421,7 +430,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             for (var i = 0; i < groups.Length; i++)
             {
                 writer.WriteStartArray(ImpactFields[i]);
-                foreach (var value in groups[i]) writer.WriteStringValue(value);
+                foreach (var value in groups[i]) writer.WriteStringValue(cache.EncodeLabel(value));
                 writer.WriteEndArray();
             }
             writer.WriteBoolean("truncated",truncated);

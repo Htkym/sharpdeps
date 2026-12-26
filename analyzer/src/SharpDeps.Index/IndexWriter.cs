@@ -315,7 +315,10 @@ public sealed partial class IndexWriter : IDisposable
                     var targets = ImpactTargets.Collect(sql => IndexDatabase.Command(connection, transaction, sql), cancellationToken);
                     Meta("impact_targets_v1", targets.Encode(graph.Generation));
                     if (changed == null && ReadMeta("csr_rows") is byte[] rows && ReadMeta("csr_tests") is byte[] flags)
-                        Meta("csr_index_v2", CsrGraphCache.BuildIndex(rows, flags, targets, graph.Generation, cancellationToken));
+                    {
+                        Meta("csr_index_v2", CsrGraphCache.BuildIndex(rows, flags, targets, graph.Generation, cancellationToken, out var layers));
+                        Meta("impact_layers_v1", layers);
+                    }
                 }
                 Meta("snapshot_id", graph.SnapshotId);
                 var inputs = manifest.GetAwaiter().GetResult();
