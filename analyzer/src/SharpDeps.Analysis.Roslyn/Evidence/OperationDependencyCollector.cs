@@ -94,6 +94,14 @@ public sealed class OperationDependencyCollector
                         declarations[i] = row with { Evidence = row.Evidence with { SourceContentHash = hash } };
                 }
             }
+            else if (!rebindOperations)
+            {
+                var changed = Enumerable.Range(0, trees.Length).Where(i =>
+                    hashes.GetValueOrDefault(documents[i].Id) != documents[i].ContentHash).Take(2).ToArray();
+                if (changed is [var edited] && documents[edited].Origin == "userSource" &&
+                    !trees[edited].GetRoot(token).ContainsDirectives)
+                    declarations = RefreshDeclarations(input, trees[edited], documents[edited].Id, saved.AsSpan(0,first), token);
+            }
             var edit = ProjectBuildRecipeCache.EditFor(input.Compilation);
             for (var i = 0; i < trees.Length; i++)
             {
@@ -156,6 +164,28 @@ public sealed class OperationDependencyCollector
             Partition = partition, ReusedTrees = retained,
             Declarations = declarations ?? parts.SelectMany(p => p.Declarations).ToArray()
         };
+    }
+
+    private CollectedEvidence[]? RefreshDeclarations(SymbolIndexInput input, SyntaxTree tree, string document,
+        ReadOnlySpan<CollectedEvidence> previous, CancellationToken token)
+    {
+        var start = -1;
+        var end = -1;
+        for (var i = 0; i < previous.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var evidence = previous[i].Evidence;
+            if (evidence.DocumentId != document) continue;
+            if (evidence.MappedLocation != null || end >= 0 && end != i) return null;
+            if (start < 0) start = i;
+            end = i + 1;
+        }
+        if (start < 0) return null;
+        var collector = new DeclarationDependencyCollector(_tree.Fork());
+        collector.CollectTree(input, tree, token);
+        var current = collector.Finish();
+        if (current.Any(r => r.Evidence.DocumentId != document || r.Evidence.MappedLocation != null)) return null;
+        return [.. previous[..start], .. current, .. previous[end..]];
     }
 
     private OperationCollectionResult? RefreshMethod(SymbolIndexInput input, SourceDocument source, ProjectBuildRecipeCache.BodyEdit edit,
