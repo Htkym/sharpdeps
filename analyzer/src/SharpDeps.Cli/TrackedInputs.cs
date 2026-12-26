@@ -36,6 +36,25 @@ public static partial class CliIndexer
         internal Inventory Confirm(string root, string? expected, CancellationToken token)
             => !Git || Entries == null || TrackedKey == expected ? this : GitInventory(root, token, Stamp);
 
+        internal Inventory? Refresh(string root, string[] changes, CancellationToken token)
+        {
+            if (Entries == null || DirectoryTimes == null || !IncrementalSyncPlanner.ExternalUnchanged(DirectoryTimes)
+                || Git && (Stamp == null || GitStamp(root, Stamp) != Stamp))
+                return null;
+            if (changes.Length == 0) return this;
+            var entries = new Dictionary<string, ScannedEntry>(Entries, Entries.Comparer);
+            var directories = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var path in changes)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!entries.ContainsKey(path)) return null;
+                var entry = ScannedEntry.From(CliPaths.Input(root, path, directories));
+                if (!entry.Exists) return null;
+                entries[path] = entry;
+            }
+            return this with { Entries = entries };
+        }
+
         internal string[] MarkdownPaths(string root, string indexPath, string? expected, CancellationToken token)
         {
             var names = Paths.Where(IsMarkdown).ToArray();

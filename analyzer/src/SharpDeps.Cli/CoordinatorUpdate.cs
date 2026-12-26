@@ -30,6 +30,7 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
     private CliSdkSelection? selection;
     private readonly MarkdownPreparedCache preparedCache = new();
     private readonly CliSemanticSession semanticSession = new();
+    internal CliSemanticSession SemanticSession => semanticSession;
     public void Dispose()
     {
         try

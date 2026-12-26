@@ -41,19 +41,29 @@ public static partial class CliApplication
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
             using var session = new IndexToolSession(workspace.IndexPath, workspace.OverlayPath);
-            var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace, session), token));
+            var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace, session, listening), token));
             try
             {
-                if (host.Has("trusted") && File.Exists(workspace.IndexPath))
-                {
-                    try { session.Prepare(CliWorkspaceState.Open(workspace.BaseRoot,false).WorkspaceUuid,token); }
-                    catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
-                    { PhaseMetrics.Decision("query.prepare","deferred"); }
-                    if (!workspace.WorktreeReadonly) _ = pending.Value;
-                }
                 await using var adapter = new McpQueryAdapter((tool, input, ct) =>
                     CallAsync(host, workspace, tool, input, ct, session, pending));
-                return await McpHost.RunAsync(adapter, token, prefix);
+                if (!host.Has("trusted") || !File.Exists(workspace.IndexPath))
+                    return await McpHost.RunAsync(adapter, token, prefix);
+                var preparation = Task.Run(async () =>
+                {
+                    var owner = workspace.WorktreeReadonly ? null : pending.Value;
+                    try
+                    {
+                        var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
+                        if (session.Prepare(uuid, token, warmup: true) is { } name)
+                            await McpHost.PrepareImpactAsync(adapter, name, token);
+                        if (owner != null) await Task.WhenAny(owner, listening.Task);
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
+                    { PhaseMetrics.Decision("query.prepare","deferred"); }
+                }, token);
+                try { return await McpHost.RunAsync(adapter, token, prefix, preparation); }
+                finally { await preparation; }
             }
             finally
             {
@@ -69,7 +79,8 @@ public static partial class CliApplication
         }
     }
 
-    private static CliCoordinator? StartMcpOwner(CliArguments host, CliWorkspace workspace, IndexToolSession session)
+    private static CliCoordinator? StartMcpOwner(CliArguments host, CliWorkspace workspace, IndexToolSession session,
+        TaskCompletionSource listening)
     {
         if (!host.Has("trusted") || workspace.WorktreeReadonly ||
             !host.Has("allow-mutations") && !File.Exists(workspace.IndexPath)) return null;
@@ -91,6 +102,7 @@ public static partial class CliApplication
             CliCoordinator owner;
             try { owner = new CliCoordinator(writer, queries: session); }
             catch { writer.Dispose(); throw; }
+            listening.SetResult();
             if (writer.CanReadSnapshot) owner.StartWatch(WithWorkspace(update, writer.WorkspaceUuid), WatchResync);
             return owner;
         }

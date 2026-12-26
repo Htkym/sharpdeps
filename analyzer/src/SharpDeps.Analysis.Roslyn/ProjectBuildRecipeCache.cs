@@ -195,9 +195,30 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
 internal sealed partial class ProjectBuildRecipeCache : IDisposable
 {
     private readonly ConcurrentDictionary<string, Lazy<GeneratorLoader>> loaders = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, PortableExecutableReference> metadata = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, PortableExecutableReference> metadata;
     private readonly ConcurrentDictionary<string, ProjectState> states = new();
     private readonly ConcurrentDictionary<string, Compilation> references = new();
+
+    internal ProjectBuildRecipeCache() => metadata = new(StringComparer.Ordinal);
+    private ProjectBuildRecipeCache(ProjectBuildRecipeCache source) => metadata = source.metadata;
+
+    internal ProjectBuildRecipeCache ShareMetadata() => new(this);
+
+    internal void PrepareReference(string path)
+    {
+        using var image = Reference(path).GetMetadata();
+    }
+
+    internal void PrepareBinding(string runtime, CancellationToken token)
+    {
+        var tree = CSharpSyntaxTree.ParseText("class Binding { string Format(object value) => value.ToString(); }",
+            cancellationToken: token);
+        var compilation = CSharpCompilation.Create("SharpDeps.Binding", [tree], [Reference(runtime)]);
+        var model = compilation.GetSemanticModel(tree);
+        _ = model.GetMethodBodyDiagnostics(cancellationToken: token);
+        var call = tree.GetRoot(token).DescendantNodes().OfType<InvocationExpressionSyntax>().Single();
+        _ = model.GetOperation(call, token);
+    }
 
     internal sealed record BodyEdit(string PreviousHash, SyntaxNode Previous, SyntaxNode Body, GeneratedSourceDocumentInfo[] Generated)
     {
@@ -868,8 +889,16 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
     public void Dispose()
     {
         preparation?.GetAwaiter().GetResult();
+        TrimCompilations();
+    }
+
+    internal void TrimCompilations()
+    {
+        states.Clear();
+        references.Clear();
         foreach (var loader in loaders.Values)
             if (loader.IsValueCreated) loader.Value.Unload();
+        loaders.Clear();
     }
 
     private sealed record RazorSdk(string Compiler, string Utilities, DateTime CompilerStamp, DateTime UtilitiesStamp)

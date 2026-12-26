@@ -5,17 +5,40 @@ public sealed class IndexToolSession(string indexPath, string? overlayPath = nul
     private readonly Lock gate = new();
     private Slot? idle;
     private bool disposed;
+    private long lastRead = Environment.TickCount64;
+    internal long LastReadTick => Volatile.Read(ref lastRead);
 
     public string Query(string root, string tool, JsonElement arguments, bool json = false,
         CancellationToken token = default)
         => Query(root, tool, new QueryRequest(arguments), json, token);
 
     internal string Query(string root, string tool, QueryRequest request, bool json, CancellationToken token)
-        => Access(request.Workspace, token,
+    {
+        Volatile.Write(ref lastRead, Environment.TickCount64);
+        return Access(request.Workspace, token,
             (reader, cache) => new GraphQuery(reader, IndexPaths.Absolute(root), request, token, cache).Run(tool, json));
+    }
 
-    internal void Prepare(Guid workspace, CancellationToken token)
-        => Access(workspace, token, (reader, cache) => cache.PrepareImpact(reader, token));
+    internal string? Prepare(Guid workspace, CancellationToken token, bool warmup = false)
+        => Access(workspace, token, (reader, cache) =>
+        {
+            cache.PrepareImpact(reader, token);
+            if (!warmup || reader.HasOverlay) return null;
+            var sid = cache.Adjacency(reader, token).ImpactSample();
+            if (sid != 0)
+            {
+                using var name = reader.Command("""
+                    SELECT full_name FROM exact_catalog WHERE sid=$sid
+                    AND length(full_name) BETWEEN 1 AND 1024 AND instr(full_name,'/')=0
+                    """, ("$sid", sid));
+                if (name.ExecuteScalar() is string symbol) return symbol;
+            }
+            using var sample = reader.Command("""
+                SELECT full_name FROM exact_catalog
+                WHERE full_name IS NOT NULL AND length(full_name) BETWEEN 1 AND 1024 AND instr(full_name,'/')=0 LIMIT 1
+                """);
+            return sample.ExecuteScalar() as string;
+        });
 
     private T Access<T>(Guid workspace, CancellationToken token, Func<IndexReader, GraphQuery.Cache, T> action)
     {

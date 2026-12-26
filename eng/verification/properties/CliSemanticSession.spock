@@ -1,0 +1,207 @@
+const REFRESH: Bool;
+const RECHECK_REVISION: Bool;
+const PIN: Bool;
+const CHECK_DEADLINE: Bool;
+
+type Phase =
+    | Discovering
+    | Building
+    | Published
+    | Closed
+
+type Tier =
+    | Cold
+    | Warm
+    | Active
+
+struct State {
+    phase: Phase,
+    tier: Tier,
+    desired: 0..=2,
+    captured: 0..=2,
+    edited: 0..=2,
+    scanned: 0..=2,
+    membership: Bool,
+    foreground: Bool,
+    preparation_timer: Bool,
+    idle: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            phase: Discovering,
+            tier: Cold,
+            desired: 0,
+            captured: 0,
+            edited: 0,
+            scanned: 0,
+            membership: false,
+            foreground: false,
+            preparation_timer: false,
+            idle: false,
+        }
+    }
+
+    action prepare(self) -> State {
+        require self.tier == Cold;
+        Self {
+            ..self,
+            tier: Warm,
+            preparation_timer: true,
+        }
+    }
+
+    action request(self) -> State {
+        require self.desired < 2 && !self.foreground;
+        Self {
+            ..self,
+            desired: self.desired + 1,
+            foreground: true,
+        }
+    }
+
+    action save(self, changes_membership: Bool) -> State {
+        require self.desired < 2;
+        Self {
+            ..self,
+            desired: self.desired + 1,
+            edited: self.edited + 1,
+            membership: self.membership || changes_membership,
+        }
+    }
+
+    action join(self) -> State {
+        require self.phase == Discovering;
+        let current = if self.membership || REFRESH { self.edited } else { self.scanned };
+        Self {
+            ..self,
+            phase: Building,
+            tier: Active,
+            idle: false,
+            captured: self.desired,
+            scanned: current,
+            membership: false,
+        }
+    }
+
+    action discard(self) -> State {
+        require self.phase == Building && self.captured != self.desired;
+        Self {
+            ..self,
+            phase: Discovering,
+            tier: Cold,
+            scanned: self.edited,
+            membership: false,
+        }
+    }
+
+    action commit(self) -> State {
+        require self.phase == Building;
+        require !RECHECK_REVISION || self.captured == self.desired;
+        Self {
+            ..self,
+            phase: Published,
+        }
+    }
+
+    action idle_interval_passed(self) -> State {
+        require self.tier == Active && !self.idle;
+        Self {
+            ..self,
+            idle: true,
+        }
+    }
+
+    action expire(self) -> State {
+        require self.tier == Active;
+        require self.idle || self.preparation_timer;
+        require !CHECK_DEADLINE || self.idle;
+        require !PIN || self.phase != Building;
+        Self {
+            ..self,
+            tier: Warm,
+        }
+    }
+
+    action close(self) -> State {
+        Self {
+            ..self,
+            phase: Closed,
+            tier: Cold,
+        }
+    }
+
+    action next(self) -> State {
+        require self.phase != Closed;
+        any { self.close(), self.idle_interval_passed(), self.expire(), self.while_pending() }
+    }
+
+    action while_pending(self) -> State {
+        require self.phase != Published;
+        any {
+            self.prepare(),
+            self.request(),
+            self.save(true),
+            self.save(false),
+            self.join(),
+            self.discard(),
+            self.commit(),
+        }
+    }
+
+    fn current(self) -> Bool {
+        self.phase != Published || (self.captured == self.desired && self.scanned == self.edited)
+    }
+
+    fn retained(self) -> Bool {
+        self.phase != Building || self.tier == Active
+    }
+
+    fn fresh_compilation(self) -> Bool {
+        self.phase != Published || self.idle || self.tier == Active
+    }
+
+    fn closed(self) -> Bool {
+        self.phase == Closed
+    }
+}
+
+model fixed {
+    const REFRESH = true;
+    const RECHECK_REVISION = true;
+    const PIN = true;
+    const CHECK_DEADLINE = true;
+    init = State::init;
+    next = State::next;
+    terminal = State::closed;
+    invariants = [
+        State::current,
+        State::retained,
+        State::fresh_compilation,
+    ];
+}
+
+model bug_skipped_refresh {
+    ..fixed;
+    const REFRESH = false;
+    expect = invariant(State::current);
+}
+
+model bug_stale_commit {
+    ..fixed;
+    const RECHECK_REVISION = false;
+    expect = invariant(State::current);
+}
+
+model bug_idle_trim {
+    ..fixed;
+    const PIN = false;
+    expect = invariant(State::retained);
+}
+
+model bug_preparation_timer {
+    ..fixed;
+    const CHECK_DEADLINE = false;
+    expect = invariant(State::fresh_compilation);
+}

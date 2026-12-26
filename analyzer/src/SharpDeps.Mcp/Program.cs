@@ -21,17 +21,27 @@ public sealed partial class McpHost
     private static readonly JsonElement Empty = JsonElement.Parse("{}"u8);
     private readonly ArrayBufferWriter<byte> buffer = new(4096);
     private readonly Stream output;
+    private Task? preparation;
     private bool modernSession;
     private sealed record Call(Task Task, CancellationTokenSource Cancellation);
 
     internal McpHost(Stream output) => this.output = output;
 
-    internal static async Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token, ReadOnlyMemory<byte> pending)
+    internal static async Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token, ReadOnlyMemory<byte> pending,
+        Task? preparation = null)
     {
         using var input = Console.OpenStandardInput();
         using var output = Console.OpenStandardOutput();
-        await new McpHost(output).ServeAsync(input, adapter, token, pending);
+        var host = new McpHost(output) { preparation = preparation };
+        await host.ServeAsync(input, adapter, token, pending);
         return 0;
+    }
+
+    internal async Task<ReadOnlyMemory<byte>> InitializeAsync(Stream input, CancellationToken token)
+    {
+        var reader = new BoundedMcpInput(input, default);
+        await ReadCallAsync(reader, null, token, initializeOnly: true);
+        return reader.Pending;
     }
 
     internal async Task<ReadOnlyMemory<byte>> DiscoverAsync(Stream input, Func<string, JsonElement, string?> preflight,
@@ -53,7 +63,8 @@ public sealed partial class McpHost
 
     private sealed record ToolCall(string Name, JsonElement Arguments, JsonElement Id, string Key, bool Modern);
 
-    private async ValueTask<ToolCall?> ReadCallAsync(BoundedMcpInput reader, Action<string>? cancel, CancellationToken token)
+    private async ValueTask<ToolCall?> ReadCallAsync(BoundedMcpInput reader, Action<string>? cancel, CancellationToken token,
+        bool initializeOnly = false)
     {
         while (await reader.ReadLineAsync(token) is { } line)
         {
@@ -76,6 +87,7 @@ public sealed partial class McpHost
                 continue;
             }
 
+            if (initializeOnly && method != "initialize") return null;
             var args = request.TryGetProperty("params", out var parameters) ? parameters : Empty;
             if (!request.TryGetProperty("id", out var id))
             {
@@ -115,6 +127,11 @@ public sealed partial class McpHost
                 continue;
             }
             modernSession = modern;
+            if (preparation != null && method is "tools/list" or "tools/call")
+            {
+                await preparation;
+                preparation = null;
+            }
             if (method == "tools/call")
             {
                 if (Text(args, "name") is not { } name)
@@ -172,12 +189,17 @@ public sealed partial class McpHost
                 Reply(id,false,_ => { });
             else
                 Error(id,-32601,"Method not found.");
+            if (initializeOnly)
+            {
+                reader.ConsumeLine();
+                return null;
+            }
         }
         return null;
     }
 
     internal async Task ServeAsync(Stream input, McpQueryAdapter? adapter, CancellationToken token,
-        ReadOnlyMemory<byte> pending = default)
+        ReadOnlyMemory<byte> pending = default, bool drain = false)
     {
         var reader = new BoundedMcpInput(input, pending);
         using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -190,7 +212,7 @@ public sealed partial class McpHost
         }
         finally
         {
-            await session.CancelAsync();
+            if (!drain) await session.CancelAsync();
             try { await Task.WhenAll(calls.Values.Select(call => call.Task)); }
             finally { foreach (var call in calls.Values) call.Cancellation.Dispose(); }
         }
@@ -210,21 +232,32 @@ public sealed partial class McpHost
                 return;
             }
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
-            var task = Task.Run(async () =>
-            {
-                try
-                {
-                    var result = await adapter!.DispatchAsync(name,arguments,cancellation.Token);
-                    ToolReply(id, modern, result, cancellation.Token);
-                }
-                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-                catch (McpArgumentException error) { Error(id,-32602,error.Message, token:cancellation.Token); }
-                catch (Exception error) when (error is not OutOfMemoryException)
-                { Error(id,-32603,"Tool call failed.", token:cancellation.Token); }
-            });
+            var task = ExecuteAsync(adapter!, name, arguments, id, modern, cancellation.Token);
             calls.Add(key, new(task,cancellation));
         }
     }
+
+    internal static Task PrepareImpactAsync(McpQueryAdapter adapter, string symbol, CancellationToken token)
+    {
+        var arguments = $$"""{"mode":"impact","symbol":"{{JsonEncodedText.Encode(symbol)}}"}""";
+        var request = System.Text.Encoding.UTF8.GetBytes(
+            """{"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"relations","arguments":""" + arguments + "}}\n");
+        return new McpHost(Stream.Null).ServeAsync(Stream.Null, adapter, token, request, drain: true);
+    }
+
+    private Task ExecuteAsync(McpQueryAdapter adapter, string name, JsonElement arguments, JsonElement id, bool modern,
+        CancellationToken token) => Task.Run(async () =>
+    {
+        try
+        {
+            var result = await adapter.DispatchAsync(name,arguments,token);
+            ToolReply(id, modern, result, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (McpArgumentException error) { Error(id,-32602,error.Message, token:token); }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        { Error(id,-32603,"Tool call failed.", token:token); }
+    });
 
     private void ToolReply(JsonElement id, bool modern, (string Text, bool Error) result, CancellationToken token) =>
         Reply(id,modern,w =>

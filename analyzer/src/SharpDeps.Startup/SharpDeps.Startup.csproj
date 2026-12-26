@@ -8,9 +8,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PublishAot>true</PublishAot>
     <OptimizationPreference>Size</OptimizationPreference>
-    <OptimizationPreference Condition="'$(RuntimeIdentifier)' == 'win-x64'">Speed</OptimizationPreference>
     <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
-    <StackTraceSupport Condition="'$(RuntimeIdentifier)' == 'win-x64'">false</StackTraceSupport>
+    <StackTraceSupport>false</StackTraceSupport>
     <StripSymbols>true</StripSymbols>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <UseAppHost>true</UseAppHost>

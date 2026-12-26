@@ -149,6 +149,23 @@ public sealed class McpTests
         await Assert.ThrowsAsync<IOException>(() => new BoundedMcpInput(invalid, default).ReadLineAsync(token).AsTask());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NativeInitializationLeavesPipelinedRequestsForTheManagedHost(bool initialized)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var first = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}""";
+        var next = """{"jsonrpc":"2.0","id":"日本","method":"tools/list"}""";
+        var bytes = Encoding.UTF8.GetBytes((initialized ? first + "\n" : "") + next);
+        var end = initialized ? bytes.AsSpan().IndexOf("日本"u8) + 1 : bytes.Length;
+        using var input = new MemoryStream(bytes, 0, end);
+        using var output = new MemoryStream();
+        var pending = await new McpHost(output).InitializeAsync(input, token);
+        Assert.Equal(bytes[(Array.IndexOf(bytes, (byte)'\n') + 1)..end], pending.ToArray());
+        Assert.Equal(initialized, output.Length != 0);
+    }
+
     [Fact]
     public async Task DiscoveryTransfersTheFirstCallAndPartialUtf8ExactlyOnce()
     {

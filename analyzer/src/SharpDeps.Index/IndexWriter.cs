@@ -94,7 +94,7 @@ public sealed partial class IndexWriter : IDisposable
             if (!string.Equals((string?)IndexDatabase.Scalar(connection,null,"PRAGMA journal_mode=WAL;"),"wal",StringComparison.OrdinalIgnoreCase))
                 throw new IndexStoreException("INDEX_WAL_UNAVAILABLE", "This index requires WAL mode on a local filesystem.");
             IndexDatabase.Execute(connection, null, """
-                PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-65536;
+                PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536;
                 PRAGMA wal_autocheckpoint=8192; PRAGMA journal_size_limit=8388608;
                 """);
             if (!existing) IndexDatabase.Create(connection,workspace,schemaVersion);
@@ -159,13 +159,14 @@ public sealed partial class IndexWriter : IDisposable
                 using var rows = keys.ExecuteReader();
                 while (rows.Read()) existing.Add(rows.GetString(0), rows[1] as byte[] ?? []);
             }
+            var watchedEdit = snapshot.ContentOnly && snapshot.WatchGuard != null;
+            if (markdownOnly || watchedEdit) BeforePublish?.Invoke();
             if (markdownOnly)
             {
-                BeforePublish?.Invoke();
                 foreach (var file in snapshot.Files.Where(f => !f.Deleted && f.IsStored))
                     IndexDatabase.VerifiedBody(connection, transaction, Convert.FromHexString(file.ContentHash), file.ByteLength);
             }
-            var verifyCode = markdownOnly && snapshot.WatchGuard == null ? Task.Run(() => IndexPaths.VerifyInputs(CanonicalRoot,
+            var verifyCode = watchedEdit || markdownOnly && snapshot.WatchGuard == null ? Task.Run(() => IndexPaths.VerifyInputs(CanonicalRoot,
                 snapshot.Files.Where(file => !Selected(file)).ToArray(), cancellationToken, storedBodies), cancellationToken)
                 : Task.CompletedTask;
             Task<T> Prepare<T>(Func<T> work) => markdownOnly && snapshot.WatchGuard != null
@@ -395,11 +396,11 @@ public sealed partial class IndexWriter : IDisposable
                 else if (!snapshot.DeferredNodeCount.HasValue)
                     Execute("DELETE FROM meta WHERE key IN ('relations','markdown','code_edge_count','source_header','markdown_snapshot_id')");
                 verifyCode.GetAwaiter().GetResult();
-                if (!markdownOnly) BeforePublish?.Invoke();
+                if (!markdownOnly && !watchedEdit) BeforePublish?.Invoke();
                 using (PhaseMetrics.Measure("writer.verify-selection"))
                     verifySelection?.Invoke();
                 using (PhaseMetrics.Measure("writer.verify-final"))
-                    IndexPaths.VerifyInputs(CanonicalRoot, markdownOnly ? verified : snapshot.Files, cancellationToken, storedBodies);
+                    IndexPaths.VerifyInputs(CanonicalRoot, markdownOnly || watchedEdit ? verified : snapshot.Files, cancellationToken, storedBodies);
                 snapshot.WatchGuard?.Invoke();
                 cancellationToken.ThrowIfCancellationRequested();
                 using (PhaseMetrics.Measure("writer.commit"))

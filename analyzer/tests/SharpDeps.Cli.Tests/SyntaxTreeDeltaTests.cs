@@ -147,6 +147,7 @@ public sealed partial class IncrementalSyncTests
                 run.Complete();
             }
             update.Publish(writer, token);
+            session.TrimCompilations();
             session.Adopt(update.Snapshot.Graph.Generation, update.SyncMode);
             if (previous.Graph.Generation > 1)
             {

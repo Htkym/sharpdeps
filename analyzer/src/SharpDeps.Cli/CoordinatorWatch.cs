@@ -19,12 +19,17 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     internal CoordinatorUpdate Selection => selection;
     internal bool NativeAvailable => Volatile.Read(ref nativeAvailable) != 0;
 
-    internal void Start() => worker = Task.Run(RunAsync);
+    internal void Start(Task idle)
+    {
+        EnsureNative();
+        worker = Task.Run(() => RunAsync(idle));
+    }
 
     private void Changed(object sender, FileSystemEventArgs change)
     {
         if (!Relevant(selection.Options, change)) return;
-        if (IsSource(change.FullPath) || change is RenamedEventArgs moved && IsSource(moved.OldFullPath))
+        if (change.ChangeType != WatcherChangeTypes.Changed &&
+            (IsSource(change.FullPath) || change is RenamedEventArgs moved && IsSource(moved.OldFullPath)))
             Interlocked.Exchange(ref sourceChanged, 1);
         Invalidate(change);
 
@@ -62,6 +67,12 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
 
     internal long Revision => Volatile.Read(ref revision);
     internal bool NeedsReconciliation { get { lock (modified) return rescanRevision.HasValue || !NativeAvailable; } }
+
+    internal string[]? ChangesSince(long start, long captured)
+    {
+        lock (modified)
+            return NativeAvailable && revision == captured && !(rescanRevision > start) ? modified.ToArray() : null;
+    }
 
     internal CoordinatorUpdate? Plan(CoordinatorUpdate update, long captured, CancellationToken token)
     {
@@ -160,8 +171,9 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         return true;
     }
 
-    private async Task RunAsync()
+    private async Task RunAsync(Task idle)
     {
+        await idle;
         var periodic = true;
         var first = true;
         try
@@ -242,6 +254,19 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
             }
         }
         catch (OperationCanceledException) when (stopped.IsCancellationRequested) { }
+    }
+
+    internal Action? PublicationGuard(long captured)
+    {
+        lock (modified)
+        {
+            if (rescanRevision.HasValue || !NativeAvailable || captured != revision) return null;
+        }
+        return () =>
+        {
+            if (!NativeAvailable) throw new CliFailure("COORDINATOR_SUPERSEDED", 3);
+            VerifyRevision(captured);
+        };
     }
 
     private void VerifyRevision(long captured)

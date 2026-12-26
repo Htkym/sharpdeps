@@ -21,7 +21,7 @@ def summarize(samples):
 
 
 @contextmanager
-def client(root, cli, *flags, startup=None):
+def client(root, cli, *flags, startup=None, opened=None):
     sequence = itertools.count(1)
     spawn = time.perf_counter_ns()
     with subprocess.Popen([*launch(cli), "mcp", "--root", root, "--trusted", *flags], stdin=subprocess.PIPE,
@@ -45,6 +45,8 @@ def client(root, cli, *flags, startup=None):
                 startup["discovery_ms"] = elapsed_ms(spawn)
             size = len(json.dumps(listed, ensure_ascii=False, separators=(",", ":")).encode()) + len(init["instructions"].encode())
             assert size <= 5000
+            if opened:
+                opened(process)
             yield call, size
         finally:
             process.stdin.close()

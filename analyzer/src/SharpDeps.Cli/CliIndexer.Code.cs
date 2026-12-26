@@ -83,7 +83,7 @@ public static partial class CliIndexer
                 var cache = session?.Acquire(previous.Graph.Generation) ?? local!;
                 try
                 {
-                    var headers = CliProjectReuse.ReadHeaders(previous, root, token).ToDictionary(c => c.Recipe.Variant.VariantKey);
+                    var headers = CliProjectReuse.ReadHeaders(previous, root, token, session).ToDictionary(c => c.Recipe.Variant.VariantKey);
                     var changed = plan.Changed.Where(p => !IsMarkdown(p) && !IsJavaScript(p)).Select(p => InsideRoot(root, p)).ToHashSet(PathComparer);
                     var extraction = Task.Run(() => CliProjectReuse.Read(previous, token), token);
                     if (plan.Changed is [var path] && IsRazor(path) &&

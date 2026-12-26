@@ -36,6 +36,21 @@ internal sealed class CsrGraphCache
     private byte[]? spareSeen;
     private long BaseEpoch { get; init; }
 
+    internal int ImpactSample()
+    {
+        var best = 0;
+        var degree = 0;
+        var size = Math.Min(reverse.Length - 1, 65_536);
+        for (var sid = 1; sid < size; sid++)
+        {
+            var count = reverse[sid + 1] - reverse[sid];
+            if (count <= degree || hasMasks && (impactDirections[sid] & 224) == 0) continue;
+            degree = count;
+            best = sid;
+        }
+        return best;
+    }
+
     internal bool IsTest(int sid) => sid >= 0 && sid < tests.Length && tests[sid];
     internal int InDegree(int sid) => incomingChanges.ContainsKey(sid) ? Adjacent(sid,"incoming").Count()
         : Offset(sid+1,true) - Offset(sid,true);

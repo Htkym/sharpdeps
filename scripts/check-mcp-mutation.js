@@ -87,7 +87,7 @@ async function verifyIdleHost(executable, cwd) {
 }
 
 async function verify(executable, scratch) {
-  const root = path.join(scratch, 'workspace');
+  const root = path.join(scratch, 'workspace 日本語');
   fs.mkdirSync(root);
   fs.writeFileSync(
     path.join(root, 'App.csproj'),

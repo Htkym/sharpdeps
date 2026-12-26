@@ -52,13 +52,14 @@ internal static class IncrementalSyncPlanner
         return reader.Generation == previous.Generation && reader.ReadSummary().Snapshot == previous.SnapshotId;
     }
 
-    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token)
+    internal static CoordinatorUpdate Plan(CoordinatorUpdate update, CancellationToken token,
+        Task<CliIndexer.Inventory>? discovery = null)
     {
         var options = update.Options;
         SyncInputs reader;
         try { reader = SyncInputs.Load(options.IndexPath, options.WorkspaceUuid, token); }
         catch (IndexStoreException error) when (error.Code == "INDEX_NO_SNAPSHOT") { return update; }
-        return Plan(update, reader, token);
+        return Plan(update, reader, token, discovery);
     }
 
     internal static CoordinatorUpdate Plan(CoordinatorUpdate update, SyncInputs reader, CancellationToken token,
@@ -103,7 +104,7 @@ internal static class IncrementalSyncPlanner
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.Flatten().InnerExceptions[0]);
             throw;
         }
-        if (!rebuild && !options.RecheckContentHashes && changed.Count == 0)
+        if (!rebuild && changed.Count == 0)
             changed.AddRange(IndexPaths.DirtyInputs(root, previous, token));
         var prior = new Dictionary<string, (IndexFile File, CliIndexer.ScannedEntry Info)>(previous.Length, StringComparer.Ordinal);
         for (var i = 0; i < previous.Length; i++) prior.Add(previous[i].RelativePath, (previous[i], stats[i]));
@@ -166,7 +167,7 @@ internal static class IncrementalSyncPlanner
                 var file = previous[i];
                 var info = stats[i] = inventory.Entries != null && inventory.Entries.TryGetValue(file.RelativePath, out var entry)
                     ? entry : CliIndexer.ScannedEntry.From(CliPaths.Input(root, file.RelativePath, directories));
-                if ((options.RecheckContentHashes || !HasSameStamp(file, info)) && !Matches(file, info))
+                if (!options.RecheckContentHashes && !HasSameStamp(file, info) && !Matches(file, info))
                     lock (changed) changed.Add(file.RelativePath);
             }
         }
