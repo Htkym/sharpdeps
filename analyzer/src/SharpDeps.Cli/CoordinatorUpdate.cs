@@ -1,5 +1,6 @@
 namespace SharpDeps.Cli;
 
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 internal sealed partial record CoordinatorUpdate
@@ -199,6 +200,7 @@ internal sealed record CliSdkSelection(string SdkPath, string Version, string In
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static CliSdkSelection Capture(string directory)
     {
+        var hasGlobal = false;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         for (string? ancestor = directory; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
         {
@@ -212,6 +214,11 @@ internal sealed record CliSdkSelection(string SdkPath, string Version, string In
             if (stream.Length > 1024 * 1024) throw new CliFailure("COORDINATOR_SDK_RESTART_REQUIRED", 6);
             var bytes = new byte[checked((int)stream.Length)];
             stream.ReadExactly(bytes);
+            if (!hasGlobal)
+            {
+                hasGlobal = true;
+                CheckSdkPin(directory, bytes);
+            }
             hash.AppendData([1]);
             hash.AppendData(bytes);
         }
@@ -230,6 +237,27 @@ internal sealed record CliSdkSelection(string SdkPath, string Version, string In
             return new(sdk.MSBuildPath, sdk.Version.ToString(), Convert.ToHexString(hash.GetHashAndReset()));
         }
         catch (InvalidOperationException) { throw new CliFailure("CLI_SDK_UNAVAILABLE", 4); }
+    }
+
+    private static void CheckSdkPin(string directory, byte[] settings)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(settings, new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            if (!doc.RootElement.TryGetProperty("sdk", out var sdk) || !sdk.TryGetProperty("version", out var version) ||
+                SdkRoslyn.InstalledSdks().Any(path => Path.GetFileName(path) == version.GetString())) return;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException) { }
+        var host = Path.GetFullPath(Path.Combine("../../..", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"),
+            RuntimeEnvironment.GetRuntimeDirectory());
+        using var discard = File.OpenNullHandle();
+        var status = Process.Run(new ProcessStartInfo(host, ["--version"])
+        {
+            WorkingDirectory = directory, InheritedHandles = [], CreateNoWindow = true,
+            StandardInputHandle = discard, StandardOutputHandle = discard, StandardErrorHandle = discard
+        }, TimeSpan.FromSeconds(15));
+        if (status.Canceled) throw new CliFailure("TIMEOUT", 4);
+        if (status.ExitCode != 0) throw new CliFailure("CLI_SDK_UNAVAILABLE", 4);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
