@@ -59,6 +59,7 @@ Add `--trusted` for source reads and automatic updates of a compatible index. Th
 | Which tests, routes and docs could change? | `relations` | `{"mode":"impact","symbols":["IDraftService.SaveAsync","Drafts.cs"]}` |
 | Can I cite the source? | `read` | `{"targets":["LayoutEditor.SaveDraft"]}` |
 | Which links or explicit symbol references are broken? | `check_docs` | `{"pathPrefix":"docs/"}` |
+| Where are dependency cycles, DI issues or undocumented routes? | `check_docs` | `{"checks":["cycles","di","routes"]}` |
 
 Ask your agent to cite file names and lines, report index freshness and flag incomplete results. A `dirty-remapped` declaration has current source lines. Its callers still come from the saved index. [Tool arguments and limits](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md#query-tools)
 
@@ -72,7 +73,10 @@ sharpdeps inspect IDraftService
 sharpdeps relations IDraftService.SaveAsync --direction incoming --edge-kind calls
 sharpdeps relations --impact IDraftService.SaveAsync Drafts.cs
 sharpdeps check-docs
+sharpdeps check --checks cycles,di
 ```
+
+Run `sharpdeps check` for all four checks. The CLI command `check-docs` and MCP tool `check_docs` default to `docs` only.
 
 Install `SharpDeps` by name. The SDK selects the runtime package. An offline feed needs `SharpDeps`, `SharpDeps.win-x64`, `SharpDeps.linux-x64`, `SharpDeps.linux-musl-x64` and `SharpDeps.any` at the same version. Keep the .NET 11 SDK available for Roslyn even when your project selects another SDK.
 

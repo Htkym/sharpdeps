@@ -93,7 +93,10 @@ public static partial class CliIndexer
             || rewritten.Except(declarations.Where(o => o.Declarations!.All(d => d.SourceId == source))
                 .Select(o => o.LogicalSymbolId)).Any())) return null;
         var delta = new SourcePartition(source, input.Text.Length, prior.Length, edges, declarations)
-        { References = new(added, removed), Rewritten = rewritten, MovedLines = moved };
+        {
+            References = new(added, removed), Rewritten = rewritten, MovedLines = moved,
+            WithinType = WithinType(first, prior) && WithinType(last, edges)
+        };
         var names = delta.References.ReferenceNames().ToHashSet();
         if (names.Count != 0 && previous.Documents.Any(d => d.BindingNames == null || d.BindingNames.Any(names.Contains))) return null;
         return delta.Fits ? delta : null;
@@ -101,6 +104,13 @@ public static partial class CliIndexer
         bool InFile(SymbolDeclarationLocation d) => d.DocumentId == source;
         bool Here(CollectedEvidence e) => e.Evidence.DocumentId == source;
         bool FromFile(HarnessEdge e) => e.Evidence?.SourceId == source;
+
+        bool WithinType(HarnessGraphEnvelope view, HarnessEdge[] relations)
+        {
+            if (rewritten.Count == 0) return true;
+            var owners = view.Nodes.ToDictionary(n => n.Id, n => n.Kind == HarnessNodeKind.Member ? n.ParentId : n.Id);
+            return relations.All(e => !rewritten.Contains(e.SourceNodeId) || owners[e.SourceNodeId] == owners[e.TargetNodeId]);
+        }
 
         HarnessGraphEnvelope Project(CollectedEvidence[] rows, SymbolSites sites) =>
             HarnessGraphProjector.Project(workspace, graph.SnapshotId, graph.Generation, graph.Coverage,

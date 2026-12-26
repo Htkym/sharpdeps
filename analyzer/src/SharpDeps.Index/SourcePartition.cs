@@ -57,6 +57,7 @@ internal sealed record SourcePartition(string SourceId, int Length, int Previous
     internal ReferenceChanges References { get; init; } = new([], []);
     internal HashSet<string> Rewritten { get; init; } = [];
     internal bool MovedLines { get; init; }
+    internal bool WithinType { get; init; }
     internal const int MaxComparedEdges = 16 * 1024;
     internal bool Fits => Length >= 0 && Length <= MaximumInputFileBytes && PreviousEdges >= 0
         && Edges.Length <= MaxComparedEdges && Edges.All(e => e.Evidence?.SourceId == SourceId)

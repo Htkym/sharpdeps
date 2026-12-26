@@ -15,6 +15,7 @@ public sealed class McpTests
         McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"impact","symbols":["A","B.cs"]}"""));
         McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"shortest_path","symbol":"A","to":"B"}"""));
         McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"impact","gitDiff":"main...HEAD"}"""));
+        McpQueryAdapter.ValidateArguments("check_docs", JsonElement.Parse("""{"checks":["docs","cycles","di","routes"]}"""));
         foreach (var tool in tools)
         {
             var readOnly = tool.TryGetProperty("annotations", out var annotations) &&
@@ -45,6 +46,9 @@ public sealed class McpTests
     [InlineData("relations", """{"mode":"shortest_path","symbol":"A"}""")]
     [InlineData("relations", """{"mode":"neighbors","symbol":"A","to":"B"}""")]
     [InlineData("check_docs", """{"root":"other"}""")]
+    [InlineData("check_docs", """{"checks":[]}""")]
+    [InlineData("check_docs", """{"checks":["unknown"]}""")]
+    [InlineData("check_docs", """{"checks":["docs","cycles","di","routes","docs"]}""")]
     [InlineData("sync", """{"full":true,"checkOnly":true}""")]
     [InlineData("sync", """{"allowMutations":true}""")]
     public async Task InvalidFields(string name, string json)

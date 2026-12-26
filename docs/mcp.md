@@ -130,6 +130,7 @@ For `worktree-overlay`, `nodes` and `edges` count the searchable symbols and gro
 | `relations` | `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` | Test classes, routes and Markdown files affected by a change |
 | `read` | `{"targets":["#42"],"startLine":6,"endLine":12}` | Verified source lines in a trusted workspace |
 | `check_docs` | `{"pathPrefix":"docs/"}` | Broken links and unresolved explicit symbol references |
+| `check_docs` | `{"checks":["cycles","di","routes"]}` | Dependency cycles, service registration issues and gaps in documentation |
 | `sync` | `{"checkOnly":true}` | Index epoch, freshness and database size |
 
 For an interface, `inspect` shows up to four implementations in `impl_bridge` and reports how many more it found. Use `relations` with `edgeKinds:["implements"]` to list them. Other filters include `binds_options`, `calls_js`, `serializes_polymorphic` and `persists_entity`.
@@ -137,6 +138,19 @@ For an interface, `inspect` shows up to four implementations in `impl_bridge` an
 If an `inspect` response would exceed `maxChars`, SharpDeps shortens related member names to `Type.Member` where possible. Each link keeps its symbol ID and source location. The main declaration keeps its full name. If the response still exceeds the limit, use `read` or `relations` with the symbol ID.
 
 Check `[stale-lines]` before citing a saved location. In trusted workspaces, `read` and `inspect` can locate an edited C# or Razor declaration. The `dirty-remapped` header means the source lines are current but callers still reflect the saved index. If the declaration is ambiguous or missing, sync before citing it.
+
+### Check architecture and documentation
+
+Run `sharpdeps check` for all four checks. The CLI command `sharpdeps check-docs` and the MCP tool `check_docs` default to `docs` only. To check cycles and service lifetimes together, run `sharpdeps check --checks cycles,di` or pass `{"checks":["cycles","di"]}` to `check_docs`.
+
+| Check | What to review |
+| --- | --- |
+| `docs` | `broken_link` and `unresolved_symbol` show the Markdown location and target. |
+| `cycles` | `cycle_project` and `cycle_namespace` show a dependency loop. The suggested cut has the fewest references within the component. |
+| `di` | `di_captive_dependency` flags singleton or hosted services that directly capture a scoped service. `di_unregistered_interface` flags an injected interface with no indexed registration. |
+| `routes` | `unlinked_route` and `unlinked_options` identify routes and bound options types with no indexed Markdown reference. |
+
+The DI check uses saved registration and injection sites. Verify runtime conditions and service keys before changing a lifetime. The report lists up to 100 findings and counts all matches.
 
 ### Select tests after an edit
 

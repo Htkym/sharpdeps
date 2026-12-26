@@ -84,6 +84,44 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task SourceEditsCreateAndRemoveNamespaceCyclesAcrossMarkdownUpdates()
+    {
+        const string original = """
+            namespace Orders
+            {
+                static class Order
+                {
+                    public static int Value() => 1;
+                    public static int Total() => Value();
+                }
+            }
+            namespace Pricing
+            {
+                static class Tax { public static int Read() => Orders.Order.Value(); }
+            }
+            """;
+        File.WriteAllText(AppSourcePath, original);
+        using var writer = await RestoreAndOpenWriterAsync();
+        await PublishInitialAsync(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        using var session = new IndexToolSession(options.IndexPath);
+        var request = JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, checks = new[] { "cycles" } });
+        string Check() => session.Query(Root, "check_docs", request, token: token);
+        Assert.Equal("issues: 0", Check());
+
+        File.WriteAllText(AppSourcePath, original.Replace("=> Value();", "=> Pricing.Tax.Read();"));
+        await PublishAndAdoptAsync(writer, executor, build => Assert.Equal("tier1a-local", build.SyncMode));
+        var cycle = Check();
+        Assert.Contains("cycle_namespace Orders -> Pricing -> Orders", cycle);
+        File.AppendAllText(GuidePath, "\nSee Order.Total.\n");
+        await PublishAndAdoptAsync(writer, executor, build => Assert.Equal("markdown-delta", build.SyncMode));
+        Assert.Equal(cycle, Check());
+        File.WriteAllText(AppSourcePath, original);
+        await PublishAndAdoptAsync(writer, executor, build => Assert.Equal("tier1a-local", build.SyncMode));
+        Assert.Equal("issues: 0", Check());
+    }
+
+    [Fact]
     public async Task EditingFactoryBodyRebindsRegistrationInAnotherTree()
     {
         var app = Path.Combine(Root, "App");

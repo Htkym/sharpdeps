@@ -216,6 +216,85 @@ public sealed class ExplorationPublicationTests(ITestOutputHelper output)
 
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task CheckCombinesSavedArchitectureEvidenceAndKeepsDocumentationDefaults()
+    {
+        using var fixture = new Fixture(aspNet: true);
+        File.WriteAllText(fixture.SourcePath, """
+            using Microsoft.AspNetCore.Components;
+            using Microsoft.AspNetCore.Mvc;
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.Options;
+            namespace Orders
+            {
+                public interface IRequest { }
+                public interface IKeyed { }
+                public interface IMixed { }
+                public interface IMissing { }
+                public sealed class Service : IRequest, IKeyed, IMixed { }
+                public sealed class Config { }
+                public class Consumer
+                {
+                    public Consumer(IRequest request, IMixed mixed, IOptions<Config> options) { }
+                    [Inject] public IMissing Missing { get; set; }
+                    [Inject] public Microsoft.Test.IPlatform Platform { get; set; }
+                    [HttpGet("api/orders")] public void Get() { }
+                }
+                public class Primary([FromKeyedServices("blue")] IKeyed service) { }
+                public class WithFactory(IRequest request, IServiceScopeFactory factory) { }
+                public class NotInjected { public void Run(IRequest value) { } }
+                public class Startup
+                {
+                    public void Configure(IServiceCollection services)
+                    {
+                        services.AddScoped<IRequest>(_ => new Service());
+                        services.AddKeyedScoped<IKeyed, Service>("blue");
+                        services.AddScoped<IMixed, Service>();
+                        services.AddSingleton<IMixed, Service>();
+                        services.AddSingleton<Consumer>();
+                        services.AddSingleton<Primary>();
+                        services.AddSingleton<WithFactory>();
+                        services.AddSingleton<NotInjected>();
+                    }
+                }
+            }
+            namespace Microsoft.Test { public interface IPlatform { } }
+            """, Fixture.Utf8);
+        File.WriteAllText(Path.Combine(fixture.Root, "guide.md"), "# Orders\n\n[missing](lost.md)\n", Fixture.Utf8);
+        var token = TestContext.Current.CancellationToken;
+        await fixture.Publish(token);
+        var legacy = await Run("check-docs");
+        Assert.Equal("broken_link guide.md:3 lost.md" + Environment.NewLine + "issues: 1", legacy);
+        Assert.Equal(legacy, await Run("check", "--checks", "docs"));
+        Assert.Equal(legacy, IndexTools.Query(fixture.Root, fixture.Options.IndexPath, "check_docs",
+            JsonSerializer.SerializeToElement(new { workspaceUuid = fixture.Options.WorkspaceUuid }), cancellationToken: token));
+        var di = await Run("check", "--checks", "di");
+        Assert.Contains("di_captive_dependency Singleton Orders.Consumer [#", di);
+        Assert.Contains("captures Scoped Orders.IRequest [#", di);
+        Assert.Contains("di_captive_dependency Singleton Orders.Primary [#", di);
+        Assert.Contains("captures Scoped Orders.IKeyed [#", di);
+        Assert.Contains($"(registered at {Fixture.OriginalPath}:", di);
+        Assert.Contains("di_unregistered_interface Unregistered interface Orders.IMissing [#", di);
+        Assert.Contains($"injected at {Fixture.OriginalPath}:", di);
+        Assert.EndsWith("issues: 3", di);
+        var routes = await Run("check-docs", "--checks", "routes");
+        Assert.Contains("unlinked_route GET /api/orders [#", routes);
+        Assert.Contains("unlinked_options Orders.Config [#", routes);
+        Assert.EndsWith("issues: 2", routes);
+        var all = await Run("check");
+        Assert.Equal(await Run("check-docs", "--checks", "docs,cycles", "--checks", "di,routes"), all);
+        Assert.EndsWith("issues: 6", all);
+
+        async Task<string> Run(params string[] args)
+        {
+            using var result = new StringWriter();
+            var exit = await CliApplication.RunAsync([..args, "--root", fixture.Root, "--json"], result, TextWriter.Null, token);
+            Assert.True(exit == 0, result.ToString());
+            return JsonElement.Parse(result.ToString()).GetProperty("text").GetString()!;
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task ScopedRegistrationRolesSurvivePublicationWithoutBecomingCalls()
     {
         using var fixture = new Fixture(aspNet: true);

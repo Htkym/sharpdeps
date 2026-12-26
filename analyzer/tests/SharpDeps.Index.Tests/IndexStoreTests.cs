@@ -12,6 +12,68 @@ public sealed class IndexStoreTests
     private const string HttpGetCode = "namespace App; partial class Service { partial void Before(); [HttpGet(\" /café/{id} \"), HttpGet(\"\"), HttpGet] partial void Before() { } }\n";
 
     [Fact]
+    public void ArchitectureChecksFindWeightedCyclesAcrossProjectsAndNamespacesAndInvalidateOnDelta()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var fixture = new StoreFixture();
+        var seed = fixture.Snapshot(1, "Service");
+        var nodes = new List<HarnessNode> { seed.Graph.Nodes[0] };
+        var symbols = new List<string>();
+        foreach (var label in new[] { "A", "B", "C", "Outside", "Excluded" })
+        {
+            var project = HarnessIdentity.ProjectId(fixture.Workspace, label + ".csproj");
+            var ns = HarnessIdentity.LogicalSymbolId(fixture.Workspace, project, "namespace", label);
+            var type = HarnessIdentity.LogicalSymbolId(fixture.Workspace, project, "type", label + ".Service");
+            nodes.Add(new(project, HarnessNodeKind.Project, label + "App", seed.Graph.WorkspaceId, null));
+            nodes.Add(new(ns, HarnessNodeKind.Namespace, label, project, null, label));
+            nodes.Add(new(type, HarnessNodeKind.Type, label + ".Service", ns, fixture.CodeLocation, label, "class"));
+            symbols.Add(type);
+        }
+        var edges = new List<HarnessEdge>();
+        Link(0, 1, "implements", 1);
+        Link(0, 1, "calls", 2);
+        Link(1, 2, "signature", 2);
+        Link(2, 0, "persists_entity", 3);
+        Link(3, 0, "calls", 1);
+        Link(0, 3, "contains", 1);
+        Link(2, 4, "calls", 1);
+        Link(4, 0, "calls", 1);
+        var graph = seed.Graph with { Nodes = nodes, SymbolOccurrences = [], Variants = [], Edges = edges, Markdown = null };
+        var snapshot = new IndexSnapshot(graph, [seed.Files[0]], [],
+            [new(symbols[4], "Excluded.Service", "", "", "", "src/App.cs") { IsTest = true }]);
+        using var writer = fixture.Writer();
+        writer.WriteFull(snapshot, token);
+        using var pin = fixture.Reader();
+        Assert.IsType<byte[]>(pin.Meta("scc_summary_v1"));
+        var result = Check();
+        Assert.Contains("cycle_project BApp -> CApp -> AApp -> BApp", result);
+        Assert.Contains("cycle_namespace B -> C -> A -> B", result);
+        Assert.Contains("signature at src/App.cs:1 (x2)", result);
+        Assert.EndsWith("issues: 2", result);
+        using (var connection = IndexDatabase.Open(fixture.IndexPath, SqliteOpenMode.ReadWrite))
+            IndexDatabase.Execute(connection, null, "DELETE FROM meta WHERE key='scc_summary_v1'");
+        Assert.Equal(result, Check());
+        var acyclic = graph with { Generation = 2, SnapshotId = "second", Edges = edges.Where(e => e.Kind != "signature").ToArray() };
+        writer.ApplyDelta(new(snapshot with { Graph = acyclic }, ["src/App.cs"]), token);
+        Assert.Equal("issues: 0", Check());
+        Assert.Equal(2, pin.ReadCycles(token).Length);
+        using var current = fixture.Reader();
+        Assert.IsType<byte[]>(current.Meta("scc_summary_v1"));
+        Assert.Empty(current.ReadCycles(token));
+
+        string Check() => IndexTools.Query(fixture.Root, fixture.IndexPath, "check_docs",
+            JsonSerializer.SerializeToElement(new { workspaceUuid = fixture.Workspace, checks = new[] { "cycles" } }),
+            cancellationToken: token);
+
+        void Link(int from, int to, string kind, int hits)
+        {
+            for (var i = 0; i < hits; i++)
+                edges.Add(new($"edge-{edges.Count}", symbols[from], symbols[to], null, null, null,
+                    kind, HarnessCertainty.Resolved, "fixture", fixture.CodeLocation));
+        }
+    }
+
+    [Fact]
     public void StatusRechecksTheCurrentWorktreeAndCommittedInputsInOneSession()
     {
         var token = TestContext.Current.CancellationToken;

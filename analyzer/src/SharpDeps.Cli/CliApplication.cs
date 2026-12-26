@@ -56,7 +56,8 @@ public static partial class CliApplication
                 sharpdeps relations --impact <symbols or paths...> [--limit N]
                 sharpdeps relations --impact --git-diff [ref] [--limit N]
                 sharpdeps read <targets...> --trusted [--start-line N] [--end-line N] [--include-generated]
-                sharpdeps check-docs [--path-prefix path] [--check-unlinked-public-types]
+                sharpdeps check [--checks docs,cycles,di,routes] [--path-prefix path] [--check-unlinked-public-types]
+                sharpdeps check-docs [--checks docs] [--path-prefix path] [--check-unlinked-public-types]
                 sharpdeps watch --trusted [--target project|solution]
                 sharpdeps mcp [--trusted [--allow-mutations]]
                 Options: --root absolute-directory, --index root-contained.sqlite, --json (CLI)
@@ -69,8 +70,7 @@ public static partial class CliApplication
             return await Reply(stdout, options, new { runtime = RuntimeInformation.FrameworkDescription,
                 sdkProbe = "not-run", toolTargetFramework = "net11.0", indexing = "trusted target SDK/MSBuild required" });
         var input = options.GraphRequest();
-        var tool = options.Command == "sync" ? "status" : options.Command.Replace('-', '_');
-        var (result, _) = await CallAsync(options, CliWorkspace.Resolve(options), tool, input, token);
+        var (result, _) = await CallAsync(options, CliWorkspace.Resolve(options), options.GraphTool, input, token);
         await stdout.WriteLineAsync(result);
         return 0;
     }
