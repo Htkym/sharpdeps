@@ -50,7 +50,7 @@ internal static class GraphProjection
 
     internal static void Write(IndexSnapshot snapshot, IndexValidationLookups lookups, string root, IReadOnlyDictionary<string, int[]> sourceLines, Insert insert,
         HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token,
-        IReadOnlyList<IndexProject>? priorProjects, Dictionary<string,int>? priorDocuments,
+        IndexSnapshot? prior, Dictionary<string,int>? priorDocuments,
         int maxSid, Func<string,SqliteCommand> query)
     {
         var markdownOnly = snapshot.DeferredCodeEdges.HasValue;
@@ -73,6 +73,7 @@ internal static class GraphProjection
             insert("DELETE FROM search_fts");
             insert("DELETE FROM exact_catalog; DELETE FROM symbol_partials; DELETE FROM symbols; DELETE FROM files; DELETE FROM stored_files; DELETE FROM edges");
         }
+        var priorProjects = prior?.Projects;
         var stableProjects = priorProjects != null &&
             priorProjects.Select(p => p.Path).SequenceEqual(snapshot.Projects.Select(p => p.Path));
         if (!stableProjects) insert("DELETE FROM projects");
@@ -148,6 +149,9 @@ internal static class GraphProjection
         var headings = new Dictionary<string, HashSet<string>>(pathComparer);
         var targets = graph.Edges.Where(e => e.Kind is "documents_symbol" or "mentions_symbol")
             .ToLookup(e => e.SourceNodeId);
+        var priorDocs = markdownOnly ? prior!.Graph.Nodes.Where(n =>
+            n.Kind is HarnessNodeKind.Document or HarnessNodeKind.Section).ToDictionary(n => n.Id) : null;
+        var priorText = markdownOnly ? prior!.SearchText.ToDictionary(t => t.NodeId) : null;
         SymbolRow? Prepare(HarnessNode node)
         {
             token.ThrowIfCancellationRequested();
@@ -191,6 +195,17 @@ internal static class GraphProjection
             var kind = SymbolKind(node, metadata);
             var write = changed == null || !previous!.ContainsKey(node.Id) ||
                 locations.Any(p => changed.Contains(p.Path) || Role(p) == 4);
+            if (write && priorDocs != null && locations.Length == 1 && metadata != null &&
+                priorDocs.TryGetValue(node.Id, out var old) && old.Kind == node.Kind && old.Name == node.Name &&
+                old.Anchor == node.Anchor && old.Signature == node.Signature && old.Outline == node.Outline &&
+                old.Location?.SourceId == primary.Source && priorText!.GetValueOrDefault(node.Id) == metadata &&
+                previous!.TryGetValue(node.Id, out var persisted) && previous.GetValueOrDefault(":" + primary.Path) == fileIds[primary.Source])
+            {
+                insert("""
+                    UPDATE symbols SET start_line=$first,end_line=$last WHERE sid=$sid AND (start_line<>$first OR end_line<>$last)
+                    """, ("$first",primary.First), ("$last",primary.Last), ("$sid",persisted));
+                write = false;
+            }
             return new(node, locations, name, fullName, kind, isTest, metadata,
                 write ? Terms(name, fullName, primary.Path, metadata) : null,
                 write && node.Outline != null ? IndexDatabase.Compress(Encoding.UTF8.GetBytes(node.Outline)) : null);
