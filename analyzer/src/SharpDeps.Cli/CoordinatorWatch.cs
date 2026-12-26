@@ -28,7 +28,8 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     private void Changed(object sender, FileSystemEventArgs change)
     {
         if (!Relevant(selection.Options, change)) return;
-        if (IsSource(change.FullPath) || change is RenamedEventArgs moved && IsSource(moved.OldFullPath))
+        if (change.ChangeType != WatcherChangeTypes.Changed &&
+            (IsSource(change.FullPath) || change is RenamedEventArgs moved && IsSource(moved.OldFullPath)))
             Interlocked.Exchange(ref sourceChanged, 1);
         Invalidate(change);
 
@@ -252,6 +253,19 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
             }
         }
         catch (OperationCanceledException) when (stopped.IsCancellationRequested) { }
+    }
+
+    internal Action? PublicationGuard(long captured)
+    {
+        lock (modified)
+        {
+            if (rescanRevision.HasValue || !NativeAvailable || captured != revision) return null;
+        }
+        return () =>
+        {
+            if (!NativeAvailable) throw new CliFailure("COORDINATOR_SUPERSEDED", 3);
+            VerifyRevision(captured);
+        };
     }
 
     private void VerifyRevision(long captured)

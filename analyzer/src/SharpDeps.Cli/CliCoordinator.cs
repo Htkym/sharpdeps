@@ -280,6 +280,8 @@ internal sealed class CliCoordinator : IAsyncDisposable
                     {
                         batch.VerifyWatchInputs?.Invoke(operation.Token);
                         built = await build(batch.Update, operation.Token);
+                        if (built.Snapshot.ContentOnly && monitor?.PublicationGuard(revision) is { } guard)
+                            built = built with { Snapshot = built.Snapshot with { WatchGuard = guard } };
                     }
                     lock (gate)
                     {
