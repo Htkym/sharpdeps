@@ -1,10 +1,10 @@
 # SharpDeps 2.0 CLI and MCP
 
-[日本語](mcp.ja.md) · [Upgrade to 2.0](#upgrade-to-sharpdeps-20) · [Without Skills over MCP](#use-sharpdeps-without-skills-over-mcp) · [Tool arguments](#query-tools)
+[日本語](mcp.ja.md) · [Upgrade to 2.1](#upgrade-to-sharpdeps-21) · [Without Skills over MCP](#use-sharpdeps-without-skills-over-mcp) · [Tool arguments](#query-tools)
 
 ## Create a saved index
 
-Install the tool with the .NET 11 SDK. Restore your solution with its target SDK before the first sync. Replace `Shop.slnx` with your solution or project. Use `--trusted` only for projects you trust. Sync can run build targets and source generators.
+Install the tool with the .NET 11 SDK. Restore your solution with its target SDK for full semantic analysis. Replace `Shop.slnx` with your solution or project. Use `--trusted` only for projects you trust. Sync can run build targets and source generators.
 
 C# and Razor indexing loads Roslyn from `dotnet-format` in the .NET 11 SDK. Keep that SDK available to the same `dotnet` host even if the solution pins another SDK. The tool supports x64 and Arm64 on Windows, Linux (including musl), and macOS.
 
@@ -78,9 +78,19 @@ sharpdeps relations IDraftService.SaveAsync --direction incoming --edge-kind cal
 sharpdeps relations LayoutEditor --to DisplayHub --root "$PWD"
 ```
 
-## Upgrade to SharpDeps 2.0
+## Check the environment and analysis coverage
 
-Update the CLI and extension together. Stop older watchers and MCP processes for the workspace before switching. Schema 6 rejects older indexes with `INDEX_SCHEMA_UPGRADE_REQUIRED`. A full sync cannot convert them in place. Preserve the old index and sidecars for rollback.
+Run `sharpdeps doctor --json` to check the .NET 11 SDK, Roslyn assemblies, the nearest `global.json`, Windows tar selection, index schema and owner. Review the suggested commands in `result.actions`.
+
+If restore assets or the target SDK are missing, trusted sync can save a `Partial` index with `cli.fallbackSyntaxOnly`. It includes Markdown, C# declarations and explicit type references. Run `dotnet restore` and then `sharpdeps sync --trusted` to retry semantic analysis. Check `coverage` in the JSON reply. Unresolved code or Markdown references can still limit coverage.
+
+For CI, use `sharpdeps sync --trusted --require-complete --json`. It requires `CompleteWithinScope` before publication and leaves the previous generation intact on failure.
+
+## Upgrade to SharpDeps 2.1
+
+Update the CLI and extension together. Stop older watchers and MCP processes for the workspace before switching. SharpDeps 2.1 reads 2.0.0 indexes directly. Both use schema 6.
+
+For `INDEX_SCHEMA_UPGRADE_REQUIRED`, run `sharpdeps sync --trusted --upgrade`. SharpDeps moves the old database and any WAL and SHM files to `.sharpdeps/archive/schema-<version>-<UTC>/` under the writer lock. It then builds the new index. To use a different index path, follow the example below.
 
 If you used a SharpDeps 2.0 preview with schema 6 and Syntamark 3, run `sharpdeps sync --trusted` with the original target and settings. The first sync rebuilds the index for Syntamark 4.0.1. Until then, `sync --check` reports `stale` for indexes with Markdown, even when no files have changed.
 

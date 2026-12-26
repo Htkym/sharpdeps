@@ -207,7 +207,7 @@ public sealed partial class CliTests
     }
 
     [Fact]
-    public async Task HelpAndDoctorAreMachineReadableAndDoNotProbeTargetSdk()
+    public async Task HelpAndDoctorAreMachineReadableAndReportSdkCapabilities()
     {
         var help = await Run("help");
         Assert.Equal(0, help.Exit);
@@ -217,7 +217,10 @@ public sealed partial class CliTests
         var doctor = await Run("doctor");
         Assert.Equal(0, doctor.Exit);
         using var info = JsonDocument.Parse(doctor.Json);
-        Assert.Equal("not-run", info.RootElement.GetProperty("result").GetProperty("sdkProbe").GetString());
+        var result = info.RootElement.GetProperty("result");
+        Assert.Equal("found",result.GetProperty("sdkProbe").GetString());
+        Assert.Empty(result.GetProperty("missingRoslyn").EnumerateArray());
+        Assert.Equal(JsonValueKind.Array,result.GetProperty("actions").ValueKind);
     }
 
     [Fact]

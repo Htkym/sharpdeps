@@ -7,7 +7,7 @@ internal sealed partial record CoordinatorUpdate
 
     // Client timeout/request ID/quiet do not affect the requested extraction. The owner imposes its own deadline.
     internal string Key => System.Text.Json.JsonSerializer.Serialize(new { Target = KeyPath(Options.Target), Options.Configuration,
-        Options.Platform, Projects = Options.ProjectPaths?.Select(KeyPath).Order(StringComparer.Ordinal).ToArray(), Options.TargetFramework, Full, Options.MetricsDirectory });
+        Options.Platform, Projects = Options.ProjectPaths?.Select(KeyPath).Order(StringComparer.Ordinal).ToArray(), Options.TargetFramework, Full, Options.RequireComplete, Options.MetricsDirectory });
 
     private static string KeyPath(string path) => OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path;
 
@@ -16,6 +16,7 @@ internal sealed partial record CoordinatorUpdate
         var args = new List<string> { "sync", "--root", Options.Root, "--index", Options.IndexPath,
             "--trusted", "--target", Options.Target, "--configuration", Options.Configuration };
         if (Full) args.Add("--full");
+        if (Options.RequireComplete) args.Add("--require-complete");
         if (Options.Platform is { } platform) args.AddRange(["--platform", platform]);
         foreach (var project in Options.ProjectPaths ?? []) args.AddRange(["--project", project]);
         if (Options.TargetFramework is { } framework) args.AddRange(["--tfm", framework]);
@@ -103,6 +104,27 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
         else if (previous is not null && options.Plan?.Generation != previous.Graph.Generation)
             options = options with { AllowSemanticReuse = true, Plan = IncrementalSyncPlanner.Scan(options,
                 previous.Files, previous.Graph.Generation, previous.OptionsHash, previous.ExternalInputs, token) };
+        try
+        {
+            var build = await AnalyzeAsync(options,previous,full,directory,token);
+            if (options.RequireComplete && build.Snapshot.Graph.Coverage != HarnessCoverage.CompleteWithinScope)
+            {
+                build.DiscardPreparedState?.Invoke();
+                throw new CliIndexException("CLI_SEMANTIC_LOAD_INCOMPLETE");
+            }
+            return build;
+        }
+        catch (Exception error) when (options.AllowSyntaxFallback &&
+            (error is CliFailure { Code:"CLI_SDK_UNAVAILABLE" } or CliIndexException { Code:"CLI_TARGET_SDK_UNAVAILABLE" or "CLI_RESTORE_REQUIRED" }))
+        {
+            semanticSession.Clear();
+            return await CliIndexer.BuildSyntaxOnlyAsync(options,previous,token);
+        }
+    }
+
+    private async Task<CliIndexBuild> AnalyzeAsync(CliIndexOptions options, IndexSnapshot? previous, bool full,
+        string directory, CancellationToken token)
+    {
         CliSdkSelection? current = null;
         if (full || previous is null || options.Plan?.Rebuild == true)
         {

@@ -43,6 +43,11 @@ internal sealed partial record CoordinatorUpdate(CliIndexOptions Options, bool F
         if (timeout == 0 && arguments.Command == "watch") throw new CliFailure("ARGUMENT_UNSUPPORTED", 2);
         return new(new(root, target, indexPath, uuid, arguments.Get("configuration") ?? "Debug", arguments.Get("platform"),
             projects, arguments.Get("tfm"), timeout,
-            AllowSemanticReuse: !arguments.Has("full")) { MetricsDirectory = arguments.Get("metrics-directory") }, arguments.Has("full"));
+            AllowSemanticReuse: !arguments.Has("full") && !arguments.Has("require-complete"))
+        {
+            MetricsDirectory = arguments.Get("metrics-directory"),
+            RequireComplete = arguments.Has("require-complete"),
+            AllowSyntaxFallback = !arguments.Has("require-complete")
+        }, arguments.Has("full") || arguments.Has("require-complete"));
     }
 }

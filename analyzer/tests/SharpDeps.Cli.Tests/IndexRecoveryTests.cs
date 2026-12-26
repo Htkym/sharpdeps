@@ -1,0 +1,71 @@
+namespace SharpDeps.Cli.Tests;
+
+public sealed partial class CliTests
+{
+    [Fact]
+    public async Task UnrestoredProjectIsSearchableAndPromotesAfterRestore()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var fixture = new Fixture(false);
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory != null && !Directory.Exists(Path.Combine(directory.FullName,"tests","fixtures"))) directory = directory.Parent;
+        var source = Path.Combine(directory!.FullName,"tests","fixtures","semantic-unrestored");
+        foreach (var file in new[] { "Unrestored.csproj","Serializer.cs","SemanticUnrestored.sln" })
+            File.Copy(Path.Combine(source,file),Path.Combine(fixture.Root,file));
+        File.WriteAllText(Path.Combine(fixture.Root,"Guide.md"),"---\nsharpdeps:\n  symbols:\n    - documentationId: T:Unrestored.Serializer\n---\n# Usage");
+        File.WriteAllText(Path.Combine(fixture.Root,"Client.cs"),"namespace Unrestored; public class Client { public Serializer? Store { get; set; } }");
+        PinRegisteredSdk(fixture.Root);
+        Task<(int Exit,string Json,string Progress)> Sync(params string[] args)
+            => Run(["sync","--trusted","--root",fixture.Root,"--target","Unrestored.csproj",..args]);
+        var first = await Sync();
+        Assert.True(first.Exit == 0,first.Json);
+        var partial = JsonElement.Parse(first.Json);
+        Assert.Equal("Partial",partial.GetProperty("coverage").GetString());
+        Assert.Contains("cli.fallbackSyntaxOnly",first.Json);
+        var lookup = await Run("locate","Serializer","--root",fixture.Root);
+        Assert.Contains("Serializer.cs",lookup.Json);
+        Assert.Contains("Guide.md",(await Run("locate","Usage","--scope","docs","--root",fixture.Root)).Json);
+        Assert.Contains("Serializer",(await Run("relations","Client.Store","--edge-kind","signature","--root",fixture.Root)).Json);
+        var strict = await Sync("--require-complete");
+        Assert.NotEqual(0,strict.Exit);
+        var uuid = CliWorkspaceState.Open(fixture.Root,false).WorkspaceUuid;
+        using (var saved = IndexReader.Open(fixture.IndexPath,uuid,token)) Assert.Equal(1,saved.Generation);
+        await OracleProcess.ExecuteAsync(fixture.Root,["restore","Unrestored.csproj","-v:q"],token);
+        var second = await Sync();
+        Assert.True(second.Exit == 0,second.Json);
+        using var current = IndexReader.Open(fixture.IndexPath,uuid,token);
+        Assert.Equal(2,current.Generation);
+        Assert.True(current.ReadSummary().Coverage == HarnessCoverage.CompleteWithinScope,
+            JsonSerializer.Serialize(current.Snapshot(token).Graph.Diagnostics));
+        Assert.DoesNotContain(current.Snapshot(token).Graph.Diagnostics!,d => d.Code == "cli.fallbackSyntaxOnly");
+    }
+
+    [Fact]
+    public async Task UpgradeArchivesOnlyRecognizedOlderSchemas()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var fixture = new Fixture();
+        File.WriteAllText(Path.Combine(fixture.Root,"App.csproj"),
+            """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>""");
+        PinRegisteredSdk(fixture.Root);
+        await OracleProcess.ExecuteAsync(fixture.Root,["restore","App.csproj","-v:q"],token);
+        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource=fixture.IndexPath, Pooling=false }.ToString()))
+        {
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "PRAGMA user_version=5; PRAGMA wal_checkpoint(TRUNCATE)";
+            command.ExecuteNonQuery();
+        }
+        var bytes = File.ReadAllBytes(fixture.IndexPath);
+        var blocked = await Run("sync","--trusted","--root",fixture.Root);
+        Assert.Equal("INDEX_SCHEMA_UPGRADE_REQUIRED",Code(blocked.Json));
+        Assert.Equal(bytes,File.ReadAllBytes(fixture.IndexPath));
+        var upgraded = await Run("sync","--trusted","--upgrade","--root",fixture.Root);
+        Assert.True(upgraded.Exit == 0,upgraded.Json);
+        var archive = Assert.Single(Directory.GetDirectories(Path.Combine(fixture.Root,".sharpdeps","archive"),"schema-5-*"));
+        Assert.Equal(bytes,File.ReadAllBytes(Path.Combine(archive,"index.sqlite")));
+        using var current = IndexReader.Open(fixture.IndexPath,fixture.Uuid,token);
+        Assert.Equal(6,current.SchemaVersion);
+        Assert.Equal(1,current.Generation);
+    }
+}

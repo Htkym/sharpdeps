@@ -85,7 +85,7 @@ public static partial class CliApplication
         try
         {
             options = CliArguments.Parse(args);
-            if (options.Command != "sync" || !options.Has("trusted") || options.Has("full") || options.Has("check")
+            if (options.Command != "sync" || options.Has("upgrade") || options.Has("require-complete") || !options.Has("trusted") || options.Has("full") || options.Has("check")
                 || options.Has("metrics-directory") || options.Has("timeout-seconds")) return ManagedCommand;
             CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
             var workspace = CliWorkspace.Resolve(options);

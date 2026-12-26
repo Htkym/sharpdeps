@@ -12,6 +12,7 @@ public sealed partial class IndexWriter : IDisposable
     private readonly object gate = new();
     private bool disposed;
     private bool published;
+    private string? Archive { get; init; }
     private SqliteConnection? checkpointConnection;
     private Task checkpoint = Task.CompletedTask;
     private bool Created { get; init; }
@@ -50,7 +51,7 @@ public sealed partial class IndexWriter : IDisposable
     public static IndexWriter Open(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted)
         => Open(canonicalRoot, indexPath, workspaceUuid, isTrusted, null);
 
-    internal static IndexWriter Open(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted, Action? acquired)
+    internal static IndexWriter Open(string canonicalRoot, string indexPath, Guid workspaceUuid, bool isTrusted, Action? acquired, bool upgrade = false)
     {
         RequireTrust(isTrusted);
         var workspace=HarnessIdentity.WorkspaceId(workspaceUuid);
@@ -67,19 +68,64 @@ public sealed partial class IndexWriter : IDisposable
             lease = new(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
         catch (IOException error) { throw new IndexStoreException("INDEX_BUSY", "Another storage owner holds this index lease.",error); }
+        string? archive = null;
         try
         {
             acquired?.Invoke();
             var existing=File.Exists(path);
-            var schemaVersion=existing ? IndexDatabase.InspectHeader(path) : IndexDatabase.CurrentSchemaVersion;
+            var schemaVersion=existing ? IndexDatabase.InspectHeader(path, upgrade) : IndexDatabase.CurrentSchemaVersion;
+            if (schemaVersion != IndexDatabase.CurrentSchemaVersion)
+            {
+                var destination = IndexPaths.Absolute(Path.Combine(root,".sharpdeps","archive",
+                    $"schema-{schemaVersion}-{DateTime.UtcNow:yyyyMMddTHHmmssZ}"));
+                if (Directory.Exists(destination)) throw new IndexStoreException("INDEX_ARCHIVE_EXISTS","Archive already exists.");
+                Directory.CreateDirectory(destination);
+                if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(destination,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
+                MoveDatabase(path,Path.Combine(destination,Path.GetFileName(path)));
+                archive = destination;
+                existing = false;
+                schemaVersion = IndexDatabase.CurrentSchemaVersion;
+            }
             var started = ProcessStartUtc().ToString("o");
             lease.SetLength(0);
             System.Text.Json.JsonSerializer.Serialize(lease, new IndexWriterOwner(Environment.ProcessId, started, root, path, schemaVersion), LeaseJson.Default.IndexWriterOwner);
             lease.Flush();
             var connection = Connect(path, workspace, existing, schemaVersion);
-            return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion) { Created = !existing, LeaseStartUtc = started };
+            return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion) { Created = !existing, LeaseStartUtc = started, Archive = archive };
         }
-        catch { lease.Dispose();throw; }
+        catch
+        {
+            try { if (archive != null) RestoreArchive(path,archive); }
+            finally { lease.Dispose(); }
+            throw;
+        }
+    }
+
+    private static void MoveDatabase(string source, string destination)
+    {
+        var moved = new Stack<string>();
+        try
+        {
+            foreach (var suffix in new[] { "-wal", "-shm", "" })
+            {
+                IndexPaths.RejectLinks(source + suffix);
+                IndexPaths.RejectLinks(destination + suffix);
+                if (suffix != "" && !File.Exists(source + suffix)) continue;
+                File.Move(source + suffix,destination + suffix);
+                moved.Push(suffix);
+            }
+        }
+        catch
+        {
+            foreach (var suffix in moved) File.Move(destination + suffix,source + suffix);
+            throw;
+        }
+    }
+
+    private static void RestoreArchive(string path, string archive)
+    {
+        if (File.Exists(path)) MoveDatabase(path,Path.Combine(archive,"failed-" + Path.GetFileName(path)));
+        MoveDatabase(Path.Combine(archive,Path.GetFileName(path)),path);
     }
 
     private static SqliteConnection Connect(string path, string workspace, bool existing, int schemaVersion)
@@ -543,7 +589,11 @@ public sealed partial class IndexWriter : IDisposable
             }
             finally
             {
-                try { connection.Dispose(); }
+                try
+                {
+                    connection.Dispose();
+                    if (!published && Archive != null) RestoreArchive(IndexPath,Archive);
+                }
                 finally { lease.Dispose(); }
             }
         }

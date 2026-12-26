@@ -27,6 +27,8 @@ public static partial class CliApplication
                 var workspace = CliWorkspace.Resolve(options);
                 if (workspace.WorktreeReadonly)
                 {
+                    if (options.Has("upgrade") || options.Has("require-complete"))
+                        throw new CliFailure("WORKTREE_REQUIRES_LOCAL_INDEX", 5);
                     if (options.Command == "watch") throw new CliFailure("WORKTREE_WATCH_REQUIRES_LOCAL_INDEX", 5);
                     return await SyncReply(stdout, options, await CliIndexer.SyncWorktree(workspace, options, token));
                 }
@@ -48,7 +50,7 @@ public static partial class CliApplication
         if (options.Command == "help")
         {
             const string usage = """
-                sharpdeps sync [--trusted] [--target project|solution] [--full | --check] [--local-index]
+                sharpdeps sync [--trusted] [--target project|solution] [--full | --check] [--local-index] [--upgrade] [--require-complete]
                 sharpdeps locate <queries...> [--scope code|docs|all] [--limit N]
                 sharpdeps inspect <queries...> [--include-body] [--include-diagnostics --trusted] [--max-chars N]
                 sharpdeps relations <symbol> [--direction both|incoming|outgoing] [--edge-kind K] [--depth 1|2] [--to symbol]
@@ -58,6 +60,7 @@ public static partial class CliApplication
                 sharpdeps read <targets...> --trusted [--start-line N] [--end-line N] [--include-generated]
                 sharpdeps check [--checks docs,cycles,di,routes] [--path-prefix path] [--check-unlinked-public-types]
                 sharpdeps check-docs [--checks docs] [--path-prefix path] [--check-unlinked-public-types]
+                sharpdeps doctor [--json]
                 sharpdeps watch --trusted [--target project|solution]
                 sharpdeps mcp [--trusted [--allow-mutations]]
                 Options: --root absolute-directory, --index root-contained.sqlite, --json (CLI)
@@ -67,8 +70,7 @@ public static partial class CliApplication
             return 0;
         }
         if (options.Command == "doctor")
-            return await Reply(stdout, options, new { runtime = RuntimeInformation.FrameworkDescription,
-                sdkProbe = "not-run", toolTargetFramework = "net11.0", indexing = "trusted target SDK/MSBuild required" });
+            return await Reply(stdout, options, Doctor(options));
         var input = options.GraphRequest();
         var (result, _) = await CallAsync(options, CliWorkspace.Resolve(options), options.GraphTool, input, token);
         await stdout.WriteLineAsync(result);
@@ -107,7 +109,7 @@ public static partial class CliApplication
             token.ThrowIfCancellationRequested();
             var discovered = CoordinatorProtocol.Discover(root, indexPath, workspaceUuid);
             IndexWriter writer;
-            try { writer = IndexWriter.Open(root, indexPath, workspaceUuid, isTrusted: true); }
+            try { writer = IndexWriter.Open(root, indexPath, workspaceUuid, true, null, options.Has("upgrade")); }
             catch (IndexStoreException error) when (error.Code == "INDEX_BUSY")
             {
                 if (discovered is not null)
@@ -142,7 +144,7 @@ public static partial class CliApplication
     {
         var selection = update.Options;
         using var metrics = PhaseMetrics.TryStart(selection.MetricsDirectory, "index.exclusive", selection.Root);
-        using var writer = IndexWriter.Open(selection.Root, selection.IndexPath, selection.WorkspaceUuid, isTrusted: true);
+        using var writer = IndexWriter.Open(selection.Root, selection.IndexPath, selection.WorkspaceUuid, true, null, options.Has("upgrade"));
         if (!options.Has("quiet")) await stderr.WriteLineAsync("sharpdeps: exclusive extraction started (no deadline; no automatic restore)");
         using var executor = new CoordinatorExecutor(writer);
         var built = await executor.BuildExclusiveAsync(update, token);

@@ -4,7 +4,7 @@
 
 ## .NET のコードを検索する
 
-.NET 11 SDK でツールをインストールします。初回の同期前に、対象の SDK で依存関係を復元してください。`Shop.slnx` は手元のソリューション名かプロジェクト名に置き換えます。同期時にビルド処理やソースジェネレーターが実行されるため、`--trusted` は信頼できるプロジェクトだけに指定してください。
+.NET 11 SDK でツールをインストールします。完全な意味解析を行うには、対象の SDK で依存関係を復元してください。`Shop.slnx` は手元のソリューション名かプロジェクト名に置き換えます。同期時にビルド処理やソースジェネレーターが実行されるため、`--trusted` は信頼できるプロジェクトだけに指定してください。
 
 C# と Razor の索引作成には、.NET 11 SDK に含まれる `dotnet-format` の Roslyn を使います。対象プロジェクトが別の SDK に固定されている場合も、同じ `dotnet` から .NET 11 SDK を利用できるようにしてください。対応環境は Windows、Linux（musl を含む）、macOS の x64 と Arm64 です。
 
@@ -82,9 +82,19 @@ sharpdeps relations IDraftService.SaveAsync --direction incoming --edge-kind cal
 sharpdeps relations LayoutEditor --to DisplayHub --root "$PWD"
 ```
 
+## 環境と解析範囲の確認
+
+`sharpdeps doctor --json` は .NET 11 SDK、Roslyn の DLL、最も近い `global.json`、Windows での tar の優先順、索引のスキーマと所有プロセスを確認します。`result.actions` に対処用のコマンドが表示されます。
+
+復元ファイルや対象の SDK がない場合、`sharpdeps sync --trusted` は Markdown、C# の宣言、明示した型への参照を `Partial` として保存し、`cli.fallbackSyntaxOnly` を返します。`dotnet restore` の後、同じコマンドで同期すると意味解析をやり直します。コードや文書に未解決の参照が残ることがあるため、JSON 応答の `coverage` を確認してください。
+
+CI では `sharpdeps sync --trusted --require-complete --json` を使います。`CompleteWithinScope` に達しなければ失敗し、直前の索引を保持します。
+
 ## 旧版からの移行
 
-対象のワークスペースで動いている旧版の監視と MCP サーバーを停止し、CLI と拡張機能を合わせて更新してください。Schema 6 では旧版の索引を開くと `INDEX_SCHEMA_UPGRADE_REQUIRED` を返します。`--full` を指定しても旧版の索引は変換しません。旧版に戻せるようにデータベースと付随ファイルを残してください。
+対象のワークスペースで動いている旧版の監視と MCP サーバーを停止し、CLI と拡張機能を合わせて更新してください。2.0.0 と 2.1 はどちらも Schema 6 を使うので、2.0.0 の索引をそのまま開けます。
+
+`INDEX_SCHEMA_UPGRADE_REQUIRED` が表示されたら、`sharpdeps sync --trusted --upgrade` を実行してください。書き込みロックを取得し、旧データベースと付随する WAL・SHM を `.sharpdeps/archive/schema-<旧バージョン>-<UTC日時>/` に退避してから再構築します。別の場所に索引を作る場合は、以下の例を参照してください。
 
 SharpDeps 2.0 の開発版で Syntamark 3 と Schema 6 を使っていた場合は、以前と同じ対象と設定で `sharpdeps sync --trusted` を実行してください。初回の同期で Syntamark 4.0.1 用に索引を作り直します。Markdown を含む旧形式の索引は、ファイルに変更がなくても再構築前の `sync --check` で `stale` と表示されます。
 
