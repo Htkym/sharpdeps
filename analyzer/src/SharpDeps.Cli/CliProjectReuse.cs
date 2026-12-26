@@ -14,11 +14,13 @@ internal static class CliProjectReuse
         internal bool Rebound { get; init; }
     }
 
-    internal static ProjectCache.Header[] ReadHeaders(IndexSnapshot previous, string root, CancellationToken token)
+    internal static ProjectCache.Header[] ReadHeaders(IndexSnapshot previous, string root, CancellationToken token,
+        CliSemanticSession? session)
     {
         var saved = new List<ProjectCache.Header>();
         var decoded = previous.Projects.AsParallel().AsOrdered().WithCancellation(token)
-            .Select(p => (Project: p, Variants: ProjectCache.Headers(p.BuildCache, token)));
+            .Select(p => (Project: p, Variants: session?.Headers(previous.Graph.Generation, p, token)
+                ?? ProjectCache.Headers(p.BuildCache, token)));
         foreach (var (project, variants) in decoded)
         {
             if (variants is not { Length: > 0 })

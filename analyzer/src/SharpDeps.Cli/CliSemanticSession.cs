@@ -1,23 +1,153 @@
 namespace SharpDeps.Cli;
 
+using Microsoft.CodeAnalysis.CSharp;
+using System.IO.Compression;
+
 internal sealed class CliSemanticSession : IDisposable
 {
     private readonly Lock gate = new();
     private ProjectBuildRecipeCache? cache;
     private long generation;
     private Dictionary<string,(IndexProject Index, CliProjectReuse.Cached Project)>? projects;
+    private sealed record CachedHeaders(byte[] PackedHash, byte[] PrefixHash, int Length, ProjectCache.Header[] Items);
+    private readonly Dictionary<string, CachedHeaders> headers = [];
+    private Dictionary<string, CSharpCompilation>? declarations;
     private Timer? expiry;
     private long lastUse;
-    internal static readonly TimeSpan Idle = TimeSpan.FromMinutes(10);
+    private bool updating;
+    private bool disposed;
+    internal static readonly TimeSpan Idle = TimeSpan.FromSeconds(120);
+
+    internal void Prepare(CliIndexOptions options, CancellationToken token)
+    {
+        if (!SdkRoslyn.Available) return;
+        ProjectBuildRecipeCache compiler;
+        IReadOnlyDictionary<string, long> external;
+        var references = new HashSet<string>(StringComparer.Ordinal);
+        using (var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token))
+        {
+            lock (gate)
+            {
+                if (disposed || cache != null || generation > reader.Generation) return;
+                generation = reader.Generation;
+                compiler = cache = new();
+            }
+            external = reader.ExternalInputs;
+            var remaining = IndexSnapshotValidator.MaximumInputTotalBytes;
+            var prefix = new byte[128 * 1024];
+            using var command = reader.Command("SELECT path,build_cache_blob FROM projects");
+            using var rows = command.ExecuteReader();
+            while (rows.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var path = rows.GetString(0);
+                var packed = (byte[])rows[1];
+                using var stream = new BrotliStream(new MemoryStream(packed, false), CompressionMode.Decompress);
+                var length = stream.ReadAtLeast(prefix, prefix.Length, throwOnEndOfStream: false);
+                if (length == 0) continue;
+                var bytes = length == prefix.Length ? prefix : prefix[..length];
+                ProjectCache.Header[] items;
+                try { items = ProjectCache.Headers(bytes, token); }
+                catch (Exception error) when (length == prefix.Length && SnapshotDecoder.Malformed(error))
+                {
+                    bytes = IndexDatabase.Expand(packed, remaining);
+                    items = ProjectCache.Headers(bytes, token);
+                }
+                remaining -= bytes.Length;
+                if (remaining < 0 || items.Any(h => !CliPaths.SamePath(h.Recipe.Variant.ProjectPath, CliPaths.InRoot(options.Root, path))))
+                    throw new InvalidDataException();
+                var saved = new CachedHeaders(SHA256.HashData(packed), SHA256.HashData(bytes), bytes.Length, items);
+                lock (gate)
+                {
+                    if (cache != compiler || updating) return;
+                    headers[path] = saved;
+                }
+                foreach (var item in items)
+                    foreach (var reference in item.Recipe.References)
+                        references.Add(reference.Path);
+            }
+        }
+        var directories = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in references)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)
+                || path.StartsWith("//", StringComparison.Ordinal) || !external.TryGetValue(path, out var stamp)) continue;
+            CliPaths.RejectLinks(path, directories);
+            if (IncrementalSyncPlanner.Timestamp(path) == stamp) compiler.PrepareReference(path);
+        }
+    }
+
+    internal ProjectCache.Header[] Headers(IndexReader reader, string path, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        CachedHeaders? saved;
+        lock (gate) saved = generation == reader.Generation ? headers.GetValueOrDefault(path) : null;
+        if (saved != null)
+        {
+            using var command = reader.Command("SELECT build_cache_blob FROM projects WHERE path=$path", ("$path", path));
+            if (command.ExecuteScalar() is byte[] packed && SHA256.HashData(packed).AsSpan().SequenceEqual(saved.PackedHash))
+                return saved.Items;
+        }
+        return reader.ReadProjects(token, path) is [{ CacheLength: > 0 } project]
+            ? Headers(reader.Generation, project, token) : [];
+    }
+
+    internal ProjectCache.Header[] Headers(long epoch, IndexProject project, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var bytes = project.BuildCache;
+        CachedHeaders? saved;
+        lock (gate) saved = generation == epoch ? headers.GetValueOrDefault(project.Path) : null;
+        if (saved != null && bytes.Length >= saved.Length
+            && SHA256.HashData(bytes.AsSpan(0, saved.Length)).AsSpan().SequenceEqual(saved.PrefixHash))
+            return saved.Items;
+        return ProjectCache.Headers(bytes, token);
+    }
+
+    internal CSharpCompilation CompileDeclarations(long epoch, IReadOnlyDictionary<string, ProjectBuildRecipe> graph,
+        string owner, Func<string, GeneratedSourceDocumentInfo[]> savedGenerated, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        ProjectBuildRecipeCache? current;
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (!updating && epoch > generation) Clear();
+            if (cache == null && generation <= epoch)
+            {
+                generation = epoch;
+                cache = new();
+            }
+            current = generation == epoch && !updating ? cache : null;
+            if (current != null && declarations != null && declarations.TryGetValue(owner, out var warmed))
+            {
+                Touch();
+                return warmed;
+            }
+        }
+        using var compiler = current?.ShareMetadata() ?? new ProjectBuildRecipeCache();
+        var compilation = compiler.CompileDeclarations(graph, owner, savedGenerated, token);
+        lock (gate)
+        {
+            if (current != null && current == cache && generation == epoch && !updating)
+            {
+                (declarations ??= [])[owner] = compilation;
+                Touch();
+            }
+        }
+        return compilation;
+    }
 
     internal ProjectBuildRecipeCache Acquire(long expected)
     {
         lock (gate)
         {
-            if (generation != expected)
-                Clear();
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (generation != expected) Clear();
+            generation = expected;
+            updating = true;
             expiry?.Change(Timeout.Infinite, Timeout.Infinite);
-            lastUse = 0;
             return cache ??= new();
         }
     }
@@ -25,9 +155,10 @@ internal sealed class CliSemanticSession : IDisposable
     internal CliProjectReuse.Cached? Read(IndexProject project, CancellationToken token)
     {
         var bytes = project.BuildCache;
-        if (projects != null && projects.TryGetValue(project.Path,out var entry) && bytes.AsSpan().SequenceEqual(entry.Index.BuildCache))
-            return entry.Project;
-        return ProjectCache.Decode(bytes,token) is [var item] ? item : null;
+        lock (gate)
+            if (projects != null && projects.TryGetValue(project.Path, out var entry) && bytes.AsSpan().SequenceEqual(entry.Index.BuildCache))
+                return entry.Project;
+        return ProjectCache.Decode(bytes, token) is [var item] ? item : null;
     }
 
     internal void Adopt(long epoch, string mode, Dictionary<string,(IndexProject Index, CliProjectReuse.Cached Project)>? loaded = null)
@@ -35,21 +166,48 @@ internal sealed class CliSemanticSession : IDisposable
         lock (gate)
         {
             generation = epoch;
-            if (cache is null || mode is "noop" or "markdown-delta")
-                return;
+            if (cache is null || mode is "noop" or "markdown-delta") return;
             projects = loaded;
-            lastUse = Environment.TickCount64;
-            expiry ??= new(_ =>
+            declarations = null;
+            if (mode == "tier2-full") headers.Clear();
+            updating = false;
+            Touch();
+        }
+    }
+
+    private void Touch()
+    {
+        lastUse = Environment.TickCount64;
+        expiry ??= new(_ => Expire());
+        expiry.Change(Idle, Timeout.InfiniteTimeSpan);
+    }
+
+    private void Expire()
+    {
+        lock (gate)
+        {
+            if (expiry == null || updating) return;
+            var remaining = Idle - TimeSpan.FromMilliseconds(Environment.TickCount64 - lastUse);
+            if (remaining > TimeSpan.Zero)
             {
-                lock (gate)
-                {
-                    if (lastUse == 0) return;
-                    var remaining = Idle - TimeSpan.FromMilliseconds(Environment.TickCount64 - lastUse);
-                    if (remaining <= TimeSpan.Zero) Clear();
-                    else expiry?.Change(remaining, Timeout.InfiniteTimeSpan);
-                }
-            });
-            expiry.Change(Idle, Timeout.InfiniteTimeSpan);
+                expiry.Change(remaining, Timeout.InfiniteTimeSpan);
+                return;
+            }
+            TrimCompilations();
+        }
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+    }
+
+    internal void TrimCompilations()
+    {
+        lock (gate)
+        {
+            if (updating) return;
+            expiry?.Dispose();
+            expiry = null;
+            cache?.TrimCompilations();
+            declarations = null;
+            projects = null;
         }
     }
 
@@ -57,14 +215,23 @@ internal sealed class CliSemanticSession : IDisposable
     {
         lock (gate)
         {
+            updating = false;
             expiry?.Dispose();
             expiry = null;
             cache?.Dispose();
             cache = null;
+            headers.Clear();
+            declarations = null;
             projects = null;
-            lastUse = 0;
         }
     }
 
-    public void Dispose() => Clear();
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            disposed = true;
+            Clear();
+        }
+    }
 }

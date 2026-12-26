@@ -27,7 +27,10 @@ internal sealed class CliCoordinator : IAsyncDisposable
     private bool accepting = true;
     private bool disposed;
     private CoordinatorWatch? watch;
+    private (long Revision, Task<CliIndexer.Inventory> Discovery)? startup;
+    private Task? preparation;
     private string? watchError;
+    internal CliSemanticSession? SemanticSession => executor?.SemanticSession;
     internal CoordinatorOwner Owner { get; }
     internal Task Stopped => Task.WhenAll(listener, runner);
     // A test observer controls admission interleavings while exercising the actual IPC and writer.
@@ -90,6 +93,46 @@ internal sealed class CliCoordinator : IAsyncDisposable
             AdvanceRevision();
             state = "dirty";
             watch.Start();
+            if (executor == null || !writer.CanReadSnapshot) return;
+            var options = selection.Options;
+            if (watch.NativeAvailable)
+                startup = (watch.Revision, CliIndexer.DiscoverInputs(options.Root, options.IndexPath, lifetime.Token));
+            preparation ??= Task.Factory.StartNew(() =>
+            {
+                try
+                {
+                    Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                    executor.SemanticSession.Prepare(options, lifetime.Token);
+                }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                {
+                    PhaseMetrics.Decision("semantic.preparation", "deferred");
+                }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+    }
+
+    private Task<CliIndexer.Inventory>? Discovery(CoordinatorWatch? monitor, long captured, bool watchBatch, CancellationToken token)
+    {
+        (long Revision, Task<CliIndexer.Inventory> Discovery)? snapshot;
+        lock (gate)
+        {
+            if (monitor == null || monitor != watch) return null;
+            snapshot = startup;
+        }
+        if (snapshot is not { } scan) return null;
+        if (watchBatch && captured == scan.Revision) return scan.Discovery;
+        return JoinAsync();
+
+        async Task<CliIndexer.Inventory> JoinAsync()
+        {
+            var inventory = await scan.Discovery.WaitAsync(token);
+            token.ThrowIfCancellationRequested();
+            var options = monitor.Selection.Options;
+            if (monitor.ChangesSince(scan.Revision, captured) is { } changes &&
+                inventory.Refresh(options.Root, changes, token) is { } shared)
+                return shared;
+            return await CliIndexer.DiscoverInputs(options.Root, options.IndexPath, token);
         }
     }
 
@@ -118,10 +161,13 @@ internal sealed class CliCoordinator : IAsyncDisposable
     internal async Task StopWatchAsync()
     {
         CoordinatorWatch? stoppedWatch;
+        Task? discovery;
         lock (gate)
         {
             stoppedWatch = watch;
             watch = null;
+            discovery = startup?.Discovery;
+            startup = null;
             if (stoppedWatch is not null)
             {
                 AdvanceRevision();
@@ -130,6 +176,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
             }
         }
         if (stoppedWatch is not null) await stoppedWatch.DisposeAsync();
+        if (discovery != null) await discovery.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
     internal async Task<CoordinatorReply> UpdateAsync(CoordinatorUpdate update, string requestId, CancellationToken clientToken,
@@ -191,9 +238,9 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 using var metrics = PhaseMetrics.TryStart(batch.Update.Options.MetricsDirectory, batch.VerifyWatchInputs is null ? "index.update" : "index.watch-update", batch.Update.Options.Root);
                 CliIndexBuild? built = null;
                 Task? interrupted = null;
+                var monitor = Watch;
                 try
                 {
-                    var monitor = Watch;
                     var revision = monitor?.Revision ?? 0;
                     if (batch.VerifyWatchInputs != null || executor != null && !batch.Update.Full && writer.CanReadSnapshot)
                     {
@@ -213,7 +260,9 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         {
                             batch.VerifyWatchInputs?.Invoke(operation.Token);
                             batch.Update = monitor?.Plan(batch.Update, revision, operation.Token)
-                                ?? IncrementalSyncPlanner.Plan(batch.Attempts == 0 ? batch.Update : batch.Update.RecheckInputs(), operation.Token);
+                                ?? IncrementalSyncPlanner.Plan(batch.Attempts == 0 ? batch.Update : batch.Update.RecheckInputs(),
+                                    operation.Token, batch.Attempts == 0
+                                        ? Discovery(monitor, revision, batch.VerifyWatchInputs != null, operation.Token) : null);
                         }
                         finally
                         {
@@ -259,6 +308,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         var result = built?.Result() ?? batch.Update.Noop!;
                         metrics?.Complete();
                         monitor?.Committed(revision, batch.Update.Options.RecheckContentHashes || batch.Update.Full);
+                        if (monitor == watch) startup = null;
                         committed = result;
                         committedRevision = captured;
                         if (batch.VerifyWatchInputs is not null) watchError = null;
@@ -273,6 +323,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         ? "COORDINATOR_SUPERSEDED" : ErrorCode(error, lifetime.IsCancellationRequested);
                     lock (gate)
                     {
+                        if (monitor == watch && code != "COORDINATOR_SUPERSEDED") startup = null;
                         // Guard failures and known newer input get one bounded fresh extraction.
                         if (!stopping && batch.VerifyWatchInputs is null
                             && (code is "COORDINATOR_SUPERSEDED" or "SOURCE_CHANGED_SINCE_STAGING")
@@ -504,6 +555,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
         lifetime.Cancel();
         admission.Cancel();
         await StopWatchAsync();
+        if (preparation != null) await preparation;
         await listener;
         await runner;
         Task[] admitted;

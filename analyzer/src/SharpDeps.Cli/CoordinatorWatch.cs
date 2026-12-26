@@ -19,7 +19,11 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     internal CoordinatorUpdate Selection => selection;
     internal bool NativeAvailable => Volatile.Read(ref nativeAvailable) != 0;
 
-    internal void Start() => worker = Task.Run(RunAsync);
+    internal void Start()
+    {
+        EnsureNative();
+        worker = Task.Run(RunAsync);
+    }
 
     private void Changed(object sender, FileSystemEventArgs change)
     {
@@ -62,6 +66,12 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
 
     internal long Revision => Volatile.Read(ref revision);
     internal bool NeedsReconciliation { get { lock (modified) return rescanRevision.HasValue || !NativeAvailable; } }
+
+    internal string[]? ChangesSince(long start, long captured)
+    {
+        lock (modified)
+            return NativeAvailable && revision == captured && !(rescanRevision > start) ? modified.ToArray() : null;
+    }
 
     internal CoordinatorUpdate? Plan(CoordinatorUpdate update, long captured, CancellationToken token)
     {

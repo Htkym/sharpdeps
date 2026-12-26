@@ -6,6 +6,7 @@ using System.Runtime.Loader;
 internal static class SdkRoslyn
 {
     private static readonly Lazy<string?> DirectoryPath = new(Find);
+    internal static bool Available => DirectoryPath.Value != null;
 
     [System.Runtime.CompilerServices.ModuleInitializer]
     internal static void Register() => AssemblyLoadContext.Default.Resolving += Resolve;
