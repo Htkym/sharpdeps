@@ -29,6 +29,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
     private CoordinatorWatch? watch;
     private (long Revision, Task<CliIndexer.Inventory> Discovery)? startup;
     private Task? preparation;
+    private TaskCompletionSource? startRequested;
     private string? watchError;
     internal CliSemanticSession? SemanticSession => executor?.SemanticSession;
     internal CoordinatorOwner Owner { get; }
@@ -79,7 +80,22 @@ internal sealed class CliCoordinator : IAsyncDisposable
     private void AdvanceRevision()
     {
         desiredRevision = checked(desiredRevision + 1);
+        startRequested?.TrySetResult();
         interruptScan?.Invoke();
+    }
+
+    private async Task WaitForReadPauseAsync()
+    {
+        if (queries == null) return;
+        var requested = startRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        const int quietMilliseconds = 75, maxDelayMilliseconds = 1000;
+        var limit = Environment.TickCount64 + maxDelayMilliseconds;
+        while (!requested.Task.IsCompleted)
+        {
+            var remaining = Math.Min(queries.LastReadTick + quietMilliseconds, limit) - Environment.TickCount64;
+            if (remaining <= 0) break;
+            await Task.WhenAny(requested.Task, Task.Delay((int)remaining));
+        }
     }
 
     internal void StartWatch(CoordinatorUpdate selection, TimeSpan resyncPeriod, bool nativeNotifications = true)
@@ -92,13 +108,15 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 watch.SetNotificationsEnabled(false);
             AdvanceRevision();
             state = "dirty";
-            watch.Start();
+            var idle = WaitForReadPauseAsync();
+            watch.Start(idle);
             if (executor == null || !writer.CanReadSnapshot) return;
             var options = selection.Options;
             if (watch.NativeAvailable)
-                startup = (watch.Revision, CliIndexer.DiscoverInputs(options.Root, options.IndexPath, lifetime.Token));
-            preparation ??= Task.Factory.StartNew(() =>
+                startup = (watch.Revision, DiscoverAsync());
+            preparation ??= idle.ContinueWith(_ =>
             {
+                if (lifetime.IsCancellationRequested) return;
                 try
                 {
                     Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
@@ -108,7 +126,13 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 {
                     PhaseMetrics.Decision("semantic.preparation", "deferred");
                 }
-            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            }, CancellationToken.None, TaskContinuationOptions.LongRunning, TaskScheduler.Default);
+
+            async Task<CliIndexer.Inventory> DiscoverAsync()
+            {
+                await idle;
+                return await CliIndexer.DiscoverInputs(options.Root, options.IndexPath, lifetime.Token);
+            }
         }
     }
 

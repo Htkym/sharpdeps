@@ -19,10 +19,10 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     internal CoordinatorUpdate Selection => selection;
     internal bool NativeAvailable => Volatile.Read(ref nativeAvailable) != 0;
 
-    internal void Start()
+    internal void Start(Task idle)
     {
         EnsureNative();
-        worker = Task.Run(RunAsync);
+        worker = Task.Run(() => RunAsync(idle));
     }
 
     private void Changed(object sender, FileSystemEventArgs change)
@@ -171,8 +171,9 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         return true;
     }
 
-    private async Task RunAsync()
+    private async Task RunAsync(Task idle)
     {
+        await idle;
         var periodic = true;
         var first = true;
         try

@@ -199,7 +199,7 @@ public sealed partial class McpHost
     }
 
     internal async Task ServeAsync(Stream input, McpQueryAdapter? adapter, CancellationToken token,
-        ReadOnlyMemory<byte> pending = default)
+        ReadOnlyMemory<byte> pending = default, bool drain = false)
     {
         var reader = new BoundedMcpInput(input, pending);
         using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -212,7 +212,7 @@ public sealed partial class McpHost
         }
         finally
         {
-            await session.CancelAsync();
+            if (!drain) await session.CancelAsync();
             try { await Task.WhenAll(calls.Values.Select(call => call.Task)); }
             finally { foreach (var call in calls.Values) call.Cancellation.Dispose(); }
         }
@@ -239,8 +239,10 @@ public sealed partial class McpHost
 
     internal static Task PrepareImpactAsync(McpQueryAdapter adapter, string symbol, CancellationToken token)
     {
-        var arguments = JsonElement.Parse($$"""{"mode":"impact","symbol":"{{JsonEncodedText.Encode(symbol)}}"}""");
-        return new McpHost(Stream.Null).ExecuteAsync(adapter, "relations", arguments, JsonElement.Parse("0"u8), false, token);
+        var arguments = $$"""{"mode":"impact","symbol":"{{JsonEncodedText.Encode(symbol)}}"}""";
+        var request = System.Text.Encoding.UTF8.GetBytes(
+            """{"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"relations","arguments":""" + arguments + "}}\n");
+        return new McpHost(Stream.Null).ServeAsync(Stream.Null, adapter, token, request, drain: true);
     }
 
     private Task ExecuteAsync(McpQueryAdapter adapter, string name, JsonElement arguments, JsonElement id, bool modern,

@@ -46,7 +46,10 @@ public sealed partial class IncrementalSyncTests
     {
         using var writer = await RestoreAndOpenWriterAsync();
         var first = await PublishInitialAsync(writer, token);
-        await using var owner = new CliCoordinator(writer);
+        using var queries = new IndexToolSession(options.IndexPath);
+        var status = System.Text.Json.JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid });
+        _ = queries.Query(Root, "status", status, token: token);
+        await using var owner = new CliCoordinator(writer, queries: queries);
         var request = new TaskCompletionSource<Task<CoordinatorReply>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var update = new CoordinatorUpdate(options, false);
         owner.RequestAccepted = id =>
