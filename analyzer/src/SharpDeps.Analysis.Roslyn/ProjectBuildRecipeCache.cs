@@ -209,6 +209,17 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         using var image = Reference(path).GetMetadata();
     }
 
+    internal void PrepareBinding(string runtime, CancellationToken token)
+    {
+        var tree = CSharpSyntaxTree.ParseText("class Binding { string Format(object value) => value.ToString(); }",
+            cancellationToken: token);
+        var compilation = CSharpCompilation.Create("SharpDeps.Binding", [tree], [Reference(runtime)]);
+        var model = compilation.GetSemanticModel(tree);
+        _ = model.GetMethodBodyDiagnostics(cancellationToken: token);
+        var call = tree.GetRoot(token).DescendantNodes().OfType<InvocationExpressionSyntax>().Single();
+        _ = model.GetOperation(call, token);
+    }
+
     internal sealed record BodyEdit(string PreviousHash, SyntaxNode Previous, SyntaxNode Body, GeneratedSourceDocumentInfo[] Generated)
     {
         internal TextSpan Before => Previous.Span;

@@ -68,14 +68,22 @@ internal sealed class CliSemanticSession : IDisposable
             }
         }
         var directories = new HashSet<string>(StringComparer.Ordinal);
+        var prepared = false;
         foreach (var path in references)
         {
             token.ThrowIfCancellationRequested();
             if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)
                 || path.StartsWith("//", StringComparison.Ordinal) || !external.TryGetValue(path, out var stamp)) continue;
             CliPaths.RejectLinks(path, directories);
-            if (IncrementalSyncPlanner.Timestamp(path) == stamp) compiler.PrepareReference(path);
+            if (IncrementalSyncPlanner.Timestamp(path) != stamp) continue;
+            compiler.PrepareReference(path);
+            if (prepared || Path.GetFileName(path) != "System.Runtime.dll") continue;
+            lock (gate)
+                if (cache != compiler || updating || expiry != null) return;
+            compiler.PrepareBinding(path, token);
+            prepared = true;
         }
+        if (prepared) ReleasePages(compiler);
     }
 
     internal ProjectCache.Header[] Headers(IndexReader reader, string path, CancellationToken token)
@@ -199,10 +207,17 @@ internal sealed class CliSemanticSession : IDisposable
             }
             TrimCompilations();
         }
+        ReleasePages();
+    }
+
+    private void ReleasePages(ProjectBuildRecipeCache? prepared = null)
+    {
+        lock (gate)
+            if (disposed || updating || expiry != null || prepared != null && prepared != cache) return;
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
         lock (gate)
         {
-            if (disposed || updating || expiry != null) return;
+            if (disposed || updating || expiry != null || prepared != null && prepared != cache) return;
             if (OperatingSystem.IsWindows()) K32EmptyWorkingSet(-1);
             else if (OperatingSystem.IsLinux()) TrimLinux();
         }
