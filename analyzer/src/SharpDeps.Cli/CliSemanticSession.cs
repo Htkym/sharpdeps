@@ -217,12 +217,13 @@ internal sealed class CliSemanticSession : IDisposable
                 var space = line.IndexOf(' ');
                 if (space <= 0 || line.Length - space < 5 || line[space + 1] != 'r') continue;
                 var anonymous = line[space + 4] == 'p' && !line.Contains('/') && !line.Contains("[stack", StringComparison.Ordinal);
-                if (!anonymous && !line.Contains("/memfd:doublemapper", StringComparison.Ordinal)) continue;
+                var image = line[space + 2] == '-' && (line.EndsWith(".dll", StringComparison.Ordinal) || line.Contains(".so", StringComparison.Ordinal));
+                if (!anonymous && !image && !line.Contains("/memfd:doublemapper", StringComparison.Ordinal)) continue;
                 var dash = line.IndexOf('-');
                 if (dash > 0 && dash < space &&
                     nuint.TryParse(line.AsSpan(0,dash), hex, null, out var start) &&
                     nuint.TryParse(line.AsSpan(dash+1,space-dash-1), hex, null, out var end) &&
-                    end > start && end-start >= 65536)
+                    end > start)
                     madvise(start, end-start, pageOut);
             }
         }
