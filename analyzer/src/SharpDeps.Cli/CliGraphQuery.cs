@@ -46,7 +46,9 @@ public static partial class CliApplication
             {
                 await using var adapter = new McpQueryAdapter((tool, input, ct) =>
                     CallAsync(host, workspace, tool, input, ct, session, pending));
-                if (host.Has("trusted") && File.Exists(workspace.IndexPath))
+                if (!host.Has("trusted") || !File.Exists(workspace.IndexPath))
+                    return await McpHost.RunAsync(adapter, token, prefix);
+                var preparation = Task.Run(async () =>
                 {
                     try
                     {
@@ -57,8 +59,9 @@ public static partial class CliApplication
                     catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
                     { PhaseMetrics.Decision("query.prepare","deferred"); }
                     if (!workspace.WorktreeReadonly) _ = pending.Value;
-                }
-                return await McpHost.RunAsync(adapter, token, prefix);
+                }, token);
+                try { return await McpHost.RunAsync(adapter, token, prefix, preparation); }
+                finally { await preparation; }
             }
             finally
             {

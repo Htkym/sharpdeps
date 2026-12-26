@@ -11,6 +11,8 @@ internal sealed class BoundedMcpInput(Stream input, ReadOnlyMemory<byte> prefix)
 
     internal ReadOnlyMemory<byte> Pending => buffer.AsMemory(start, end - start);
 
+    internal void ConsumeLine() => start = next;
+
     private static byte[] Allocate(ReadOnlyMemory<byte> prefix)
     {
         var bytes = new byte[MaximumMessageBytes + 1];

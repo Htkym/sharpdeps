@@ -25,11 +25,14 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
         {
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
-            if (!host.Has("trusted") || !File.Exists(workspace.IndexPath))
+            using var input = Console.OpenStandardInput();
+            using var output = Console.OpenStandardOutput();
+            var transport = new McpHost(output);
+            if (host.Has("trusted") && File.Exists(workspace.IndexPath))
+                prefix = transport.InitializeAsync(input, cancellation.Token).GetAwaiter().GetResult();
+            else
             {
-                using var input = Console.OpenStandardInput();
-                using var output = Console.OpenStandardOutput();
-                prefix = new McpHost(output).DiscoverAsync(input,
+                prefix = transport.DiscoverAsync(input,
                     (name, arguments) => CliApplication.ToolError(host, workspace, name, arguments) is { } e
                         ? CliApplication.Message(e.Code, e) : null, cancellation.Token).GetAwaiter().GetResult();
                 if (prefix.IsEmpty) return 0;

@@ -21,17 +21,27 @@ public sealed partial class McpHost
     private static readonly JsonElement Empty = JsonElement.Parse("{}"u8);
     private readonly ArrayBufferWriter<byte> buffer = new(4096);
     private readonly Stream output;
+    private Task? preparation;
     private bool modernSession;
     private sealed record Call(Task Task, CancellationTokenSource Cancellation);
 
     internal McpHost(Stream output) => this.output = output;
 
-    internal static async Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token, ReadOnlyMemory<byte> pending)
+    internal static async Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token, ReadOnlyMemory<byte> pending,
+        Task? preparation = null)
     {
         using var input = Console.OpenStandardInput();
         using var output = Console.OpenStandardOutput();
-        await new McpHost(output).ServeAsync(input, adapter, token, pending);
+        var host = new McpHost(output) { preparation = preparation };
+        await host.ServeAsync(input, adapter, token, pending);
         return 0;
+    }
+
+    internal async Task<ReadOnlyMemory<byte>> InitializeAsync(Stream input, CancellationToken token)
+    {
+        var reader = new BoundedMcpInput(input, default);
+        await ReadCallAsync(reader, null, token, initializeOnly: true);
+        return reader.Pending;
     }
 
     internal async Task<ReadOnlyMemory<byte>> DiscoverAsync(Stream input, Func<string, JsonElement, string?> preflight,
@@ -53,7 +63,8 @@ public sealed partial class McpHost
 
     private sealed record ToolCall(string Name, JsonElement Arguments, JsonElement Id, string Key, bool Modern);
 
-    private async ValueTask<ToolCall?> ReadCallAsync(BoundedMcpInput reader, Action<string>? cancel, CancellationToken token)
+    private async ValueTask<ToolCall?> ReadCallAsync(BoundedMcpInput reader, Action<string>? cancel, CancellationToken token,
+        bool initializeOnly = false)
     {
         while (await reader.ReadLineAsync(token) is { } line)
         {
@@ -76,6 +87,7 @@ public sealed partial class McpHost
                 continue;
             }
 
+            if (initializeOnly && method != "initialize") return null;
             var args = request.TryGetProperty("params", out var parameters) ? parameters : Empty;
             if (!request.TryGetProperty("id", out var id))
             {
@@ -115,6 +127,11 @@ public sealed partial class McpHost
                 continue;
             }
             modernSession = modern;
+            if (preparation != null && method is "tools/list" or "tools/call")
+            {
+                await preparation;
+                preparation = null;
+            }
             if (method == "tools/call")
             {
                 if (Text(args, "name") is not { } name)
@@ -172,6 +189,11 @@ public sealed partial class McpHost
                 Reply(id,false,_ => { });
             else
                 Error(id,-32601,"Method not found.");
+            if (initializeOnly)
+            {
+                reader.ConsumeLine();
+                return null;
+            }
         }
         return null;
     }
