@@ -190,7 +190,7 @@ public sealed partial class IndexWriter : IDisposable
                 {
                     if (snapshot.ContentOnly) UpdateContent();
                     else ProjectGraph();
-                    if (snapshot.SourcePartition is { Rewritten.Count: > 0, WithinType: false })
+                    if (snapshot.SourcePartition is { Rewritten.Count: > 0, SameExternalEdges: false })
                     {
                         var cycles = ArchitectureCycles.Recompute(sql => IndexDatabase.Command(connection, transaction, sql),
                             false, cancellationToken);
