@@ -892,6 +892,54 @@ public sealed class IndexStoreTests
         edges.OrderBy(e => e.Source).ThenBy(e => e.Target).ThenBy(e => e.Kind));
 
     [Fact]
+    public void CachedReachabilityMatchesEightHopWalkWithAndWithoutOverrides()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var fixture = new StoreFixture();
+        using var writer = fixture.Writer();
+        writer.WriteFull(fixture.Snapshot(1,"Before"),token);
+        using var db = IndexDatabase.Open(fixture.IndexPath, SqliteOpenMode.ReadWrite);
+        Gen.Int[0, 575].Array[48].Sample(input =>
+        {
+            var edges = input.Take(40).Select(n => new CsrGraphCache.Edge(n / 48 + 1,n / 4 % 12 + 1,
+                new[] {1,4,11,20}[n % 4])).Distinct().ToArray();
+            var targets = new ImpactTargets([0,1,2,3,0,0,0,0,0,0,0,0,0],[(0,"Test"),(1,"Route"),(2,"Doc")]);
+            var data = Pack(edges);
+            var saved = CsrGraphCache.BuildIndex(data,[0,0],targets,1,token);
+            var live = edges.ToDictionary(e => e.Key);
+            using (var transaction = db.BeginTransaction())
+            {
+                IndexDatabase.Execute(db,transaction,"""
+                    DELETE FROM csr_overrides;
+                    UPDATE meta SET value=$data WHERE key='csr_rows';
+                    UPDATE meta SET value=$saved WHERE key='csr_index_v2';
+                    """, ("$data",data),("$saved",saved));
+                foreach (var n in input.Skip(40).Take(input[0] % 3 == 0 ? 0 : 8))
+                {
+                    var e = n % 2 == 0 ? edges[n % edges.Length] with { Hits = 0 } : new CsrGraphCache.Edge(n / 48 + 1, n / 4 % 12 + 1,4);
+                    IndexDatabase.Execute(db,transaction,"INSERT OR REPLACE INTO csr_overrides VALUES($s,$t,$k,$h,1)",
+                        ("$s",e.Source),("$t",e.Target),("$k",e.Kind),("$h",e.Hits));
+                    live[e.Key] = e;
+                }
+                transaction.Commit();
+            }
+            using var reader = fixture.Reader();
+            var cached = CsrGraphCache.Load(reader,token);
+            var unpruned = new CsrGraphCache(Pack(live.Values.Where(e => e.Hits != 0).ToArray()),token);
+            for (var seed = 1; seed <= 12; seed++)
+            {
+                var expected = new List<(int,int)>();
+                var actual = new List<(int,int)>();
+                var target = seed % 3 + 1;
+                unpruned.Impact([seed],(id,depth,_) => { if (id == target) expected.Add((id,depth)); },token);
+                cached.Impact([seed],(id,depth,_) => { if (id == target) actual.Add((id,depth)); },token,
+                    () => (byte)(32 << (target - 1)));
+                Assert.Equal(expected, actual);
+            }
+        }, iter: 60, threads: 1);
+    }
+
+    [Fact]
     public void InterruptedAndOverlappingImpactQueriesDoNotShareVisitedNodes()
     {
         var token = TestContext.Current.CancellationToken;

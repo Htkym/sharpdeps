@@ -39,8 +39,6 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         public override string ToString() => $"{Kind} {FullName} [#{Sid}] at {Path}:{StartLine}-{EndLine}" + (StaleLines ? " [stale-lines]" : "");
     }
 
-    internal sealed record ImpactTargets(int[] BySid, List<(int Group, string Label)> Labels);
-
     internal sealed class Cache
     {
         internal readonly Dictionary<int,Symbol> Symbols = [];
@@ -59,37 +57,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         {
             if (impactTargets != null) return impactTargets;
             Adjacency(reader,token);
-            using var maximum = reader.Command(reader.HasOverlay
-                ? "SELECT max((SELECT coalesce(max(sid),0) FROM main.symbols),(SELECT coalesce(max(sid),0) FROM delta.symbols))"
-                : "SELECT coalesce(max(sid),0) FROM symbols");
-            if (maximum.ExecuteScalar() is not long size || size is < 0 or > CsrGraphCache.MaximumSid)
-                throw InvalidSnapshot("Invalid symbol ID.");
-            var bySid = new int[size + 1];
-            var labels = new List<(int, string)>();
-            var ids = new Dictionary<(int, string),int>();
-            using var command = reader.Command("""
-                SELECT sid,kind,CASE WHEN kind IN (10,11) THEN (SELECT path FROM files WHERE file_id=s.file_id)
-                    ELSE full_name END FROM symbols s WHERE kind IN (10,11,12,14)
-                """);
-            using var rows = command.ExecuteReader();
-            while (rows.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                var sid = rows.GetInt64(0);
-                if (sid < 1 || sid > size || bySid[sid] != 0) throw InvalidSnapshot("Invalid impact target.");
-                var kind = rows.GetInt32(1);
-                var label = rows.GetString(2);
-                if (kind == 14 && label.LastIndexOf('.') is > 0 and var end) label = label[..end];
-                var target = (kind switch { 14 => 0, 12 => 1, _ => 2 },label);
-                if (!ids.TryGetValue(target, out var id))
-                {
-                    labels.Add(target);
-                    id = labels.Count;
-                    ids.Add(target,id);
-                }
-                bySid[sid] = id;
-            }
-            return impactTargets = new(bySid,labels);
+            return impactTargets = ImpactTargets.Read(reader, token);
         }
 
         internal (string Path, SourceFile? File) LastEdit;
@@ -388,20 +356,45 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         var limit = Number("limit",0);
         var capacity = limit == 0 ? budget / 3 : limit;
         var distinct = new BitArray(targets.Labels.Count);
-        Graph.Impact(Seeds(), sid =>
+        var level = new List<(int Id, bool Resolved, int Degree, string Label)>();
+        var remainingBytes = new[] {budget,budget,budget};
+        byte needed = 224;
+        Graph.Impact(Seeds(), (sid,depth,resolved) =>
         {
             if (sid >= targets.BySid.Length) return;
             var id = targets.BySid[sid] - 1;
-            if (id < 0) return;
-            var (group, label) = targets.Labels[id];
-            if (truncated && groups[group].Count == capacity || distinct[id]) return;
-            if (groups[group].Count == capacity) truncated = true;
-            else
+            if (id < 0 || distinct[id]) return;
+            var (group,label) = targets.Labels[id];
+            if ((needed & (32 << group)) != 0)
+                level.Add((id, resolved, Graph.InDegree(sid), label));
+        }, token, CompleteLevel);
+
+        byte CompleteLevel()
+        {
+            level.Sort(static (a,b) =>
             {
+                var order = b.Resolved.CompareTo(a.Resolved);
+                if (order == 0) order = b.Degree.CompareTo(a.Degree);
+                return order != 0 ? order : string.CompareOrdinal(a.Label,b.Label);
+            });
+            foreach (var (id,_,_,label) in level)
+            {
+                var group = targets.Labels[id].Group;
+                if (distinct[id] || (needed & (32 << group)) == 0) continue;
                 distinct[id] = true;
-                groups[group].Add(label);
+                if (groups[group].Count == capacity ||
+                    limit == 0 && (remainingBytes[group] -= JsonEncodedText.Encode(label).EncodedUtf8Bytes.Length + 3) < 0)
+                {
+                    truncated = true;
+                    needed &= (byte)~(32 << group);
+                }
+                else groups[group].Add(label);
             }
-        }, token);
+            level.Clear();
+            for (var g = 0; g < 3; g++)
+                if (groups[g].Count == targets.Totals[g]) needed &= (byte)~(32 << g);
+            return needed;
+        }
         if (limit == 0)
         {
             var remaining = budget;

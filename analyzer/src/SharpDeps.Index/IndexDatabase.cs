@@ -79,7 +79,13 @@ internal static class IndexDatabase
 
     internal static void CheckCatalog(SqliteConnection connection, SqliteTransaction? transaction)
     {
-        const string complete = "SELECT (SELECT count(*) FROM exact_catalog) = (SELECT count(*) FROM symbols)";
+        const string complete = """
+            SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM meta c JOIN meta e ON e.key='state_epoch'
+                WHERE c.key='catalog_verified_epoch' AND c.value=e.value || ':' ||
+                    CAST(substr(c.value,length(e.value)+2) AS INTEGER))
+            THEN 1 ELSE (SELECT count(*) FROM exact_catalog) = (SELECT count(*) FROM symbols) END
+            """;
         if (Scalar(connection, transaction, complete) is not 1L)
             throw InvalidSnapshot("Document lookup data is incomplete.");
     }
