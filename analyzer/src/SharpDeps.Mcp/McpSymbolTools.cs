@@ -25,7 +25,7 @@ public sealed partial class McpQueryAdapter
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "relations", "description": "Use symbol and to for bidirectional shortest paths across methods, DI, HTTP and SignalR (up to 8 hops). Use edgeKinds to filter high fan-in neighbors. For affected tests, routes and docs use mode impact with symbols (names, #IDs or file paths).",
+            {"name": "relations", "description": "Use symbol and to for bidirectional shortest paths across methods, DI, HTTP and SignalR (up to 8 hops). Use edgeKinds to filter high fan-in neighbors. For affected tests, routes and docs use mode impact with symbols (names, #IDs or file paths) or gitDiff (trusted, e.g. main...HEAD).",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "symbol": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Use symbol, symbols or gitDiff for impact."},
