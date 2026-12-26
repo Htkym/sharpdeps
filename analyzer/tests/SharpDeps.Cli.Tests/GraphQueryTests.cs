@@ -253,7 +253,9 @@ public sealed partial class IncrementalSyncTests
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(compact) <= 2048);
         var preview = JsonElement.Parse(compact);
         Assert.True(preview.GetProperty("truncated").GetBoolean());
-        Assert.Contains("Sales.Direct", preview.GetProperty("affectedTests").Deserialize<string[]>()!);
+        var previewTests = preview.GetProperty("affectedTests").Deserialize<string[]>()!;
+        Assert.Contains("Sales.Direct", previewTests);
+        Assert.DoesNotContain("Sales.Eight", previewTests);
         Assert.NotEmpty(preview.GetProperty("affectedEndpoints").EnumerateArray());
         Assert.Equal(["Guide.md"], preview.GetProperty("affectedDocs").Deserialize<string[]>()!);
 

@@ -396,6 +396,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         var distinct = new BitArray(targets.Labels.Count);
         var level = new List<int>();
         var remainingBytes = new[] {budget,budget,budget};
+        List<int>? previewOrder = limit == 0 ? [0,1,2] : null;
         byte needed = 224;
         Graph.Impact(roots, (sid,depth,resolved) =>
         {
@@ -425,6 +426,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                 }
                 else
                 {
+                    if (groups[group].Count != 0) previewOrder?.Add(group);
                     groups[group].Add(label);
                     hops.TryAdd(label, distance);
                 }
@@ -434,13 +436,14 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                 if (groups[g].Count == targets.Totals[g]) needed &= (byte)~(32 << g);
             return needed;
         }
-        if (limit == 0)
+        if (previewOrder != null)
         {
             var remaining = budget;
-            var count = Math.Max(groups[0].Count, Math.Max(groups[1].Count, groups[2].Count));
-            for (var i = 0; i < count; i++)
-            foreach (var group in groups)
+            var next = new int[groups.Length];
+            foreach (var category in previewOrder)
             {
+                var group = groups[category];
+                var i = next[category]++;
                 if (i >= group.Count) continue;
                 var bytes = cache.EncodeLabel(group[i]).EncodedUtf8Bytes.Length * 2 + 8;
                 if (bytes <= remaining) remaining -= bytes;
