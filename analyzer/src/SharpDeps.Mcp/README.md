@@ -1,4 +1,4 @@
-# SharpDeps 2.0 MCP server for .NET
+# SharpDeps 2.1 MCP server for .NET
 
 The `SharpDeps` .NET tool hosts this stdio server. Start it in a workspace with a [schema 6 index](../../../docs/mcp.md#create-a-saved-index).
 

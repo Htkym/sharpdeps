@@ -1,4 +1,4 @@
-# SharpDeps 2.0 CLI と MCP
+# SharpDeps 2.1 CLI と MCP
 
 [English](mcp.md) · [旧版からの移行](#旧版からの移行) · [スキルの手動導入](#skills-over-mcp-に未対応の場合) · [照会の例](#照会の例)
 
@@ -13,7 +13,7 @@ C# と Razor の索引作成には、.NET 11 SDK に含まれる `dotnet-format`
 オフラインでインストールする場合は、同じバージョンの `SharpDeps`、`SharpDeps.win-x64`、`SharpDeps.linux-x64`、`SharpDeps.linux-musl-x64`、`SharpDeps.any` の 5 パッケージを同じディレクトリに置きます。インストールコマンドに `--source <ディレクトリ>` を追加してください。
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.0.0
+dotnet tool install --global SharpDeps --version 2.1.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps locate OrderStore 保存
@@ -34,7 +34,7 @@ sharpdeps sync --check
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp","--root","/path/to/workspace"]}}}
 ```
 
-NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.0.0 --yes -- mcp --root "/path/to/workspace"` を使ってください。
+NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.1.0 --yes -- mcp --root "/path/to/workspace"` を使ってください。
 
 [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) に対応するクライアントでは、`sharpdeps-query` を個別にインストールする必要はありません。上の設定を使うと、Claude Code では `/sharpdeps:sharpdeps-query IDraftService の実装と呼び出し元を調べて` と入力できます。
 
@@ -60,7 +60,7 @@ NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作�
 
 **ローカルの Agent Skills を読み込める場合**は、サーバーが配信する手順と同じものを手動で導入できます。
 
-1. [SharpDeps v2.0.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.0.0) から `sharpdeps-query-2.0.0.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v2.0.0/skills/sharpdeps-query)をコピーしても構いません。
+1. [SharpDeps v2.1.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.1.0) から `sharpdeps-query-2.1.0.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v2.1.0/skills/sharpdeps-query)をコピーしても構いません。
 2. 中身を確認して、クライアントのスキル用フォルダーに ZIP を展開します。`SKILL.md` と同じ階層に `references/` を残してください。既に同名のスキルがある場合は、上書きする前に退避します。
 3. 索引を作成したプロジェクトでクライアントを開き直し、スキル一覧に `sharpdeps-query` があることを確認します。
 
@@ -101,7 +101,7 @@ SharpDeps 2.0 の開発版で Syntamark 3 と Schema 6 を使っていた場合�
 再構築後に `sharpdeps check-docs` でリンク先を確認してください。見出し ID は大文字と小文字を区別します。見出しが `# Setup` の場合、`[開始](#setup)` は一致し、`[開始](#Setup)` はリンク切れになります。同名の見出しを区別する番号も索引に保存します。パーセント符号化した日本語のリンク先にも対応しています。
 
 ```sh
-dotnet tool update --global SharpDeps --version 2.0.0
+dotnet tool update --global SharpDeps --version 2.1.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v6.sqlite
 sharpdeps sync --check --index .sharpdeps/v6.sqlite

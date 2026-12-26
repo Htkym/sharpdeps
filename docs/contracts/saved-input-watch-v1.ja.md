@@ -18,7 +18,7 @@ sharpdeps watch --trusted --target App.slnx
 
 ## VS Code の自動再読み込み
 
-信頼済みのフォルダーを一つ開いた状態で、`sharpdeps.savedIndexAutoRefresh` を有効にしてください。既定では無効です。この設定だけで監視やビルドは始まりません。
+信頼済みのワークスペースで、`sharpdeps.savedIndexAutoRefresh` を有効にしてください。既定では無効です。この設定だけで監視やビルドは始まりません。
 
 拡張機能は `sync --check --json` で鮮度を確認します。照会終了から次の照会までの間隔は 2 秒です。状態確認の制限は 1 回 5 秒、出力は 64 KiB です。新しい世代を検出すると、マップの読み込み前後でワークスペース ID、スナップショット ID、世代と鮮度を照合します。
 

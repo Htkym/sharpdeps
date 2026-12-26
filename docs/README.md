@@ -1,4 +1,4 @@
-# SharpDeps 2.0 documentation · ドキュメント一覧
+# SharpDeps 2.1 documentation · ドキュメント一覧
 
 [English README](../README.md) · [日本語 README](../README.ja.md) · [Release notes / 変更履歴](../CHANGELOG.md)
 
@@ -20,7 +20,7 @@ CLI、MCP サーバー、VS Code 拡張機能で同じワークスペースの�
 
 ## Contracts · 実装仕様
 
-The numbers in contract filenames identify individual formats or document series. SharpDeps 2.0 uses SQLite schema 6, graph JSON version 2 and VS Code export JSON version 1.
+The numbers in contract filenames identify individual formats or document series. SharpDeps 2.1 uses SQLite schema 6, graph JSON version 2 and VS Code export JSON version 1.
 
 ファイル名の版は各形式や文書の系列を示します。製品の版とは別に、SQLite のスキーマ、グラフ JSON、VS Code の出力形式を管理します。
 

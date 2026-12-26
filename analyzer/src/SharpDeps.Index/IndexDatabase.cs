@@ -97,7 +97,7 @@ internal static class IndexDatabase
     {
         using var transaction = c.BeginTransaction();
         Execute(c, transaction, Schema);
-        Execute(c, transaction, "INSERT INTO meta VALUES('schema_version','6'),('tool_version','2.0.0'),('state_epoch','0'),('workspace_id',$workspace),('created_utc',$utc)",
+        Execute(c, transaction, "INSERT INTO meta VALUES('schema_version','6'),('tool_version','2.1.0'),('state_epoch','0'),('workspace_id',$workspace),('created_utc',$utc)",
             ("$workspace", workspace), ("$utc", DateTimeOffset.UtcNow.ToString("o")));
         Execute(c, transaction, $"PRAGMA user_version={schemaVersion}; PRAGMA application_id={ApplicationId};");
         transaction.Commit();

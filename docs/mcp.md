@@ -1,4 +1,4 @@
-# SharpDeps 2.0 CLI and MCP
+# SharpDeps 2.1 CLI and MCP
 
 [日本語](mcp.ja.md) · [Upgrade to 2.1](#upgrade-to-sharpdeps-21) · [Without Skills over MCP](#use-sharpdeps-without-skills-over-mcp) · [Tool arguments](#query-tools)
 
@@ -13,7 +13,7 @@ Install `SharpDeps` by name. The SDK selects the runtime package. On Windows x64
 For an offline feed, copy the five NuGet packages for the same version into one directory. Include `SharpDeps`, `SharpDeps.win-x64`, `SharpDeps.linux-x64`, `SharpDeps.linux-musl-x64` and `SharpDeps.any`. Add `--source <directory>` to the install command.
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.0.0
+dotnet tool install --global SharpDeps --version 2.1.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps locate OrderStore Save
@@ -34,7 +34,7 @@ For [Codex](https://developers.openai.com/codex/mcp/), run `codex mcp add sharpd
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp","--root","/path/to/workspace"]}}}
 ```
 
-You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. To start the server without a global install, use `dnx SharpDeps@2.0.0 --yes -- mcp --root "/path/to/workspace"`.
+You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. To start the server without a global install, use `dnx SharpDeps@2.1.0 --yes -- mcp --root "/path/to/workspace"`.
 
 Clients that support [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) can load `sharpdeps-query` directly from the server. With the configuration above, try `/sharpdeps:sharpdeps-query Trace implementations and callers of IDraftService` in Claude Code.
 
@@ -56,7 +56,7 @@ The server keeps compiler and graph data in process. A second client can ask the
 
 **Local Agent Skills.** If your client loads skills from disk, install the same instructions locally.
 
-1. Download `sharpdeps-query-2.0.0.zip` and `SHA256SUMS` from [SharpDeps v2.0.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.0.0). Check the ZIP’s SHA-256 against its entry. You can also copy [the skill directory](https://github.com/Htkym/sharpdeps/tree/v2.0.0/skills/sharpdeps-query) from the matching source release.
+1. Download `sharpdeps-query-2.1.0.zip` and `SHA256SUMS` from [SharpDeps v2.1.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.1.0). Check the ZIP’s SHA-256 against its entry. You can also copy [the skill directory](https://github.com/Htkym/sharpdeps/tree/v2.1.0/skills/sharpdeps-query) from the matching source release.
 2. Inspect the files. Extract the ZIP into the skills directory for your client. Keep `references/` beside `SKILL.md`. Back up an existing skill of the same name before replacing it.
 3. Reopen the client in the indexed workspace. Check the skill picker and try the example below.
 
@@ -97,7 +97,7 @@ If you used a SharpDeps 2.0 preview with schema 6 and Syntamark 3, run `sharpdep
 Run `sharpdeps check-docs` after the rebuild. Heading links are case-sensitive. For a heading such as `# Setup`, `[start](#setup)` resolves and `[start](#Setup)` is reported as broken. The stored heading ID includes any suffix needed to distinguish duplicate headings. Percent-encoded Japanese fragments are supported.
 
 ```sh
-dotnet tool update --global SharpDeps --version 2.0.0
+dotnet tool update --global SharpDeps --version 2.1.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v6.sqlite
 sharpdeps sync --check --index .sharpdeps/v6.sqlite

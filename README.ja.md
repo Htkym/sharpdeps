@@ -1,4 +1,4 @@
-# SharpDeps 2.0 — .NET の C# コード検索、呼び出し関係と変更影響の分析
+# SharpDeps 2.1 — .NET の C# コード検索、呼び出し関係と変更影響の分析
 
 [English](README.md) · [NuGet](https://www.nuget.org/packages/SharpDeps) · [VS Code](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) · [CLI と MCP](docs/mcp.ja.md) · [変更履歴](CHANGELOG.md)
 
@@ -20,13 +20,21 @@ SharpDeps は、開発者と AI コーディングエージェントがローカ
 NuGet から新規に導入する場合は、ワークスペースのルートで次のコマンドを実行します。`Shop.slnx` は対象のソリューションかプロジェクトに置き換えてください。
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.0.0
+dotnet tool install --global SharpDeps --version 2.1.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps sync --check
 ```
 
-**旧版から更新する場合**、2.0 では Schema 6 の索引が必要です。従来のデータベースと付随ファイルを一緒に保管し、別のチェックアウトで新しい索引を作ります。CLI と MCP では、毎回 `--index .sharpdeps/v6.sqlite` を指定して併用する方法もあります。VS Code は `.sharpdeps/index.sqlite` を使います。Syntamark 3 で作ったプレビュー版の Schema 6 は、元の設定で一度同期してから `sharpdeps check-docs` を実行してください。[移行手順](docs/mcp.ja.md#旧版からの移行)
+**旧版からの更新**　2.0.0 の索引はそのまま開けます。それ以前のスキーマでは `sharpdeps sync --trusted --upgrade` で旧索引を退避して再構築します。[移行手順](docs/mcp.ja.md#旧版からの移行)
+
+SDK と索引の状態は `sharpdeps doctor` で確認できます。依存関係の復元前でも、Markdown と C# の宣言を `Partial` として保存できます。CI で完全な解析を必須にするには、同期時に `--require-complete` を付けます。
+
+| 目的 | コマンド |
+| --- | --- |
+| 変更の影響を受けるテスト・ルート・文書を調べる | `sharpdeps relations --impact --git-diff HEAD --json` |
+| 循環依存、DI のライフタイム、文書の記載漏れを検査する | `sharpdeps check` |
+| 保存した変更を同期前に診断する | `sharpdeps inspect OrderStore.Save --trusted --include-diagnostics` |
 
 ## MCP で AI エージェントを接続する
 
@@ -43,7 +51,7 @@ sharpdeps sync --check
 }
 ```
 
-Codex では `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"` で登録できます。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.0.0 --yes -- mcp --root "/path/to/workspace"` を使います。Skills over MCP 対応のクライアントは、サーバーから `sharpdeps-query` を読み込めます。
+Codex では `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"` で登録できます。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.1.0 --yes -- mcp --root "/path/to/workspace"` を使います。Skills over MCP 対応のクライアントは、サーバーから `sharpdeps-query` を読み込めます。
 
 `--trusted` を追加すると、ソースを読めるようになり、条件を満たす索引は自動で更新されます。ファイルを保存したときにプロジェクトのコードが実行される場合があります。エージェントからもビルドを要求できるようにする場合だけ、さらに `--allow-mutations` を追加します。[接続と権限](docs/mcp.ja.md#mcp-サーバーを接続する)
 

@@ -1,8 +1,8 @@
-# Explore the SharpDeps 2.0 dependency map in VS Code
+# Explore the SharpDeps 2.1 dependency map in VS Code
 
 English · [日本語](guide.ja.md) · [README](../README.md)
 
-SharpDeps 2.0 shows the C# and Markdown relationships saved by the [CLI and MCP server](mcp.md). Open the same workspace folder in each client to use the same index. The extension includes the CLI.
+SharpDeps 2.1 shows the C# and Markdown relationships saved by the [CLI and MCP server](mcp.md). Open the same workspace folder in each client to use the same index. The extension includes the CLI.
 
 ## Where to start
 
@@ -40,7 +40,7 @@ The extension does not restore packages or download a runtime. To use a differen
 
 ## Upgrade from an earlier release
 
-The Quick and Semantic report hosts and the `sharpdeps.analysisMode` and `sharpdeps.resultProvider` settings have been retired. SharpDeps 2.0 uses SQLite schema 6. Keep the previous index if you need it and create a new default index in a separate checkout. An incompatible index is rejected. Editing a schema number cannot migrate the data.
+The Quick and Semantic report hosts and the `sharpdeps.analysisMode` and `sharpdeps.resultProvider` settings have been retired. SharpDeps 2.1 uses SQLite schema 6. Open an existing 2.0.0 index directly. For older schemas, run `sharpdeps sync --trusted --upgrade` to archive and rebuild.
 
 For a schema 6 preview index created with Syntamark 3, sync once with the original settings. If you used `--index` to create a second database, the map still opens the default `.sharpdeps/index.sqlite`. Use the default path when sharing the index.
 
@@ -48,17 +48,21 @@ For a schema 6 preview index created with Syntamark 3, sync once with the origin
 
 Choose **Projects**, **Namespaces** or **Symbols** to change the graph level. Select a project or namespace to narrow the view. Use the graph for relationships and the table to scan rows. Search for a symbol, its signature or a source path. The code and documentation filters narrow the displayed results.
 
-From a saved C# file, place the cursor inside a type and run **SharpDeps: Show Type Dependencies (cursor)** for outgoing references or **SharpDeps: Show Type Dependents (cursor)** for incoming references. In Details, choose a declaration or a relationship's evidence to open the indexed location. Return to the map with VS Code's tab switcher. In narrow windows, close Details with Escape before selecting another row.
+In a C# file, place the cursor inside a type and run **SharpDeps: Show Type Dependencies (cursor)** for outgoing references or **SharpDeps: Show Type Dependents (cursor)** for incoming references. In Details, choose a declaration or a relationship's evidence to open the indexed location. Return to the map with VS Code's tab switcher. In narrow windows, close Details with Escape before selecting another row.
 
 A candidate is a possible relationship. Inspect its declaration before relying on it. An unresolved result lacks a confirmed target. A generated or external location may have no workspace file. SharpDeps checks the file contents and source span before opening a location. If they have changed, save the file, update the index and try again.
 
-A blank `sharpdeps.savedIndexVariant` shows saved project variants together. To focus a single build variant, set the exact `hvar_` identifier from the generation's metadata and refresh. Only the selected variant is used for candidate declaration investigation. The saved map does not reproduce the former report hosts' cycle diagnostics.
+A blank `sharpdeps.savedIndexVariant` shows saved project variants together. To focus a single build variant, set the exact `hvar_` identifier from the generation's metadata and refresh. Only the selected variant is used for candidate declaration investigation. Choose **Cycles** to highlight cyclic dependencies. **Impact** shows reachable code, tests, routes and Markdown with hop counts. Use **Shortest path** to trace a connection between two symbols.
+
+The map starts with up to 60 projects and 200 edges. A read-only CLI process serves the visible scope and exits after five idle minutes. For unsaved C# changes, the extension sends the editor text and cursor offset locally. A `dirty-remapped` banner marks the result. The request, including JSON encoding, must fit in 64 KiB.
+
+In a trusted workspace, open `vscode://htkym.sharpdeps/reveal?sid=142&mode=impact` or `vscode://htkym.sharpdeps/reveal?sid=142&to=305`. Replace the example IDs with IDs from the current index.
 
 ## Coverage and freshness
 
 Counts describe the displayed results. **Partial** indicates incomplete index coverage. **Unverified** means that the displayed generation alone does not establish a match with the current files and build settings. If a change makes the view stale, save your edits and update the index. A refresh alone cannot include edits that have never been indexed.
 
-In one trusted workspace folder, enable `sharpdeps.savedIndexAutoRefresh` to check for new generations committed by the CLI or MCP server. It is off by default. The extension checks the generation before and after loading. If the index changes again, cannot be read or has stale inputs, the existing view stays available. Automatic refresh does not start a build or a watcher.
+In trusted workspaces, enable `sharpdeps.savedIndexAutoRefresh` to follow new generations for the displayed folder, including in multi-root workspaces. It is off by default. The extension checks the generation before and after loading. If the index changes again, cannot be read or has stale inputs, the existing view stays available. Automatic refresh does not start a build or a watcher.
 
 ## View controls and export
 
