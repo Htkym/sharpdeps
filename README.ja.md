@@ -93,4 +93,4 @@ VS Code 1.149 以降と .NET 11 ランタイムを用意し、[SharpDeps 拡張�
 
 信頼済みのフォルダーでは **SharpDeps: Update Saved Index** で索引を作成・更新できます。別のクライアントで更新した後は **SharpDeps: Refresh Dependency Map** を実行してください。Git のリンクされた作業ツリーでは、メインの索引を維持したまま差分を作業ツリー側に保存できます。
 
-[VS Code ガイド](docs/guide.ja.md) · [Git 作業ツリー](docs/mcp.ja.md#リンクされた-git-作業ツリー) · [V2 の実測値と制約](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/carbon-final.md) · [文書一覧](https://github.com/Htkym/sharpdeps/blob/main/docs/README.md) · [MIT ライセンス](LICENSE) · [第三者のライセンス](THIRD-PARTY-NOTICES.md)
+[VS Code ガイド](docs/guide.ja.md) · [Git 作業ツリー](docs/mcp.ja.md#リンクされた-git-作業ツリー) · [2.1 の実測値と制約](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/sharpdeps-2.1.ja.md) · [文書一覧](https://github.com/Htkym/sharpdeps/blob/main/docs/README.md) · [MIT ライセンス](LICENSE) · [第三者のライセンス](THIRD-PARTY-NOTICES.md)

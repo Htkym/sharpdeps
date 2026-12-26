@@ -1,6 +1,6 @@
 # Forced verification diagnostic, November 18, 2026
 
-> **Historical study.** The commands, tool names and outcomes below belong to the original study. Use the [SharpDeps 2.0 tools](mcp.md#query-tools) and [V2 measurements](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/carbon-final.md) for the current release.
+> **Historical study.** The commands, tool names and outcomes below belong to the original study. Use the [SharpDeps 2.0 tools](mcp.md#query-tools) and [2.1 measurements](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/sharpdeps-2.1.md) for the current release.
 
 Source: owner-supplied _SharpDeps Forced-Explore Verification — Scoring Report_, scored November 18, 2026. Plans `forced20261118r2` (EF Core) and `forced20261118r3` (Orleans), frozen multihop rubric-v2. Each task has two repetitions of mandatory typed/source versus mandatory explore re-checks. The same session produced a provisional answer and then a mandated re-check/final answer. Independent blind scorers received unrelated labels for the two answer stages; adjudicated scores were frozen before unblinding.
 

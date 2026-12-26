@@ -93,4 +93,4 @@ Install [SharpDeps](https://marketplace.visualstudio.com/items?itemName=htkym.sh
 
 In a trusted folder, **SharpDeps: Update Saved Index** can create or update the index. Use **SharpDeps: Refresh Dependency Map** after another client publishes changes. A linked Git worktree can keep its own changes in a local overlay while leaving the main checkout’s index intact.
 
-[VS Code guide](docs/guide.md) · [Worktrees](docs/mcp.md#linked-git-worktrees) · [V2 measurements and limitations](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/carbon-final.md) · [Documentation index](https://github.com/Htkym/sharpdeps/blob/main/docs/README.md) · [MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)
+[VS Code guide](docs/guide.md) · [Worktrees](docs/mcp.md#linked-git-worktrees) · [2.1 measurements and limitations](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/sharpdeps-2.1.md) · [Documentation index](https://github.com/Htkym/sharpdeps/blob/main/docs/README.md) · [MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)

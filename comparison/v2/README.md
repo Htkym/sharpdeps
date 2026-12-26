@@ -1,4 +1,8 @@
-# SharpDeps 2.0 measurements
+# SharpDeps 2.x measurements
+
+[SharpDeps 2.1](sharpdeps-2.1.md) · [日本語](sharpdeps-2.1.ja.md) · [Package hashes and samples](sharpdeps-2.1.json)
+
+## SharpDeps 2.0 measurements
 
 [Final candidate](carbon-final.md) · [Impact follow-up](impact-followup.md) · [Syntamark 4 migration](syntamark-v4.md) · [CLI and MCP](../../docs/mcp.md)
 

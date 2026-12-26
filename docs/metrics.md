@@ -1,4 +1,4 @@
-# SharpDeps 2.0 sync and watch diagnostics
+# SharpDeps 2.1 sync and watch diagnostics
 
 Start with `sharpdeps sync --check --json`. Use the reported epoch to match results to the saved index. To investigate an update in a trusted, restored workspace, run the following commands with your solution and original build options.
 
@@ -9,7 +9,7 @@ sharpdeps sync --check --json
 
 For a resident session, start `sharpdeps watch --trusted --target Shop.slnx --metrics-directory "$PWD/.sharpdeps/metrics"` instead. Keep the owner running while you save a file. Record the initial sync, the first save and subsequent saves separately.
 
-**Measure end-to-end latency separately.** An instrumented sync uses the managed path. Adding `--metrics-directory` or `--timeout-seconds` can bypass native standalone Markdown sync. For release comparisons, time the installed command from launch through exit with neither option and no running owner. Record the package, OS, input set, repository state and cache conditions. See [V2 results and limitations](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/carbon-final.md).
+**Measure end-to-end latency separately.** An instrumented sync uses the managed path. Adding `--metrics-directory` or `--timeout-seconds` can bypass native standalone Markdown sync. For release comparisons, time the installed command from launch through exit with neither option and no running owner. Record the package, OS, input set, repository state and cache conditions. See [2.1 results and limitations](https://github.com/Htkym/sharpdeps/blob/main/comparison/v2/sharpdeps-2.1.md).
 
 ## Output and privacy
 
