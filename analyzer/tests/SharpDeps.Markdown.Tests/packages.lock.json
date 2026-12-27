@@ -90,11 +90,6 @@
         "resolved": "5.0.0",
         "contentHash": "dDoKi0PnDz31yAyETfRntsLArTlVAVzUzCIvvEDsDsucrl33Dl8pIJG06ePTJTI3tGpeyHS9Cq7Foc/s4EeKcg=="
       },
-      "Syntamark": {
-        "type": "Transitive",
-        "resolved": "4.0.1",
-        "contentHash": "dMashh+TX6fspQI9FBIGQmYiu+HYHzqXgPn/pLynqMpLaLAFvba3LOMSWRg+1JuhnzKOEMRp7cyfBkCH6EXDpA=="
-      },
       "System.Security.AccessControl": {
         "type": "Transitive",
         "resolved": "6.0.1",
@@ -182,8 +177,14 @@
         "dependencies": {
           "SharpDeps.Analysis.Contracts": "[1.0.0, )",
           "SharpDeps.Analysis.Core": "[1.0.0, )",
-          "Syntamark": "[4.0.1, 4.0.1]"
+          "Syntamark": "[4.0.2, 4.0.2]"
         }
+      },
+      "Syntamark": {
+        "type": "CentralTransitive",
+        "requested": "[4.0.2, 4.0.2]",
+        "resolved": "4.0.2",
+        "contentHash": "2bSJ+XLrHL9kg8KYhMC5z5kHK+M0PfcVH3sLIEgRpc3WRfvrkX014fl628lfHPDGl+f9Y5x2d3CqT7fMrkbNMw=="
       }
     }
   }

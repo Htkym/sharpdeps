@@ -40,7 +40,7 @@ packages. See the [NuGet source and licence](https://github.com/NuGet/NuGet.Clie
 
 ## Syntamark
 
-The CLI, MCP server and VSIX use [Syntamark 4.0.1](https://www.nuget.org/packages/Syntamark/4.0.1)
+The CLI, MCP server and VSIX use [Syntamark 4.0.2](https://www.nuget.org/packages/Syntamark/4.0.2)
 for Markdown parsing. The [runtime pin](https://github.com/Htkym/sharpdeps/blob/main/docs/contracts/markdown-runtime-pin.json)
 identifies the package and the .NET 11 assembly. The following notices cover the
 [parser](https://github.com/Htkym/syntamark/tree/e7146561a5e7bbcbb110e6bef3cd26b910257728)

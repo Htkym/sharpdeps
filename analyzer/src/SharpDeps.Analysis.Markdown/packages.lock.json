@@ -4,9 +4,9 @@
     "net11.0": {
       "Syntamark": {
         "type": "Direct",
-        "requested": "[4.0.1, 4.0.1]",
-        "resolved": "4.0.1",
-        "contentHash": "dMashh+TX6fspQI9FBIGQmYiu+HYHzqXgPn/pLynqMpLaLAFvba3LOMSWRg+1JuhnzKOEMRp7cyfBkCH6EXDpA=="
+        "requested": "[4.0.2, 4.0.2]",
+        "resolved": "4.0.2",
+        "contentHash": "2bSJ+XLrHL9kg8KYhMC5z5kHK+M0PfcVH3sLIEgRpc3WRfvrkX014fl628lfHPDGl+f9Y5x2d3CqT7fMrkbNMw=="
       },
       "sharpdeps.analysis.contracts": {
         "type": "Project"
