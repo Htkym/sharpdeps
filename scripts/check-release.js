@@ -55,7 +55,12 @@ function checkDefinitions(tag) {
   assert.equal(xmlValue(cli, 'PackAsTool'), 'true');
   const directory = 'analyzer/src/SharpDeps.Analysis.Markdown';
   const markdown = read(directory + '/SharpDeps.Analysis.Markdown.csproj');
-  assert.ok(markdown.includes(`Include="Syntamark" VersionOverride="[${pin.componentVersion}]"`));
+  assert.ok(markdown.includes('<PackageReference Include="Syntamark" />'));
+  assert.ok(
+    read('analyzer/Directory.Packages.props').includes(
+      `<PackageVersion Include="Syntamark" Version="[${pin.componentVersion}]" />`
+    )
+  );
   assert.doesNotMatch(markdown, /Syntamark\.Source/i);
   assert.equal(pin.packageId, 'Syntamark');
   assert.equal(pin.targetFramework, analyzerTargetFramework());

@@ -1,4 +1,4 @@
-# SharpDeps 2.1 の差分同期
+# SharpDeps 2.2 の差分同期
 
 更新後は `syncMode` と `epoch` を組み合わせて確認します。複数のクライアントが同じ更新を待てるため、要求の回数と公開された世代数は一致しないことがあります。[ローカル IPC](coordinator-ipc-v1.ja.md)と[計測方法](../metrics.md)も参照してください。
 
@@ -7,7 +7,7 @@
 | モード | 条件と処理 |
 | --- | --- |
 | `noop` | 入力に変更がないため、世代を進めずに終了します。 |
-| `markdown-delta` | Markdown だけが変わった場合は、保存したシンボルと文書の参照を照合します。 |
+| `markdown-delta` | Markdown だけが変わった場合は、保存したシンボルと文書の参照を照合します。変更していない文書からのリンクも、最新のバンドルルートや見出しと照合し直します。 |
 | `tier1a-local` | コンパイラ入力を再利用し、編集したプロジェクトの API ハッシュが同じなら、そのプロジェクトを参照する側の再解析を省きます。 |
 | `tier1b-cascade` | 公開シグネチャや定数値などが変わった場合は、変更の影響を受ける可能性がある参照元も解析します。 |
 | `tier2-full` | 初回、`--full` または `--require-complete` の指定時、ビルド設定や依存関係の変更時、保存した入力を再利用できない場合は MSBuild から解析し直します。 |
@@ -22,7 +22,7 @@ Windows で .NET 11 SDK と実行環境がそろっている場合は、設計�
 
 対象の SDK や復元済みの依存関係が見つからない場合、同期結果に `cli.fallbackSyntaxOnly` が出ることがあります。解析範囲は `Partial` です。C# の宣言や明示した型の参照、Markdown は検索できます。呼び出し元や実装の調査には、SDK をそろえて `dotnet restore` を実行し、再度同期してください。通常の同期で意味解析を再試行します。
 
-`sharpdeps sync --trusted --require-complete --json` は、結果が `CompleteWithinScope` の場合だけ新しい世代を公開します。失敗しても直前に確定した世代は残ります。復旧手順は `sharpdeps doctor --json` の `result.actions` で確認できます。
+`sharpdeps sync --trusted --require-complete --json` は、C# の意味解析が `CompleteWithinScope` で、Markdown の原文位置と節の構造を確認できた場合に新しい世代を公開します。未解決の脚注やシンボルの候補があると、同期後のグラフ全体の網羅性は `Partial` になり得ます。文書内のリンクと明示シンボルは `sharpdeps check-docs` で確認してください。失敗しても直前に確定した世代は残ります。復旧手順は `sharpdeps doctor --json` の `result.actions` で確認できます。
 
 ## 変更の判定
 

@@ -27,8 +27,7 @@ internal sealed record ReferenceChanges(ExternalReference[] Added, ExternalRefer
             entries.Values.Where(r => !added.Contains(r.Occurrence.Id)).ToArray());
     }
 
-    internal IEnumerable<string> ReferenceNames() => Added.Concat(Removed).SelectMany(a => new[]
-        { a.Node.Id, a.Binding.FullName, a.Binding.ShortName, a.Binding.DocumentationId }).OfType<string>();
+    internal IEnumerable<string> ReferenceNames() => Added.Concat(Removed).SelectMany(a => MarkdownBindings.Keys(a.Binding));
 
     internal const string NameChanges = """
         SELECT coalesce((SELECT value FROM meta WHERE key='body_names'), x'')

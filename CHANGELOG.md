@@ -1,5 +1,13 @@
 # SharpDeps release notes
 
+## 2.2.0
+
+- Follow Markdown links to documents and headings with `links_doc` in `inspect` and `relations`. Impact and cycle checks skip these edges.
+- Match `Type.Member` in inline code and `sharpdeps.symbols`, including nested and generic types, during full and incremental sync.
+- Resolve root-relative links inside OKF bundles. Documentation checks skip each bundle’s `raw/` and `archive/` by default. Use `--path-prefix` to check either directory or repeat `--exclude-prefix` to omit more paths.
+- Keep nonstructural footnote diagnostics without blocking indexing. `--require-complete` requires complete C# analysis and Markdown section structure. Run `check-docs` to check references.
+- Update to Syntamark 4.0.2 for titled callouts. Run `sharpdeps sync --trusted` once with the original settings to update schema 6 indexes.
+
 ## 2.1.0
 
 - Select tests, endpoints and Markdown from Git changes with `relations --impact --git-diff`. Results include the minimum hop count for each target.
@@ -13,7 +21,7 @@
 
 ### English
 
-**Migration required.** The CLI, MCP server and VS Code map share SQLite schema 6. Stop older owners, keep the old database with its sidecars and build a fresh index. `--full` cannot convert an older schema. The Quick, Semantic and Query report hosts have been retired. [Migration guide](docs/mcp.md#upgrade-to-sharpdeps-21)
+**Migration required.** The CLI, MCP server and VS Code map share SQLite schema 6. Stop older owners, keep the old database with its sidecars and build a fresh index. `--full` cannot convert an older schema. The Quick, Semantic and Query report hosts have been retired. [Migration guide](docs/mcp.md#upgrade-to-sharpdeps-22)
 
 - Install `SharpDeps` with the .NET 11 SDK. Windows x64 and Linux x64 with glibc have a native launcher for standalone Markdown updates. [Offline package list](docs/mcp.md#create-a-saved-index)
 - Use `sync --check` for freshness and `sync --trusted` for creation and incremental updates. Linked Git worktrees can store changes in an overlay. Trusted MCP sessions can update a compatible index after saves.

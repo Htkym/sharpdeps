@@ -26,7 +26,7 @@ public sealed partial class McpQueryAdapter
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "relations", "description": "Use symbol and to for bidirectional shortest paths across methods, DI, HTTP and SignalR (up to 8 hops). Use edgeKinds to filter high fan-in neighbors. For affected tests, routes and docs use mode impact with symbols (names, #IDs or file paths) or gitDiff (trusted, e.g. main...HEAD).",
+            {"name": "relations", "description": "Filter neighbors with edgeKinds. Use symbol and to for shortest paths (8 hops). For affected tests, routes and docs use mode impact with symbols or trusted gitDiff.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "symbol": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Use symbol, symbols or gitDiff for impact."},
@@ -34,7 +34,7 @@ public sealed partial class McpQueryAdapter
                 "gitDiff": {"type": "string", "minLength": 1, "maxLength": 256},
                 "symbols": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "direction": {"type": "string", "enum": ["both", "incoming", "outgoing"]},
-                "edgeKinds": {"type": "array", "minItems": 1, "maxItems": 26, "items": {"type": "string", "enum": ["implements", "inherits", "overrides", "calls", "instantiates", "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute", "binds_options", "calls_js", "serializes_polymorphic", "persists_entity"]}},
+                "edgeKinds": {"type": "array", "minItems": 1, "maxItems": 27, "items": {"type": "string", "enum": ["implements", "inherits", "overrides", "calls", "instantiates", "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute", "binds_options", "calls_js", "serializes_polymorphic", "persists_entity", "links_doc"]}},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 2},
                 "to": {"type": "string", "minLength": 1, "maxLength": 1024},
                 "includeTests": {"type": "boolean"},
@@ -53,6 +53,7 @@ public sealed partial class McpQueryAdapter
              "inputSchema": {"type": "object", "properties": {
                 "checks": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "enum": ["docs", "cycles", "di", "routes"]}},
                 "pathPrefix": {"type": "string", "minLength": 1, "maxLength": 1024},
+                "excludePrefixes": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "checkUnlinkedPublicTypes": {"type": "boolean"}
             }, "additionalProperties": false}},
             {"name": "sync", "description": "Check freshness or run a trusted build.",

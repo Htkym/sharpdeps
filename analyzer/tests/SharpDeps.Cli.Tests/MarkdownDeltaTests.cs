@@ -557,6 +557,158 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task BundleRootsControlAbsoluteLinksAndDocumentationExclusions()
+    {
+        var vault = Directory.CreateDirectory(Path.Combine(Root, "vault")).FullName;
+        var index = Path.Combine(vault, "index.md");
+        const string marker = "---\nokf_version: \"0.3\"\n---\n";
+        const string links = """
+            # Directory
+            [present](/wiki/Note%20One.md#orders)
+            [missing](/wiki/missing.md)
+            [fragment](/wiki/Note%20One.md#absent)
+            [escape](/../Guide.md)
+            [remote](//example.org/remote.md) [email](mailto:example@example.org)
+            """;
+        File.WriteAllText(index, marker + links);
+        File.WriteAllText(GuidePath, "[website](/outside.md)");
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(vault, "wiki")).FullName, "Note One.md"),
+            "# Orders\n\n[broken](gone.md)");
+        foreach (var folder in new[] { "raw", "archive" })
+            File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(vault, folder)).FullName, "old.md"),
+                "[broken](missing-source.md)");
+        using var writer = await RestoreAndOpenWriterAsync();
+        await PublishInitialAsync(writer, token);
+        var issues = await QueryText("check-docs");
+        Assert.Contains("issues: 4", issues);
+        Assert.Contains("/wiki/missing.md", issues);
+        Assert.Contains("/wiki/Note%20One.md#absent", issues);
+        Assert.Contains("/../Guide.md", issues);
+        Assert.Contains("gone.md", issues);
+        Assert.Contains("issues: 1", await QueryText("check-docs", "--path-prefix", "vault/raw"));
+        Assert.Contains("issues: 1", await QueryText("check-docs", "--path-prefix", "vault/archive/old.md"));
+        Assert.Contains("issues: 0", await QueryText("check", "--checks", "docs",
+            "--exclude-prefix", "vault/wiki/", "--exclude-prefix", "vault/index.md"));
+        using var executor = new CoordinatorExecutor(writer);
+        File.WriteAllText(index, "---\nokf_version: 0.3\n---\n" + links);
+        await PublishAndAdoptAsync(writer, executor);
+        Assert.Contains("issues: 3", await QueryText("check-docs"));
+        File.WriteAllText(index, marker + links);
+        await PublishAndAdoptAsync(writer, executor);
+        Assert.Equal(issues, await QueryText("check-docs"));
+    }
+
+    [Fact]
+    public async Task DocumentLinksUseTheNearestRootAndTrackChangedAnchorsWithoutExpandingImpact()
+    {
+        const string marker = "---\nokf_version: '0.3'\n---\n";
+        var vault = Directory.CreateDirectory(Path.Combine(Root, "vault")).FullName;
+        var guide = Path.Combine(vault, "Guide.md");
+        const string body = "---\nsharpdeps: { symbols: [Library.Read] }\n---\n# Orders\n\n`Library.Read`\n";
+        File.WriteAllText(guide, body);
+        File.WriteAllText(GuidePath, "# Other\n");
+        File.WriteAllText(Path.Combine(Root, "index.md"), marker + "# Overview\n[directory](/vault/index.md#directory)");
+        File.WriteAllText(Path.Combine(vault, "index.md"), marker +
+            "# Directory\n[guide](/Guide.md) [orders](/Guide.md#orders) [again](Guide.md#orders) [self](#directory)");
+        using var writer = await RestoreAndOpenWriterAsync();
+        await PublishInitialAsync(writer, token);
+        Assert.Contains("issues: 0", await QueryText("check-docs"));
+        var inspect = await QueryText("inspect", "Directory");
+        Assert.Contains("links_doc_out=2", inspect);
+        Assert.Contains("-> links_doc Orders", inspect);
+        Assert.Contains("-> links_doc vault/Guide.md", inspect);
+        Assert.Contains("(x2)", inspect);
+        Assert.Contains("<- links_doc Overview", await QueryText("relations", "Directory", "--edge-kind", "links_doc"));
+        Assert.Contains("path 1 (2 hops)", await QueryText("relations", "Overview", "--to", "Orders"));
+        Assert.Contains("vault/Guide.md", await QueryText("locate", "Directory", "--scope", "docs"));
+        using (var output = new StringWriter())
+        {
+            var exit = await CliApplication.RunAsync(["relations", "--map", "--json", "--root", Root], output, TextWriter.Null, token);
+            Assert.True(exit == 0, output.ToString());
+            var map = JsonElement.Parse(output.ToString());
+            Assert.Equal(3, map.GetProperty("edges").EnumerateArray().Count(e => e.GetProperty("kind").ValueEquals("links_doc")));
+        }
+        await CheckImpact();
+        using var executor = new CoordinatorExecutor(writer);
+        File.WriteAllText(guide, body.Replace("# Orders", "# Purchases"));
+        await PublishAndAdoptAsync(writer, executor, delta => Assert.Equal("markdown-delta", delta.SyncMode));
+        Assert.Contains("issues: 2", await QueryText("check-docs"));
+        Assert.Contains("links_doc_out=1", await QueryText("inspect", "Directory"));
+        File.WriteAllText(guide, body);
+        await PublishAndAdoptAsync(writer, executor);
+        Assert.Contains("issues: 0", await QueryText("check-docs"));
+        Assert.Contains("path 1 (2 hops)", await QueryText("relations", "Overview", "--to", "Orders"));
+        await CheckImpact();
+
+        async Task CheckImpact()
+        {
+            using var output = new StringWriter();
+            var exit = await CliApplication.RunAsync(["relations", "--impact", "Library.Read", "--json", "--root", Root],
+                output, TextWriter.Null, token);
+            Assert.True(exit == 0, output.ToString());
+            var docs = JsonElement.Parse(output.ToString()).GetProperty("affectedDocs").Deserialize<string[]>();
+            Assert.NotNull(docs);
+            Assert.Equal(["vault/Guide.md"], docs);
+        }
+    }
+
+    private async Task<string> QueryText(params string[] args)
+    {
+        using var output = new StringWriter();
+        var exit = await CliApplication.RunAsync([.. args, "--json", "--root", Root], output, TextWriter.Null, token);
+        Assert.True(exit == 0, output.ToString());
+        return JsonElement.Parse(output.ToString()).GetProperty("text").GetString()!;
+    }
+
+    [Fact]
+    public async Task MemberBindingsMatchAcrossFullAndMarkdownOnlySync()
+    {
+        File.WriteAllText(LibrarySourcePath, "public static class Library { public static int Number; public static int Read() => 0; }");
+        File.WriteAllText(Path.Combine(Root, "App/Global.cs"), """
+            public class Box<T> { public void Pack() {} }
+            public class Envelope { public class Row { public void Commit() {} } }
+            """);
+        File.WriteAllText(Path.Combine(Root, "App/Stores.cs"), """
+            namespace Shop.Orders;
+            public class OrderStore { public void SaveAsync() {} }
+            public class Outer<T> { public class Inner { public void LoadAsync() {} } }
+            public class Cache<T> { public void Flush() {} }
+            """);
+        var raw = """
+            ---
+            sharpdeps:
+              symbols: [OrderStore.SaveAsync, Inner.LoadAsync, Cache.Flush, Box.Pack, Row.Commit]
+            ---
+            # Usage
+            `OrderStore.SaveAsync` `Inner.LoadAsync` `Cache.Flush` `Box.Pack` `Row.Commit` `INFORMATION_SCHEMA.JOBS`
+            """;
+        File.WriteAllText(GuidePath, raw);
+        using var writer = await RestoreAndOpenWriterAsync();
+        var initial = await PublishInitialAsync(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        Check(initial.Snapshot);
+        File.WriteAllText(GuidePath, raw + "\n\nUpdated.");
+        await PublishAndAdoptAsync(writer, executor, delta => Assert.Equal("markdown-delta", delta.SyncMode));
+        using var reader = OpenReader(token);
+        Check(reader.Snapshot(token));
+
+        void Check(IndexSnapshot snapshot)
+        {
+            foreach (var method in new[] { "SaveAsync", "LoadAsync", "Flush", "Pack", "Commit" })
+            {
+                var target = Assert.Single(initial.Snapshot.Catalog, s => s.ShortName == method && s.Project == "App/App.csproj");
+                var bindings = snapshot.Graph.Edges.Where(e => e.TargetNodeId == target.NodeId)
+                    .Select(e => (e.Kind, e.Origin, e.Certainty)).ToArray();
+                Assert.Contains(("documents_symbol", "ExplicitMetadata", HarnessCertainty.Resolved), bindings);
+                Assert.Contains(("mentions_symbol", "InlineCode", HarnessCertainty.Candidate), bindings);
+            }
+            var issues = IndexTools.Query(Root, options.IndexPath, "check_docs",
+                JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid }), cancellationToken: token);
+            Assert.Contains("issues: 0", issues);
+        }
+    }
+
+    [Fact]
     public async Task ScopedBindingsAndRelativeLinksSurviveSeparateDocumentEdits()
     {
         var nested = Path.Combine(Directory.CreateDirectory(Path.Combine(Root, "Docs")).FullName, "Usage.md");

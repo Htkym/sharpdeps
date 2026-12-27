@@ -28,9 +28,11 @@ public sealed partial class IndexReader : IDisposable
     public string ManifestHash => (string)Meta("manifest");
     public string? OptionsHash => (string)Meta("options_hash") is { Length: > 0 } hash ? hash : null;
     internal bool RequiresMarkdownUpgrade => Scalar("""
-        SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key='markdown_contract')
+        SELECT 1 WHERE (SELECT count(*) FROM meta WHERE key IN ('markdown_contract','okf_roots'))<>2
         AND EXISTS (SELECT 1 FROM files WHERE kind=3)
         """) != null;
+    internal string[] BundleRoots => OptionalMeta("okf_roots") is string data
+        ? JsonSerializer.Deserialize(data, IndexJson.Default.StringArray) ?? throw Invalid() : [];
     internal string? TrackedKey => OptionalMeta("tracked_inputs") as string;
     public int NodeCount => Count("node_count", "symbols");
     public int EdgeCount => Count("edge_count", "edges");
@@ -121,6 +123,7 @@ public sealed partial class IndexReader : IDisposable
         }
         var graph = saved.Graph;
         saved = saved with { Files = files, Projects = projects, ExternalInputs = queryOnly ? saved.ExternalInputs : ExternalInputs,
+            BundleRoots = BundleRoots,
             GeneratedBodies = generated.Count == 0 ? null : generated.AsReadOnly(),
             PackageBodies = packages.Count == 0 ? null : packages.AsReadOnly() };
         if (saved.Partition == null) IndexSnapshotValidator.Validate(saved,token);

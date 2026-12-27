@@ -52,7 +52,7 @@ public static partial class CliIndexer
         bool ExistingSource(string p) => CSharp(p) && saved.ContainsKey(p);
         await Parallel.ForEachAsync(paths.Keys.Where(p => !ExistingSource(p)), token, Check);
         var next = checked(generation + 1);
-        var local = !update.Full && update.Options is { TargetFramework: null, ProjectPaths: null } &&
+        var local = !update.Full && !reader.RequiresMarkdownUpgrade && update.Options is { TargetFramework: null, ProjectPaths: null } &&
             changed.Keys.Concat(deleted).All(CSharp);
         IndexSnapshot? snapshot = null;
         Action? verify = null;
@@ -69,6 +69,7 @@ public static partial class CliIndexer
         {
             if (snapshot == null || changed.Keys.Any(saved.ContainsKey))
                 snapshot = await ProjectOverlay(reader, workspace.BaseRoot, update.Options, saved, paths, changed.ToDictionary(), next, token);
+            snapshot = snapshot with { BundleRoots = reader.BundleRoots };
         }
         else
         {
@@ -80,10 +81,10 @@ public static partial class CliIndexer
                 .OrderByDescending(p => p.Length).ToArray();
             bool InChangedProject(string file) => projects.FirstOrDefault(p =>
                 file.StartsWith(p[..(p.LastIndexOf('/')+1)], StringComparison.Ordinal)) is { } project && projectChanges.Contains(project);
-            var files = full.Files.Where(f => !saved.TryGetValue(f.RelativePath, out var old) || old.ContentHash != f.ContentHash ||
+            var files = full.Files.Where(f => f.Kind == "markdown" || !saved.TryGetValue(f.RelativePath, out var old) || old.ContentHash != f.ContentHash ||
                 f.Kind is "source" or "razor" && InChangedProject(f.RelativePath)).ToArray();
             masked.UnionWith(saved.Keys.Except(full.Files.Select(f => f.RelativePath)));
-            snapshot = Slice(full with { Graph = full.Graph with { Generation = next } }, files);
+            snapshot = Slice(full with { Graph = full.Graph with { Generation = next } }, files) with { BundleRoots = full.BundleRoots };
         }
         masked.UnionWith(snapshot.Files.Select(f => f.RelativePath).Where(saved.ContainsKey));
         var delta = reader.Delta(masked.ToArray());

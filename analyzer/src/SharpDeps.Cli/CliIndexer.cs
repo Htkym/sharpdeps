@@ -238,6 +238,9 @@ public static partial class CliIndexer
             if (ContentUpdate != null)
                 return PreparePublication(ContentUpdate);
 
+            if (options.RequireComplete && graph.Coverage != HarnessCoverage.CompleteWithinScope)
+                throw new CliIndexException("CLI_SEMANTIC_LOAD_INCOMPLETE");
+
             var sourceNodes = manifest.Values.Where(input => input.File.Kind != "javascript" &&
                 (!markdownOnly || deltaPaths.Contains(input.File.RelativePath))).Select(input => new HarnessNode("cli-file:" + input.File.SourceId,
                 HarnessNodeKind.SourceFile, input.File.RelativePath,
@@ -282,6 +285,8 @@ public static partial class CliIndexer
             var matchesByPath = matches.ToDictionary(m => m.RelativePath, StringComparer.Ordinal);
             var previousByUuid = (previous?.Documents ?? []).ToDictionary(d => d.DocumentUuid);
             CliGraphAccumulator? accumulator = null;
+            var bundleRoots = (previous?.BundleRoots ?? [])
+                .Where(path => reuseDocuments || markdownOnly && !deltaPaths.Contains(path + "index.md")).ToList();
             var identities = retainedDocuments;
             var projections = new List<(InputText Input, MarkdownGraphProjection Projection, MarkdownPreparedInput Prepared)>();
             foreach (var item in markdown)
@@ -297,6 +302,13 @@ public static partial class CliIndexer
                     document = ProjectDocument(item.Input, item.Prepared, uuid, previousByUuid.GetValueOrDefault(uuid));
                 }
                 identities.Add(document.Identity with { ExplicitId = item.ExplicitId });
+                var path = item.Input.File.RelativePath;
+                if (Path.GetFileName(path) == "index.md" && item.Prepared.Facts.FrontMatter is
+                    { State: MarkdownFrontMatterState.Parsed, Root.Kind: MarkdownYamlKind.Mapping } frontMatter &&
+                    frontMatter.Root.Entries.Any(e => e.Key.Value == "okf_version" &&
+                        e.Value is { Kind: MarkdownYamlKind.Scalar, ScalarKind: YamlScalarKind.String } &&
+                        !string.IsNullOrWhiteSpace(e.Value.Value)))
+                    bundleRoots.Add(path[..^"index.md".Length]);
                 accumulator ??= new CliGraphAccumulator(graph);
                 accumulator.Add(document.Projection.Graph);
                 projections.Add((item.Input, document.Projection, document.Prepared));
@@ -376,6 +388,7 @@ public static partial class CliIndexer
                 identities.OrderBy(d => d.RelativePath, StringComparer.Ordinal).ToArray(), search, generatedBodies, packageBodies)
             {
                 EditProofs = EditProofs,
+                BundleRoots = bundleRoots.OrderByDescending(path => path.Length).ToArray(),
                 ProjectedRelations = semanticEdges,
                 TrackedKey = TrackedKey,
                 WatchGuard = markdownOnly ? plan!.VerifyChanges : null,

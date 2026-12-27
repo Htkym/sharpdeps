@@ -1,4 +1,4 @@
-# SharpDeps 2.1 のシンボルと依存関係の検索
+# SharpDeps 2.2 のシンボルと依存関係の検索
 
 CLI、MCP、VS Code は同じ[保存済み索引](index-storage-v2.ja.md)を読みます。以前の `SharpDeps.Query` と QueryHost は廃止しました。
 
@@ -6,6 +6,7 @@ CLI、MCP、VS Code は同じ[保存済み索引](index-storage-v2.ja.md)を読�
 | --- | --- |
 | 名前、仕様の用語、ルートから宣言を探す | `locate` |
 | 宣言、呼び出し元、実装、DI 登録、関連文書をまとめて調べる | `inspect` |
+| 文書間のリンクをたどる | CLI の `relations --edge-kind links_doc`、MCP の `relations` に `edgeKinds:["links_doc"]` |
 | 依存関係や 2 点間の最短経路をたどる | `relations`、最短経路には `to` |
 | 影響を受けるテスト、ルート、文書を調べる | CLI の `relations --impact`、MCP の `relations` に `mode:"impact"` |
 | Git の変更から影響を調べる | CLI の `relations --impact --git-diff`、信頼済みの MCP で `relations` に `{"mode":"impact","gitDiff":"HEAD"}` |

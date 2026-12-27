@@ -7,6 +7,6 @@
   <ItemGroup>
     <ProjectReference Include="..\SharpDeps.Analysis.Contracts\SharpDeps.Analysis.Contracts.csproj" />
     <ProjectReference Include="..\SharpDeps.Analysis.Core\SharpDeps.Analysis.Core.csproj" />
-    <PackageReference Include="Syntamark" VersionOverride="[4.0.1]" />
+    <PackageReference Include="Syntamark" />
   </ItemGroup>
 </Project>

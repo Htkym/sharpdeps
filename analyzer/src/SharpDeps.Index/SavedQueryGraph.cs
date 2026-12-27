@@ -189,7 +189,7 @@ internal sealed class SavedQueryGraph
             shown.Add(edge.Id);
             var file = File(edge.Evidence);
             var group = Group(visible[from]);
-            var inCycle = group >= 0 && group == Group(visible[to]) && GraphProjection.EdgeKind(edge.Kind) is not (0 or 16 or 17 or 20);
+            var inCycle = group >= 0 && group == Group(visible[to]) && GraphProjection.EdgeKind(edge.Kind) is not (0 or 16 or 17 or 20 or 27);
             if (inCycle) relations.Add((edge.Id, from, to));
             reply.Add(new
             {
@@ -327,7 +327,8 @@ internal sealed class SavedQueryGraph
         foreach (var edge in edges)
         {
             token.ThrowIfCancellationRequested();
-            if (!Allowed(edge) || edge.Kind == "contains" || Display(edge.TargetNodeId) is not { } b) continue;
+            if (!Allowed(edge) || edge.Kind == "contains" || request.Lens == "impact" && edge.Kind == "links_doc" ||
+                Display(edge.TargetNodeId) is not { } b) continue;
             if (visited != null && !scoped!.Reached(edge, visited)) continue;
             var source = hasLens ? ProjectedSource(edge) : edge.SourceNodeId;
             if (Display(source) is not { } a || a == b || pathEdges != null &&

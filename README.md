@@ -1,4 +1,4 @@
-# SharpDeps 2.1 — C# code search, call graphs and impact analysis for .NET
+# SharpDeps 2.2 — C# code search, call graphs and impact analysis for .NET
 
 [日本語](README.ja.md) · [NuGet](https://www.nuget.org/packages/SharpDeps) · [VS Code](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) · [CLI and MCP reference](docs/mcp.md) · [Release notes](CHANGELOG.md)
 
@@ -20,15 +20,15 @@ Install the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) and
 For a new installation from NuGet, run these commands in the workspace root. Replace `Shop.slnx` with your solution or project.
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.1.0
+dotnet tool install --global SharpDeps --version 2.2.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps sync --check
 ```
 
-**Upgrading?** SharpDeps 2.1 opens 2.0.0 indexes directly. For older schemas, run `sharpdeps sync --trusted --upgrade` to archive the old database and rebuild. [Migration guide](docs/mcp.md#upgrade-to-sharpdeps-21)
+**Upgrading?** For a 2.0 or 2.1 index, run `sharpdeps sync --trusted` once with your original settings. For older schemas, run `sharpdeps sync --trusted --upgrade` to archive the old database and rebuild. [Migration guide](docs/mcp.md#upgrade-to-sharpdeps-22)
 
-Run `sharpdeps doctor` to check your SDK and index. Without restore assets, trusted sync can save Markdown and C# declarations with `Partial` coverage. Use `--require-complete` in CI.
+Run `sharpdeps doctor` to check your SDK and index. Without restore assets, trusted sync can save Markdown and C# declarations with `Partial` coverage. In CI, use `sync --trusted --require-complete` for C# analysis and Markdown structure, then run `sharpdeps check-docs`.
 
 | Task | Command |
 | --- | --- |
@@ -51,7 +51,7 @@ Point your MCP client at the indexed workspace. In clients that use `mcpServers`
 }
 ```
 
-For Codex, run `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"`. To launch without a global install, use `dnx SharpDeps@2.1.0 --yes -- mcp --root "/path/to/workspace"`. Clients that support Skills over MCP can load `sharpdeps-query` from the server.
+For Codex, run `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"`. To launch without a global install, use `dnx SharpDeps@2.2.0 --yes -- mcp --root "/path/to/workspace"`. Clients that support Skills over MCP can load `sharpdeps-query` from the server.
 
 Add `--trusted` for source reads and automatic updates of a compatible index. This can run project code on save. Add `--allow-mutations` as well only if the agent should be able to request a build. [Permissions and client setup](docs/mcp.md#connect-the-mcp-server)
 
@@ -67,6 +67,8 @@ Add `--trusted` for source reads and automatic updates of a compatible index. Th
 | Which tests, routes and docs could change? | `relations` | `{"mode":"impact","symbols":["IDraftService.SaveAsync","Drafts.cs"]}` |
 | Can I cite the source? | `read` | `{"targets":["LayoutEditor.SaveDraft"]}` |
 | Which links or explicit symbol references are broken? | `check_docs` | `{"pathPrefix":"docs/"}` |
+
+For an Open Knowledge Format (OKF) v0.3 vault from knowledge-compiler, check explicit C# references with `sharpdeps check-docs`. Use `relations --impact` to find notes affected by code changes. The [knowledge network guide](https://htkym.github.io/lithosharp/reference/en/knowledge-network/) shows how to publish those notes alongside .NET API pages with LithoSharp.
 
 Ask your agent to cite file names and lines, report index freshness and flag incomplete results. A `dirty-remapped` declaration has current source lines. Its callers still come from the saved index. [Tool arguments and limits](docs/mcp.md#query-tools)
 

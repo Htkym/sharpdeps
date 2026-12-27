@@ -113,9 +113,20 @@ public sealed class MarkdownIdentityMatcherTests
     }
 
     [Fact]
+    public void FootnoteDiagnosticsPreserveSectionIdentity()
+    {
+        const string raw = "# Orders\nSee [^entry].\n";
+        var before = Match("# Orders\n");
+        var after = Match(raw, before.Snapshot);
+        Assert.Equal(Token(before, "Orders"), Token(after, "Orders"));
+        Assert.Contains(Facts(raw).Diagnostics, d => d.Id == "LMD031");
+        Assert.True(MarkdownIdentityMatcher.HasCompleteSectionStructure(Facts(raw + "\n[^entry]: one\n[^entry]: two\n")));
+    }
+
+    [Fact]
     public void InvalidOrStructurallyIncompleteFactsStillCannotMatchSections()
     {
-        foreach (var raw in new[] { "\uD800", "---\na: [\n---\n# A\nbody\n" })
+        foreach (var raw in new[] { "\uD800", "---\na: [\n---\n# A\nbody\n", "---\ntitle: missing terminator\n" })
         {
             var facts = Facts(raw);
             Assert.False(MarkdownIdentityMatcher.HasCompleteSectionStructure(facts));

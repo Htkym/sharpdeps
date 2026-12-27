@@ -1,6 +1,6 @@
-# SharpDeps 2.1 CLI and MCP
+# SharpDeps 2.2 CLI and MCP
 
-[日本語](mcp.ja.md) · [Upgrade to 2.1](#upgrade-to-sharpdeps-21) · [Without Skills over MCP](#use-sharpdeps-without-skills-over-mcp) · [Tool arguments](#query-tools)
+[日本語](mcp.ja.md) · [Upgrade to 2.2](#upgrade-to-sharpdeps-22) · [Without Skills over MCP](#use-sharpdeps-without-skills-over-mcp) · [Tool arguments](#query-tools)
 
 ## Create a saved index
 
@@ -13,7 +13,7 @@ Install `SharpDeps` by name. The SDK selects the runtime package. On Windows x64
 For an offline feed, copy the five NuGet packages for the same version into one directory. Include `SharpDeps`, `SharpDeps.win-x64`, `SharpDeps.linux-x64`, `SharpDeps.linux-musl-x64` and `SharpDeps.any`. Add `--source <directory>` to the install command.
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.1.0
+dotnet tool install --global SharpDeps --version 2.2.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps locate OrderStore Save
@@ -34,7 +34,7 @@ For [Codex](https://developers.openai.com/codex/mcp/), run `codex mcp add sharpd
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp","--root","/path/to/workspace"]}}}
 ```
 
-You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. To start the server without a global install, use `dnx SharpDeps@2.1.0 --yes -- mcp --root "/path/to/workspace"`.
+You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. To start the server without a global install, use `dnx SharpDeps@2.2.0 --yes -- mcp --root "/path/to/workspace"`.
 
 Clients that support [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) can load `sharpdeps-query` directly from the server. With the configuration above, try `/sharpdeps:sharpdeps-query Trace implementations and callers of IDraftService` in Claude Code.
 
@@ -66,7 +66,7 @@ After preparing headers and references, SharpDeps waits for 500 ms of inactivity
 
 **Local Agent Skills.** If your client loads skills from disk, install the same instructions locally.
 
-1. Download `sharpdeps-query-2.1.0.zip` and `SHA256SUMS` from [SharpDeps v2.1.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.1.0). Check the ZIP’s SHA-256 against its entry. You can also copy [the skill directory](https://github.com/Htkym/sharpdeps/tree/v2.1.0/skills/sharpdeps-query) from the matching source release.
+1. Download `sharpdeps-query-2.2.0.zip` and `SHA256SUMS` from [SharpDeps v2.2.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.2.0). Check the ZIP’s SHA-256 against its entry. You can also copy [the skill directory](https://github.com/Htkym/sharpdeps/tree/v2.2.0/skills/sharpdeps-query) from the matching source release.
 2. Inspect the files. Extract the ZIP into the skills directory for your client. Keep `references/` beside `SKILL.md`. Back up an existing skill of the same name before replacing it.
 3. Reopen the client in the indexed workspace. Check the skill picker and try the example below.
 
@@ -94,20 +94,22 @@ Run `sharpdeps doctor --json` to check the .NET 11 SDK, Roslyn assemblies, the n
 
 If restore assets or the target SDK are missing, trusted sync can save a `Partial` index with `cli.fallbackSyntaxOnly`. It includes Markdown, C# declarations and explicit type references. Run `dotnet restore` and then `sharpdeps sync --trusted` to retry semantic analysis. Check `coverage` in the JSON reply. Unresolved code or Markdown references can still limit coverage.
 
-For CI, use `sharpdeps sync --trusted --require-complete --json`. This runs a full analysis with syntax-only fallback disabled. It requires `CompleteWithinScope` before publication and leaves the previous generation intact on failure.
+In CI, run `sharpdeps sync --trusted --require-complete --json` to require complete C# analysis and intact Markdown section boundaries. This runs a full analysis with syntax-only fallback disabled. Incomplete C# analysis, invalid YAML or missing raw positions leave the previous generation intact.
 
-## Upgrade to SharpDeps 2.1
+The combined graph can still report `coverage: "Partial"` for heuristic mentions, pending link checks or footnotes without a Markdown definition. SharpDeps keeps those diagnostics. Run `sharpdeps check-docs --json` separately. A successful command can report findings. For a clean result, require `truncated: false` and a final `issues: 0` line in `text`.
 
-Update the CLI and extension together. Stop older watchers and MCP processes for the workspace before switching. SharpDeps 2.1 reads 2.0.0 indexes directly. Both use schema 6.
+## Upgrade to SharpDeps 2.2
+
+Update the CLI and extension together. Stop older watchers and MCP processes for the workspace before switching. SharpDeps 2.0 through 2.2 use SQLite schema 6.
 
 For `INDEX_SCHEMA_UPGRADE_REQUIRED`, run `sharpdeps sync --trusted --upgrade`. SharpDeps moves the old database and any WAL and SHM files to `.sharpdeps/archive/schema-<version>-<UTC>/` under the writer lock. It then builds the new index. To use a different index path, follow the example below.
 
-If you used a SharpDeps 2.0 preview with schema 6 and Syntamark 3, run `sharpdeps sync --trusted` with the original target and settings. The first sync rebuilds the index for Syntamark 4.0.1. Until then, `sync --check` reports `stale` for indexes with Markdown, even when no files have changed.
+For a 2.0 or 2.1 index, run `sharpdeps sync --trusted` with the original target and settings. The first sync rebuilds the index for Syntamark 4.0.2. Until then, `sync --check` reports `stale` for indexes with Markdown, even when no files have changed.
 
 Run `sharpdeps check-docs` after the rebuild. Heading links are case-sensitive. For a heading such as `# Setup`, `[start](#setup)` resolves and `[start](#Setup)` is reported as broken. The stored heading ID includes any suffix needed to distinguish duplicate headings. Percent-encoded Japanese fragments are supported.
 
 ```sh
-dotnet tool update --global SharpDeps --version 2.1.0
+dotnet tool update --global SharpDeps --version 2.2.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v6.sqlite
 sharpdeps sync --check --index .sharpdeps/v6.sqlite
@@ -169,6 +171,12 @@ If an `inspect` response would exceed `maxChars`, SharpDeps shortens related mem
 
 Check `[stale-lines]` before citing a saved location. In trusted workspaces, `read` and `inspect` can locate an edited C# or Razor declaration. The `dirty-remapped` header means the source lines are current but callers still reflect the saved index. If the declaration is ambiguous or missing, sync before citing it.
 
+### Follow Markdown links
+
+Use `sharpdeps relations "#42" --edge-kind links_doc` or pass `{"symbol":"#42","edgeKinds":["links_doc"]}` to MCP `relations`. Replace `#42` with a section ID from `locate`. A link points to a document, or to a section when the URL includes a matching fragment. `inspect` and shortest paths (`--to`) include these links. Impact queries skip them, so a table of contents cannot spread a code change across every note.
+
+Write `OrderStore.SaveAsync` in an inline code span to suggest a match. To check the name, declare it in YAML as `sharpdeps: { symbols: [OrderStore.SaveAsync] }`. A short name can match nested or generic types. Use the full name or a documentation ID to distinguish candidates.
+
 ### Check architecture and documentation
 
 Run `sharpdeps check` for all four checks. The CLI command `sharpdeps check-docs` and the MCP tool `check_docs` default to `docs` only. To check cycles and service lifetimes together, run `sharpdeps check --checks cycles,di` or pass `{"checks":["cycles","di"]}` to `check_docs`.
@@ -179,6 +187,10 @@ Run `sharpdeps check` for all four checks. The CLI command `sharpdeps check-docs
 | `cycles` | `cycle_project` and `cycle_namespace` show a dependency loop. The suggested cut has the fewest references within the component. |
 | `di` | `di_captive_dependency` flags singleton or hosted services that directly capture a scoped service. `di_unregistered_interface` flags an injected interface with no indexed registration. |
 | `routes` | `unlinked_route` and `unlinked_options` identify routes and bound options types with no indexed Markdown reference. |
+
+An `index.md` file with a nonempty string such as `okf_version: "0.3"` in its YAML front matter defines an OKF bundle root. Within that bundle, `/wiki/orders.md#save` starts at the nearest root. Outside bundles, SharpDeps skips site-root links. It never fetches remote URLs.
+
+By default, `check-docs` skips `raw/` and `archive/` directly under each bundle root. To check source notes, use `sharpdeps check-docs --path-prefix knowledge/raw/` or MCP `{"pathPrefix":"knowledge/raw/"}`. To exclude other paths, repeat `--exclude-prefix` on `check-docs` or `check`, or pass `{"excludePrefixes":["drafts/","legacy/"]}` to `check_docs`. These workspace-relative prefixes filter documentation and route findings. Cycles and DI checks cover the workspace. The index still includes excluded files.
 
 The DI check uses saved registration and injection sites. Verify runtime conditions and service keys before changing a lifetime. The report lists up to 100 findings and counts all matches.
 

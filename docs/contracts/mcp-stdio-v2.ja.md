@@ -1,4 +1,4 @@
-# SharpDeps 2.1 の MCP stdio の照会仕様
+# SharpDeps 2.2 の MCP stdio の照会仕様
 
 ## 接続と入力
 
@@ -32,12 +32,12 @@
 | `relations` | `symbol` | `mode`、`direction`、`edgeKinds`、`depth`（1 または 2）、`to`、`includeTests`、`limit`（既定 50） |
 | `relations` による影響調査 | `mode:"impact"` と、`symbol`、`symbols`（1～64 件）、`gitDiff`（1～256 文字、信頼済みの環境のみ）のいずれか 1 つ | `limit`（各項目 1～256 件） |
 | `read` | `targets` 1～8 件 | `startLine`、`endLine`、`includeGenerated`、`maxChars`（既定 8000） |
-| `check_docs` | なし | `checks` は `docs`、`cycles`、`di`、`routes` から 1～4 件の配列（既定は `["docs"]`）。`pathPrefix`、`checkUnlinkedPublicTypes` |
+| `check_docs` | なし | `checks` は `docs`、`cycles`、`di`、`routes` から 1～4 件の配列（既定は `["docs"]`）。`pathPrefix`、`excludePrefixes`（各 1～1024 文字の文字列を 1～64 件）、`checkUnlinkedPublicTypes` |
 | `sync` | なし | `full`、`checkOnly` |
 
 `inspect` の `facets` は関係の種類ごとの件数です。`impl_bridge` には上位 4 件の実装先と DI 登録が表示され、5 件以上ある場合は残りの件数も分かります。実装型から調べるときは `calls_via_interface` でインターフェイス経由の呼び出しを確認できます。
 
-`relations` の既定の動作は近傍探索（`neighbors`）です。`to` に到達先を指定すると最短経路（`shortest_path`）を双方向に最大 8 ホップまで探索します。`edgeKinds` には `implements`、`binds_options`、`calls_js`、`serializes_polymorphic`、`persists_entity` などを配列で指定できます。
+`relations` の既定の動作は近傍探索（`neighbors`）です。`to` に到達先を指定すると最短経路（`shortest_path`）を双方向に最大 8 ホップまで探索します。`edgeKinds` には `implements`、`binds_options`、`calls_js`、`serializes_polymorphic`、`persists_entity`、`links_doc` などを 1～27 件の配列で指定できます。文書間のリンクをたどるには `{"symbol":"#42","edgeKinds":["links_doc"]}` のように指定します。影響調査では `links_doc` をたどりません。
 
 `includeDiagnostics: true` は、同期前に保存した C# の宣言をディスクから読み、保存済みのコンパイル情報を使って調べます。索引は変更しません。`dirty_diagnostics` はエラーと警告を合わせて最大 20 件、`+calls` と `-calls` は呼び出し先の増減を示します。コンパイル情報を読み込んだ後、診断と比較に 500 ミリ秒を超えると `QUERY_TIMEOUT` を返します。
 

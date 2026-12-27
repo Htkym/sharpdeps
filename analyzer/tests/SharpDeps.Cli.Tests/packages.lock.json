@@ -179,11 +179,6 @@
           "SQLitePCLRaw.core": "3.0.5"
         }
       },
-      "Syntamark": {
-        "type": "Transitive",
-        "resolved": "4.0.1",
-        "contentHash": "dMashh+TX6fspQI9FBIGQmYiu+HYHzqXgPn/pLynqMpLaLAFvba3LOMSWRg+1JuhnzKOEMRp7cyfBkCH6EXDpA=="
-      },
       "System.Composition": {
         "type": "Transitive",
         "resolved": "10.0.10",
@@ -328,7 +323,7 @@
         "dependencies": {
           "SharpDeps.Analysis.Contracts": "[1.0.0, )",
           "SharpDeps.Analysis.Core": "[1.0.0, )",
-          "Syntamark": "[4.0.1, 4.0.1]"
+          "Syntamark": "[4.0.2, 4.0.2]"
         }
       },
       "sharpdeps.analysis.roslyn": {
@@ -406,6 +401,12 @@
           "SQLitePCLRaw.bundle_e_sqlite3": "3.0.5",
           "SQLitePCLRaw.core": "3.0.5"
         }
+      },
+      "Syntamark": {
+        "type": "CentralTransitive",
+        "requested": "[4.0.2, 4.0.2]",
+        "resolved": "4.0.2",
+        "contentHash": "2bSJ+XLrHL9kg8KYhMC5z5kHK+M0PfcVH3sLIEgRpc3WRfvrkX014fl628lfHPDGl+f9Y5x2d3CqT7fMrkbNMw=="
       }
     }
   }

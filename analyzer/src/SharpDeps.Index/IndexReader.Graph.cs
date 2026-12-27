@@ -184,7 +184,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
     {
         foreach (var target in Sids("""
             SELECT e.dst_sid FROM edges e LEFT JOIN symbols s ON e.dst_sid=s.sid
-            WHERE e.src_sid=$sid AND e.kind_id IN (16,17) AND ($tests OR s.is_test=0 OR s.sid IS NULL)
+            WHERE e.src_sid=$sid AND e.kind_id IN (16,17,27) AND ($tests OR s.is_test=0 OR s.sid IS NULL)
             ORDER BY e.dst_sid,e.kind_id LIMIT 5
             """, ("$sid",sid), ("$tests", Flag("includeTests"))))
             output.AppendLine($"  -> {Summary(Get(target))}");
@@ -356,7 +356,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         }
         foreach (var pair in Members(sid).SelectMany(id => Graph.Adjacent(id).Select(e => (id,e)))
             .Where(x => x.e.Kind is < 18 or >= 23 && Visible(x.e) && !(symbol.Kind == "interface" && x.id == sid && x.e.Kind == 1))
-            .OrderByDescending(x => x.e.Kind is 16 or 17)
+            .OrderByDescending(x => x.e.Kind is 16 or 17 or 27)
             .ThenByDescending(x => x.e.Hits).Take(12)) Show(pair.e,pair.id);
     }
 
@@ -642,16 +642,21 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
 
     private void CheckDocs()
     {
-        var prefix = Text("pathPrefix");
+        var prefix = Text("pathPrefix").Replace('\\','/');
+        var excluded = Terms("excludePrefixes").Select(value => value.Replace('\\','/')).ToArray();
         var checks = Terms("checks").ToHashSet(StringComparer.Ordinal);
-        var issues = checks.Count == 0 || checks.Contains("docs") ? DocumentationIssues(prefix) : 0;
-        foreach (var issue in ArchitectureChecker.Check(reader, checks, prefix, token))
+        var issues = checks.Count == 0 || checks.Contains("docs") ? DocumentationIssues(prefix, excluded) : 0;
+        foreach (var issue in ArchitectureChecker.Check(reader, checks, prefix, excluded, token))
             if (++issues <= 100) output.AppendLine(issue);
         output.AppendLine($"issues: {issues}");
     }
 
-    private int DocumentationIssues(string prefix)
+    private int DocumentationIssues(string prefix, string[] excluded)
     {
+        var omit = reader.BundleRoots.SelectMany(path => new[] { path + "raw/", path + "archive/" })
+            .Where(path => prefix != path[..^1] && !prefix.StartsWith(path, StringComparison.Ordinal))
+            .Concat(excluded).ToArray();
+        bool Skip(string path) => omit.Any(p => path.StartsWith(p, StringComparison.Ordinal));
         using var command = reader.Command("""
             SELECT path,line,raw_target,status FROM doc_links d JOIN all_files f ON d.doc_file_id=f.file_id
             WHERE d.status<>1 AND instr(path,$prefix)=1 ORDER BY path,line
@@ -661,13 +666,14 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         while (rows.Read())
         {
             token.ThrowIfCancellationRequested();
+            if (Skip(rows.GetString(0))) continue;
             var name = rows.GetInt32(3) == 2 ? "broken_link" : "unresolved_symbol";
             if (++issues <= 100) output.AppendLine($"{name} {rows.GetString(0)}:{rows.GetInt32(1)} {rows.GetString(2)}");
         }
         if (Flag("checkUnlinkedPublicTypes"))
             foreach (var id in JsonSerializer.Deserialize<int[]>((string)reader.Meta("public_types"))!)
                 if (!Graph.Adjacent(id,"incoming").Any(e => e.Kind is 16 or 17) && Allowed(Get(id)) &&
-                    Get(id).Path.StartsWith(prefix,StringComparison.Ordinal) && ++issues <= 100)
+                    Get(id).Path.StartsWith(prefix,StringComparison.Ordinal) && !Skip(Get(id).Path) && ++issues <= 100)
                     output.AppendLine($"unlinked {Get(id)}");
         return issues;
     }

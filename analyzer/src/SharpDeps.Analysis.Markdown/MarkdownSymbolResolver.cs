@@ -422,6 +422,8 @@ public static partial class MarkdownSymbolResolver
                 token.ThrowIfCancellationRequested();
                 yield return (symbol.ShortName, symbol);
                 if (symbol.FullName != symbol.ShortName) yield return (symbol.FullName, symbol);
+                foreach (var key in SymbolNameFilter.QualifiedMemberKeys(symbol.FullName, symbol.ShortName, symbol.Namespace))
+                    yield return (key, symbol);
                 if (symbol.DocumentationId is { } doc) yield return (doc, symbol);
                 if (symbol.SourceId is { } source) yield return (source, symbol);
                 yield return (symbol.NodeId, symbol);
@@ -451,7 +453,8 @@ public static partial class MarkdownSymbolResolver
             "auto" when mention.Token != token => candidates.Where(s => s.FullName == token),
             _ when token?.StartsWith("hsym_", StringComparison.Ordinal) == true => candidates.Where(s => s.NodeId == token),
             _ when token is { Length: > 2 } && token[1] == ':' => candidates.Where(s => s.DocumentationId == token),
-            _ => candidates.Where(s => s.FullName == token || s.ShortName == token),
+            _ => candidates.Where(s => s.FullName == token || s.ShortName == token ||
+                SymbolNameFilter.QualifiedMemberKeys(s.FullName, s.ShortName, s.Namespace).Contains(token)),
         };
         // Filter occurrences before deduplicating their logical identity; two TFMs are not two symbols.
         var ids = candidates.Select(s => s.NodeId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();

@@ -26,8 +26,10 @@ public static class MarkdownIdentityMatcher
     {
         ArgumentNullException.ThrowIfNull(facts);
         MarkdownRuntimePin.RequireFacts(facts);
-        return facts.Status == MarkdownParseStatus.Complete
-            && facts.Coverage.RawPositions == MarkdownCoverageState.Complete;
+        return facts.Status != MarkdownParseStatus.Failed
+            && facts.Coverage.RawPositions == MarkdownCoverageState.Complete
+            && facts.FrontMatter.State is not (MarkdownFrontMatterState.Invalid or MarkdownFrontMatterState.Unterminated)
+            && !facts.Diagnostics.Any(d => d.Origin is "input" or "resource" or "frontmatter");
     }
 
     public static IReadOnlyList<MarkdownDocumentMatch> MatchDocuments(IReadOnlyList<MarkdownDocumentIdentity> previous,

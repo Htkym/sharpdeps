@@ -1,4 +1,4 @@
-# SharpDeps 2.1 — .NET の C# コード検索、呼び出し関係と変更影響の分析
+# SharpDeps 2.2 — .NET の C# コード検索、呼び出し関係と変更影響の分析
 
 [English](README.md) · [NuGet](https://www.nuget.org/packages/SharpDeps) · [VS Code](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) · [CLI と MCP](docs/mcp.ja.md) · [変更履歴](CHANGELOG.md)
 
@@ -20,15 +20,15 @@ SharpDeps は、開発者と AI コーディングエージェントがローカ
 NuGet から新規に導入する場合は、ワークスペースのルートで次のコマンドを実行します。`Shop.slnx` は対象のソリューションかプロジェクトに置き換えてください。
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.1.0
+dotnet tool install --global SharpDeps --version 2.2.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps sync --check
 ```
 
-**旧版からの更新**　2.0.0 の索引はそのまま開けます。それ以前のスキーマでは `sharpdeps sync --trusted --upgrade` で旧索引を退避して再構築します。[移行手順](docs/mcp.ja.md#旧版からの移行)
+**旧版からの更新**　2.0 または 2.1 の索引は、元の設定で `sharpdeps sync --trusted` を一度実行して更新します。それ以前のスキーマでは `sharpdeps sync --trusted --upgrade` で旧索引を退避して再構築します。[移行手順](docs/mcp.ja.md#旧版からの移行)
 
-SDK と索引の状態は `sharpdeps doctor` で確認できます。依存関係の復元前でも、Markdown と C# の宣言を `Partial` として保存できます。CI で完全な解析を必須にするには、同期時に `--require-complete` を付けます。
+SDK と索引の状態は `sharpdeps doctor` で確認できます。依存関係の復元前でも、Markdown と C# の宣言を `Partial` として保存できます。CI では `sharpdeps sync --trusted --require-complete` で C# の意味解析と Markdown の構造を確認し、続けて `sharpdeps check-docs` を実行します。
 
 | 目的 | コマンド |
 | --- | --- |
@@ -51,7 +51,7 @@ SDK と索引の状態は `sharpdeps doctor` で確認できます。依存関�
 }
 ```
 
-Codex では `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"` で登録できます。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.1.0 --yes -- mcp --root "/path/to/workspace"` を使います。Skills over MCP 対応のクライアントは、サーバーから `sharpdeps-query` を読み込めます。
+Codex では `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"` で登録できます。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.2.0 --yes -- mcp --root "/path/to/workspace"` を使います。Skills over MCP 対応のクライアントは、サーバーから `sharpdeps-query` を読み込めます。
 
 `--trusted` を追加すると、ソースを読めるようになり、条件を満たす索引は自動で更新されます。ファイルを保存したときにプロジェクトのコードが実行される場合があります。エージェントからもビルドを要求できるようにする場合だけ、さらに `--allow-mutations` を追加します。[接続と権限](docs/mcp.ja.md#mcp-サーバーを接続する)
 
@@ -67,6 +67,8 @@ Codex では `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspac
 | どのテスト、ルート、文書に影響するか | `relations` | `{"mode":"impact","symbols":["IDraftService.SaveAsync","Drafts.cs"]}` |
 | ソースの該当行を確認したい | `read` | `{"targets":["LayoutEditor.SaveDraft"]}` |
 | どのリンクや明示的なシンボル参照が切れているか | `check_docs` | `{"pathPrefix":"docs/"}` |
+
+knowledge-compiler などで作った Open Knowledge Format（OKF）v0.3 のノートは、`sharpdeps check-docs` で C# の宣言との整合性を確認できます。コードの変更がどのノートに影響するかは `relations --impact` で調べます。LithoSharp でノートと .NET API リファレンスを一緒に公開する手順は、[連携ガイド](https://htkym.github.io/lithosharp/reference/ja/knowledge-network/)を参照してください。
 
 AI に調査を依頼するときは、根拠となるファイル名と行番号、索引の鮮度、結果の省略の有無も尋ねてください。`dirty-remapped` は宣言の位置を現在のファイルで確認した印です。呼び出し元は前回の同期時点の情報です。[引数と制限](docs/mcp.ja.md#照会の例)
 

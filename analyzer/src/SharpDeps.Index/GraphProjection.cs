@@ -36,7 +36,7 @@ internal static class GraphProjection
         "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client",
         "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service",
         "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute",
-        "binds_options", "calls_js", "serializes_polymorphic", "persists_entity"];
+        "binds_options", "calls_js", "serializes_polymorphic", "persists_entity", "links_doc"];
 
     private static class EdgeIds
     {
@@ -149,7 +149,7 @@ internal static class GraphProjection
             .ToDictionary(n => n.Id, n => n.Name.EndsWith("Tests", StringComparison.OrdinalIgnoreCase)
                 || n.Name.EndsWith(".Test", StringComparison.OrdinalIgnoreCase));
         var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        var headings = new Dictionary<string, HashSet<string>>(pathComparer);
+        var documents = new Dictionary<int, Dictionary<string, int>>();
         var targets = graph.Edges.Where(e => e.Kind is "documents_symbol" or "mentions_symbol")
             .ToLookup(e => e.SourceNodeId);
         var priorDocs = markdownOnly ? prior!.Graph.Nodes.Where(n =>
@@ -236,6 +236,13 @@ internal static class GraphProjection
             ids.Add(node.Id, sid);
             var isDocument = files[primary.Source].Kind == "markdown";
             if (isDocument) documentIds.Add(node.Id);
+            if (node.Kind == HarnessNodeKind.Document || node.Kind == HarnessNodeKind.Section && node.Anchor != null)
+            {
+                var file = fileIds[primary.Source];
+                if (!documents.TryGetValue(file, out var routes))
+                    documents[file] = routes = new(StringComparer.Ordinal);
+                routes.TryAdd(node.Anchor ?? "", sid);
+            }
             if (!isDocument && (metadata is not { Heading.Length: 0, Body.Length: 0 } ||
                 metadata.Name != (kind <= 5 ? fullName : name))) recoverable = false;
             if (kind <= 5 && metadata?.IsPublic == true) publicTypes.Add(sid);
@@ -294,9 +301,6 @@ internal static class GraphProjection
         int Role(Position pos) => pos.Path.EndsWith(".razor",StringComparison.OrdinalIgnoreCase) ? 1 :
             pos.Path.EndsWith(".razor.cs",StringComparison.OrdinalIgnoreCase) ? 2 :
             files[pos.Source].IsStored ? 4 : 3;
-        foreach (var group in graph.Nodes.Where(n => n.Anchor != null && n.Location?.RawSpan != null)
-                     .GroupBy(n => files[n.Location!.SourceId].RelativePath))
-            headings[group.Key] = group.Select(n => n.Anchor!).ToHashSet(StringComparer.Ordinal);
         var edges = new Dictionary<(int Source,int Target,int Kind),(int File,int Line,int Hits,int Certainty)>(
             Math.Min(graph.Edges.Count, ids.Count * 4));
         var links = new List<(int Site, int Line, string Target, int Kind, int? File, int? Symbol, int Status)>();
@@ -333,15 +337,17 @@ internal static class GraphProjection
         if (snapshot.Partition?.Retained.Count > 0)
         {
             using var command = query("""
-                SELECT d.rowid, f.path, d.raw_target, d.resolved_file_id, d.status
-                FROM doc_links d JOIN files f ON f.file_id=d.doc_file_id WHERE d.link_kind=1
+                SELECT d.rowid, f.path, d.raw_target, d.resolved_file_id, d.status, d.resolved_sid AS owner_sid, d.doc_file_id, d.line
+                FROM doc_links d JOIN files f ON f.file_id=d.doc_file_id WHERE d.link_kind=1 AND d.resolved_sid IS NOT NULL
                 """);
             var updates = new List<(long Row, int? File, int Status)>();
             using (var rows = command.ExecuteReader())
                 while (rows.Read())
                 {
                     token.ThrowIfCancellationRequested();
-                    var issue = LinkIssue(rows.GetString(1), rows.GetString(2), out var file);
+                    var issue = LinkIssue(rows.GetString(1), rows.GetString(2), out var file, out var target);
+                    if (target != null)
+                        AddDocumentEdge(rows.GetInt32(5), target.Value, rows.GetInt32(6), rows.GetInt32(7));
                     var status = issue == null ? 1 : 2;
                     if (status != rows.GetInt32(4) || (rows.IsDBNull(3) ? (int?)null : rows.GetInt32(3)) != file)
                         updates.Add((rows.GetInt64(0), file, status));
@@ -383,10 +389,14 @@ internal static class GraphProjection
                 }
                 if (edge.Kind == "markdown-link")
                 {
-                    int? resolved = null;
+                    int? resolved = null, targetSid = null;
                     var link = nodes[edge.TargetNodeId].Name;
-                    var issue = edge.Certainty == HarnessCertainty.Unresolved ? "unresolved-reference" : LinkIssue(files[source].RelativePath,link,out resolved);
-                    Link(link, 1, resolved, null, issue == null ? 1 : 2);
+                    var unresolved = edge.Certainty == HarnessCertainty.Unresolved;
+                    var issue = unresolved ? "unresolved-reference" : LinkIssue(files[source].RelativePath, link, out resolved, out targetSid);
+                    var owner = !unresolved && ids.TryGetValue(edge.SourceNodeId, out var sid) ? sid : (int?)null;
+                    Link(link, 1, resolved, owner, issue == null ? 1 : 2);
+                    if (owner != null && targetSid != null) AddDocumentEdge(owner.Value, targetSid.Value, site, line);
+                    continue;
                 }
                 void Link(string raw, int kind, int? file, int? symbol, int status) =>
                     links.Add((site, line, raw, kind, file, symbol, status));
@@ -410,10 +420,11 @@ internal static class GraphProjection
                 edges[(owner,member,20)] = (fileIds[pos.Source],pos.First,1,1);
             }
         var retainedEdges = new HashSet<(int Source, int Target, int Kind)>();
-        if (!markdownOnly && changed != null)
+        if (changed != null && (!markdownOnly || snapshot.Partition?.Retained.Count > 0))
         {
             var removed = new List<(int Source, int Target, int Kind)>();
-            using (var command = query("SELECT src_sid,dst_sid,kind_id,site_file_id,first_line,hit_count,certainty FROM edges"))
+            using (var command = query("SELECT src_sid,dst_sid,kind_id,site_file_id,first_line,hit_count,certainty FROM edges" +
+                (markdownOnly ? " WHERE kind_id=27 AND site_file_id IN (SELECT file_id FROM files WHERE kind=3)" : "")))
             using (var rows = command.ExecuteReader())
             {
                 while (rows.Read())
@@ -496,28 +507,46 @@ internal static class GraphProjection
         insert("""
             WITH degree AS MATERIALIZED (
               SELECT dst_sid, COUNT(*) AS n FROM edges e JOIN symbols s ON s.sid=e.src_sid
-              WHERE s.is_test=0 AND e.kind_id NOT IN (16,17,20) AND e.certainty=1 GROUP BY dst_sid)
+              WHERE s.is_test=0 AND e.kind_id NOT IN (16,17,20,27) AND e.certainty=1 GROUP BY dst_sid)
             UPDATE symbols AS current SET in_degree=coalesce(d.n,0)
             FROM symbols AS s LEFT JOIN degree AS d ON d.dst_sid=s.sid
             WHERE current.sid=s.sid AND current.in_degree<>coalesce(d.n,0)
             """);
 
-        string? LinkIssue(string source,string target,out int? resolved)
+        void AddDocumentEdge(int from, int to, int file, int line)
+        {
+            if (from == to) return;
+            ref var prior = ref CollectionsMarshal.GetValueRefOrAddDefault(edges, (from, to, 27), out _);
+            prior = (file, prior.Hits == 0 ? line : Math.Min(line, prior.Line), prior.Hits+1, 1);
+        }
+
+        string? LinkIssue(string source, string target, out int? resolved, out int? targetSid)
         {
             resolved = null;
-            if (target.StartsWith('/') || Uri.TryCreate(target, UriKind.Absolute, out _)) return null;
+            targetSid = null;
+            string? bundle = null;
+            if (target.StartsWith('/'))
+            {
+                if (target.StartsWith("//", StringComparison.Ordinal)) return null;
+                bundle = snapshot.BundleRoots.FirstOrDefault(path => source.StartsWith(path, StringComparison.Ordinal));
+                if (bundle == null) return null;
+                target = target[1..];
+            }
+            else if (Uri.TryCreate(target, UriKind.Absolute, out _)) return null;
             var hash = target.IndexOf('#');
-            var path = Uri.UnescapeDataString((hash < 0 ? target : target[..hash]).Split('?')[0]);
-            if (path.Any(char.IsControl)) return "invalid-path";
+            var path = Uri.UnescapeDataString((hash < 0 ? target : target[..hash]).Split('?')[0]).Replace('\\','/');
+            if (path.Any(char.IsControl) || Path.IsPathRooted(path)) return "invalid-path";
             string relative;
             try
             {
-                relative = path.Length == 0 ? source : Path.GetRelativePath(root,
-                    Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source) ?? "",path),root)).Replace('\\','/');
+                relative = path.Length == 0 && bundle == null ? source : Path.GetRelativePath(root,
+                    Path.GetFullPath(Path.Combine(bundle ?? Path.GetDirectoryName(source) ?? "",path),root)).Replace('\\','/');
             }
             catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
             { return "invalid-path"; }
             if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith("../",StringComparison.Ordinal)) return "outside-workspace";
+            if (bundle != null && relative != bundle.TrimEnd('/') && !relative.StartsWith(bundle, StringComparison.Ordinal))
+                return "outside-bundle";
             if (!lookups.FilesByPath.TryGetValue(relative, out var file) || file.Deleted || !pathComparer.Equals(relative, file.RelativePath))
             {
                 var absolute = Path.Combine(root,relative);
@@ -528,18 +557,19 @@ internal static class GraphProjection
             else if (fileIds.TryGetValue(file.SourceId, out var id) || previous?.TryGetValue(":" + file.RelativePath, out id) == true)
                 resolved = id;
             else throw InvalidSnapshot("Missing target file ID.");
-            if (hash >= 0 && hash < target.Length - 1 && resolved != null && IsMarkdown(relative)
-                && !headings.ContainsKey(relative) && snapshot.Partition != null && !changed!.Contains(relative))
+            if (!IsMarkdown(relative)) return null;
+            var anchor = hash < 0 ? "" : Uri.UnescapeDataString(target[(hash+1)..]);
+            if (resolved == null) return anchor.Length == 0 ? null : "missing-heading";
+            if (!documents.TryGetValue(resolved.Value, out var routes) && snapshot.Partition != null && !changed!.Contains(relative))
             {
-                using var command = query("SELECT route FROM symbols WHERE file_id=$file AND kind=11 AND route IS NOT NULL");
+                using var command = query("SELECT route,sid FROM symbols WHERE file_id=$file AND (kind=10 OR kind=11 AND route IS NOT NULL)");
                 command.Parameters.AddWithValue("$file", resolved);
                 using var rows = command.ExecuteReader();
-                var slugs = headings[relative] = new(StringComparer.Ordinal);
-                while (rows.Read()) slugs.Add(rows.GetString(0));
+                documents[resolved.Value] = routes = new(StringComparer.Ordinal);
+                while (rows.Read()) routes.TryAdd(rows.IsDBNull(0) ? "" : rows.GetString(0), rows.GetInt32(1));
             }
-            if (hash >= 0 && hash < target.Length - 1 && IsMarkdown(relative)
-                && (!headings.TryGetValue(relative,out var anchors) || !anchors.Contains(Uri.UnescapeDataString(target[(hash+1)..]))))
-                return "missing-heading";
+            if (routes != null && routes.TryGetValue(anchor, out var destination)) targetSid = destination;
+            else if (anchor.Length > 0) return "missing-heading";
             return null;
         }
 
@@ -597,7 +627,7 @@ internal static class GraphProjection
             if (!ids.TryGetValue(id, out var sid)) continue;
             token.ThrowIfCancellationRequested();
             Degree(-1);
-            execute("DELETE FROM edges WHERE src_sid=$src AND site_file_id=$file AND kind_id NOT IN (16,17,20)",
+            execute("DELETE FROM edges WHERE src_sid=$src AND site_file_id=$file AND kind_id NOT IN (16,17,20,27)",
                 ("$src",sid), ("$file",file));
             foreach (var ((from,to,kind),row) in bySource[sid])
                 execute("INSERT INTO edges VALUES($src,$dst,$kind,$site,$line,$hits,$certainty)",
@@ -607,7 +637,7 @@ internal static class GraphProjection
             void Degree(int change) => execute("""
                 UPDATE symbols SET in_degree=in_degree+$change*affected.n FROM (
                     SELECT dst_sid,count(*) AS n FROM edges e JOIN symbols s ON s.sid=e.src_sid
-                    WHERE src_sid=$src AND site_file_id=$file AND e.certainty=1 AND e.kind_id NOT IN (16,17,20) AND s.is_test=0 GROUP BY dst_sid
+                    WHERE src_sid=$src AND site_file_id=$file AND e.certainty=1 AND e.kind_id NOT IN (16,17,20,27) AND s.is_test=0 GROUP BY dst_sid
                 ) affected WHERE symbols.sid=affected.dst_sid
                 """, ("$change",change), ("$src",sid), ("$file",file));
         }

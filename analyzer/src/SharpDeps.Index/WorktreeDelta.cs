@@ -99,8 +99,8 @@ public sealed partial class IndexReader
                     THEN 2 ELSE status END AS status FROM main.doc_links WHERE doc_file_id NOT IN (SELECT file_id FROM delta.tombstones)
                 UNION ALL SELECT * FROM delta.doc_links;
             CREATE TEMP VIEW generated_bodies AS SELECT * FROM main.generated_bodies UNION ALL SELECT * FROM delta.generated_bodies;
-            CREATE TEMP VIEW meta AS SELECT * FROM main.meta WHERE key NOT IN ('snapshot_id','state_epoch','csr_tests','public_types')
-                UNION ALL SELECT * FROM delta.meta WHERE key IN ('snapshot_id','state_epoch')
+            CREATE TEMP VIEW meta AS SELECT * FROM main.meta WHERE key NOT IN ('snapshot_id','state_epoch','csr_tests','public_types','okf_roots')
+                UNION ALL SELECT * FROM delta.meta WHERE key IN ('snapshot_id','state_epoch','okf_roots')
                 UNION ALL SELECT 'public_types', json_group_array(value) FROM (
                     SELECT value FROM json_each((SELECT value FROM main.meta WHERE key='public_types'))
                     WHERE value NOT IN (SELECT sid FROM masked_symbols) AND value NOT IN (SELECT sid FROM delta.symbols)
@@ -124,11 +124,11 @@ public sealed partial class IndexReader
                 throw BaseChanged();
             return merged;
         }
-        var saved = queryOnly ? ReadSnapshot(false, false, token, queryOnly: true) : Snapshot(token);
+        var saved = ReadMap(queryOnly, token);
         if (path == null || !File.Exists(path)) return saved;
         using var reader = OpenSaved(path, saved.Graph.WorkspaceId, token);
         if (reader.OverlayBase() != saved.Graph.SnapshotId) throw BaseChanged();
-        var added = queryOnly ? reader.ReadSnapshot(false, false, token, queryOnly: true) : reader.Snapshot(token);
+        var added = reader.ReadMap(queryOnly, token);
         var masked = reader.Masked("main", token);
         var hidden = saved.Files.Where(f => masked.Contains(f.RelativePath)).Select(f => f.SourceId).ToHashSet();
         bool Live(HarnessLocation? location) => location == null || !hidden.Contains(location.SourceId);
@@ -170,5 +170,29 @@ public sealed partial class IndexReader
             },
             Files = saved.Files.Where(f => !masked.Contains(f.RelativePath)).Concat(added.Files).ToArray()
         };
+    }
+
+    private IndexSnapshot ReadMap(bool queryOnly, CancellationToken token)
+    {
+        var saved = queryOnly ? ReadSnapshot(false, false, token, queryOnly: true) : Snapshot(token);
+        if (saved.Documents.Count == 0) return saved;
+        using var command = Command("""
+            SELECT src.node_id,dst.node_id FROM edges e
+            JOIN exact_catalog src ON src.sid=e.src_sid JOIN exact_catalog dst ON dst.sid=e.dst_sid
+            WHERE e.kind_id=27 AND e.site_file_id IN (SELECT file_id FROM files WHERE kind=3)
+            """);
+        using var rows = command.ExecuteReader();
+        var documents = saved.Graph.Nodes.Where(n => n.Kind is HarnessNodeKind.Document or HarnessNodeKind.Section)
+            .ToDictionary(n => n.Id);
+        var links = new List<HarnessEdge>();
+        while (ReadRow(rows, token))
+        {
+            var from = rows.GetString(0);
+            var to = rows.GetString(1);
+            if (!documents.TryGetValue(from, out var owner) || !documents.ContainsKey(to)) throw Invalid();
+            links.Add(new($"links_doc:{from}:{to}", from, to, null, null, null, "links_doc",
+                HarnessCertainty.Resolved, "SharpDeps.Index", owner.Location));
+        }
+        return links.Count == 0 ? saved : saved with { Graph = saved.Graph with { Edges = [.. saved.Graph.Edges, .. links] } };
     }
 }

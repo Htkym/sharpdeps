@@ -1,4 +1,4 @@
-# SharpDeps 2.1 documentation · ドキュメント一覧
+# SharpDeps 2.2 documentation · ドキュメント一覧
 
 [English README](../README.md) · [日本語 README](../README.ja.md) · [Release notes / 変更履歴](../CHANGELOG.md)
 
@@ -11,7 +11,7 @@ CLI、MCP サーバー、VS Code 拡張機能で同じワークスペースの�
 | Task | English | 日本語 |
 | --- | --- | --- |
 | Installation | [Install and sync](mcp.md#create-a-saved-index) | [導入と初回同期](mcp.ja.md) |
-| Migration | [Upgrade to SharpDeps 2.1](mcp.md#upgrade-to-sharpdeps-21) | [旧版からの移行](mcp.ja.md#旧版からの移行) |
+| Migration | [Upgrade to SharpDeps 2.2](mcp.md#upgrade-to-sharpdeps-22) | [旧版からの移行](mcp.ja.md#旧版からの移行) |
 | AI clients | [Connect MCP](mcp.md#connect-the-mcp-server) | [MCP クライアントの接続](mcp.ja.md#mcp-サーバーを接続する) |
 | Agent instructions | [Bundled skill](../skills/sharpdeps-query/SKILL.md) | [同梱スキル](../skills/sharpdeps-query/SKILL.ja.md) |
 | Changed code | [Impact and test selection](mcp.md#select-tests-after-an-edit) | [変更後のテスト選択](mcp.ja.md#変更後に実行するテストを選ぶ) |
@@ -20,7 +20,7 @@ CLI、MCP サーバー、VS Code 拡張機能で同じワークスペースの�
 
 ## Contracts · 実装仕様
 
-The numbers in contract filenames identify individual formats or document series. SharpDeps 2.1 uses SQLite schema 6, graph JSON version 2 and VS Code export JSON version 1.
+The numbers in contract filenames identify individual formats or document series. SharpDeps 2.2 uses SQLite schema 6, graph JSON version 2 and VS Code export JSON version 1.
 
 ファイル名の版は各形式や文書の系列を示します。製品の版とは別に、SQLite のスキーマ、グラフ JSON、VS Code の出力形式を管理します。
 

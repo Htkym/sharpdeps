@@ -285,7 +285,7 @@ internal static class FixedQueryReplay
             var flag = property.Name switch
             {
                 "queries" => "query", "targets" => "target",
-                "edgeKinds" => "edge-kind", _ => JsonNamingPolicy.KebabCaseLower.ConvertName(property.Name)
+                "edgeKinds" => "edge-kind", "excludePrefixes" => "exclude-prefix", _ => JsonNamingPolicy.KebabCaseLower.ConvertName(property.Name)
             };
             if (property.Value.ValueKind == JsonValueKind.False) continue;
             if (property.Value.ValueKind == JsonValueKind.True) arguments.Add("--" + flag);

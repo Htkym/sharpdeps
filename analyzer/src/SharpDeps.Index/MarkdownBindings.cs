@@ -31,11 +31,13 @@ internal static class MarkdownBindings
         }
     }
 
-    private static IEnumerable<string> Keys(IndexReuseSymbol symbol)
+    internal static IEnumerable<string> Keys(IndexReuseSymbol symbol)
     {
         yield return symbol.NodeId;
         yield return symbol.FullName;
         if (symbol.ShortName != symbol.FullName) yield return symbol.ShortName;
+        foreach (var key in SymbolNameFilter.QualifiedMemberKeys(symbol.FullName, symbol.ShortName, symbol.Namespace))
+            yield return key;
         if (symbol.DocumentationId != null) yield return symbol.DocumentationId;
         if (symbol.SourceId != null) yield return symbol.SourceId;
     }

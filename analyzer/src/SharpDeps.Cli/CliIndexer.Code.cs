@@ -739,12 +739,12 @@ public static partial class CliIndexer
         var workspaceUuid = Guid.ParseExact(graph.WorkspaceId[3..], "N");
         var result = new List<MarkdownSymbolCandidate>();
         foreach (var type in index.Types)
-            Add(type.Id, type.FullName, type.Name, type.DocumentationId, type.NamespaceId is { } ns ? namespaces.GetValueOrDefault(ns) : null);
+            Add(type.Id, type.FullName, type.Name, type.DocumentationId, type.NamespaceId is { } ns ? namespaces.GetValueOrDefault(ns) : "");
         foreach (var member in index.Members)
         {
             var type = types[member.TypeId];
             Add(member.Id, type.FullName + "." + member.Name, member.Name, member.DocumentationId,
-                type.NamespaceId is { } ns ? namespaces.GetValueOrDefault(ns) : null);
+                type.NamespaceId is { } ns ? namespaces.GetValueOrDefault(ns) : "");
         }
 
         (string Legacy, string Assembly, string Signature, string Name)? previous = null;
