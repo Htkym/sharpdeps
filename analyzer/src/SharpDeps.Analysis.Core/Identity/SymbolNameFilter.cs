@@ -4,23 +4,23 @@ internal static class SymbolNameFilter
 {
     internal static IEnumerable<string> QualifiedMemberKeys(string fullName, string shortName, string? ns)
     {
-        if (fullName == shortName || string.IsNullOrEmpty(ns) || fullName.Length <= ns.Length ||
-            fullName[ns.Length] != '.' || !fullName.StartsWith(ns, StringComparison.Ordinal)) yield break;
-        if (fullName.AsSpan(ns.Length + 1).SequenceEqual(shortName)) yield break;
-        var relative = fullName[(ns.Length + 1)..];
+        if (fullName == shortName || ns == null) yield break;
+        if (ns.Length > 0 && (fullName.Length <= ns.Length || fullName[ns.Length] != '.' ||
+            !fullName.StartsWith(ns, StringComparison.Ordinal))) yield break;
+        var start = ns.Length == 0 ? 0 : ns.Length + 1;
+        if (fullName.AsSpan(start).SequenceEqual(shortName)) yield break;
         var depth = 0;
-        var start = 0;
-        var lastGeneric = relative.LastIndexOf('<');
-        var simple = lastGeneric >= 0 ? new System.Text.StringBuilder(relative.Length) : null;
-        for (var i = 0; i < relative.Length; i++)
+        var lastGeneric = fullName.LastIndexOf('<');
+        var simple = lastGeneric >= 0 ? new System.Text.StringBuilder(fullName.Length - start) : null;
+        for (var i = start; i < fullName.Length; i++)
         {
-            if (relative[i] == '<') depth++;
-            else if (relative[i] == '>') depth--;
+            if (fullName[i] == '<') depth++;
+            else if (fullName[i] == '>') depth--;
             else if (depth == 0)
             {
-                simple?.Append(relative[i]);
-                if (relative[i] != '.') continue;
-                if (simple == null || start < lastGeneric) yield return relative[start..];
+                simple?.Append(fullName[i]);
+                if (fullName[i] != '.') continue;
+                if (start > 0 && (simple == null || start < lastGeneric)) yield return fullName[start..];
                 start = i + 1;
             }
         }

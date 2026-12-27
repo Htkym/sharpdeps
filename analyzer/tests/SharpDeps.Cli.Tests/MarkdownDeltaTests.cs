@@ -664,6 +664,10 @@ public sealed partial class IncrementalSyncTests
     public async Task MemberBindingsMatchAcrossFullAndMarkdownOnlySync()
     {
         File.WriteAllText(LibrarySourcePath, "public static class Library { public static int Number; public static int Read() => 0; }");
+        File.WriteAllText(Path.Combine(Root, "App/Global.cs"), """
+            public class Box<T> { public void Pack() {} }
+            public class Envelope { public class Row { public void Commit() {} } }
+            """);
         File.WriteAllText(Path.Combine(Root, "App/Stores.cs"), """
             namespace Shop.Orders;
             public class OrderStore { public void SaveAsync() {} }
@@ -673,10 +677,10 @@ public sealed partial class IncrementalSyncTests
         var raw = """
             ---
             sharpdeps:
-              symbols: [OrderStore.SaveAsync, Inner.LoadAsync, Cache.Flush]
+              symbols: [OrderStore.SaveAsync, Inner.LoadAsync, Cache.Flush, Box.Pack, Row.Commit]
             ---
             # Usage
-            `OrderStore.SaveAsync` `Inner.LoadAsync` `Cache.Flush` `INFORMATION_SCHEMA.JOBS`
+            `OrderStore.SaveAsync` `Inner.LoadAsync` `Cache.Flush` `Box.Pack` `Row.Commit` `INFORMATION_SCHEMA.JOBS`
             """;
         File.WriteAllText(GuidePath, raw);
         using var writer = await RestoreAndOpenWriterAsync();
@@ -690,9 +694,9 @@ public sealed partial class IncrementalSyncTests
 
         void Check(IndexSnapshot snapshot)
         {
-            foreach (var method in new[] { "SaveAsync", "LoadAsync", "Flush" })
+            foreach (var method in new[] { "SaveAsync", "LoadAsync", "Flush", "Pack", "Commit" })
             {
-                var target = Assert.Single(initial.Snapshot.Catalog, s => s.ShortName == method && s.Namespace == "Shop.Orders");
+                var target = Assert.Single(initial.Snapshot.Catalog, s => s.ShortName == method && s.Project == "App/App.csproj");
                 var bindings = snapshot.Graph.Edges.Where(e => e.TargetNodeId == target.NodeId)
                     .Select(e => (e.Kind, e.Origin, e.Certainty)).ToArray();
                 Assert.Contains(("documents_symbol", "ExplicitMetadata", HarnessCertainty.Resolved), bindings);
