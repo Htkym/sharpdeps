@@ -445,8 +445,12 @@ public sealed class CliMarkdownInputTests
             ---
             # Orders
             Save the order.[^design] See [overview](index.md).
+
+            > [!WARNING]+ Deprecated
+            > Use the new API.
             """);
         File.WriteAllText(Path.Combine(fixture.Root, "index.md"), "---\nokf_version: \"0.3\"\n---\n# Overview\n");
+        File.WriteAllText(Path.Combine(fixture.Root, "log.md"), "## 2026-12-27\nUpdated documentation.");
         await fixture.Restore(token);
         using var output = new StringWriter();
         var exit = await CliApplication.RunAsync(["sync", "--root", fixture.Root, "--trusted", "--require-complete", "--json"],
@@ -456,6 +460,9 @@ public sealed class CliMarkdownInputTests
         var snapshot = saved.Snapshot(token);
         Assert.Contains(snapshot.Graph.Diagnostics!, d => d.Code == "markdown.parser-diagnostic.LMD031");
         Assert.Contains(snapshot.Graph.Nodes, n => n.Kind == HarnessNodeKind.Section && n.Name == "Orders");
+        var issues = IndexTools.Query(fixture.Root, fixture.Options.IndexPath, "check_docs",
+            JsonSerializer.SerializeToElement(new { workspaceUuid = fixture.Options.WorkspaceUuid }), cancellationToken: token);
+        Assert.Contains("issues: 0", issues);
     }
 
     [Fact]

@@ -271,7 +271,7 @@ internal sealed class CsrGraphCache
             foreach (var edge in edges)
             {
                 var kind = Kind(edge);
-                if (kind is 18 or 21 or 22) continue;
+                if (kind is 18 or 21 or 22 or 27) continue;
                 var src = Source(edge);
                 var dst = Target(edge);
                 next[dst] |= (byte)(mask[src] & 224);
@@ -464,7 +464,7 @@ internal sealed class CsrGraphCache
                                 if (kind is 1 or 3 or 11) Visit(other, false, kind != 11, resolved && edgeResolved);
                                 continue;
                             }
-                            if (side == 1 && other == id || kind is 18 or 21 or 22 ||
+                            if (side == 1 && other == id || kind is 18 or 21 or 22 or 27 ||
                                 viaImplementation && kind is 1 or 3) continue;
                             Visit(other, kind is 1 or 2 or 14 or 15 or >= 23,
                                 kind is >= 6 and <= 10 || viaImplementation && kind == 20, resolved && edgeResolved);

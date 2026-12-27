@@ -389,7 +389,11 @@ public sealed partial class IndexWriter : IDisposable
                 Meta("node_count", snapshot.TotalNodes);
                 Meta("edge_count", snapshot.TotalEdges);
                 Meta("options_hash", snapshot.OptionsHash ?? "");
-                if (!snapshot.ContentOnly) Meta("markdown_contract", graph.Markdown?.ContractVersion ?? "");
+                if (!snapshot.ContentOnly)
+                {
+                    Meta("markdown_contract", graph.Markdown?.ContractVersion ?? "");
+                    Meta("okf_roots", IndexJson.Text(snapshot.BundleRoots));
+                }
                 if (snapshot.TrackedKey is { } inputKey) Meta("tracked_inputs", inputKey);
                 else if (changed == null) Execute("DELETE FROM meta WHERE key='tracked_inputs'");
                 if (!markdownOnly || !ReferenceEquals(snapshot.ExternalInputs, previous!.ExternalInputs))

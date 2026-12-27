@@ -23,7 +23,8 @@ internal sealed partial class CliArguments
         foreach (var (option, property) in new[] { ("scope", "scope"),
             ("path-prefix", "pathPrefix"), ("direction", "direction"), ("to", "to") })
             if (Get(option) is { } value) input[property] = value;
-        foreach (var (option, property) in new[] { ("query", "queries"), ("target", "targets"), ("edge-kind", "edgeKinds") })
+        foreach (var (option, property) in new[] { ("query", "queries"), ("target", "targets"), ("edge-kind", "edgeKinds"),
+            ("exclude-prefix", "excludePrefixes") })
             if (Many(option) is { } items) input[property] = items;
         foreach (var (option, property) in new[] { ("limit", "limit"), ("depth", "depth"), ("max-chars", "maxChars"),
             ("start-line", "startLine"), ("end-line", "endLine") })

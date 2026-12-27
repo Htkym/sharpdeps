@@ -2,7 +2,7 @@ namespace SharpDeps.Index;
 
 internal static class ArchitectureChecker
 {
-    internal static IEnumerable<string> Check(IndexReader reader, HashSet<string> checks, string prefix, CancellationToken token)
+    internal static IEnumerable<string> Check(IndexReader reader, HashSet<string> checks, string prefix, string[] excluded, CancellationToken token)
     {
         if (checks.Contains("cycles"))
             foreach (var cycle in reader.ReadCycles(token))
@@ -14,10 +14,10 @@ internal static class ArchitectureChecker
         if (checks.Contains("di"))
             foreach (var issue in Dependencies(reader, token)) yield return issue;
         if (checks.Contains("routes"))
-            foreach (var issue in Routes(reader, prefix, token)) yield return issue;
+            foreach (var issue in Routes(reader, prefix, excluded, token)) yield return issue;
     }
 
-    private static IEnumerable<string> Routes(IndexReader reader, string prefix, CancellationToken token)
+    private static IEnumerable<string> Routes(IndexReader reader, string prefix, string[] excluded, CancellationToken token)
     {
         using var command = reader.Command("""
             SELECT s.kind,s.full_name,s.sid,f.path,s.start_line
@@ -31,6 +31,7 @@ internal static class ArchitectureChecker
         while (rows.Read())
         {
             token.ThrowIfCancellationRequested();
+            if (excluded.Any(p => rows.GetString(3).StartsWith(p, StringComparison.Ordinal))) continue;
             var diagnostic = rows.GetInt32(0) == 12 ? "unlinked_route" : "unlinked_options";
             yield return $"{diagnostic} {rows.GetString(1)} [#{rows.GetInt32(2)}] at {rows.GetString(3)}:{rows.GetInt32(4)}";
         }
