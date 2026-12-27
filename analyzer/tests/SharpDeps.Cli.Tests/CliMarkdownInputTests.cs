@@ -433,6 +433,32 @@ public sealed class CliMarkdownInputTests
     }
 
     [Fact]
+    public async Task StrictSyncPreservesSourceFootnoteDiagnosticsAndIndexesTheNote()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        File.WriteAllText(fixture.MarkdownPath, """
+            ---
+            sources:
+              - id: design
+                resource: https://example.com/design
+            ---
+            # Orders
+            Save the order.[^design] See [overview](index.md).
+            """);
+        File.WriteAllText(Path.Combine(fixture.Root, "index.md"), "---\nokf_version: \"0.3\"\n---\n# Overview\n");
+        await fixture.Restore(token);
+        using var output = new StringWriter();
+        var exit = await CliApplication.RunAsync(["sync", "--root", fixture.Root, "--trusted", "--require-complete", "--json"],
+            output, TextWriter.Null, token);
+        Assert.True(exit == 0, output.ToString());
+        using var saved = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, token);
+        var snapshot = saved.Snapshot(token);
+        Assert.Contains(snapshot.Graph.Diagnostics!, d => d.Code == "markdown.parser-diagnostic.LMD031");
+        Assert.Contains(snapshot.Graph.Nodes, n => n.Kind == HarnessNodeKind.Section && n.Name == "Orders");
+    }
+
+    [Fact]
     public async Task IncompleteUpdateRetainsTheCompleteDocumentAndReturnsActionableIpcError()
     {
         using var fixture = new Fixture();

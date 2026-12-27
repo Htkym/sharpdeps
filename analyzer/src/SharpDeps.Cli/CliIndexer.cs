@@ -238,6 +238,9 @@ public static partial class CliIndexer
             if (ContentUpdate != null)
                 return PreparePublication(ContentUpdate);
 
+            if (options.RequireComplete && graph.Coverage != HarnessCoverage.CompleteWithinScope)
+                throw new CliIndexException("CLI_SEMANTIC_LOAD_INCOMPLETE");
+
             var sourceNodes = manifest.Values.Where(input => input.File.Kind != "javascript" &&
                 (!markdownOnly || deltaPaths.Contains(input.File.RelativePath))).Select(input => new HarnessNode("cli-file:" + input.File.SourceId,
                 HarnessNodeKind.SourceFile, input.File.RelativePath,

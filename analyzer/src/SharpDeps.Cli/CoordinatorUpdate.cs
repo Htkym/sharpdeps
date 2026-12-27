@@ -107,13 +107,7 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
                 previous.Files, previous.Graph.Generation, previous.OptionsHash, previous.ExternalInputs, token) };
         try
         {
-            var build = await AnalyzeAsync(options,previous,full,directory,token);
-            if (options.RequireComplete && build.Snapshot.Graph.Coverage != HarnessCoverage.CompleteWithinScope)
-            {
-                build.DiscardPreparedState?.Invoke();
-                throw new CliIndexException("CLI_SEMANTIC_LOAD_INCOMPLETE");
-            }
-            return build;
+            return await AnalyzeAsync(options,previous,full,directory,token);
         }
         catch (Exception error) when (options.AllowSyntaxFallback &&
             (error is CliFailure { Code:"CLI_SDK_UNAVAILABLE" } or CliIndexException { Code:"CLI_TARGET_SDK_UNAVAILABLE" or "CLI_RESTORE_REQUIRED" }))
