@@ -557,6 +557,50 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task MemberBindingsMatchAcrossFullAndMarkdownOnlySync()
+    {
+        File.WriteAllText(LibrarySourcePath, "public static class Library { public static int Number; public static int Read() => 0; }");
+        File.WriteAllText(Path.Combine(Root, "App/Stores.cs"), """
+            namespace Shop.Orders;
+            public class OrderStore { public void SaveAsync() {} }
+            public class Outer<T> { public class Inner { public void LoadAsync() {} } }
+            public class Cache<T> { public void Flush() {} }
+            """);
+        var raw = """
+            ---
+            sharpdeps:
+              symbols: [OrderStore.SaveAsync, Inner.LoadAsync, Cache.Flush]
+            ---
+            # Usage
+            `OrderStore.SaveAsync` `Inner.LoadAsync` `Cache.Flush` `INFORMATION_SCHEMA.JOBS`
+            """;
+        File.WriteAllText(GuidePath, raw);
+        using var writer = await RestoreAndOpenWriterAsync();
+        var initial = await PublishInitialAsync(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        Check(initial.Snapshot);
+        File.WriteAllText(GuidePath, raw + "\n\nUpdated.");
+        await PublishAndAdoptAsync(writer, executor, delta => Assert.Equal("markdown-delta", delta.SyncMode));
+        using var reader = OpenReader(token);
+        Check(reader.Snapshot(token));
+
+        void Check(IndexSnapshot snapshot)
+        {
+            foreach (var method in new[] { "SaveAsync", "LoadAsync", "Flush" })
+            {
+                var target = Assert.Single(initial.Snapshot.Catalog, s => s.ShortName == method && s.Namespace == "Shop.Orders");
+                var bindings = snapshot.Graph.Edges.Where(e => e.TargetNodeId == target.NodeId)
+                    .Select(e => (e.Kind, e.Origin, e.Certainty)).ToArray();
+                Assert.Contains(("documents_symbol", "ExplicitMetadata", HarnessCertainty.Resolved), bindings);
+                Assert.Contains(("mentions_symbol", "InlineCode", HarnessCertainty.Candidate), bindings);
+            }
+            var issues = IndexTools.Query(Root, options.IndexPath, "check_docs",
+                JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid }), cancellationToken: token);
+            Assert.Contains("issues: 0", issues);
+        }
+    }
+
+    [Fact]
     public async Task ScopedBindingsAndRelativeLinksSurviveSeparateDocumentEdits()
     {
         var nested = Path.Combine(Directory.CreateDirectory(Path.Combine(Root, "Docs")).FullName, "Usage.md");

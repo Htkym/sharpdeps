@@ -69,6 +69,35 @@ public sealed class MarkdownSymbolResolverTests
     }
 
     [Fact]
+    public void QualifiedMemberKeysRespectNestedTypesGenericsAndNamespaceScope()
+    {
+        const string raw = """
+            ---
+            sharpdeps:
+              symbols:
+                - Store.SaveAsync
+                - Outer.Store.SaveAsync
+                - Outer<T>.Store<U>.SaveAsync
+                - Other.Store.SaveAsync
+            ---
+            """;
+        var projection = Parse(raw);
+        var nested = Symbol("Shop.Outer<T>.Store<U>.SaveAsync", "SaveAsync", "M:Shop.Outer.Store.SaveAsync", "Shop");
+        var other = Symbol("Other.Store.SaveAsync", "SaveAsync", "M:Other.Store.SaveAsync", "Other");
+        var catalog = Catalog(projection, nested, other);
+        var token = TestContext.Current.CancellationToken;
+        var mentions = MarkdownSymbolResolver.Resolve(projection, raw, catalog, cancellationToken: token).Mentions;
+        Assert.Equal("ambiguous-symbol", mentions[0].Reason);
+        Assert.Equal(HarnessCertainty.Candidate, mentions[0].Certainty);
+        Assert.Equal(nested.NodeId, mentions[1].TargetNodeId);
+        Assert.Equal(nested.NodeId, mentions[2].TargetNodeId);
+        Assert.Equal(other.NodeId, mentions[3].TargetNodeId);
+        var filtered = MarkdownSymbolResolver.Resolve(projection, raw, catalog, new(Namespace: "Shop"), token).Mentions;
+        Assert.Equal(nested.NodeId, filtered[0].TargetNodeId);
+        Assert.Equal(HarnessCertainty.Unresolved, filtered[3].Certainty);
+    }
+
+    [Fact]
     public void ExplicitSelectorsFiltersAndLogicalVariantDedupNeverChooseAnOverload()
     {
         var first = Symbol("App.Service.Handle", "Handle", "M:App.Service.Handle(System.Int32)", "App", Net10);
