@@ -1,4 +1,4 @@
-# SharpDeps 2.1 CLI と MCP
+# SharpDeps 2.2 CLI と MCP
 
 [English](mcp.md) · [旧版からの移行](#旧版からの移行) · [スキルの手動導入](#skills-over-mcp-に未対応の場合) · [照会の例](#照会の例)
 
@@ -13,7 +13,7 @@ C# と Razor の索引作成には、.NET 11 SDK に含まれる `dotnet-format`
 オフラインでインストールする場合は、同じバージョンの `SharpDeps`、`SharpDeps.win-x64`、`SharpDeps.linux-x64`、`SharpDeps.linux-musl-x64`、`SharpDeps.any` の 5 パッケージを同じディレクトリに置きます。インストールコマンドに `--source <ディレクトリ>` を追加してください。
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.1.0
+dotnet tool install --global SharpDeps --version 2.2.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps locate OrderStore 保存
@@ -34,7 +34,7 @@ sharpdeps sync --check
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp","--root","/path/to/workspace"]}}}
 ```
 
-NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.1.0 --yes -- mcp --root "/path/to/workspace"` を使ってください。
+NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.2.0 --yes -- mcp --root "/path/to/workspace"` を使ってください。
 
 [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) に対応するクライアントでは、`sharpdeps-query` を個別にインストールする必要はありません。上の設定を使うと、Claude Code では `/sharpdeps:sharpdeps-query IDraftService の実装と呼び出し元を調べて` と入力できます。
 
@@ -70,7 +70,7 @@ Windows x64 と glibc を使う Linux x64 では、ネイティブの起動プ�
 
 **ローカルの Agent Skills を読み込める場合**は、サーバーが配信する手順と同じものを手動で導入できます。
 
-1. [SharpDeps v2.1.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.1.0) から `sharpdeps-query-2.1.0.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v2.1.0/skills/sharpdeps-query)をコピーしても構いません。
+1. [SharpDeps v2.2.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.2.0) から `sharpdeps-query-2.2.0.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v2.2.0/skills/sharpdeps-query)をコピーしても構いません。
 2. 中身を確認して、クライアントのスキル用フォルダーに ZIP を展開します。`SKILL.md` と同じ階層に `references/` を残してください。既に同名のスキルがある場合は、上書きする前に退避します。
 3. 索引を作成したプロジェクトでクライアントを開き直し、スキル一覧に `sharpdeps-query` があることを確認します。
 
@@ -98,20 +98,22 @@ sharpdeps relations LayoutEditor --to DisplayHub --root "$PWD"
 
 復元ファイルや対象の SDK がない場合、`sharpdeps sync --trusted` は Markdown、C# の宣言、明示した型への参照を `Partial` として保存し、`cli.fallbackSyntaxOnly` を返します。`dotnet restore` の後、同じコマンドで同期すると意味解析をやり直します。コードや文書に未解決の参照が残ることがあるため、JSON 応答の `coverage` を確認してください。
 
-CI では `sharpdeps sync --trusted --require-complete --json` を使います。構文だけの解析に切り替えずに全件を解析します。`CompleteWithinScope` に達しなければ失敗し、直前の索引を保持します。
+CI では `sharpdeps sync --trusted --require-complete --json` で C# の意味解析と Markdown の節の構造を確認します。全件を解析し、C# の意味解析が不完全な場合や、YAML が壊れている場合、原文の位置が欠けている場合は直前の索引を保持します。
+
+同期に成功しても、本文から推測した言及、照合前のリンク、本文に定義がない脚注の診断は残ります。そのため、グラフ全体では `coverage: "Partial"` と表示されることがあります。文書の検査には `sharpdeps check-docs --json` を使います。終了コードが 0 でも指摘がある場合があるので、`truncated` が `false` で、`text` の最終行が `issues: 0` であることも確認してください。
 
 ## 旧版からの移行
 
-対象のワークスペースで動いている旧版の監視と MCP サーバーを停止し、CLI と拡張機能を合わせて更新してください。2.0.0 と 2.1 はどちらも Schema 6 を使うので、2.0.0 の索引をそのまま開けます。
+対象のワークスペースで動いている旧版の監視と MCP サーバーを停止し、CLI と拡張機能を合わせて更新してください。SharpDeps 2.0 から 2.2 までは SQLite のスキーマ 6 を使います。
 
 `INDEX_SCHEMA_UPGRADE_REQUIRED` が表示されたら、`sharpdeps sync --trusted --upgrade` を実行してください。書き込みロックを取得し、旧データベースと付随する WAL・SHM を `.sharpdeps/archive/schema-<旧バージョン>-<UTC日時>/` に退避してから再構築します。別の場所に索引を作る場合は、以下の例を参照してください。
 
-SharpDeps 2.0 の開発版で Syntamark 3 と Schema 6 を使っていた場合は、以前と同じ対象と設定で `sharpdeps sync --trusted` を実行してください。初回の同期で Syntamark 4.0.1 用に索引を作り直します。Markdown を含む旧形式の索引は、ファイルに変更がなくても再構築前の `sync --check` で `stale` と表示されます。
+2.0 または 2.1 の索引を使っていた場合は、以前と同じ対象と設定で `sharpdeps sync --trusted` を実行してください。初回の同期で Syntamark 4.0.2 用に索引を作り直します。Markdown を含む旧形式の索引は、ファイルに変更がなくても再構築前の `sync --check` で `stale` と表示されます。
 
 再構築後に `sharpdeps check-docs` でリンク先を確認してください。見出し ID は大文字と小文字を区別します。見出しが `# Setup` の場合、`[開始](#setup)` は一致し、`[開始](#Setup)` はリンク切れになります。同名の見出しを区別する番号も索引に保存します。パーセント符号化した日本語のリンク先にも対応しています。
 
 ```sh
-dotnet tool update --global SharpDeps --version 2.1.0
+dotnet tool update --global SharpDeps --version 2.2.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v6.sqlite
 sharpdeps sync --check --index .sharpdeps/v6.sqlite
@@ -120,7 +122,7 @@ sharpdeps mcp --index .sharpdeps/v6.sqlite
 
 以降のコマンドとクライアントには同じ `--index` を指定します。旧版の作業ディレクトリを残して VS Code と索引を共有するには、別のチェックアウトで `--index` を省いて実行します。0.x の個別ツールを使っていた場合は、`SharpDeps` の導入前に `dotnet tool list --global` で `sharpdeps` コマンドの重複を確認してください。
 
-| 旧版のコマンド | 2.1 での操作 |
+| 旧版のコマンド | 2.2 での操作 |
 | --- | --- |
 | `status`、`sync --check-only` | `sync --check` |
 | `index`、`update` | `sync --trusted`。すべて再解析する場合は `--full` を追加 |
@@ -173,6 +175,12 @@ CLI の `check-docs` は MCP の `check_docs` に対応します。MCP の `sync
 
 `[stale-lines]` が付いた行番号は引用前に確認してください。信頼済みの作業ディレクトリでは、`read` と `inspect` が編集後の C# や Razor の宣言を探します。`dirty-remapped` が表示された場合、ソースの行番号は現在のものですが、呼び出し元の情報は再同期するまで変わりません。
 
+### Markdown のリンクをたどる
+
+`sharpdeps relations "#42" --edge-kind links_doc` を実行するか、MCP の `relations` に `{"symbol":"#42","edgeKinds":["links_doc"]}` を渡します。`#42` は `locate` で取得した節の ID に置き換えてください。リンク先は文書です。URL に見出し ID があれば、該当する節へ移れます。`inspect` と最短経路の探索（`--to`）でもこの関係を確認できます。変更の影響を調べるときは、目次を経由して無関係なノートまで含めないように文書間のリンクをたどりません。
+
+本文のインラインコードに `OrderStore.SaveAsync` と書くと、同名の宣言が候補になります。検査する名前は YAML に `sharpdeps: { symbols: [OrderStore.SaveAsync] }` と明記します。入れ子の型やジェネリック型でも短い名前を使えます。複数の宣言が一致する場合は、完全修飾名やドキュメント ID で絞ります。
+
 ### 依存関係と文書を検査する
 
 `sharpdeps check` は 4 項目をすべて検査します。CLI の `sharpdeps check-docs` と MCP の `check_docs` は、既定では `docs` だけを検査します。循環依存と DI の登録をまとめて調べるには、`sharpdeps check --checks cycles,di` を実行するか、MCP の `check_docs` に `{"checks":["cycles","di"]}` を渡してください。
@@ -183,6 +191,12 @@ CLI の `check-docs` は MCP の `check_docs` に対応します。MCP の `sync
 | `cycles` | `cycle_project` と `cycle_namespace` は、循環経路と、その強連結成分の中で参照回数が最も少ない依存関係を示します。 |
 | `di` | `di_captive_dependency` は、シングルトンやホステッドサービスがスコープ付きサービスを直接保持する箇所を示します。`di_unregistered_interface` は、注入先があっても索引に登録が見当たらないインターフェイスを示します。 |
 | `routes` | `unlinked_route` と `unlinked_options` は、Markdown からの参照が索引にないルートやオプション型を示します。 |
+
+小文字の `index.md` の YAML フロントマターに `okf_version: "0.3"` のように空でない文字列を指定すると、そのディレクトリが OKF バンドルのルートになります。`/wiki/orders.md#save` は、リンク元を含む最も近いルートからのパスです。バンドルの外では `/` で始まるリンクの検査を省きます。外部 URL にはアクセスしません。
+
+各バンドル直下の `raw/` と `archive/` は既定で文書の検査対象から外れます。原資料を検査するには `sharpdeps check-docs --path-prefix knowledge/raw/` を実行するか、MCP で `{"pathPrefix":"knowledge/raw/"}` を指定します。
+
+ほかのパスを除外するには、`check-docs` または `check` に `--exclude-prefix` を必要な数だけ付けます。MCP の `check_docs` には `{"excludePrefixes":["drafts/","legacy/"]}` を渡します。ワークスペースからの相対パスで指定し、文書とルートの検査結果を絞ります。循環依存と DI の検査はワークスペース全体が対象です。除外したファイルも索引には残ります。
 
 DI の検査は、索引に保存した登録箇所と注入箇所を使います。サービスの有効期間を変更する前に、実行時の条件と登録キーを確認してください。検査結果には最大 100 件の指摘と合計件数を表示します。
 

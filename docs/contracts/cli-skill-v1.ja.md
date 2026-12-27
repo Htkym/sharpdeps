@@ -1,4 +1,4 @@
-# SharpDeps 2.1 の CLI とエージェントの操作
+# SharpDeps 2.2 の CLI とエージェントの操作
 
 [CLI と MCP の操作ガイド](../mcp.ja.md)に導入手順、[MCP の仕様](mcp-stdio-v2.ja.md)にツールの権限と入力制限があります。
 
@@ -12,7 +12,8 @@
 | 変更の影響 | `relations --impact Drafts.cs` | `relations` に `{"mode":"impact","symbols":["Drafts.cs"]}` |
 | Git の差分の影響 | `relations --impact --git-diff` | 信頼済みの `relations` に `{"mode":"impact","gitDiff":"HEAD"}` |
 | ソースの照合 | `read LayoutEditor.SaveDraft --trusted` | 信頼済みの `read` に `{"targets":["LayoutEditor.SaveDraft"]}` |
-| 文書の検査 | `check-docs` | `check_docs` |
+| 文書のリンクをたどる | `relations "#42" --edge-kind links_doc` | `relations` に `{"symbol":"#42","edgeKinds":["links_doc"]}` |
+| 一部のパスを除いて文書を検査する | `check-docs --exclude-prefix drafts/` | `check_docs` に `{"excludePrefixes":["drafts/"]}` |
 | 文書、循環依存、DI、ルートの検査 | `check` | `check_docs` に `{"checks":["docs","cycles","di","routes"]}` |
 
 `relations --impact` は既定で JSON を返します。引用する場合は対象の世代とファイルを確認し、世代が変わったら検索し直します。
