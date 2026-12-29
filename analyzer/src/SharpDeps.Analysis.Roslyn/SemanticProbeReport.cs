@@ -23,6 +23,13 @@ public sealed record SemanticVariantInfo(
     string ProjectPath,
     string? TargetFramework);
 
+internal sealed record DiagnosticSite(string Path, int Line)
+{
+    internal static DiagnosticSite? From(Location? location)
+        => location is { IsInSource: true } && location.GetLineSpan() is { IsValid: true } span
+            ? new(span.Path, span.StartLinePosition.Line + 1) : null;
+}
+
 public sealed record ProjectVariantInfo(
     string ProjectName,
     string ProjectPath,
@@ -38,6 +45,10 @@ public sealed record ProjectVariantInfo(
     string? FailureReason,
     string Kind = "unknown")
 {
+    internal DiagnosticSite? CompilerSite { get; init; }
+    internal DiagnosticSite? GeneratorSite { get; init; }
+    internal int GeneratorErrorCount { get; init; }
+    internal string? FirstGeneratorErrorCode { get; init; }
     internal string? FirstCompilerErrorCode { get; init; }
 }
 

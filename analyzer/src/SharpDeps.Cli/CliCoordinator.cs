@@ -590,10 +590,10 @@ internal sealed class CliCoordinator : IAsyncDisposable
         Task[] admitted;
         lock (gate) admitted = sessions.ToArray();
         await Task.WhenAll(admitted);
-        // Keep a stale bounded descriptor for diagnosis. Only a newly acquired OS lease can replace it.
         try
         {
             executor?.Dispose();
+            CoordinatorProtocol.Retire(Owner);
         }
         finally
         {

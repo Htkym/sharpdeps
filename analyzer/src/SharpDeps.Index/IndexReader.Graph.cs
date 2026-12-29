@@ -35,11 +35,18 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
 {
     private static readonly string[] Names = ["", "interface","class","struct","record","enum","method",
         "property","field","event","document","section","route","file","method"];
+    internal sealed record Reply(long Epoch, string Mode, List<Symbol> Results, string Text, bool Truncated);
+    internal sealed record CallerEvidence(string CodeCoverage, int? DirectCallers, int? InterfaceCallers,
+        int? DynamicNameMatches, int? UnresolvedNameMatches, CallExample[] Examples);
+    internal sealed record CallExample(string Path, int Line, int Column, string Kind, bool StaleLines);
+
     internal sealed record Symbol(int Sid, string Name, string FullName, string Kind, string Path, int StartLine,
         int EndLine, bool IsTest, int Degree)
     {
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool StaleLines { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public CallerEvidence? CallerEvidence { get; init; }
         public override string ToString() => $"{Kind} {FullName} [#{Sid}] at {Path}:{StartLine}-{EndLine}" + (StaleLines ? " [stale-lines]" : "");
     }
 
@@ -47,6 +54,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
     {
         internal readonly Dictionary<int,Symbol> Symbols = [];
         internal SavedQueryGraph? SavedGraph;
+        internal CallerHints? Hints;
         private ImpactTargets.Ranked? impactTargets;
         private readonly Dictionary<string,JsonEncodedText> encodedLabels = new(StringComparer.Ordinal);
 
@@ -125,8 +133,8 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                     foreach (var match in matches)
                     {
                         var symbol = Summary(match);
-                        results.Add(symbol);
                         output.AppendLine(symbol.ToString());
+                        AddResult(symbol, false, json);
                         if (symbol.Kind is "document" or "section")
                             AppendDocumentTargets(symbol.Sid);
                     }
@@ -143,9 +151,9 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                     var symbol = Resolve(query);
                     var header = output.Length;
                     symbol = request.Trusted ? Source(symbol,tool == "read",bodies,max) : Summary(symbol);
-                    results.Add(symbol);
                     output.Insert(header, $"# {symbol}{Environment.NewLine}");
-                    if (tool == "inspect") Inspect(symbol);
+                    if (tool == "inspect") Inspect(symbol, AddResult(symbol, true));
+                    else results.Add(symbol);
                 }
                 for (var i = (qualifiers?.Count ?? 0) - 1; i >= 0 && output.Length + bodies.Length > max; i--)
                 {
@@ -157,9 +165,9 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                 break;
             case "relations":
                 if (Text("mode") == "impact") return Impact(epoch, mode);
-                var source = Resolve(Text("symbol"));
-                results.Add(source);
+                var source = Summary(Resolve(Text("symbol")));
                 output.AppendLine($"# {source}");
+                AddResult(source, true);
                 Relations(source);
                 break;
             case "check_docs":
@@ -177,7 +185,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             output.Append(hint.AsSpan(0,Math.Min(max,hint.Length)));
         }
         var text = output.ToString().TrimEnd();
-        return json ? JsonSerializer.Serialize(new { epoch,mode,results,text,truncated },JsonSerializerOptions.Web) : text;
+        return json ? JsonSerializer.Serialize(new Reply(epoch, mode, results, text, truncated), QueryJson.Default.Reply) : text;
     }
 
     private void AppendDocumentTargets(int sid)
@@ -318,7 +326,44 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         output.AppendLine("facets: " + string.Join(", ",counts.Select(g => $"{g.Key}={g.Value}")));
     }
 
-    private void Inspect(Symbol symbol)
+    private Edge[] InterfaceCalls(int sid) => Outgoing(sid).Where(e => e.Kind == 1 && e.Certainty == 1 && Visible(e))
+        .SelectMany(e => Graph.Adjacent(e.Target, "incoming"))
+        .Where(e => e.Kind == 4 && e.Certainty == 1 && Visible(e)).Distinct().ToArray();
+
+    private Edge[]? AddResult(Symbol symbol, bool details, bool includeExamples = true)
+    {
+        if (symbol.Kind != "method")
+        {
+            results.Add(symbol);
+            return null;
+        }
+        var hints = cache.Hints ??= CallerHints.Read(reader, token);
+        var matches = hints.Matches(symbol.Name, Flag("includeTests"));
+        var known = hints.CodeCoverage != "unknown";
+        var dynamicCount = matches.Count(c => c.Dynamic);
+        CallExample[] examples = !includeExamples || matches.Length == 0 ? [] :
+            matches.OrderBy(c => c.Path, StringComparer.Ordinal).ThenBy(c => c.Line).ThenBy(c => c.Column)
+            .Take(3).Select(c => new CallExample(c.Path, c.Line, c.Column, c.Dynamic ? "dynamic" : "unresolved", Stale(c.Path))).ToArray();
+        var via = details ? InterfaceCalls(symbol.Sid) : null;
+        int? direct = details ? Graph.Adjacent(symbol.Sid, "incoming").Count(e => e.Kind == 4 && e.Certainty == 1 && Visible(e)) : null;
+        var evidence = new CallerEvidence(hints.CodeCoverage, direct, via?.Select(e => e.Source).Distinct().Count(),
+            known ? dynamicCount : null, known ? matches.Length - dynamicCount : null, examples);
+        results.Add(symbol with { CallerEvidence = evidence });
+        if (details)
+            output.AppendLine($"callers [#{symbol.Sid}]: {direct} direct, {evidence.InterfaceCallers} via interface, code={hints.CodeCoverage}");
+        else if (hints.CodeCoverage != "CompleteWithinScope")
+            output.AppendLine($"  code={hints.CodeCoverage}");
+        if (matches.Length != 0)
+        {
+            output.AppendLine($"  name matches only: {dynamicCount} dynamic, {matches.Length - dynamicCount} unresolved");
+            if (details)
+                foreach (var site in examples)
+                    output.AppendLine($"  ? {site.Kind} {site.Path}:{site.Line}:{site.Column}" + (site.StaleLines ? " [stale-lines]" : ""));
+        }
+        return via;
+    }
+
+    private void Inspect(Symbol symbol, Edge[]? via)
     {
         var sid = symbol.Sid;
         Facets(sid);
@@ -346,8 +391,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         }
         else
         {
-            var calls = Outgoing(sid).Where(e => e.Kind == 1)
-                .SelectMany(e => Graph.Adjacent(e.Target,"incoming")).Where(e => e.Kind == 4 && Visible(e)).Distinct().ToArray();
+            var calls = via ?? InterfaceCalls(sid);
             if (calls.Length > 0)
             {
                 output.AppendLine($"## calls_via_interface ({calls.Sum(e => e.Hits)})");
@@ -514,8 +558,8 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         bool Include(Edge e) => (kinds.Count > 0 ? kinds.Contains(e.Name) : e.Kind is not (18 or 19 or 20)) && Visible(e);
         if (Text("to") is { Length: > 0 } targetName)
         {
-            var target = Resolve(targetName);
-            results.Add(target);
+            var target = Summary(Resolve(targetName));
+            AddResult(target, true);
             var count = 0;
             foreach (var path in Graph.Shortest(source.Sid,target.Sid,direction,
                 e => e.Certainty == 1 && (kinds.Count != 0 ? Include(e) : e.Kind is <= 15 or 19 or 20 or >= 23 && Visible(e)),token))

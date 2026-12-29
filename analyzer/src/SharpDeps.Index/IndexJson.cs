@@ -28,3 +28,7 @@ internal partial class IndexJson : JsonSerializerContext
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(IndexWriterOwner))]
 internal partial class LeaseJson : JsonSerializerContext;
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, GenerationMode = JsonSourceGenerationMode.Serialization)]
+[JsonSerializable(typeof(GraphQuery.Reply))]
+internal partial class QueryJson : JsonSerializerContext;

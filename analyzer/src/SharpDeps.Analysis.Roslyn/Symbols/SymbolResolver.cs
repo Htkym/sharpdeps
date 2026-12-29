@@ -187,9 +187,13 @@ public static class SemanticReferenceMap
             }
             result[owner] = map;
 
-            HashSet<ProjectId> Traverse(bool includeOtherLanguages) =>
-                Closure(References(project), id => solution.GetProject(id) is { } dependency
+            HashSet<ProjectId> Traverse(bool includeOtherLanguages)
+            {
+                var direct = References(project).ToArray();
+                var reachable = Closure(direct, id => solution.GetProject(id) is { } dependency
                     && (includeOtherLanguages || dependency.Language == LanguageNames.CSharp) ? References(dependency) : []);
+                return CompilerReferences(reachable, direct, id => solution.GetProject(id)?.FilePath);
+            }
         }
         return result;
 
@@ -204,5 +208,15 @@ public static class SemanticReferenceMap
             if (seen.Add(item))
                 foreach (var reference in references(item)) pending.Enqueue(reference);
         return seen;
+    }
+
+    internal static HashSet<T> CompilerReferences<T>(HashSet<T> reachable, T[] direct, Func<T, string?> path) where T : notnull
+    {
+        if (reachable.Count == direct.Length && reachable.SetEquals(direct)) return reachable;
+        var paths = direct.Select(path).ToHashSet(DesignTimeSolution.PathComparer);
+        var selected = direct.ToHashSet();
+        foreach (var id in reachable)
+            if (path(id) is not { } file || !paths.Contains(file)) selected.Add(id);
+        return selected;
     }
 }

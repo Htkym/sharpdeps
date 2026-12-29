@@ -254,6 +254,26 @@ public sealed class SymbolIndexTests
     }
 
     [Fact]
+    public void GeneratedFileLocalConstructorsHaveDistinctIdentities()
+    {
+        using var sources = new TestSources();
+        const string variant = "Sample.csproj|net11.0|Debug";
+        const string source = "file sealed class Marker { public Marker(int id) { } }";
+        var bytes = Encoding.UTF8.GetBytes(source);
+        var registry = sources.Registry();
+        var trees = new[] { "A.g.cs", "B.g.cs" }.Select(hint =>
+        {
+            var path = Path.Combine(sources.Root, "obj", "Generator", hint);
+            registry.RegisterGenerated(variant, "Sample", "Sample/Generator", hint, path,
+                Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length);
+            return CSharpSyntaxTree.ParseText(source, path: path, cancellationToken: TestContext.Current.CancellationToken);
+        }).ToArray();
+        var index = SymbolIndexBuilder.Build(registry, [new(variant, "Sample", TestSources.Compile(trees))],
+            TestContext.Current.CancellationToken);
+        Assert.Equal(2, index.Members.Where(m => m.Name == ".ctor").Select(m => m.Id).Distinct().Count());
+    }
+
+    [Fact]
     public void GeneratedDocumentsWithTheSameHintAndTreePathRemainDistinctAcrossVariants()
     {
         using var sources = new TestSources();

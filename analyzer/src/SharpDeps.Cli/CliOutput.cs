@@ -13,6 +13,7 @@ public static partial class CliApplication
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonSerializable(typeof(CliReport))]
+    [JsonSerializable(typeof(CliIndexDiagnostic))]
     private partial class ReportJson : JsonSerializerContext;
 
     private static async Task<int> ReportErrorAsync(Exception error, TextWriter stdout, string[] args,
@@ -24,7 +25,7 @@ public static partial class CliApplication
         if (args.Contains("--json"))
             await stdout.WriteLineAsync(JsonSerializer.Serialize(new CliReport("1", options?.Command,
                 options?.RequestId ?? "cli", diagnostic, [new(code, message)]), ReportJson.Default.CliReport));
-        else await stdout.WriteLineAsync(message);
+        else await stdout.WriteLineAsync(message + Describe(diagnostic));
         return exit;
     }
 
@@ -40,7 +41,9 @@ public static partial class CliApplication
 
     internal static string Message(string code, Exception error) => code + (code switch
     {
-        "CLI_RESTORE_REQUIRED" or "CLI_SEMANTIC_LOAD_INCOMPLETE" => ": run dotnet restore, resolve build errors and run sharpdeps sync --trusted.",
+        "CLI_RESTORE_REQUIRED" => ": run dotnet restore for the selected target and retry sync.",
+        "CLI_SEMANTIC_LOAD_INCOMPLETE" => ": " + Guidance(CliIndexDiagnostics.Get(error)),
+        "CLI_MEMBER_ID_COLLISION" => ": two declarations have the same member identity.",
         "WORKTREE_REQUIRES_LOCAL_INDEX" => ": use --local-index for an independent worktree index.",
         "INDEX_MISSING" => ": run sharpdeps sync --trusted in the workspace.",
         "WORKSPACE_UNTRUSTED" => ": use --trusted only for a trusted workspace.",
@@ -87,9 +90,35 @@ public static partial class CliApplication
         return 0;
     }
 
+    private static string Guidance(CliIndexDiagnostic? diagnostic) => diagnostic?.Reason switch
+    {
+        "generator-errors" => "Check source generator diagnostics for the reported project and target framework.",
+        "compilation-errors" => "Compare the reported compiler diagnostic with a build of the same project and target framework.",
+        "project-references-unresolved" => "Check project references and their target frameworks.",
+        "graph-incomplete" when diagnostic.Causes?.Any(c => c.Code == "roslyn.dynamicReferences") == true
+            => "Dynamic calls bind at runtime. Verify their targets in source or tests.",
+        "graph-incomplete" => "Some relationships could not be resolved. Verify missing edges in source.",
+        "markdown-incomplete" => "Check Markdown references with sharpdeps check-docs.",
+        _ => "Check project loading for the selected SDK and target framework."
+    };
+
+    private static string Describe(CliIndexDiagnostic? diagnostic)
+    {
+        if (diagnostic == null) return "";
+        if (diagnostic.Declarations is { } declarations)
+            return $" {diagnostic.Project} {diagnostic.TargetFramework}: {string.Join(" / ", declarations)}";
+        if (diagnostic.Causes is not { Length: > 0 } causes)
+            return diagnostic.Project == null ? "" : $" {diagnostic.Project} {diagnostic.TargetFramework}";
+        return string.Concat(causes.Select(c => $"{Environment.NewLine}  {c.Code} × {c.Count}" +
+            (c.Project == null ? "" : $"  {c.Project} {c.TargetFramework}") + (c.Diagnostic == null ? "" : $"  {c.Diagnostic}") +
+            (c.File == null ? "" : $"  {c.File}:{c.Line}")));
+    }
+
     private static string SyncText(CoordinatorResult result)
         => $"{result.UpdateMode} (epoch: {result.Generation}) {result.Files} files, {result.Nodes} symbols, {result.Edges} edges" +
-            (result.SyntaxOnly ? " (Partial, cli.fallbackSyntaxOnly, run dotnet restore and sharpdeps sync --trusted)" : "");
+            (result.SyntaxOnly ? " (Partial, cli.fallbackSyntaxOnly, run dotnet restore and sharpdeps sync --trusted)" :
+                result.IndexDiagnostic is { } diagnostic ? $" (Partial) {Guidance(diagnostic)}" + Describe(diagnostic) :
+                result.Coverage == "Partial" ? " (Partial, run sharpdeps sync --trusted --full for details)" : "");
 
     private static string SyncJson(CoordinatorResult result, string requestId)
     {
@@ -105,6 +134,11 @@ public static partial class CliApplication
                 json.WriteStartArray("diagnostics");
                 json.WriteStringValue("cli.fallbackSyntaxOnly");
                 json.WriteEndArray();
+            }
+            if (result.IndexDiagnostic is { } diagnostic)
+            {
+                json.WritePropertyName("indexDiagnostic");
+                JsonSerializer.Serialize(json, diagnostic, ReportJson.Default.CliIndexDiagnostic);
             }
             json.WriteString("workspaceId", result.WorkspaceId);
             json.WriteString("snapshotId", result.SnapshotId);

@@ -30,6 +30,10 @@ sharpdeps sync --check
 
 Run `sharpdeps doctor` to check your SDK and index. Without restore assets, trusted sync can save Markdown and C# declarations with `Partial` coverage. In CI, use `sync --trusted --require-complete` for C# analysis and Markdown structure, then run `sharpdeps check-docs`.
 
+**Why is coverage partial?** Run the same trusted sync with `--full --json`. Inspect `indexDiagnostic.causes` for counts and sample locations. A `dynamic` call can remain unresolved after a successful build.
+
+**Does zero callers mean unused?** Run `sharpdeps inspect OrderStore.Save`. It separates direct callers, callers of the interface method and same-name calls that Roslyn could not bind. Check the sample locations before removing a method.
+
 | Task | Command |
 | --- | --- |
 | Find affected tests, routes and documents | `sharpdeps relations --impact --git-diff HEAD --json` |

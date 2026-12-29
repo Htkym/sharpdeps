@@ -422,6 +422,8 @@ public sealed partial class IndexWriter : IDisposable
                     }
                     foreach (var key in existing.Keys) Execute("DELETE FROM meta WHERE key=$key", ("$key", key));
                     Meta("evidence", parts.Code);
+                    if (snapshot.CallerHints is { } hints) Meta("caller_hints", hints);
+                    else Execute("DELETE FROM meta WHERE key='caller_hints'");
                     if (parts.MarkdownInputs != null)
                     {
                         Meta("markdown_inputs", parts.MarkdownInputs);

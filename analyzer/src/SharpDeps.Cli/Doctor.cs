@@ -65,7 +65,6 @@ public static partial class CliApplication
                     epoch = reader.Generation;
                     if (reader.ReadSummary().Coverage == HarnessCoverage.Partial)
                     {
-                        actions.Add("dotnet restore");
                         actions.Add("sharpdeps sync --trusted --require-complete");
                     }
                 }
@@ -81,7 +80,9 @@ public static partial class CliApplication
                         ownerPid = owner.ProcessId;
                 }
                 catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
-                { issue = "COORDINATOR_OWNER_STALE"; }
+                { }
+                if (ownerPid == null && CoordinatorProtocol.Discover(workspace.BaseRoot, index, owner.WorkspaceUuid) == owner)
+                    issue = "COORDINATOR_OWNER_STALE";
             }
         }
         catch (Exception error) when (error is CliFailure or IndexStoreException or Microsoft.Data.Sqlite.SqliteException)

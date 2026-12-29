@@ -263,7 +263,8 @@ async function verify(executable, scratch) {
     }
     fs.writeFileSync(
       path.join(root, 'Installed.cs'),
-      'public class Installed { public int Lookup() => new Service().Value; }\n'
+      'public class Installed { public int Lookup() => new Service().Value; }\n' +
+        'class Entry { object Run(dynamic target) => target.Lookup(); }\n'
     );
     const updated = cli('sync', '--trusted', '--quiet');
     assert.equal(updated.workspaceId, indexed.workspaceId);
@@ -271,6 +272,12 @@ async function verify(executable, scratch) {
     const checks = [
       ['locate', ['Installed'], { queries: ['Installed'] }, /Installed\.cs:1/],
       ['inspect', ['Installed'], { queries: ['Installed'] }, /Lookup/],
+      [
+        'inspect',
+        ['Installed.Lookup'],
+        { queries: ['Installed.Lookup'] },
+        /\? dynamic Installed\.cs:2/
+      ],
       [
         'relations',
         ['Installed.Lookup', '--edge-kind', 'member_access'],

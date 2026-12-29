@@ -224,6 +224,35 @@ public sealed partial class CliTests
     }
 
     [Fact]
+    public async Task DoctorDistinguishesRetiredCoordinatorsFromMissingAndReusedProcesses()
+    {
+        using var fixture = new Fixture();
+        CoordinatorOwner record;
+        await using (var owner = new CliCoordinator(IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true)))
+            record = owner.Owner;
+        var retired = await DoctorAsync();
+        Assert.False(retired.TryGetProperty("ownerPid", out _));
+        Assert.False(retired.TryGetProperty("issue", out _));
+        var history = CoordinatorProtocol.MetadataPath(fixture.IndexPath) + ".released";
+        Assert.Equal(record, CoordinatorProtocol.Decode<CoordinatorOwner>(File.ReadAllBytes(history)));
+
+        CoordinatorProtocol.Publish(record with { ProcessId = int.MaxValue });
+        Assert.Equal("COORDINATOR_OWNER_STALE", (await DoctorAsync()).GetProperty("issue").GetString());
+        CoordinatorProtocol.Publish(record with { ProcessStartUtc = DateTime.UnixEpoch.ToString("O") });
+        var reused = await DoctorAsync();
+        Assert.False(reused.TryGetProperty("ownerPid", out _));
+        Assert.Equal("COORDINATOR_OWNER_STALE", reused.GetProperty("issue").GetString());
+
+        async Task<JsonElement> DoctorAsync()
+        {
+            var reply = await Run("doctor", "--root", fixture.Root);
+            Assert.Equal(0, reply.Exit);
+            using var json = JsonDocument.Parse(reply.Json);
+            return json.RootElement.GetProperty("result").Clone();
+        }
+    }
+
+    [Fact]
     public async Task ActualIpcCoalescesPendingClientsAndCancellingOneCannotCancelSharedPublication()
     {
         using var fixture = new Fixture();
@@ -771,6 +800,8 @@ public sealed partial class CliTests
         });
         owner.StartWatch(update, TimeSpan.FromHours(1), nativeNotifications: false);
         await started.Task.WaitAsync(token);
+        using var doctor = JsonDocument.Parse((await Run("doctor", "--root", fixture.Root)).Json);
+        Assert.Equal(Environment.ProcessId, doctor.RootElement.GetProperty("result").GetProperty("ownerPid").GetInt32());
         var sync = owner.UpdateAsync(update, "sync", token);
         release.SetResult();
         var reply = await sync;

@@ -242,14 +242,15 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         if (paths.Any(path => !recipes.Any(r => r.Sources.Contains(path) || r.Additional.Contains(path))))
             throw new InvalidDataException("A changed source is outside the compiler recipe.");
 
-        var dependencies = graph.ToDictionary(pair => pair.Key, pair => Closure(pair.Value, graph));
+        var dependencies = graph.ToDictionary(pair => pair.Key, pair => Reachable(pair.Value, graph));
+        var bindings = graph.ToDictionary(pair => pair.Key, pair => Closure(pair.Value, graph, dependencies[pair.Key]));
         var affected = graph.Keys.Where(id => direct.Contains(id) || dependencies[id].Overlaps(direct))
             .ToHashSet();
         foreach (var id in affected) references.TryRemove(id, out _);
         var assemblies = graph.ToDictionary(pair => pair.Key, pair =>
         {
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [pair.Value.AssemblyName] = pair.Key };
-            foreach (var id in dependencies[pair.Key]) map[graph[id].AssemblyName] = id;
+            foreach (var id in bindings[pair.Key]) map[graph[id].AssemblyName] = id;
             return (IReadOnlyDictionary<string, string>)map;
         });
         var built = new ConcurrentDictionary<string, Compilation>();
@@ -372,7 +373,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                         }
                         references[id] = compilation = state!.Latest;
                     }
-                    indirect = dependencies[id].Except(recipe.ProjectReferences.Select(r => r.Path)).ToArray();
+                    indirect = bindings[id].Except(recipe.ProjectReferences.Select(r => r.Path)).ToArray();
                     if (indirect.Length != 0)
                         compilation = compilation.AddReferences(indirect.Select(key => built[key].ToMetadataReference()));
                     if (changes is null)
@@ -382,10 +383,11 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                     if (state is null) return ValueTask.CompletedTask;
                     outputs = edit is null ? state.Outputs : [];
                     if (verifyGenerated.Contains(id) && !dependencies[id].Any(d => !direct.Contains(d) && variants.ContainsKey(d))
-                        && state.Retained.Length == 0 && OutputsMatch(outputs, changes!.SavedGenerated(id)))
+                        && state.GeneratorErrorCount == 0 && state.Retained.Length == 0 && OutputsMatch(outputs, changes!.SavedGenerated(id)))
                         return ValueTask.CompletedTask;
                 }
-                if (checking is null) Diagnose();
+                var canRegenerate = recipe.ProjectReferences.Length != 0 && !recipe.SupportsLiteralReuse && !state.SupportsLiteralReuse;
+                if (checking is null || canRegenerate) Diagnose();
                 else checking.Add(Task.Run(Diagnose, token));
                 return ValueTask.CompletedTask;
 
@@ -409,6 +411,14 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                         : compilation.GetDiagnostics(token);
                     if (scoped) PhaseMetrics.Count(edit is null ? "semantic.file-diagnostics" : "semantic.method-diagnostics", 1);
                     var errors = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+                    if (canRegenerate && errors.Any(SemanticLoader.MissingMember) &&
+                        state.Regenerate(compilation, token) is { } regenerated)
+                    {
+                        references[id] = state.Latest;
+                        built[id] = changes is null ? SemanticLoader.WithSemanticModelCache(regenerated) : regenerated;
+                        outputs = state.Outputs;
+                        errors = [];
+                    }
                     if (errors.Length > 0)
                         projectErrors.Add((recipe.Variant.ProjectName, recipe.Variant.TargetFramework, errors));
                     foreach (var document in retained) generated.Add(document);
@@ -421,7 +431,11 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
                     {
                         GeneratedDocumentCount = outputs.Length + retained.Length,
                         AddedTransitiveReferences = indirect.Length,
-                        ErrorDiagnosticCount = errors.Length,
+                        ErrorDiagnosticCount = errors.Length + state.GeneratorErrorCount,
+                        GeneratorErrorCount = state.GeneratorErrorCount,
+                        FirstGeneratorErrorCode = state.FirstGeneratorErrorCode,
+                        GeneratorSite = state.GeneratorSite,
+                        CompilerSite = DiagnosticSite.From(errors.FirstOrDefault()?.Location),
                         FirstCompilerErrorCode = errors.FirstOrDefault()?.Id
                     };
                 }
@@ -429,8 +443,13 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         }
     }
 
-    internal static HashSet<string> Closure(ProjectBuildRecipe recipe, IReadOnlyDictionary<string, ProjectBuildRecipe> graph)
+    private static HashSet<string> Reachable(ProjectBuildRecipe recipe, IReadOnlyDictionary<string, ProjectBuildRecipe> graph)
         => SemanticReferenceMap.Closure(recipe.ProjectReferences.Select(r => r.Path), id => graph[id].ProjectReferences.Select(r => r.Path));
+
+    internal static HashSet<string> Closure(ProjectBuildRecipe recipe,
+        IReadOnlyDictionary<string, ProjectBuildRecipe> graph, HashSet<string>? reachable = null)
+        => SemanticReferenceMap.CompilerReferences(reachable ?? Reachable(recipe, graph), recipe.ProjectReferences.Select(r => r.Path).ToArray(),
+            id => graph[id].Variant.ProjectPath);
 
     private CSharpCompilation FromSaved(ProjectBuildRecipe recipe, IEnumerable<MetadataReference> refs,
         Func<string, GeneratedSourceDocumentInfo[]> savedGenerated, CancellationToken cancellation)
@@ -463,13 +482,14 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
     internal CSharpCompilation CompileDeclarations(IReadOnlyDictionary<string, ProjectBuildRecipe> graph,
         string owner, Func<string, GeneratedSourceDocumentInfo[]> savedGenerated, CancellationToken token)
     {
-        var dependencies = Closure(graph[owner], graph);
+        var dependencies = Reachable(graph[owner], graph);
         var pending = new HashSet<string>(dependencies) { owner };
         var built = new ConcurrentDictionary<string, Compilation>();
         foreach (var wave in BuildOrder(graph, pending))
             Parallel.ForEach(wave, new ParallelOptions { CancellationToken = token }, key =>
                 built[key] = FromSaved(graph[key], DirectReferences(graph[key], built), savedGenerated, token));
-        var compilation = ((CSharpCompilation)built[owner]).AddReferences(dependencies.Except(graph[owner].ProjectReferences.Select(r => r.Path))
+        var compilation = ((CSharpCompilation)built[owner]).AddReferences(Closure(graph[owner], graph, dependencies)
+            .Except(graph[owner].ProjectReferences.Select(r => r.Path))
             .Select(id => built[id].ToMetadataReference()));
         return WithDiagnosticOptions(compilation, graph[owner], token, out _);
     }
@@ -753,12 +773,25 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
     private sealed class ProjectState(CSharpCompilation compilation, GeneratorDriver? driver, AdditionalText[] additional,
         GeneratedSourceDocumentInfo[] retained, SourceHashAlgorithm algorithm)
     {
+        internal DiagnosticSite? GeneratorSite { get; private set; }
+        internal int GeneratorErrorCount { get; private set; }
+        internal string? FirstGeneratorErrorCode { get; private set; }
         internal GeneratedSourceDocumentInfo[] Retained => retained;
         internal bool SupportsLiteralReuse { get; init; }
         private bool initial = true;
         internal GeneratedSourceResult[] Outputs => driver?.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray() ?? [];
 
         internal Compilation Latest { get; private set; } = null!;
+
+        internal Compilation? Regenerate(Compilation current, CancellationToken token)
+        {
+            if (driver is null || retained.Length != 0 || GeneratorErrorCount != 0) return null;
+            var input = current.RemoveSyntaxTrees(driver.GetRunResult().GeneratedTrees);
+            if (SemanticLoader.GenerateWithMetadata(input, driver, token) is not { } regenerated) return null;
+            driver = regenerated.Driver;
+            Latest = regenerated.Compilation.WithReferences(Latest.References);
+            return regenerated.Compilation;
+        }
 
         internal BodyEdit? TryEdit(ProjectBuildRecipe recipe, Changes changes, CompilationReference[] references,
             CancellationToken token)
@@ -818,7 +851,27 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             Compilation result = compilation.AddReferences(references);
             if (driver is not null)
             {
-                driver = driver.RunGeneratorsAndUpdateCompilation(result, out result, out _, token);
+                var input = result;
+                driver = driver.RunGeneratorsAndUpdateCompilation(input, out result, out var diagnostics, token);
+                if (diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error) &&
+                    SemanticLoader.GenerateWithMetadata(input, driver, token) is { } regenerated)
+                {
+                    (result, driver) = regenerated;
+                    diagnostics = [];
+                }
+                GeneratorErrorCount = 0;
+                GeneratorSite = null;
+                FirstGeneratorErrorCode = null;
+                foreach (var diagnostic in diagnostics)
+                    if (diagnostic.Severity == DiagnosticSeverity.Error)
+                    {
+                        GeneratorErrorCount++;
+                        if (GeneratorErrorCount == 1)
+                        {
+                            FirstGeneratorErrorCode = diagnostic.Id;
+                            GeneratorSite = DiagnosticSite.From(diagnostic.Location);
+                        }
+                    }
                 if (driver.GetRunResult().Results.Any(r => r.Exception != null))
                     throw new InvalidDataException("Source generation failed.");
             }

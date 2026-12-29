@@ -11,6 +11,56 @@ public sealed class HarnessGraphProjectorTests : IDisposable
     public void Dispose() => _sources.Dispose();
 
     [Fact]
+    public void FileLocalMembersResolveOnlyToTheirOwnFile()
+    {
+        static string Source(string caller) => $$"""
+            file class Worker
+            {
+                public class Inner
+                {
+                    public Inner(int value) => Value = value;
+                    public int Value { get; }
+                    public int Run() => Value;
+                }
+            }
+            partial class Entry { int {{caller}}() => new Worker.Inner(1).Run(); }
+            """;
+        var (input, documents, index, resolver) = _sources.Analyze([("A.cs", Source("A")), ("B.cs", Source("B"))]);
+        var operations = new OperationDependencyCollector(resolver, documents, index, "fixture")
+            .Collect([input], TestContext.Current.CancellationToken);
+        var project = new HarnessProjectVariant(input.VariantId, HarnessIdentity.ProjectId(Workspace, "Sample.csproj"),
+            "Sample", "net11.0", "Debug");
+        var graph = Project(new(index, operations.Evidence, operations.Stats, [project]));
+
+        Assert.Equal(HarnessCoverage.CompleteWithinScope, graph.Coverage);
+        var entry = Assert.Single(index.Types, t => t.Name == "Entry");
+        Assert.Equal(2, entry.Declarations.Count);
+        Assert.Contains(index.Members, m => m.Id == Identity.MemberId(input.VariantId, "doc:M:Entry.A"));
+        foreach (var name in new[] { ".ctor", "Value", "Run" })
+            Assert.Equal(2, graph.Nodes.Count(n => n.Kind == HarnessNodeKind.Member && n.Name == name));
+        Assert.Equal(2, graph.Edges.Count(e => e.Kind == "calls"));
+        foreach (var call in graph.Edges.Where(e => e.Kind is "calls" or "constructs" or "reads"))
+        {
+            var caller = Assert.Single(graph.SymbolOccurrences, o => o.Id == call.SourceOccurrenceId);
+            var callee = Assert.Single(graph.SymbolOccurrences, o => o.Id == call.TargetOccurrenceId);
+            Assert.Equal(caller.Location!.SourceId, callee.Location!.SourceId);
+        }
+    }
+
+    [Fact]
+    public void ConflictingMemberIdsReportBothDeclarationsWithoutPaths()
+    {
+        var sample = Collect("class A { void Run() { } }\nclass B { void Run() { } }");
+        var members = sample.Index.Members;
+        var index = sample.Index with { Members = [members[0], members[1] with { Id = members[0].Id }] };
+        var collision = Assert.Throws<MemberIdentityCollisionException>(() => Project(sample with { Index = index }));
+        Assert.Equal("Sample", collision.Project);
+        Assert.Equal("net10.0", collision.TargetFramework);
+        Assert.Equal(["Run (Sample.cs:1)", "Run (Sample.cs:2)"],
+            new[] { collision.FirstDeclaration, collision.SecondDeclaration }.Order());
+    }
+
+    [Fact]
     public void ProjectsActualMemberEvidenceWithSeparateVariantsAndStableLogicalIds()
     {
         var sample = Collect("""
@@ -105,13 +155,60 @@ public sealed class HarnessGraphProjectorTests : IDisposable
         var local = Collect("public class Service { public void Run() { void Local() { } Local(); } }");
         var localGraph = Project(local);
         Assert.DoesNotContain(localGraph.Edges, e => e.Kind == "calls");
-        Assert.Contains(localGraph.Diagnostics!, d => d.Code == "roslyn.missingTarget" && d.Count == 1);
+        Assert.Contains(localGraph.Diagnostics!, d => d.Code == "roslyn.localFunctionTarget" && d.Count == 1);
         Assert.Equal(HarnessCoverage.Partial, localGraph.Coverage);
         Assert.Throws<ArgumentException>(() => HarnessGraphProjector.Project(Workspace, "snapshot", 1,
             HarnessCoverage.Partial, [], sample.Index, sample.Evidence, sample.Stats, TestContext.Current.CancellationToken));
         Assert.Throws<OperationCanceledException>(() => HarnessGraphProjector.Project(Workspace, "snapshot", 1,
             HarnessCoverage.Partial, [], sample.Index with { Namespaces = [], Types = [], Members = [] }, [],
             new(0, 0, 0, 0), new CancellationToken(canceled: true)));
+    }
+
+    [Fact]
+    public void UsesThePropertyAsInitializerOwnerAndOnlyImplicitConstructorsTargetTheType()
+    {
+        var graph = Project(Collect("""
+            class Implicit { }
+            class Explicit { public Explicit() { } }
+            class Service
+            {
+                Implicit First { get; } = new();
+                Explicit Second { get; } = new();
+            }
+            """));
+        Assert.Equal(HarnessCoverage.CompleteWithinScope, graph.Coverage);
+        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var creations = graph.Edges.Where(e => e.Kind == "constructs").ToDictionary(e => nodes[e.SourceNodeId].Name,
+            e => nodes[e.TargetNodeId]);
+        Assert.Equal("Implicit", creations["First"].Name);
+        Assert.Equal(HarnessNodeKind.Type, creations["First"].Kind);
+        Assert.Equal(".ctor", creations["Second"].Name);
+        Assert.Equal("Explicit", nodes[creations["Second"].ParentId!].Name);
+    }
+
+    [Fact]
+    public void BackingFieldAccessIsDistinctFromAPropertyRead()
+    {
+        var graph = Project(Collect("class Service { string Text => field ??= Get(); string Get() => string.Empty; }"));
+        Assert.Equal(HarnessCoverage.Partial, graph.Coverage);
+        Assert.Equal("roslyn.backingFieldTarget", Assert.Single(graph.Diagnostics!).Code);
+        var text = Assert.Single(graph.Nodes, n => n.Name == "Text");
+        Assert.DoesNotContain(graph.Edges, edge => edge.TargetNodeId == text.Id);
+        Assert.Contains(graph.Edges, edge => edge.SourceNodeId == text.Id && edge.Kind == "calls");
+    }
+
+    [Fact]
+    public void SeparatesDelegateInvocationsAndSynthesizedMembersFromUnknownTargets()
+    {
+        var graph = Project(Collect("""
+            delegate int Work();
+            record Item(int Value);
+            class Service { string Run(Work work, Item item) => work() + item.ToString(); }
+            """));
+        Assert.Equal(HarnessCoverage.Partial, graph.Coverage);
+        Assert.Contains(graph.Diagnostics!, d => d.Code == "roslyn.delegateInvokeTarget" && d.Count == 1);
+        Assert.Contains(graph.Diagnostics!, d => d.Code == "roslyn.synthesizedMemberTarget" && d.Count == 1);
+        Assert.DoesNotContain(graph.Edges, e => e.Kind == "calls");
     }
 
     [Fact]

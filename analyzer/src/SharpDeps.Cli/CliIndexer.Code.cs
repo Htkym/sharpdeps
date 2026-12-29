@@ -136,7 +136,7 @@ public static partial class CliIndexer
             var canCompile = warmed is null && !scoped && options.TargetFramework is null && SemanticEnvironment.SupportsThreadedBuild;
             using var localCompiler = canCompile && session == null ? new ProjectBuildRecipeCache() : null;
             var compiler = canCompile ? session?.Acquire(previous?.Graph.Generation ?? 0) ?? localCompiler : null;
-            compiler?.PrepareSdk(token);
+            compiler?.PrepareSdk(previous == null || previous.Files.Any(f => f.Kind == "razor"), token);
             var gitWorkspace = warmed == null && IsGitWorkspace(root);
             using var prepared = warmed is null && !gitWorkspace && !scoped
                 ? CliOutputDirectories.TryPrepare(root, semanticTarget, options, token) : null;
@@ -237,11 +237,11 @@ public static partial class CliIndexer
                 if (loaded.Report.Diagnostics.Any(d => d.Message.Contains("NETSDK1045",StringComparison.Ordinal) ||
                     d.Message.Contains("MSB4236",StringComparison.Ordinal)))
                     throw new CliIndexException("CLI_TARGET_SDK_UNAVAILABLE");
-                if (required.Any(v => v.TargetFramework is { Length: > 0 } framework &&
+                var unrestored = required.FirstOrDefault(v => v.TargetFramework is { Length: > 0 } framework &&
                     !CliPackageSource.Restored(v.ProjectPath, framework, options.Configuration, options.Platform,
-                        prepared?.Projects.FirstOrDefault(p => PathComparer.Equals(p.FullPath,v.ProjectPath))?.GetPropertyValue("ProjectAssetsFile"))) ||
-                    loaded.Report.Diagnostics.Any(d => d.Message.Contains("NETSDK1004",StringComparison.Ordinal)))
-                    throw new CliIndexException("CLI_RESTORE_REQUIRED");
+                        prepared?.Projects.FirstOrDefault(p => PathComparer.Equals(p.FullPath,v.ProjectPath))?.GetPropertyValue("ProjectAssetsFile")));
+                if (unrestored != null || loaded.Report.Diagnostics.Any(d => d.Message.Contains("NETSDK1004",StringComparison.Ordinal)))
+                    throw CliIndexDiagnostics.Semantic("CLI_RESTORE_REQUIRED", loaded.Report, unrestored);
             }
             var failed = required.FirstOrDefault(v => v.LoadState != "loaded" || !v.CompilationObtained
                 || !loaded.Compilations.ContainsKey(v.VariantKey) && !reused.Contains(v.VariantKey) || string.IsNullOrWhiteSpace(v.TargetFramework)
@@ -546,10 +546,11 @@ public static partial class CliIndexer
                 var consumer = rebind.Contains(input.VariantId);
                 var priorFacts = consumer ? cached[input.VariantId].Extraction : savedOperations;
                 var collected = collector.CollectProject(input, cancellation, priorFacts?.Operations,
-                    priorFacts?.Evidence, priorHashes, rebindOperations: consumer);
+                    priorFacts?.Evidence, priorHashes, rebindOperations: consumer, savedCalls: priorFacts?.UnboundCalls);
                 PhaseMetrics.Count("operations.trees-reused", collected.ReusedTrees);
                 var ownEvidence = collected.Declarations.Concat(collected.Evidence).ToArray();
-                extractions[input.VariantId] = new(symbolParts[input.VariantId], ownEvidence, collected.Stats, collected.Partition);
+                extractions[input.VariantId] = new(symbolParts[input.VariantId], ownEvidence, collected.Stats, collected.Partition)
+                    { DynamicSite = collected.DynamicSite, UnboundCalls = collected.UnboundCalls };
                 return ValueTask.CompletedTask;
             });
             if (reused.Count > 0)
@@ -558,6 +559,7 @@ public static partial class CliIndexer
             var canRefresh = localSourceEdit && previous?.SourceLayouts != null;
             CollectedEvidence[] evidence = [];
             var sites = new SymbolSites();
+            var diagnosticExamples = new Dictionary<string, CollectedEvidence>();
             if (coldLoad is not null && !canRefresh)
             {
                 var projection = Task.Run(ProjectGraph, token);
@@ -583,14 +585,21 @@ public static partial class CliIndexer
                 var stats = extractions.Values.Aggregate(new OperationCollectionStats(0, 0, 0, 0), (sum, part) =>
                     new(checked(sum.BodiesScanned + part.Stats.BodiesScanned), checked(sum.UnresolvedOperations + part.Stats.UnresolvedOperations),
                         checked(sum.DynamicReferences + part.Stats.DynamicReferences), checked(sum.CandidateOnlySymbols + part.Stats.CandidateOnlySymbols)));
-                using (PhaseMetrics.Measure("graph.project"))
+                using var metric = PhaseMetrics.Measure("graph.project");
+                try
+                {
                     return HarnessGraphProjector.Project(options.WorkspaceUuid, snapshotId, generation,
                         variants.All(v => v.ErrorDiagnosticCount == 0) && loaded.Report.UnresolvedReferences == 0 &&
                             !loaded.Report.Diagnostics.Any(d => d.Kind == "Failure")
                             ? HarnessCoverage.CompleteWithinScope : HarnessCoverage.Partial, projects, symbols, evidence, stats, token,
                         sourceOffsets.Where(p => p.Value == 1).Select(p => p.Key).ToHashSet(StringComparer.Ordinal),
                         manifest.Values.Where(i => i.File.Kind == "javascript")
-                            .Select(i => new JavaScriptSource(i.File.SourceId, i.File.RelativePath, i.File.ContentHash, i.Text)), sites);
+                            .Select(i => new JavaScriptSource(i.File.SourceId, i.File.RelativePath, i.File.ContentHash, i.Text)), sites, diagnosticExamples);
+                }
+                catch (MemberIdentityCollisionException collision)
+                {
+                    throw CliIndexDiagnostics.Collision(collision);
+                }
             }
 
             async Task SaveRecipes()
@@ -645,6 +654,9 @@ public static partial class CliIndexer
                             .Select(p => Path.GetRelativePath(root, p).Replace('\\', '/')));
             }
 
+            if (graph.Coverage != HarnessCoverage.CompleteWithinScope)
+                coverageDiagnostic = CliIndexDiagnostics.Incomplete(loaded.Report, variants, graph.Diagnostics ?? [],
+                    diagnosticExamples, extractions, symbols.Documents);
             diagnostics = (graph.Diagnostics ?? []).ToDictionary(d => d.Code, d => d.Count, StringComparer.Ordinal);
             diagnostics["cli.configurationInventoryUnverified"] = 1;
             diagnostics["cli.semanticVariantsLoaded"] = inputs.Length;
@@ -664,7 +676,10 @@ public static partial class CliIndexer
                 diagnostics["cli.explicitlySelectedProjects"] = selectedPaths.Count;
             if (loaded.Report.Limitations.Count != 0)
                 diagnostics["cli.loaderLimitations"] = loaded.Report.Limitations.Count;
-            var compilerErrors = variants.Sum(v => v.ErrorDiagnosticCount);
+            var generatorErrors = variants.Sum(v => v.GeneratorErrorCount);
+            if (generatorErrors != 0)
+                diagnostics["cli.generatorErrors"] = generatorErrors;
+            var compilerErrors = variants.Sum(v => v.ErrorDiagnosticCount) - generatorErrors;
             if (compilerErrors != 0)
                 diagnostics["cli.compilerErrors"] = compilerErrors;
             graph = graph with
@@ -680,6 +695,9 @@ public static partial class CliIndexer
                 catalogSymbols = MakeCatalog(graph, sites, symbols, evidence, manifest.Values.Where(i => i.File.Kind == "project")
                     .ToDictionary(i => i.File.SourceId, i => i.File.RelativePath, StringComparer.Ordinal));
             classification = Classify(sites, symbols, variants);
+            EncodedCallerHints = CallerHints.Encode(graph.Coverage, variants.SelectMany(v =>
+                extractions[v.VariantKey].UnboundCalls.Select(c =>
+                    new CallHint(c.Name, c.Path, c.Line, c.Column, c.Dynamic, c.Test || v.Kind == "test"))));
             if (warmed is not null)
             {
                 deltaPaths.UnionWith(previous!.Files.Where(f => f.Kind == IndexFileKinds.GeneratedSource).Select(f => f.RelativePath));

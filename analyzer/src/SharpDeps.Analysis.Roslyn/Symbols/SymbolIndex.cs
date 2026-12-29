@@ -162,6 +162,11 @@ public static class SymbolIndexBuilder
         var fallback = string.IsNullOrWhiteSpace(keyDocumentation);
         var key = Identity.TypeKey(keyDocumentation, fallback ? NamespaceOf(type) : null,
             fallback ? ContainingTypeNames(type) : null, type.Name, type.Arity);
+        return WithFileScope(type, key);
+    }
+
+    private static string WithFileScope(INamedTypeSymbol type, string key)
+    {
         for (var owner = type; owner is not null; owner = owner.ContainingType)
         {
             if (owner.IsFileLocal)
@@ -284,8 +289,9 @@ public static class SymbolIndexBuilder
     {
         documentationId = member.GetDocumentationCommentId();
         var fallback = string.IsNullOrWhiteSpace(documentationId);
-        return Identity.MemberKey(documentationId, fallback ? TypeKeyOf(type) : string.Empty, member.Name,
+        var key = Identity.MemberKey(documentationId, fallback ? TypeKeyOf(type) : string.Empty, member.Name,
             fallback && member is IMethodSymbol method ? ParameterTypeKeys(method) : null);
+        return fallback ? key : WithFileScope(type, key);
     }
 
     internal static string MemberKindOf(ISymbol member) => member switch

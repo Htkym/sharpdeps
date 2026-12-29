@@ -13,7 +13,7 @@ public static partial class CliApplication
         private IndexFile[]? retained;
         private volatile bool invalid;
 
-        internal void Watch()
+        private void Watch()
         {
             try
             {
@@ -44,6 +44,7 @@ public static partial class CliApplication
 
         internal void Begin(SyncInputs inputs, SyncPlan plan)
         {
+            Watch();
             if (invalid) return;
             retained = Retained(inputs.Files, plan.Changed).ToArray();
             verification = IndexPaths.VerifyRetainedAsync(root, retained, token);
@@ -103,7 +104,6 @@ public static partial class CliApplication
                 lease = IndexWriter.Open(root, path, uuid, true, () =>
                 {
                     discovery = CliIndexer.DiscoverInputs(root, path, deadline.Token);
-                    check?.Watch();
                     _ = CoordinatorProtocol.Discover(root, path, uuid);
                 });
             }
@@ -126,11 +126,22 @@ public static partial class CliApplication
                                 result = noop;
                                 break;
                             }
-                            if (update.Options.Plan is not { MarkdownOnly: true }) return ManagedCommand;
-                            if (attempt == 0) check?.Begin(inputs, update.Options.Plan);
-                            if (!options.Has("quiet") && attempt == 0)
-                                await stderr.WriteLineAsync("sharpdeps: extraction started (no automatic restore)");
-                            built = await CliIndexer.BuildDocumentsAsync(update.Options, reader, deadline.Token);
+                            if (update.Options.Plan is not { Rebuild: false, Changed.Length: > 0 } plan) return ManagedCommand;
+                            if (plan.MarkdownOnly)
+                            {
+                                if (attempt == 0) check?.Begin(inputs, plan);
+                                if (!options.Has("quiet") && attempt == 0)
+                                    await stderr.WriteLineAsync("sharpdeps: extraction started (no automatic restore)");
+                                built = await CliIndexer.BuildDocumentsAsync(update.Options, reader, deadline.Token);
+                            }
+                            else
+                            {
+                                if (!plan.Changed.All(p => p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)) ||
+                                    update.Options.Target.EndsWith(".slnf", StringComparison.OrdinalIgnoreCase) ||
+                                    await CliIndexer.TryReuseLiteralAsync(update.Options, reader, plan, deadline.Token) is not { } edit)
+                                    return ManagedCommand;
+                                built = edit;
+                            }
                         }
                         if (attempt == 0 && check != null) built = check.Attach(built);
                         result = built.Result();

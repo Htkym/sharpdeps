@@ -42,6 +42,10 @@ Clients that support [Skills over MCP](https://modelcontextprotocol.io/extension
 
 Use `locate` for a concept or route. Ask `inspect` about an interface to see its `impl_bridge`. Pass `{"symbol":"OrderStore","to":"SharedLog"}` to `relations` for a shortest path.
 
+For method results, `results[].callerEvidence` shows the saved code graph's `codeCoverage` separately from Markdown coverage. In `inspect` and ordinary `relations`, `directCallers` counts distinct calling members. `interfaceCallers` counts members calling an interface method this method implements. Runtime dispatch may select another implementation. The two sets can overlap. These counts describe incoming calls regardless of traversal direction. `locate` skips the graph traversal and leaves these counts unset.
+
+`dynamicNameMatches` and `unresolvedNameMatches` count invocation sites by method name alone. Check up to three locations in `examples`. Overloads and unrelated receivers can share the name. These sites add no call edges. Test callers are excluded unless you set `includeTests`. Treat missing counts or `unknown` coverage as unavailable evidence. Refresh stale lines before citing them. Zero indexed callers alone cannot prove a method is unused.
+
 | Server arguments | What the server can do |
 | --- | --- |
 | `mcp` | Discover tools and bundled skills, query a saved index and check freshness. |
@@ -97,6 +101,22 @@ If restore assets or the target SDK are missing, trusted sync can save a `Partia
 In CI, run `sharpdeps sync --trusted --require-complete --json` to require complete C# analysis and intact Markdown section boundaries. This runs a full analysis with syntax-only fallback disabled. Incomplete C# analysis, invalid YAML or missing raw positions leave the previous generation intact.
 
 The combined graph can still report `coverage: "Partial"` for heuristic mentions, pending link checks or footnotes without a Markdown definition. SharpDeps keeps those diagnostics. Run `sharpdeps check-docs --json` separately. A successful command can report findings. For a clean result, require `truncated: false` and a final `issues: 0` line in `text`.
+
+### Find gaps in a fresh index
+
+`fresh` means the saved inputs match the workspace. `Partial` means some relationships or document facts remain uncertain. Both can be true.
+
+For details, repeat your trusted CLI sync with the original target and add `--full --json`. A no-op skips extraction. Inspect `indexDiagnostic.reason` and `indexDiagnostic.causes`. Each count covers the selected scope. The project, target framework and 1-based source location identify one example when available. File names omit directories.
+
+| Reason | What to check |
+| --- | --- |
+| `restore-required` | Restore the selected target. |
+| `project-load-failed` or `project-references-unresolved` | Check the SDK, project references and target frameworks. |
+| `generator-errors` or `compilation-errors` | Compare the diagnostic ID with the same build configuration. Generator diagnostics depend on the loader. |
+| `graph-incomplete` | Verify missing edges at the reported site. One `receiver.Run()` on a dynamic receiver can count twice, for member access and invocation. |
+| `markdown-incomplete` | Run `sharpdeps check-docs`. A bracketed range like `[7.25–7.65]` needs a matching definition to become a shortcut link. |
+
+A failed strict sync describes the attempted analysis. Queries still use the last published snapshot. After a normal shutdown, `doctor` ignores the retired coordinator record.
 
 ## Upgrade to SharpDeps 2.2
 

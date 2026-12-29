@@ -42,6 +42,10 @@ NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作�
 
 概念やルートを探すには `locate` を使います。インターフェイスを `inspect` に渡すと、`impl_bridge` に実装先が表示されます。最短経路を調べるには `relations` に `{"symbol":"OrderStore","to":"SharedLog"}` を渡してください。
 
+メソッドの検索結果には `results[].callerEvidence` が付きます。`codeCoverage` は保存したコード全体の解析範囲で、Markdown は含みません。`inspect` と通常の `relations` では、探索の向きにかかわらず、直接呼び出すメンバーの数を `directCallers` に、対応するインターフェイスのメソッドを呼ぶメンバーの数を `interfaceCallers` に示します。両方に含まれるメンバーもあります。実行時にどの実装が選ばれるかは確定できません。`locate` はグラフをたどらず、この 2 項目の集計を省きます。
+
+`dynamicNameMatches` と `unresolvedNameMatches` は名前が一致する呼び出し箇所の数です。`examples` に最大 3 件の位置を示します。別の型やオーバーロードも候補に含まれるため、呼び出し関係には加えません。テストも含める場合は `includeTests` を指定します。件数がない場合や解析範囲が `unknown` の場合は情報が不足しています。行が古い場合は同期してください。呼び出し元が 0 件でも、未使用とは断定できません。
+
 | 起動引数 | 許可する操作 |
 | --- | --- |
 | `mcp` | ツールとスキルの取得、保存済み索引の検索、鮮度の確認 |
@@ -101,6 +105,22 @@ sharpdeps relations LayoutEditor --to DisplayHub --root "$PWD"
 CI では `sharpdeps sync --trusted --require-complete --json` で C# の意味解析と Markdown の節の構造を確認します。全件を解析し、C# の意味解析が不完全な場合や、YAML が壊れている場合、原文の位置が欠けている場合は直前の索引を保持します。
 
 同期に成功しても、本文から推測した言及、照合前のリンク、本文に定義がない脚注の診断は残ります。そのため、グラフ全体では `coverage: "Partial"` と表示されることがあります。文書の検査には `sharpdeps check-docs --json` を使います。終了コードが 0 でも指摘がある場合があるので、`truncated` が `false` で、`text` の最終行が `issues: 0` であることも確認してください。
+
+### 最新の索引で解析できなかった箇所を調べる
+
+`fresh` は保存した入力と現在のファイルが一致することを示します。呼び出し先や文書内の参照に未解決のものが残ると、最新の索引でも解析範囲は `Partial` になります。
+
+変更がない場合、通常の同期では再解析を省きます。詳しく調べるには、以前と同じ対象と設定で CLI の同期コマンドに `--full --json` を付けてください。`indexDiagnostic.reason` は主な原因、`indexDiagnostic.causes` は原因ごとの集計です。件数は選択範囲全体の合計です。代表例があれば、プロジェクト、対象フレームワーク、ディレクトリを除いたファイル名、1 から始まる行番号を表示します。
+
+| 原因 | 確認すること |
+| --- | --- |
+| `restore-required` | 対象の依存関係を復元します。 |
+| `project-load-failed`、`project-references-unresolved` | SDK、プロジェクト参照、対象フレームワークを確認します。 |
+| `generator-errors`、`compilation-errors` | 同じ構成のビルドと診断 ID を照合します。読み込み方式によっては生成器の診断を取得できません。 |
+| `graph-incomplete` | 表示された箇所で参照先を確認します。`dynamic` の `receiver.Run()` はメンバー参照と呼び出しで 2 件と数える場合があります。 |
+| `markdown-incomplete` | `sharpdeps check-docs` を実行します。`[7.25–7.65]` などの短縮参照は対応する定義がある場合だけリンクになります。 |
+
+厳密同期の失敗時に表示する診断は、今回の解析結果です。検索には直前に保存した索引を使います。正常終了したプロセスの履歴は `doctor` の警告対象から外れます。
 
 ## 旧版からの移行
 

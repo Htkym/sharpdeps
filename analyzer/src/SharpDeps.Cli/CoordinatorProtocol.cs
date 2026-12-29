@@ -15,6 +15,8 @@ internal sealed record CoordinatorResult(string WorkspaceId, string SnapshotId, 
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SyntaxOnly { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CliIndexDiagnostic? IndexDiagnostic { get; init; }
 }
 internal sealed record CoordinatorReply(int Protocol, Guid Instance, string RequestId, long Revision,
     long DesiredRevision, string State, CoordinatorResult? Result, string? ErrorCode)
@@ -72,14 +74,23 @@ internal static class CoordinatorProtocol
     }
 
     internal static CoordinatorOwner? Discover(string root, string indexPath, Guid uuid)
+        => ReadOwner(MetadataPath(indexPath), root, indexPath, uuid);
+
+    private static CoordinatorOwner? ReadOwner(string path, string root, string indexPath, Guid uuid)
     {
-        var path = MetadataPath(indexPath);
-        CliPaths.RejectLinks(path);
-        if (!File.Exists(path)) return null;
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        if (stream.Length is < 2 or > 8192) throw new CliFailure("COORDINATOR_OWNER_INVALID", 6);
-        var bytes = new byte[checked((int)stream.Length)];
-        stream.ReadExactly(bytes);
+        CliPaths.RejectLinks(Path.GetDirectoryName(path)!);
+        var attributes = new FileInfo(path).Attributes;
+        if (attributes == (FileAttributes)(-1)) return null;
+        if ((attributes & FileAttributes.ReparsePoint) != 0) throw new CliFailure("PATH_LINK_FORBIDDEN", 5);
+        byte[] bytes;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (stream.Length is < 2 or > 8192) throw new CliFailure("COORDINATOR_OWNER_INVALID", 6);
+            bytes = new byte[checked((int)stream.Length)];
+            stream.ReadExactly(bytes);
+        }
+        catch (FileNotFoundException) { return null; }
         var owner = Decode<CoordinatorOwner>(bytes);
         if (owner.Protocol != Version) throw new CliFailure("COORDINATOR_PROTOCOL_MISMATCH", 6);
         if (owner.Instance == Guid.Empty || owner.WorkspaceUuid != uuid || !CliPaths.SamePath(owner.Root, root) || !CliPaths.SamePath(owner.IndexPath, indexPath)
@@ -90,6 +101,19 @@ internal static class CoordinatorProtocol
     }
 
     internal static string MetadataPath(string indexPath) => indexPath + ".owner.json";
+
+    internal static void Retire(CoordinatorOwner owner)
+    {
+        var path = MetadataPath(owner.IndexPath);
+        var history = path + ".released";
+        try
+        {
+            if (Discover(owner.Root, owner.IndexPath, owner.WorkspaceUuid) != owner) return;
+            var previous = ReadOwner(history, owner.Root, owner.IndexPath, owner.WorkspaceUuid);
+            File.Move(path, history, overwrite: previous != null);
+        }
+        catch (Exception error) when (error is CliFailure or IOException or UnauthorizedAccessException) { }
+    }
 
     internal static void Publish(CoordinatorOwner owner)
     {

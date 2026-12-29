@@ -18,10 +18,11 @@ public sealed record CliIndexOptions(string Root, string Target, string IndexPat
 }
 public sealed record CliIndexBuild(IndexSnapshot Snapshot, Action VerifySelection)
 {
+    internal CliIndexDiagnostic? IndexDiagnostic { get; init; }
     internal CoordinatorResult Result() => new(Snapshot.Graph.WorkspaceId, Snapshot.Graph.SnapshotId,
         Snapshot.Graph.Generation, Snapshot.Graph.Coverage.ToString(), SyncMode, IndexFileKinds.TrackedCount(Snapshot.Files),
         Snapshot.TotalNodes, Snapshot.TotalEdges)
-        { SyntaxOnly = Snapshot.Graph.Diagnostics?.Any(d => d.Code == "cli.fallbackSyntaxOnly") == true };
+        { IndexDiagnostic = IndexDiagnostic, SyntaxOnly = Snapshot.Graph.Diagnostics?.Any(d => d.Code == "cli.fallbackSyntaxOnly") == true };
 
     internal string SyncMode { get; init; } = "tier2-full";
     internal string[] ChangedPaths { get; init; } = [];
@@ -138,6 +139,8 @@ public static partial class CliIndexer
         private HashSet<string> deltaPaths = [];
         private IReadOnlyList<IndexProject> recipes = [];
         private IReadOnlyDictionary<string, long> external = new Dictionary<string, long>();
+        private CliIndexDiagnostic? coverageDiagnostic;
+        private byte[]? EncodedCallerHints { get; set; }
         private IndexSnapshot? ContentUpdate { get; set; }
         private SourceEdits? EditProofs { get; set; }
         private string? TrackedKey { get; set; }
@@ -239,7 +242,8 @@ public static partial class CliIndexer
                 return PreparePublication(ContentUpdate);
 
             if (options.RequireComplete && graph.Coverage != HarnessCoverage.CompleteWithinScope)
-                throw new CliIndexException("CLI_SEMANTIC_LOAD_INCOMPLETE");
+                throw CliIndexDiagnostics.Attach(new CliIndexException("CLI_SEMANTIC_LOAD_INCOMPLETE"),
+                    coverageDiagnostic ?? new("semantic-extraction", Reason: "graph-incomplete"));
 
             var sourceNodes = manifest.Values.Where(input => input.File.Kind != "javascript" &&
                 (!markdownOnly || deltaPaths.Contains(input.File.RelativePath))).Select(input => new HarnessNode("cli-file:" + input.File.SourceId,
@@ -371,6 +375,11 @@ public static partial class CliIndexer
                 Diagnostics = Array.AsReadOnly(diagnostics.OrderBy(d => d.Key, StringComparer.Ordinal)
                 .Select(d => new HarnessGraphDiagnostic(d.Key, d.Value)).ToArray())
             };
+            if (graph.Coverage == HarnessCoverage.Partial && diagnostics.ContainsKey("cli.completeCodeCatalog"))
+                coverageDiagnostic = new("markdown-extraction", "semantic-extraction", "markdown-incomplete",
+                    Causes: diagnostics.Where(d => d.Key.StartsWith("markdown.", StringComparison.Ordinal))
+                        .OrderByDescending(d => d.Value).ThenBy(d => d.Key, StringComparer.Ordinal).Take(8)
+                        .Select(d => new CoverageCause(d.Key.Split(':')[0], d.Value)).ToArray());
             IReadOnlyList<IndexSearchText> search;
             enterStage("snapshot-build");
             using (PhaseMetrics.Measure("search-text.build"))
@@ -388,6 +397,7 @@ public static partial class CliIndexer
                 identities.OrderBy(d => d.RelativePath, StringComparer.Ordinal).ToArray(), search, generatedBodies, packageBodies)
             {
                 EditProofs = EditProofs,
+                CallerHints = EncodedCallerHints,
                 BundleRoots = bundleRoots.OrderByDescending(path => path.Length).ToArray(),
                 ProjectedRelations = semanticEdges,
                 TrackedKey = TrackedKey,
@@ -440,6 +450,7 @@ public static partial class CliIndexer
                         VerifyPackages?.Invoke(publicationToken);
                 })
                 {
+                    IndexDiagnostic = coverageDiagnostic,
                     SyncMode = syncMode,
                     ChangedPaths = deltaPaths.ToArray(),
                     PreviousSnapshot = previous,
@@ -582,7 +593,7 @@ public static partial class CliIndexer
     internal static bool IsIndexOutput(string path, string indexPath)
         => path.StartsWith(indexPath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
             && (PathComparer.Equals(path, indexPath)
-            || new[] { "-wal", "-shm", "-journal", ".writer.lock", ".owner.json" }
+            || new[] { "-wal", "-shm", "-journal", ".writer.lock", ".owner.json", ".owner.json.released" }
                 .Any(suffix => PathComparer.Equals(path, indexPath + suffix))
             || IsOwnerTemporary(path, indexPath));
 

@@ -3,6 +3,29 @@ namespace SharpDeps.Cli.Tests;
 public sealed partial class IncrementalSyncTests
 {
     [Fact]
+    public async Task StandaloneSyncPublishesProvenLiteralEditsAndDefersCallChanges()
+    {
+        const string original = "class App { int Value() => 1; int Use() => Library.Read(); }";
+        File.WriteAllText(AppSourcePath, original);
+        using (var writer = await RestoreAndOpenWriterAsync())
+            await PublishInitialAsync(writer, token);
+        using var output = new StringWriter();
+        Task<int> Sync() => CliApplication.TryStandaloneAsync(["sync", "--trusted", "--root", Root, "--json"],
+            output, TextWriter.Null, token);
+        var edited = original.Replace("=> 1", "=> 2");
+        File.WriteAllText(AppSourcePath, edited);
+        Assert.Equal(0, await Sync());
+        Assert.Contains("tier1a-local", output.ToString());
+        File.WriteAllText(AppSourcePath, edited.Replace("Read()", "Number"));
+        Assert.Equal(CliApplication.ManagedCommand, await Sync());
+        using var reader = OpenReader(token);
+        Assert.Equal(2, reader.Generation);
+        var file = Assert.Single(reader.Files(token), f => f.RelativePath == "App/App.cs");
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(edited))),
+            file.ContentHash);
+    }
+
+    [Fact]
     public async Task SameWidthEditRefreshesValidationInterceptorLocations()
     {
         var app = Path.Combine(Root, "App", "App.cs");

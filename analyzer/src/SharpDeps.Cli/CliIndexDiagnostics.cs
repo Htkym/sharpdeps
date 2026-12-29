@@ -1,8 +1,12 @@
 namespace SharpDeps.Cli;
 
+internal sealed record CoverageCause(string Code, int Count, string? Project = null, string? TargetFramework = null,
+    string? Diagnostic = null, string? File = null, int? Line = null);
+
 internal sealed record CliIndexDiagnostic(string Stage, string? LastCompletedStage = null, string? Reason = null,
     long? Limit = null, long? Observed = null, string? SdkVersion = null, string? Project = null,
-    string? TargetFramework = null, string? RepresentativeDiagnostic = null, long? RemainingDiagnostics = null);
+    string? TargetFramework = null, string? RepresentativeDiagnostic = null, long? RemainingDiagnostics = null,
+    CoverageCause[]? Causes = null, string[]? Declarations = null);
 
 internal static partial class CliIndexDiagnostics
 {

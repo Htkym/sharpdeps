@@ -69,7 +69,9 @@ public static partial class CliIndexer
         var first = Project(before, beforeSites);
         var last = Project(after, afterSites);
         if (!(first.Diagnostics ?? []).SequenceEqual(last.Diagnostics ?? []) ||
-            (first.Diagnostics ?? []).Any(d => d.Code is "roslyn.missingOwner" or "roslyn.missingTarget")) return null;
+            (first.Diagnostics ?? []).Any(d => d.Code is "roslyn.missingOwner" or "roslyn.missingTarget"
+                or "roslyn.localFunctionTarget" or "roslyn.backingFieldTarget" or "roslyn.delegateInvokeTarget"
+                or "roslyn.synthesizedMemberTarget" or "roslyn.unionImplementationOwner")) return null;
         var prior = first.Edges.Where(FromFile).ToArray();
         var edges = last.Edges.Where(FromFile).ToArray();
         if (edges.Any(e => e.ExtensionBinding?.OmissionReason == "metadata-budget" ||

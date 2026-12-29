@@ -12,9 +12,24 @@ public sealed record HarnessProjectVariant(string Key, string ProjectId, string 
         Configuration, Platform, RuntimeIdentifier);
 }
 
+internal sealed class MemberIdentityCollisionException(HarnessProjectVariant project, IndexedMember first, IndexedMember second)
+    : ArgumentException("A legacy member ID collides with a different declaration.", "index")
+{
+    public string Project { get; } = project.Name;
+    public string TargetFramework { get; } = project.TargetFramework;
+    public string FirstDeclaration { get; } = Describe(first);
+    public string SecondDeclaration { get; } = Describe(second);
+
+    private static string Describe(IndexedMember member) => member.Declarations.FirstOrDefault() is { } site
+        ? $"{member.Name} ({Path.GetFileName(site.RelativePath)}:{site.StartLine + 1})"
+        : member.Name;
+}
+
 /// <summary>Pure projection of the existing Roslyn collection; no file reads, UUID allocation or host activation.</summary>
 public static class HarnessGraphProjector
 {
+    internal static bool IsTestAttribute(string? name) => name is "FactAttribute" or "TheoryAttribute" or "TestAttribute";
+
     internal static string MemberSignature(string type, string kind, string identity, int arity, string display)
         => string.Join("|", type, kind, identity, arity.ToString(System.Globalization.CultureInfo.InvariantCulture), display);
 
@@ -23,7 +38,8 @@ public static class HarnessGraphProjector
         SymbolIndex index, IReadOnlyList<CollectedEvidence> evidence, OperationCollectionStats stats,
         CancellationToken cancellationToken = default, IReadOnlySet<string>? utf8BomSources = null,
         IEnumerable<JavaScriptSource>? javaScript = null,
-        ISet<(string Key, HarnessSymbolOccurrence Site)>? symbolSites = null)
+        ISet<(string Key, HarnessSymbolOccurrence Site)>? symbolSites = null,
+        IDictionary<string, CollectedEvidence>? diagnosticExamples = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (generation < 0 || string.IsNullOrWhiteSpace(snapshotId) || !Enum.IsDefined(coverage))
@@ -93,9 +109,9 @@ public static class HarnessGraphProjector
             var declarations = member.HarnessDeclarations ?? member.Declarations;
             if (group.Count() > 1 || declarations.Count > 1)
             {
-                if (group.Any(m => m.ProjectVariantId != member.ProjectVariantId || m.TypeId != member.TypeId
-                    || m.DocumentationId != member.DocumentationId || m.Signature != member.Signature || m.Kind != member.Kind))
-                    throw new ArgumentException("A legacy member ID collides with a different declaration.", nameof(index));
+                if (group.FirstOrDefault(m => m.ProjectVariantId != member.ProjectVariantId || m.TypeId != member.TypeId
+                    || m.DocumentationId != member.DocumentationId || m.Signature != member.Signature || m.Kind != member.Kind) is { } conflict)
+                    throw new MemberIdentityCollisionException(projects.First(p => p.Key == type.ProjectVariantId), member, conflict);
                 declarations = group.SelectMany(m => m.HarnessDeclarations ?? m.Declarations).Distinct().ToArray();
             }
             AddSymbol(member.Id, member.ProjectVariantId, HarnessNodeKind.Member, member.Name, signature,
@@ -126,7 +142,7 @@ public static class HarnessGraphProjector
                 || registrationDocument.ContentHash != group.Key.SourceContentHash
                 || pair.Any(entry => !RegistrationTargetAvailable(entry)))
             {
-                Count("roslyn.incompleteDiRegistration", 1);
+                Count("roslyn.incompleteDiRegistration", 1, pair[0]);
                 continue;
             }
             var source = RegistrationTarget(service);
@@ -230,7 +246,7 @@ public static class HarnessGraphProjector
             if (entry.CanonicalSourceMemberId is not { } method
                 || !symbols.TryGetValue(method, out var source) || !IsMethod(source)) continue;
             var type = entry.TargetSymbol?.TypeName ?? typesById.GetValueOrDefault(entry.Evidence.TargetEntityId)?.Name;
-            if (type is not null && type[(type.LastIndexOf('.') + 1)..] is "FactAttribute" or "TheoryAttribute" or "TestAttribute")
+            if (type is not null && IsTestAttribute(type[(type.LastIndexOf('.') + 1)..]))
             {
                 var id = source.LogicalSymbolId;
                 nodes[id] = nodes[id] with { SymbolKind = "test_method" };
@@ -272,7 +288,8 @@ public static class HarnessGraphProjector
             var record = entry.Evidence;
             if (!symbols.TryGetValue(sourceKey, out var source))
             {
-                Count("roslyn.missingOwner", 1);
+                Count(record.Kind == "implements" && typesById.GetValueOrDefault(record.SourceEntityId)?.Kind == "union"
+                    ? "roslyn.unionImplementationOwner" : "roslyn.missingOwner", 1, entry);
                 return;
             }
             if (!variants.TryGetValue(entry.SourceVariantId, out var sourceVariant) || source.VariantId != sourceVariant.Id && record.Kind != "maps_route")
@@ -304,7 +321,14 @@ public static class HarnessGraphProjector
                 target = External(part, external, entry.SourceVariantId);
             if (target is null && script is null)
             {
-                Count("roslyn.missingTarget", 1);
+                Count(entry.Limitation switch
+                {
+                    TargetLimitation.LocalFunction => "roslyn.localFunctionTarget",
+                    TargetLimitation.BackingField => "roslyn.backingFieldTarget",
+                    TargetLimitation.DelegateInvoke => "roslyn.delegateInvokeTarget",
+                    TargetLimitation.SynthesizedMember => "roslyn.synthesizedMemberTarget",
+                    _ => "roslyn.missingTarget"
+                }, 1, entry);
                 return;
             }
             var certainty = record.Confidence switch
@@ -313,9 +337,9 @@ public static class HarnessGraphProjector
                 "candidate" or "inferred" => HarnessCertainty.Candidate,
                 _ => HarnessCertainty.Unresolved
             };
-            if (certainty != HarnessCertainty.Resolved) Count("roslyn.nonResolvedEvidence", 1);
+            if (certainty != HarnessCertainty.Resolved) Count("roslyn.nonResolvedEvidence", 1, entry);
             if (string.IsNullOrEmpty(record.SourceContentHash) || record.PhysicalSpan is null)
-                Count("roslyn.sourceEvidenceUnavailable", 1);
+                Count("roslyn.sourceEvidenceUnavailable", 1, entry);
             var location = EvidenceLocation(record);
             var first = entry.Access switch
             {
@@ -480,11 +504,16 @@ public static class HarnessGraphProjector
         HarnessSymbolOccurrence RegistrationTarget(CollectedEvidence entry)
             => symbols.GetValueOrDefault(entry.Evidence.TargetEntityId)
                 ?? External(projection, entry.TargetSymbol!, entry.SourceVariantId);
-        void Count(string code, int count)
+        void Count(string code, int count, CollectedEvidence? example = null)
         {
             if (count <= 0) return;
             lock (diagnostics)
+            {
                 diagnostics[code] = checked(diagnostics.GetValueOrDefault(code) + count);
+                if (example != null && diagnosticExamples != null &&
+                    (!diagnosticExamples.TryGetValue(code, out var prior) || string.CompareOrdinal(example.Evidence.Id, prior.Evidence.Id) < 0))
+                    diagnosticExamples[code] = example;
+            }
         }
         void AddSymbol(string legacyId, string key, HarnessNodeKind kind, string name, string signature,
             IReadOnlyList<SymbolDeclarationLocation> declarations, string? parentId = null, string? symbolKind = null, string? outline = null)

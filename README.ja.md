@@ -30,6 +30,10 @@ sharpdeps sync --check
 
 SDK と索引の状態は `sharpdeps doctor` で確認できます。依存関係の復元前でも、Markdown と C# の宣言を `Partial` として保存できます。CI では `sharpdeps sync --trusted --require-complete` で C# の意味解析と Markdown の構造を確認し、続けて `sharpdeps check-docs` を実行します。
 
+**解析範囲が `Partial` になる理由を調べるには**、同じ同期コマンドに `--full --json` を付けます。`indexDiagnostic.causes` に原因別の件数と代表例が表示されます。`dynamic` の呼び出し先は、ビルドが成功しても実行時まで決まらないことがあります。
+
+**呼び出し元が 0 件なら削除できる？** `sharpdeps inspect OrderStore.Save` で、直接の呼び出し元、インターフェイス経由の呼び出し元、同名で呼び出し先が未確定の箇所を分けて確認できます。削除を判断する前に、候補のファイルと行を確認してください。
+
 | 目的 | コマンド |
 | --- | --- |
 | 変更の影響を受けるテスト・ルート・文書を調べる | `sharpdeps relations --impact --git-diff HEAD --json` |

@@ -154,6 +154,24 @@ public sealed class MarkdownGraphAdapterTests
     }
 
     [Fact]
+    public void OnlyDefinedShortcutsBecomeLinksAlongsideExplicitReferences()
+    {
+        const string raw = """
+            Median [25th–75th percentile] and time 7.54 [7.25–7.65] ns. [draft]
+
+            [1], [Known][ok], [Missing](missing.md), [unresolved][absent], [collapsed][]
+
+            [1]: data.md
+            [ok]: readme.md
+            """;
+        var projection = new LithoSharpMarkdownAdapter().Analyze(Request(raw), true, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["data.md", "readme.md", "missing.md", "absent", "collapsed"], projection.Links
+            .Where(link => link.Source.Kind != MarkdownLinkKind.ReferenceDefinition)
+            .Select(link => link.Source.Target ?? link.Source.ReferenceLabel));
+    }
+
+    [Fact]
     public void AssignsAdjacentSectionsAndRetainsUnresolvedReferenceEvidence()
     {
         var projection = new LithoSharpMarkdownAdapter().Analyze(Request("# One\n[a](a.md)\n# Two\n[b][missing]\n"), true);

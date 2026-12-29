@@ -92,6 +92,7 @@ public sealed record IndexSnapshot(HarnessGraphEnvelope Graph, IReadOnlyList<Ind
     internal WorktreeDelta? Overlay { get; init; }
     internal string[] BundleRoots { get; init; } = [];
     internal IReadOnlyDictionary<string, string>? SourceLayouts { get; init; }
+    internal byte[]? CallerHints { get; init; }
     internal SourceEdits? EditProofs { get; init; }
     internal IReadOnlyDictionary<string, string>? ReboundSources { get; init; }
     internal SourcePartition? SourcePartition { get; init; }

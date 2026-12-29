@@ -6,7 +6,7 @@ using static CliProjectReuse;
 
 internal static class ProjectCache
 {
-    private const byte CurrentVersion = 14;
+    private const byte CurrentVersion = 16;
 
     internal sealed record Header(ProjectBuildRecipe Recipe, byte[] ApiHash, GeneratedSourceDocumentInfo[] Generated,
         CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages,
@@ -19,10 +19,10 @@ internal static class ProjectCache
     {
         using var reader = new SnapshotDecoder(bytes, token);
         var version = reader.ReadByte();
-        if (version != CurrentVersion) throw new InvalidDataException();
+        if (version is not (14 or 15 or CurrentVersion)) throw new InvalidDataException();
         if (reader.Read7BitEncodedInt() != 2)
             return Decode(bytes, token).Select(Header.From).ToArray();
-        return [ReadHeader(reader)];
+        return [ReadHeader(reader, version)];
     }
 
     private static void WriteHeader(SnapshotEncoder w, Cached project)
@@ -35,6 +35,7 @@ internal static class ProjectCache
         w.Write7BitEncodedInt(variant.AddedTransitiveReferences);
         w.Write(variant.CompilationObtained); w.Write7BitEncodedInt(variant.ErrorDiagnosticCount);
         w.Text(variant.FailureReason); w.Text(variant.Kind); w.Text(variant.FirstCompilerErrorCode);
+        w.Write7BitEncodedInt(variant.GeneratorErrorCount); w.Text(variant.FirstGeneratorErrorCode);
         w.Text(recipe.AssemblyName); w.Text(recipe.Output); w.Write7BitEncodedInt((int)recipe.LanguageVersion);
         w.Write7BitEncodedInt((int)recipe.DocumentationMode); w.Items(recipe.Defines, w.Text);
         w.Write7BitEncodedInt((int)recipe.OutputKind); w.Write7BitEncodedInt((int)recipe.Nullable);
@@ -91,7 +92,7 @@ internal static class ProjectCache
         }
     }
 
-    private static Header ReadHeader(SnapshotDecoder r)
+    private static Header ReadHeader(SnapshotDecoder r, byte version)
     {
         int Number() => r.Read7BitEncodedInt();
         ReportDiagnostic Severity()
@@ -103,7 +104,13 @@ internal static class ProjectCache
         ReferenceRecipe Reference() => new(r.Required(), Strings(), r.ReadBoolean());
         var variant = new ProjectVariantInfo(r.Required(), r.Required(), r.Text(), r.Required(), r.Required(), r.Required(),
             Number(), r.Text(), Number(), r.ReadBoolean(), Number(),
-            r.Text(), r.Required()) { FirstCompilerErrorCode = r.Text() };
+            r.Text(), r.Required())
+        {
+            FirstCompilerErrorCode = r.Text(),
+            GeneratorErrorCount = version >= 15 ? Number() : 0,
+            FirstGeneratorErrorCode = version >= 15 ? r.Text() : null
+        };
+        if (variant.GeneratorErrorCount > variant.ErrorDiagnosticCount) throw new InvalidDataException();
         var recipe = new ProjectBuildRecipe(variant, r.Required(), r.Text(), (LanguageVersion)Number(),
             (DocumentationMode)Number(), Strings(), (OutputKind)Number(), (NullableContextOptions)Number(),
             r.ReadBoolean(), r.ReadBoolean(), (OptimizationLevel)Number(), (Platform)Number(), r.Text(),
@@ -188,6 +195,10 @@ internal static class ProjectCache
             var stats = project.Extraction.Stats;
             w.Write(stats.BodiesScanned); w.Write(stats.UnresolvedOperations);
             w.Write(stats.DynamicReferences); w.Write(stats.CandidateOnlySymbols);
+            w.Items(project.Extraction.UnboundCalls, c =>
+            {
+                w.Text(c.Name); w.Text(c.Path); w.Write7BitEncodedInt(c.Line); w.Write7BitEncodedInt(c.Column); w.Write(c.Dynamic); w.Write(c.Test);
+            });
         });
         return output.GetBuffer().AsSpan(0, (int)output.Length);
 
@@ -243,7 +254,7 @@ internal static class ProjectCache
             {
                 w.Text(m.RelativePath); w.Write7BitEncodedInt(m.Line); w.Write7BitEncodedInt(m.Character);
             }
-            w.Text(e.SourceContentHash); w.Text(e.Confidence); w.Write(e.PublicSurface);
+            w.Text(e.SourceContentHash); w.Text(e.Confidence); w.Write((byte)(((int)x.Limitation << 1) | (e.PublicSurface ? 1 : 0)));
             w.Text(x.Access); w.Text(x.Producer);
             w.Items(x.HarnessDeclarationOwners, o => { w.Text(o.SourceMemberId); w.Write(o.PublicSurface); });
             w.Binding(x.ExtensionBinding); w.Http(x.HttpGetDeclaration); w.Text(x.Route);
@@ -266,11 +277,11 @@ internal static class ProjectCache
     {
         using var r = new SnapshotDecoder(bytes, token);
         var version = r.ReadByte();
-        if (version != CurrentVersion) throw new InvalidDataException();
+        if (version is not (14 or 15 or CurrentVersion)) throw new InvalidDataException();
         var endpoints = new List<Endpoint>();
         var projects = r.RequiredItems(() =>
         {
-            var header = ReadHeader(r);
+            var header = ReadHeader(r, version);
             var namespaces = r.RequiredItems(() => new IndexedNamespace(r.Required(), r.Required(), r.Required()));
             var types = r.RequiredItems(() => new IndexedType(r.Required(), r.Required(), r.Text(), r.Text(),
                 r.Required(), r.Required(), r.Text(), r.Required(), r.Required(), r.ReadBoolean(),
@@ -280,8 +291,9 @@ internal static class ProjectCache
             var symbols = new Symbols(namespaces, types, members);
             var evidence = r.RequiredItems(Evidence);
             var stats = new OperationCollectionStats(r.ReadInt32(), r.ReadInt32(), r.ReadInt32(), r.ReadInt32());
-            return new Cached(header.Recipe, header.ApiHash, header.Generated, new(symbols, evidence, stats, header.Operations),
-                header.RestorePaths, header.Packages);
+            var calls = version < 16 ? [] : r.RequiredItems(() => new UnboundCall(r.Required(), r.Required(), N(), N(), r.ReadBoolean(), r.ReadBoolean()));
+            return new Cached(header.Recipe, header.ApiHash, header.Generated,
+                new(symbols, evidence, stats, header.Operations) { UnboundCalls = calls }, header.RestorePaths, header.Packages);
         });
         if (!r.AtEnd) throw new InvalidDataException();
         return projects;
@@ -322,14 +334,23 @@ internal static class ProjectCache
                 source.Entity, target.Entity, source.Member, target.Member,
                 r.Required(), r.Required(), r.Required(), ReadPosition(),
                 r.ReadBoolean() ? new MappedLocation(r.Required(), N(), N()) : null,
-                r.Required(), r.Required(), r.ReadBoolean());
+                r.Required(), r.Required(), ReadFlags(out var limitation));
             if (record.RelationId.Length > 2048 || record.Kind.Length > 128 || record.DocumentId.Length > 2048)
                 throw new InvalidDataException();
             if (savedId is null) record = record with { Id = EvidenceId(record) ?? throw new InvalidDataException() };
             if (source.Variant == null || source.External || source.Symbol != null) throw new InvalidDataException();
             return new(record, source.Variant, target.Variant, target.External,
                 source.CanonicalMember, target.CanonicalMember, r.Text(), target.Symbol, r.Text(),
-                r.Items(() => new HarnessDeclarationOwner(r.Text(), r.ReadBoolean())), r.Binding(), r.Http(), r.Text());
+                r.Items(() => new HarnessDeclarationOwner(r.Text(), r.ReadBoolean())), r.Binding(), r.Http(), r.Text())
+                { Limitation = limitation };
+        }
+
+        bool ReadFlags(out TargetLimitation limitation)
+        {
+            var flags = r.ReadByte();
+            limitation = (TargetLimitation)(flags >> 1);
+            if (limitation > (version < 16 ? TargetLimitation.None : TargetLimitation.SynthesizedMember)) throw new InvalidDataException();
+            return (flags & 1) != 0;
         }
     }
 }

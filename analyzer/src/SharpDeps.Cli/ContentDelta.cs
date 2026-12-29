@@ -122,12 +122,13 @@ public static partial class CliIndexer
             };
             var collector = new OperationDependencyCollector(resolver,documents,all,edits.Profile);
             var facts = collector.CollectProject(unit,token,direct.Extraction.Operations,direct.Extraction.Evidence,
-                previous.Files.ToDictionary(f => f.SourceId,f => f.ContentHash));
+                previous.Files.ToDictionary(f => f.SourceId,f => f.ContentHash), savedCalls: direct.Extraction.UnboundCalls);
             PhaseMetrics.Count("operations.trees-reused",facts.ReusedTrees);
             var next = direct with
             {
                 Recipe = recipe.WithSyntaxInputs(compilation, loaded.GeneratedDocuments, token),
                 Extraction = new(symbols,[.. facts.Declarations, .. facts.Evidence],facts.Stats,facts.Partition)
+                    { UnboundCalls = facts.UnboundCalls }
             };
             var hashes = new Dictionary<string,string> { [updated.SourceId] = updated.ContentHash };
             var layout = GraphProjection.LineStarts(input.Text);
@@ -237,47 +238,6 @@ public static partial class CliIndexer
         {
             Projects = projects, ExternalInputs = external, EditProofs = previous.EditProofs is { } proofs
                 ? proofs with { Files = proofs.Files.Where(p => !hashes.ContainsKey(p.Key)).ToDictionary() } : null
-        };
-    }
-
-    private static IndexSnapshot RebindContent(IndexSnapshot previous, IndexFile[] files,
-        Dictionary<string,string> hashes, string snapshotId, long generation, HashSet<string>? extracted = null,
-        SourcePartition? delta = null, int[]? lines = null)
-    {
-        var graph = previous.Graph;
-        var diagnostics = (graph.Diagnostics ?? []).Where(d => !CliIndexDiagnostics.IsExecutionDiagnostic(d.Code)
-            && d.Code != "cli.semanticGraphReused").ToList();
-        var reused = graph.Variants.Count - (extracted?.Count ?? 0);
-        if (extracted == null) diagnostics.Add(new("cli.semanticGraphReused", 1));
-        else
-        {
-            diagnostics.Add(new("cli.semanticVariantsLoaded", extracted.Count));
-            diagnostics.Add(new("cli.semanticWorkspaceReused", 1));
-            diagnostics.Add(new("cli.projectCollectorsExtracted", extracted.Count));
-        }
-        if (reused > 0) diagnostics.Add(new("cli.projectCollectorsReused", reused));
-        foreach (var v in graph.Variants)
-            diagnostics.Add(new((extracted?.Contains(v.Id) == true ? "cli.projectExtracted." : "cli.projectReused.") + v.Id, 1));
-        HarnessLocation? Bind(HarnessLocation? location) =>
-            location != null && hashes.TryGetValue(location.SourceId, out var hash)
-                ? location with { ContentHash = hash } : location;
-        return previous with
-        {
-            ContentOnly = true, Files = files, SourcePartition = delta,
-            DeferredNodeCount = previous.DeferredNodeCount + (delta?.NodeChange ?? 0),
-            DeferredCodeEdges = previous.DeferredCodeEdges + (delta?.EdgeChange ?? 0),
-            SourceLayouts = delta == null ? previous.SourceLayouts : new Dictionary<string,string>(previous.SourceLayouts!)
-                { [delta.SourceId] = EvidenceParts.Layout(lines!) },
-            Graph = graph with
-            {
-                Generation = generation, SnapshotId = snapshotId,
-                Diagnostics = diagnostics.OrderBy(d => d.Code, StringComparer.Ordinal).ToArray(),
-                Nodes = graph.Nodes.Select(n => n.Location == null ? n : n with { Location = Bind(n.Location) }).ToArray(),
-                SymbolOccurrences = graph.SymbolOccurrences.Select(o => o with
-                {
-                    Location = Bind(o.Location), Declarations = o.Declarations?.Select(d => Bind(d)!).ToArray()
-                }).ToArray()
-            }
         };
     }
 }
