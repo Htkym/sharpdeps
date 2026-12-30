@@ -37,43 +37,54 @@ internal sealed record ApiSurface(string Name, string Kind, string Signature, st
         return CSharpCompilation.Create("SharpDeps.Package", references: dependencies);
     }
 
+    internal static (byte[] Hash, KeyValuePair<string, ApiSurface>[] Contracts) Capture(IAssemblySymbol assembly,
+        byte[]? hash, CliProjectReuse.Cached? previous, CancellationToken token)
+    {
+        if (hash != null && previous?.Contracts != null && hash.AsSpan().SequenceEqual(previous.ApiHash))
+            return (hash, previous.Contracts);
+        var api = Read(assembly, token, hash == null, out var computed);
+        return (hash ?? computed!, api.ToArray());
+    }
+
     internal static Dictionary<string, ApiSurface> Read(IAssemblySymbol assembly, CancellationToken token)
+        => Read(assembly, token, false, out _);
+
+    private static Dictionary<string, ApiSurface> Read(IAssemblySymbol assembly, CancellationToken token, bool fingerprint, out byte[]? hash)
     {
         var result = new Dictionary<string, ApiSurface>(StringComparer.Ordinal);
-        foreach (var type in SymbolIndexBuilder.EnumerateTypes(assembly.GlobalNamespace))
+        string name = "";
+        string? doc = null;
+        hash = PublicApiHashBuilder.Scan(assembly, token, fingerprint, Visit);
+        return result;
+
+        void Visit(ISymbol member, string? signature)
         {
-            token.ThrowIfCancellationRequested();
-            if (!PublicSurface.IsExternallyVisible(type)) continue;
-            var name = type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
-            var doc = type.GetDocumentationCommentId();
-            if (doc != null)
+            if (member is INamedTypeSymbol type)
             {
-                var signature = SymbolIndexBuilder.TypeKeyOf(type, doc);
-                var contract = $"{type.DeclaredAccessibility} {type.TypeKind} {type.IsAbstract} {type.IsSealed} " +
+                name = type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+                doc = type.GetDocumentationCommentId();
+                if (doc == null) return;
+                var definition = $"{type.DeclaredAccessibility} {type.TypeKind} {type.IsAbstract} {type.IsSealed} " +
                     $"{type.ToDisplayString(WithoutDefaults)} : {type.BaseType?.ToDisplayString(WithoutDefaults)} " +
                     string.Join(",", type.Interfaces.Select(i => i.ToDisplayString(WithoutDefaults)).Order(StringComparer.Ordinal));
-                result.TryAdd(doc, new(name, "type", signature, contract, null));
+                result.TryAdd(doc, new(name, "type", SymbolIndexBuilder.TypeKeyOf(type, doc), definition, null));
+                return;
             }
-            foreach (var member in type.GetMembers())
+            if (member.GetDocumentationCommentId() is not { } id) return;
+            var defaults = member is IMethodSymbol method && method.Parameters.Any(p => p.HasExplicitDefaultValue)
+                ? signature ?? member.ToDisplayString(PublicApiHashBuilder.Signature) : null;
+            var contract = signature == null || member is IPropertySymbol || defaults != null
+                ? member.ToDisplayString(WithoutDefaults) : signature;
+            if (member is IPropertySymbol property)
             {
-                if (!PublicSurface.IsExternallyVisible(member) || member is INamedTypeSymbol ||
-                    member is IMethodSymbol { AssociatedSymbol: not null } ||
-                    member.GetDocumentationCommentId() is not { } id) continue;
-                var contract = member.ToDisplayString(WithoutDefaults);
-                if (member is IPropertySymbol property)
-                {
-                    static string Accessor(IMethodSymbol? accessor, string name) => PublicSurface.IsExternallyVisible(accessor)
-                        ? $" {accessor!.DeclaredAccessibility} {name};" : "";
-                    contract += " {" + Accessor(property.GetMethod, "get") +
-                        Accessor(property.SetMethod, property.SetMethod?.IsInitOnly == true ? "init" : "set") + " }";
-                }
-                var defaults = member is IMethodSymbol method && method.Parameters.Any(p => p.HasExplicitDefaultValue)
-                    ? member.ToDisplayString(PublicApiHashBuilder.Signature) : null;
-                result.TryAdd(id, new(name + "." + member.Name, SymbolIndexBuilder.MemberKindOf(member),
-                    SymbolResolver.HarnessSignatureOf(member, id), contract, defaults, doc));
+                static string Accessor(IMethodSymbol? accessor, string name) => PublicSurface.IsExternallyVisible(accessor)
+                    ? $" {accessor!.DeclaredAccessibility} {name};" : "";
+                contract += " {" + Accessor(property.GetMethod, "get") +
+                    Accessor(property.SetMethod, property.SetMethod?.IsInitOnly == true ? "init" : "set") + " }";
             }
+            result.TryAdd(id, new(name + "." + member.Name, SymbolIndexBuilder.MemberKindOf(member),
+                SymbolResolver.HarnessSignatureOf(member, id), contract, defaults, doc));
         }
-        return result;
     }
 }
 

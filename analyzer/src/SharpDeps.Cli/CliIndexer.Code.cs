@@ -623,14 +623,13 @@ public static partial class CliIndexer
                         ? (coldLoad?.Recipes?[key] ?? cached[key].Recipe) with { Variant = variant }
                         : ProjectBuildRecipe.Capture(projectMap[key], variant, loadOptions);
                     recipe = recipe.WithSyntaxInputs(input.Compilation, generatedByVariant.GetValueOrDefault(key) ?? [], cancellation);
-                    var apiHash = apiHashes?.GetValueOrDefault(key) ?? PublicApiHashBuilder.Compute(input.Compilation, cancellation);
+                    var (apiHash, contracts) = ApiSurface.Capture(input.Compilation.Assembly,
+                        apiHashes?.GetValueOrDefault(key), cached.GetValueOrDefault(key), cancellation);
                     built[key] = new(recipe, apiHash,
                         (generatedByVariant.GetValueOrDefault(key) ?? []).Select(d => d with { Text = null }).ToArray(),
                         extractions[key], packagePaths.GetValueOrDefault(key), packageSources[key].ToArray())
                     {
-                        Contracts = cached.TryGetValue(key, out var previousBuild) && previousBuild.Contracts != null &&
-                            apiHash.AsSpan().SequenceEqual(previousBuild.ApiHash)
-                            ? previousBuild.Contracts : ApiSurface.Read(input.Compilation.Assembly, cancellation).ToArray()
+                        Contracts = contracts
                     };
                     return ValueTask.CompletedTask;
                 });

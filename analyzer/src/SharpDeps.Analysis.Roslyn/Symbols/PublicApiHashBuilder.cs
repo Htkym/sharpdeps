@@ -1,5 +1,7 @@
 namespace SharpDeps.Analysis.Roslyn.Symbols;
 
+using SharpDeps.Analysis.Roslyn.Evidence;
+
 public static class PublicApiHashBuilder
 {
     internal static readonly SymbolDisplayFormat Signature = Format(SymbolDisplayPropertyStyle.ShowReadWriteDescriptor);
@@ -18,7 +20,7 @@ public static class PublicApiHashBuilder
             | SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers);
 
     public static byte[] Compute(Compilation compilation, CancellationToken cancellationToken = default)
-        => Compute(compilation, null, cancellationToken);
+        => Scan(compilation.Assembly, cancellationToken, fingerprint: true)!;
 
     internal sealed record AddedMembers(HashSet<string> Members, HashSet<string> BaseTypes);
 
@@ -66,30 +68,39 @@ public static class PublicApiHashBuilder
                 skipped.Add(member);
             }
         }
-        return skipped.Count > 0 && Compute(compilation, skipped, token).AsSpan().SequenceEqual(priorHash)
+        return skipped.Count > 0 && Scan(compilation.Assembly, token, fingerprint: true, skipped: skipped).AsSpan().SequenceEqual(priorHash)
             ? new(names, baseTypes) : null;
     }
 
-    private static byte[] Compute(Compilation compilation, HashSet<ISymbol>? skipped, CancellationToken cancellationToken)
+    internal static byte[]? Scan(IAssemblySymbol assembly, CancellationToken token, bool fingerprint,
+        Action<ISymbol, string?>? visit = null, HashSet<ISymbol>? skipped = null)
     {
-        var entries = new List<string>();
-        foreach (var attribute in compilation.Assembly.GetAttributes())
-            if (attribute.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.InternalsVisibleToAttribute")
-                entries.Add(attribute.ToString()!);
+        List<string>? entries = fingerprint ? [] : null;
+        if (entries != null)
+            foreach (var attribute in assembly.GetAttributes())
+                if (attribute.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.InternalsVisibleToAttribute")
+                    entries.Add(attribute.ToString()!);
 
-        foreach (var type in SymbolIndexBuilder.EnumerateTypes(compilation.Assembly.GlobalNamespace))
+        foreach (var type in SymbolIndexBuilder.EnumerateTypes(assembly.GlobalNamespace))
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            token.ThrowIfCancellationRequested();
             if (type.IsFileLocal || type.DeclaredAccessibility == Accessibility.Private) continue;
-            entries.Add($"{type.TypeKind} {type.IsRecord} {type.DeclaredAccessibility} {type.IsAbstract} {type.IsSealed} "
+            var publish = visit != null && PublicSurface.IsExternallyVisible(type);
+            if (!publish && entries == null) continue;
+            entries?.Add($"{type.TypeKind} {type.IsRecord} {type.DeclaredAccessibility} {type.IsAbstract} {type.IsSealed} "
                 + $"{type.ToDisplayString(Signature)} : {type.BaseType?.ToDisplayString(Signature)} "
                 + string.Join(",", type.Interfaces.Select(i => i.ToDisplayString(Signature)).Order(StringComparer.Ordinal)));
+            if (publish) visit!(type, null);
             foreach (var member in type.GetMembers())
             {
                 if (member is INamedTypeSymbol || member.DeclaredAccessibility == Accessibility.Private || skipped?.Contains(member) == true) continue;
-                entries.Add($"{member.Kind} {member.ToDisplayString(Signature)}");
+                var signature = entries != null ? member.ToDisplayString(Signature) : null;
+                entries?.Add($"{member.Kind} {signature}");
+                if (publish && member is not IMethodSymbol { AssociatedSymbol: not null } && PublicSurface.IsExternallyVisible(member))
+                    visit!(member, signature);
             }
         }
+        if (entries == null) return null;
         entries.Sort(StringComparer.Ordinal);
         return SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', entries)));
     }
