@@ -36,7 +36,6 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
             {
                 trustedIndex = true;
                 var initialize = transport.InitializeAsync(input, cancellation.Token);
-                if (OperatingSystem.IsLinux()) ReserveDescriptorTable();
                 if (!workspace.WorktreeReadonly)
                 {
                     NativeLibrary.SetDllImportResolver(typeof(IndexToolSession).Assembly, resolve);
@@ -194,6 +193,7 @@ static void ReserveDescriptorTable()
 
 static void PrefetchRuntime(string runtime, string directory)
 {
+    if (OperatingSystem.IsLinux()) ReserveDescriptorTable();
     var windows = OperatingSystem.IsWindows();
     string[] framework = [windows ? "hostpolicy.dll" : "libhostpolicy.so", "Microsoft.NETCore.App.runtimeconfig.json", "Microsoft.NETCore.App.deps.json",
         windows ? "coreclr.dll" : "libcoreclr.so", "System.Private.CoreLib.dll",
