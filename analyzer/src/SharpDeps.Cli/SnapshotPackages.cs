@@ -4,16 +4,15 @@ using Microsoft.CodeAnalysis.CSharp;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 
-internal sealed record ApiSurface(string Name, string Kind, string Signature, string Contract, string? Defaults, string? Owner = null)
+internal sealed class PackageReferences
 {
-    private static readonly SymbolDisplayFormat WithoutDefaults = PublicApiHashBuilder.Format(SymbolDisplayPropertyStyle.NameOnly).WithParameterOptions(
-            PublicApiHashBuilder.Signature.ParameterOptions & ~SymbolDisplayParameterOptions.IncludeDefaultValue);
+    private readonly Dictionary<(string Path, string Hash), PortableExecutableReference> images = [];
 
-    internal static CSharpCompilation ReferenceContext(string root, IndexProject saved, ProjectBuildRecipe recipe,
+    internal CSharpCompilation Bind(string root, IndexProject saved, ProjectBuildRecipe recipe,
         IReadOnlyDictionary<string, long> external, CancellationToken token, MetadataReference? replacement = null, string? replacedHash = null)
     {
         var files = saved.References.ToDictionary(r => Path.GetFullPath(r.Path, root), DesignTimeSolution.PathComparer);
-        var dependencies = new List<MetadataReference>();
+        var dependencies = new List<MetadataReference>(recipe.References.Length + 1);
         if (replacement != null) dependencies.Add(replacement);
         foreach (var dependency in recipe.References)
         {
@@ -27,15 +26,27 @@ internal sealed record ApiSurface(string Name, string Kind, string Signature, st
             using var stream = WorkspaceFile.OpenRead(dll);
             if (stream.Length != proof.ByteLength || stream.Length > IndexSnapshotValidator.MaximumInputTotalBytes)
                 throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
-            var image = GC.AllocateUninitializedArray<byte>(checked((int)stream.Length));
-            stream.ReadExactly(image);
-            if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(proof.ContentHash)))
+            var key = (dll, proof.ContentHash);
+            if (!images.TryGetValue(key, out var reference))
+            {
+                var image = GC.AllocateUninitializedArray<byte>(checked((int)stream.Length));
+                stream.ReadExactly(image);
+                if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(proof.ContentHash)))
+                    throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
+                images[key] = reference = MetadataReference.CreateFromImage(ImmutableCollectionsMarshal.AsImmutableArray(image), filePath: dll);
+            }
+            else if (!SHA256.HashData(stream).AsSpan().SequenceEqual(Convert.FromHexString(proof.ContentHash)))
                 throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
-            dependencies.Add(MetadataReference.CreateFromImage(ImmutableCollectionsMarshal.AsImmutableArray(image),
-                filePath: dll).WithAliases(dependency.Aliases).WithEmbedInteropTypes(dependency.EmbedInteropTypes));
+            dependencies.Add(reference.WithAliases(dependency.Aliases).WithEmbedInteropTypes(dependency.EmbedInteropTypes));
         }
         return CSharpCompilation.Create("SharpDeps.Package", references: dependencies);
     }
+}
+
+internal sealed record ApiSurface(string Name, string Kind, string Signature, string Contract, string? Defaults, string? Owner = null)
+{
+    private static readonly SymbolDisplayFormat WithoutDefaults = PublicApiHashBuilder.Format(SymbolDisplayPropertyStyle.NameOnly).WithParameterOptions(
+            PublicApiHashBuilder.Signature.ParameterOptions & ~SymbolDisplayParameterOptions.IncludeDefaultValue);
 
     internal static (byte[] Hash, KeyValuePair<string, ApiSurface>[] Contracts) Capture(IAssemblySymbol assembly,
         byte[]? hash, CliProjectReuse.Cached? previous, CancellationToken token)
@@ -90,6 +101,7 @@ internal sealed record ApiSurface(string Name, string Kind, string Signature, st
 
 internal sealed partial class SnapshotCapture
 {
+    private PackageReferences? packageReferences;
     private sealed record ResolvedReference(ModuleIdentity Identity, string Path);
     private readonly Dictionary<string, (string FullName, string Hash, string Mvid)> verifiedReferences = new(DesignTimeSolution.PathComparer);
     private readonly Dictionary<string, Dictionary<string, ApiSurface>> surfaces = new(DesignTimeSolution.PathComparer);
@@ -206,7 +218,7 @@ internal sealed partial class SnapshotCapture
             {
                 if (!surfaces.TryGetValue(reference.Path, out var members))
                 {
-                    compilation ??= ApiSurface.ReferenceContext(root, input.Projects.Single(p => p.Path == source.Project),
+                    compilation ??= (packageReferences ??= new()).Bind(root, input.Projects.Single(p => p.Path == source.Project),
                         item.Recipe, input.ExternalInputs, token);
                     var pe = compilation.References.OfType<PortableExecutableReference>().FirstOrDefault(r => DesignTimeSolution.PathComparer.Equals(r.FilePath, reference.Path))
                         ?? throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);

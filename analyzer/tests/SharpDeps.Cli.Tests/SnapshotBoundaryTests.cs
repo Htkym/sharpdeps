@@ -110,15 +110,21 @@ public sealed partial class IncrementalSyncTests
         var path = reference.Path.ToUpperInvariant();
         if (path == reference.Path) path = reference.Path.ToLowerInvariant();
         var variant = recipe with { References = [reference with { Path = path }] };
+        var references = new PackageReferences();
 
         if (OperatingSystem.IsWindows())
-            Assert.Single(ApiSurface.ReferenceContext(Root, saved, variant, snapshot.ExternalInputs, token).References);
+            Assert.Single(references.Bind(Root, saved, variant, snapshot.ExternalInputs, token).References);
         else
-            Assert.Throws<CliFailure>(() => ApiSurface.ReferenceContext(Root, saved, variant, snapshot.ExternalInputs, token));
+            Assert.Throws<CliFailure>(() => references.Bind(Root, saved, variant, snapshot.ExternalInputs, token));
 
+        var direct = recipe with { References = [reference] };
+        var original = Assert.Single(references.Bind(Root, saved, direct, snapshot.ExternalInputs, token).References);
+        var alias = recipe with { References = [reference with { Aliases = ["second"] }] };
+        var aliased = Assert.Single(references.Bind(Root, saved, alias, snapshot.ExternalInputs, token).References);
+        Assert.Equal(["second"], aliased.Properties.Aliases);
+        Assert.Equal(reference.Aliases, original.Properties.Aliases);
         var forged = saved with { References = [new(reference.Path, 0, new string('0', 64), new FileInfo(reference.Path).Length)] };
-        var rejected = Assert.Throws<CliFailure>(() => ApiSurface.ReferenceContext(Root, forged,
-            recipe with { References = [reference] }, snapshot.ExternalInputs, token));
+        var rejected = Assert.Throws<CliFailure>(() => references.Bind(Root, forged, direct, snapshot.ExternalInputs, token));
         Assert.Equal("PACKAGE_REFERENCE_UNVERIFIED", rejected.Code);
     }
 
