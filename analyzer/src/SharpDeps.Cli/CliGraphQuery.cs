@@ -69,8 +69,7 @@ public static partial class CliApplication
             var host = CliArguments.Parse(args);
             var workspace = CliWorkspace.Resolve(host);
             using var session = new IndexToolSession(workspace.IndexPath, workspace.OverlayPath);
-            var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace, session, listening), token));
+            var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace, session), token));
             var analysis = new Lazy<AnalysisSession>(() => new(host, workspace));
             try
             {
@@ -78,19 +77,8 @@ public static partial class CliApplication
                     CallAsync(host, workspace, tool, input, ct, session, pending, analysis));
                 if (!host.Has("trusted") || !File.Exists(workspace.IndexPath))
                     return await McpHost.RunAsync(adapter, token, receive);
-                var preparation = Task.Run(async () =>
-                {
-                    var owner = workspace.WorktreeReadonly ? null : pending.Value;
-                    try
-                    {
-                        var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
-                        if (session.Prepare(uuid, token, warmup: true) is { } name)
-                            await McpHost.PrepareImpactAsync(adapter, name, token);
-                        if (owner != null) await Task.WhenAny(owner, listening.Task);
-                    }
-                    catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
-                    { PhaseMetrics.Decision("query.prepare","deferred"); }
-                }, token);
+                if (!workspace.WorktreeReadonly) _ = pending.Value;
+                var preparation = Task.Run(() => PrepareFirstImpactAsync(host, workspace, session, token), token);
                 try { return await McpHost.RunAsync(adapter, token, receive, preparation); }
                 finally { await preparation; }
             }
@@ -109,8 +97,7 @@ public static partial class CliApplication
         }
     }
 
-    private static CliCoordinator? StartMcpOwner(CliArguments host, CliWorkspace workspace, IndexToolSession session,
-        TaskCompletionSource listening)
+    private static CliCoordinator? StartMcpOwner(CliArguments host, CliWorkspace workspace, IndexToolSession session)
     {
         if (!host.Has("trusted") || workspace.WorktreeReadonly ||
             !host.Has("allow-mutations") && !File.Exists(workspace.IndexPath)) return null;
@@ -132,7 +119,6 @@ public static partial class CliApplication
             CliCoordinator owner;
             try { owner = new CliCoordinator(writer, queries: session); }
             catch { writer.Dispose(); throw; }
-            listening.SetResult();
             owner.StartWatch(WithWorkspace(update, writer.WorkspaceUuid), WatchResync);
             return owner;
         }
@@ -141,12 +127,13 @@ public static partial class CliApplication
     }
 
     private static async Task PrepareFirstImpactAsync(CliArguments host, CliWorkspace workspace, IndexToolSession session,
-        Guid id, CancellationToken token)
+        CancellationToken token)
     {
         try
         {
+            var id = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
             if (session.Prepare(id, token, warmup: true) is not { } symbol) return;
-            await using var adapter = new McpQueryAdapter((tool, input, ct) => CallAsync(host, workspace, tool, input, ct, session));
+            await using var adapter = new McpQueryAdapter((tool, input, ct) => CallAsync(host, workspace, tool, input, ct, session, warmup: true));
             await McpHost.PrepareImpactAsync(adapter, symbol, token);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
@@ -167,13 +154,13 @@ public static partial class CliApplication
         var reply = await owner.UpdateAsync(update, "mcp", token);
         if (reply.ErrorCode is { } code) throw new CliFailure(code, ExitFor(code));
         if (reply.Result?.UpdateMode == "tier2-full" && session != null)
-            await PrepareFirstImpactAsync(host, workspace, session, owner.Owner.WorkspaceUuid, token);
+            await PrepareFirstImpactAsync(host, workspace, session, token);
         return SyncText(reply.Result!);
     }
 
     internal static async Task<(string Text, bool Error)> CallAsync(CliArguments host, CliWorkspace workspace,
         string tool, JsonElement input, CancellationToken token, IndexToolSession? session = null, Lazy<Task<CliCoordinator?>>? pending = null,
-        Lazy<AnalysisSession>? analysis = null)
+        Lazy<AnalysisSession>? analysis = null, bool warmup = false)
     {
         try
         {
@@ -235,7 +222,7 @@ public static partial class CliApplication
             }
             var text = session is null
                 ? IndexTools.Query(workspace.Root, workspace.IndexPath, tool, request, host.Has("json"), token, workspace.OverlayPath)
-                : session.Query(workspace.Root, tool, request, host.Has("json"), token);
+                : session.Query(workspace.Root, tool, request, host.Has("json"), token, warmup);
             return (text, false);
         }
         catch (Exception error) when (host.Command == "mcp" && error is not OutOfMemoryException and not OperationCanceledException)

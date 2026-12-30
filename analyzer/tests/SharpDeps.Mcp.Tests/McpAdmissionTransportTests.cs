@@ -62,6 +62,22 @@ public sealed class McpAdmissionTransportTests
     }
 
     [Fact]
+    public async Task AnInternalImpactWarmupDoesNotDelayInitialReconciliation()
+    {
+        using var fixture = new ReplayFixture();
+        var token = TestContext.Current.CancellationToken;
+        var host = CliArguments.Parse(["mcp", "--root", fixture.Root, "--trusted"]);
+        var workspace = CliWorkspace.Resolve(host);
+        using var session = new IndexToolSession(workspace.IndexPath);
+        using var writer = IndexWriter.Open(fixture.Root, fixture.IndexPath, CliWorkspaceState.Open(fixture.Root, false).WorkspaceUuid, true);
+        await using var owner = new CliCoordinator(writer, queries: session);
+        var result = await CliApplication.CallAsync(host, workspace, "relations",
+            JsonElement.Parse("""{"mode":"impact","symbol":"Utf8"}"""), token, session, warmup: true);
+        Assert.False(result.Error, result.Text);
+        Assert.True(owner.WaitForReadPauseAsync(token).IsCompletedSuccessfully);
+    }
+
+    [Fact]
     public void SessionObservesExternalCommitsWithTheSameGenerationAndReleasesWalSnapshots()
     {
         using var fixture = new ReplayFixture();

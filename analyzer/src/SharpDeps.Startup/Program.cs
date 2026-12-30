@@ -9,9 +9,9 @@ var rid = windows ? "win-x64" : "linux-x64";
 var directory = Path.Combine(Path.GetDirectoryName(executable)!, ".store", "sharpdeps", version, "sharpdeps." + rid,
     version, "tools", "net11.0", rid);
 
-CliWorkspace? trustedIndex = null;
-StartupInput? startup = null;
 var mcp = args is ["mcp", ..];
+using var startup = mcp ? new StartupInput() : null;
+var trustedIndex = false;
 if (mcp && OperatingSystem.IsLinux()) AppContext.SetSwitch("System.Globalization.Invariant", true);
 if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains("--full") && !args.Contains("--check"))
 {
@@ -34,9 +34,15 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
             ReadOnlyMemory<byte> prefix;
             if (host.Has("trusted") && File.Exists(workspace.IndexPath))
             {
-                trustedIndex = workspace;
-                prefix = transport.InitializeAsync(input, cancellation.Token).GetAwaiter().GetResult();
-                NativeLibrary.SetDllImportResolver(typeof(IndexToolSession).Assembly, resolve);
+                trustedIndex = true;
+                var initialize = transport.InitializeAsync(input, cancellation.Token);
+                if (OperatingSystem.IsLinux()) ReserveDescriptorTable();
+                if (!workspace.WorktreeReadonly)
+                {
+                    NativeLibrary.SetDllImportResolver(typeof(IndexToolSession).Assembly, resolve);
+                    startup!.Prepare(workspace);
+                }
+                prefix = initialize.GetAwaiter().GetResult();
             }
             else
             {
@@ -48,8 +54,7 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
             if (!host.Has("root")) args = [.. args, "--root", workspace.Root];
             if (!host.Has("index") && !host.Has("local-index") && !workspace.WorktreeReadonly)
                 args = [.. args, "--index", workspace.IndexPath];
-            startup = new StartupInput(workspace, host, prefix, transport.ModernSession,
-                readImpact: trustedIndex != null && !workspace.WorktreeReadonly);
+            startup!.Start(workspace, host, prefix, transport.ModernSession);
             result = CliApplication.ManagedCommand;
         }
         else
@@ -74,13 +79,8 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
     }
     finally { Console.CancelKeyPress -= stop; }
     if (result != CliApplication.ManagedCommand) return result;
-    if (cancellation.IsCancellationRequested)
-    {
-        startup?.Dispose();
-        return 130;
-    }
+    if (cancellation.IsCancellationRequested) return 130;
 }
-var graph = trustedIndex != null ? Task.Run(() => PrefetchGraph(trustedIndex)) : null;
 Task? assemblies = null;
 try { return LaunchManaged(); }
 catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
@@ -90,8 +90,6 @@ catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoun
 }
 finally
 {
-    startup?.Dispose();
-    graph?.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
     assemblies?.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
 }
 
@@ -110,7 +108,7 @@ unsafe int LaunchManaged()
     var fxr = Marshal.PtrToStringAuto((nint)buffer)!;
     var dotnet = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(fxr)!, "..", "..", ".."));
     var app = Path.Combine(directory, "SharpDeps.Cli.dll");
-    if (trustedIndex != null)
+    if (trustedIndex)
     {
         var runtime = Path.Combine(dotnet, "shared", "Microsoft.NETCore.App", Path.GetFileName(Path.GetDirectoryName(fxr))!);
         assemblies = Task.Run(() => PrefetchRuntime(runtime, directory));
@@ -192,19 +190,6 @@ static void ReserveDescriptorTable()
     const int standardInput = 0, duplicateCloseOnExec = 1030;
     using var duplicate = new Microsoft.Win32.SafeHandles.SafeFileHandle(
         fcntl(standardInput, duplicateCloseOnExec, 128), ownsHandle: true);
-}
-
-static void PrefetchGraph(CliWorkspace workspace)
-{
-    if (OperatingSystem.IsLinux()) ReserveDescriptorTable();
-    var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
-    using var reader = IndexReader.Open(workspace.IndexPath, uuid);
-    using var command = reader.Command("""
-        SELECT value FROM meta WHERE key IN ('csr_rows','csr_index_v2','impact_targets_v1')
-            AND typeof(value)='blob' AND length(value)<=8388608
-        """);
-    using var rows = command.ExecuteReader();
-    while (rows.Read()) { }
 }
 
 static void PrefetchRuntime(string runtime, string directory)

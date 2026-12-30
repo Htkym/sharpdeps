@@ -50,7 +50,7 @@ public sealed partial class McpHost
         Func<bool> ready, Func<JsonElement, CancellationToken, (string Text, bool Error)> impact, CancellationToken token)
     {
         var reader = new BoundedMcpInput(input, prefix);
-        while (!ready() && await ReadCallAsync(reader, null, token) is { } call)
+        while (!ready() && await ReadCallAsync(reader, null, token, stopWhenReady: ready) is { } call)
         {
             if (ready() || call.Name != "relations" || Text(call.Arguments, "mode") != "impact"
                 || call.Arguments.TryGetProperty("gitDiff", out _)) return reader.Pending;
@@ -95,10 +95,11 @@ public sealed partial class McpHost
     private sealed record ToolCall(string Name, JsonElement Arguments, JsonElement Id, string Key, bool Modern);
 
     private async ValueTask<ToolCall?> ReadCallAsync(BoundedMcpInput reader, Action<string>? cancel, CancellationToken token,
-        bool stopAfterList = false)
+        bool stopAfterList = false, Func<bool>? stopWhenReady = null)
     {
         while (await reader.ReadLineAsync(token) is { } line)
         {
+            if (stopWhenReady?.Invoke() == true) return null;
             JsonElement request;
             try
             {
@@ -275,7 +276,8 @@ public sealed partial class McpHost
     {
         try
         {
-            if (preparation != null) await preparation.WaitAsync(token);
+            if (preparation != null && name == "relations" && Text(arguments, "mode") == "impact")
+                await preparation.WaitAsync(token);
             var result = await adapter.DispatchAsync(name,arguments,token);
             ToolReply(id, modern, result, token);
         }

@@ -5,16 +5,16 @@ public sealed class IndexToolSession(string indexPath, string? overlayPath = nul
     private readonly Lock gate = new();
     private Slot? idle;
     private bool disposed;
-    private long lastRead = Environment.TickCount64;
+    private long lastRead;
     internal long LastReadTick => Volatile.Read(ref lastRead);
 
     public string Query(string root, string tool, JsonElement arguments, bool json = false,
         CancellationToken token = default)
         => Query(root, tool, new QueryRequest(arguments), json, token);
 
-    internal string Query(string root, string tool, QueryRequest request, bool json, CancellationToken token)
+    internal string Query(string root, string tool, QueryRequest request, bool json, CancellationToken token, bool warmup = false)
     {
-        Volatile.Write(ref lastRead, Environment.TickCount64);
+        if (!warmup) Volatile.Write(ref lastRead, Environment.TickCount64);
         return Access(request.Workspace, token,
             (reader, cache) => new GraphQuery(reader, IndexPaths.Absolute(root), request, token, cache).Run(tool, json));
     }
