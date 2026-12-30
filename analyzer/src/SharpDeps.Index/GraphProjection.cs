@@ -3,6 +3,7 @@ namespace SharpDeps.Index;
 internal static class GraphProjection
 {
     internal delegate void Insert(string sql, params ReadOnlySpan<(string Name, object? Value)> values);
+    internal delegate void InsertIntegers(string sql, params ReadOnlySpan<(string Name, int Value)> values);
     private sealed record Position(string Source, string Path, int Start, int Length, int First, int Last);
 
     private sealed record SymbolRow(HarnessNode Node, Position[] Locations, string Name, string FullName,
@@ -51,8 +52,8 @@ internal static class GraphProjection
         => (SearchTokenizer.Index(name, fullName, metadata?.Heading, metadata?.Name),
             SearchTokenizer.Index(metadata?.Signature, metadata?.Body, path));
 
-    internal static void Write(IndexSnapshot snapshot, IndexValidationLookups lookups, string root, IReadOnlyDictionary<string, int[]> sourceLines, Insert insert,
-        HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token,
+    internal static void Write(IndexSnapshot snapshot, IndexValidationLookups lookups, string root, IReadOnlyDictionary<string, int[]> sourceLines,
+        Insert insert, InsertIntegers integers, HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token,
         IndexSnapshot? prior, Dictionary<string,int>? priorDocuments,
         int maxSid, Func<string,SqliteCommand> query)
     {
@@ -279,7 +280,7 @@ internal static class GraphProjection
                     ("$sid",sid), ("$name",key), ("$full",key == qualified ? null : qualified),
                     ("$node",node.Id));
                 foreach (var pos in locations.Skip(1))
-                    insert("INSERT INTO symbol_partials VALUES($sid,$file,$role,$start,$end)",
+                    integers("INSERT INTO symbol_partials VALUES($sid,$file,$role,$start,$end)",
                         ("$sid",sid), ("$file",fileIds[pos.Source]), ("$role",Role(pos)), ("$start",pos.First), ("$end",pos.Last));
                 insert("INSERT INTO search_fts(rowid,sid,file_id,scope,title_tokens,body_tokens) VALUES($sid,$sid,$file,$scope,$title,$body)",
                     ("$sid",sid), ("$file",file), ("$scope",kind is 10 or 11 ? "docs" : "code"),
@@ -480,7 +481,7 @@ internal static class GraphProjection
         {
             foreach (var (key,value) in ordered)
                 if (!retainedEdges.Contains(key))
-                    insert("INSERT OR REPLACE INTO edges VALUES($src,$dst,$kind,$file,$line,$hits,$certainty)",
+                    integers("INSERT OR REPLACE INTO edges VALUES($src,$dst,$kind,$file,$line,$hits,$certainty)",
                         ("$src",key.Source), ("$dst",key.Target), ("$kind",key.Kind), ("$file",value.File), ("$line",value.Line),
                         ("$hits",value.Hits), ("$certainty",value.Certainty));
         }
@@ -536,7 +537,7 @@ internal static class GraphProjection
                 }
                 for (var sid = 1; sid < degrees.Length; sid++)
                     if (degrees[sid] != 0)
-                        insert("UPDATE symbols SET in_degree=$count WHERE sid=$sid", ("$count",degrees[sid]), ("$sid",sid));
+                        integers("UPDATE symbols SET in_degree=$count WHERE sid=$sid", ("$count",degrees[sid]), ("$sid",sid));
                 return;
             }
         }

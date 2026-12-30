@@ -331,7 +331,7 @@ public sealed partial class IndexWriter : IDisposable
                     var previousIds = changed is null ? snapshot.Overlay?.Ids : loaded?.All ?? IndexDatabase.SymbolIds(connection, transaction);
                     var priorDocuments = loaded?.Documents.Where(p => !p.Key.StartsWith(':') || changed!.Contains(p.Key[1..])).ToDictionary()
                         ?? (markdownOnly ? IndexDatabase.DocumentIds(connection, transaction) : null);
-                    GraphProjection.Write(snapshot, lookups, CanonicalRoot, sourceLines, Execute, changed, previousIds, cancellationToken,
+                    GraphProjection.Write(snapshot, lookups, CanonicalRoot, sourceLines, Execute, ExecutePrepared<int>, changed, previousIds, cancellationToken,
                         previous, priorDocuments,
                         loaded == null ? 0 : Convert.ToInt32(Scalar("SELECT coalesce(max(sid),0) FROM symbols")),
                         sql => IndexDatabase.Command(connection, transaction, sql));
@@ -484,12 +484,17 @@ public sealed partial class IndexWriter : IDisposable
                     """, ("$key",key), ("$value",value));
                 void Execute(string sql, params ReadOnlySpan<(string Name, object? Value)> values)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
                     if (values.Length == 0 || sql.Contains(';'))
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         IndexDatabase.Execute(connection, transaction, sql, values.ToArray());
                         return;
                     }
+                    ExecutePrepared(sql, values);
+                }
+                void ExecutePrepared<T>(string sql, ReadOnlySpan<(string Name, T Value)> values)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var handle = connection.Handle!;
                     if (!statements.TryGetValue(sql, out var command))
                     {
