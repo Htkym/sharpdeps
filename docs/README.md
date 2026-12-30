@@ -1,17 +1,17 @@
-# SharpDeps 2.2 documentation · ドキュメント一覧
+# SharpDeps 2.3 documentation · ドキュメント一覧
 
-[English README](../README.md) · [日本語 README](../README.ja.md) · [Release notes / 変更履歴](../CHANGELOG.md)
+[English README](../README.md) · [日本語 README](../README.ja.md) · [Release notes / 変更履歴](../CHANGELOG.md) · [AI guide](../llms.txt)
 
-SharpDeps indexes C#, Razor and Markdown locally. Use the same workspace root for the CLI, MCP server and VS Code extension. For a feature name or route, start with `locate`. For a known C# symbol, start with `inspect`.
+SharpDeps indexes C#, Razor and Markdown locally. Use the same workspace root for the CLI, MCP server and VS Code extension. For a feature name or route, start with `locate`. For a known C# symbol, start with `inspect`. In a trusted change review, start with `relations` and `{"mode":"context_pack","symbol":"IDraftService.SaveAsync"}`.
 
-CLI、MCP サーバー、VS Code 拡張機能で同じワークスペースのルートを指定します。機能名やルートから探す場合は `locate`、C# のシンボル名が分かる場合は `inspect` を使います。
+CLI、MCP サーバー、VS Code 拡張機能で同じワークスペースのルートを指定します。機能名やルートから探す場合は `locate`、C# のシンボル名が分かる場合は `inspect` を使います。信頼済みの索引で変更の根拠をまとめて調べる場合は、まず `relations` の `context_pack` を使います。
 
 ## Start here · 目的別ガイド
 
 | Task | English | 日本語 |
 | --- | --- | --- |
 | Installation | [Install and sync](mcp.md#create-a-saved-index) | [導入と初回同期](mcp.ja.md) |
-| Migration | [Upgrade to SharpDeps 2.2](mcp.md#upgrade-to-sharpdeps-22) | [旧版からの移行](mcp.ja.md#旧版からの移行) |
+| Migration | [Upgrade to SharpDeps 2.3](mcp.md#upgrade-to-sharpdeps-23) | [旧版からの移行](mcp.ja.md#旧版からの移行) |
 | Change analysis | [Compare snapshots and consumers](changes.md) | [変更の影響を調べる](changes.ja.md) |
 | AI clients | [Connect MCP](mcp.md#connect-the-mcp-server) | [MCP クライアントの接続](mcp.ja.md#mcp-サーバーを接続する) |
 | Agent instructions | [Bundled skill](../skills/sharpdeps-query/SKILL.md) | [同梱スキル](../skills/sharpdeps-query/SKILL.ja.md) |
@@ -21,7 +21,7 @@ CLI、MCP サーバー、VS Code 拡張機能で同じワークスペースの�
 
 ## Contracts · 実装仕様
 
-The numbers in contract filenames identify individual formats or document series. SharpDeps 2.2 uses SQLite schema 6, graph JSON version 2 and VS Code export JSON version 1.
+The numbers in contract filenames identify individual formats or document series. SharpDeps 2.3 uses SQLite schema 6, graph JSON version 2 and VS Code export JSON version 1.
 
 ファイル名の版は各形式や文書の系列を示します。製品の版とは別に、SQLite のスキーマ、グラフ JSON、VS Code の出力形式を管理します。
 

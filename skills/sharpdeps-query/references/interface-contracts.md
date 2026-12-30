@@ -1,4 +1,4 @@
-# Trace an interface in SharpDeps 2.2
+# Trace an interface in SharpDeps 2.3
 
 Use the Blazor sample to answer “Where does the editor save a draft?”
 

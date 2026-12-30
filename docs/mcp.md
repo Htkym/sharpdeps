@@ -1,6 +1,6 @@
-# SharpDeps 2.2 CLI and MCP
+# SharpDeps 2.3 CLI and MCP
 
-[日本語](mcp.ja.md) · [Upgrade to 2.2](#upgrade-to-sharpdeps-22) · [Without Skills over MCP](#use-sharpdeps-without-skills-over-mcp) · [Tool arguments](#query-tools)
+[日本語](mcp.ja.md) · [Upgrade to 2.3](#upgrade-to-sharpdeps-23) · [Without Skills over MCP](#use-sharpdeps-without-skills-over-mcp) · [Tool arguments](#query-tools)
 
 ## Create a saved index
 
@@ -8,12 +8,12 @@ Install the tool with the .NET 11 SDK. Restore your solution with its target SDK
 
 C# and Razor indexing loads Roslyn from `dotnet-format` in the .NET 11 SDK. Keep that SDK available to the same `dotnet` host even if the solution pins another SDK. The tool supports x64 and Arm64 on Windows, Linux (including musl), and macOS.
 
-Install `SharpDeps` by name. The SDK selects the runtime package. On Windows x64 and Linux x64 with glibc, the release includes a native launcher for standalone Markdown updates. Linux x64 with musl and the other supported platforms use the managed CLI. The VS Code extension bundles the portable CLI. All use the same index format.
+Install `SharpDeps` by name. The SDK selects the runtime package. On Windows x64 and Linux x64 with glibc, the release includes a native launcher for MCP discovery and standalone Markdown updates. Linux x64 with musl and the other supported platforms use the managed CLI. The VS Code extension bundles the portable CLI. All use the same index format.
 
 For an offline feed, copy the five NuGet packages for the same version into one directory. Include `SharpDeps`, `SharpDeps.win-x64`, `SharpDeps.linux-x64`, `SharpDeps.linux-musl-x64` and `SharpDeps.any`. Add `--source <directory>` to the install command.
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.2.0
+dotnet tool install --global SharpDeps --version 2.3.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps locate OrderStore Save
@@ -34,7 +34,7 @@ For [Codex](https://developers.openai.com/codex/mcp/), run `codex mcp add sharpd
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp","--root","/path/to/workspace"]}}}
 ```
 
-You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. To start the server without a global install, use `dnx SharpDeps@2.2.0 --yes -- mcp --root "/path/to/workspace"`.
+You can also select `SharpDeps` in the NuGet MCP server catalog and enter the absolute path to your indexed workspace. To start the server without a global install, use `dnx SharpDeps@2.3.0 --yes -- mcp --root "/path/to/workspace"`.
 
 Clients that support [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) can load `sharpdeps-query` directly from the server. With the configuration above, try `/sharpdeps:sharpdeps-query Trace implementations and callers of IDraftService` in Claude Code.
 
@@ -56,11 +56,11 @@ In a trusted workspace with a matching index, the server prepares the graph and 
 
 The server keeps compiler and graph data in process. A second client can ask the active watcher to refresh documents. Only trust a workspace after reviewing its build logic. Clients can select tools from their descriptions without loading a skill or server instructions.
 
-On Windows x64 and Linux x64 with glibc, the native launcher can answer MCP initialization before loading the .NET runtime. With a trusted saved index, the Linux launcher also reads the impact data and asks the OS to [prefetch runtime files](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html). The managed session checks the current index and workspace identity on its own connection before serving queries.
+On Windows x64 and Linux x64 with glibc, the native launcher answers `initialize` and the first `tools/list` before loading the managed host, even with a trusted saved index. Both platforms can prefetch graph data and runtime files. Tool calls wait for index preparation. The managed session checks workspace identity and the index before serving queries.
 
 ### What stays in memory
 
-A trusted owner prepares project headers and validated assembly references in the background. MCP enables file notifications immediately. If queries are arriving, the initial scan and compiler preparation wait for a 75 ms gap, for at most one second. A save or explicit sync starts this work immediately. It can warm Roslyn with a small in-memory expression before loading any workspace compilation. The first C# update or diagnostic request creates the project compilation it needs. After 120 idle seconds the owner drops cached compilations and syntax trees. It keeps reusable headers and assembly metadata for the next edit. An update in progress postpones the trim.
+A trusted owner prepares project headers and validated assembly references in the background. MCP enables file notifications immediately. If queries are arriving, the initial scan and compiler preparation wait for a 75 ms gap, for at most one second. A save or explicit sync starts this work immediately. The first C# update or diagnostic request creates the project compilation it needs. After 120 idle seconds the owner drops cached compilations and syntax trees. It keeps reusable headers and assembly metadata for the next edit. An update in progress postpones the trim.
 
 After preparing headers and references, SharpDeps waits for 500 ms of inactivity before asking the OS to reclaim cold pages. If an edit starts a compilation, the timer switches to the 120-second idle interval. Each callback checks the current deadline. On Linux it also requests page reclamation after 60 seconds of inactivity while retaining the compilation cache until 120 seconds. [Windows working set trimming](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-emptyworkingset) and [Linux page reclamation](https://man7.org/linux/man-pages/man2/madvise.2.html) can lower resident memory. Linux may move pages to swap. The next query may have to read those pages back. A standalone `sync` exits after it finishes.
 
@@ -70,7 +70,7 @@ After preparing headers and references, SharpDeps waits for 500 ms of inactivity
 
 **Local Agent Skills.** If your client loads skills from disk, install the same instructions locally.
 
-1. Download `sharpdeps-query-2.2.0.zip` and `SHA256SUMS` from [SharpDeps v2.2.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.2.0). Check the ZIP’s SHA-256 against its entry. You can also copy [the skill directory](https://github.com/Htkym/sharpdeps/tree/v2.2.0/skills/sharpdeps-query) from the matching source release.
+1. Download `sharpdeps-query-2.3.0.zip` and `SHA256SUMS` from [SharpDeps v2.3.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.3.0). Check the ZIP’s SHA-256 against its entry. You can also copy [the skill directory](https://github.com/Htkym/sharpdeps/tree/v2.3.0/skills/sharpdeps-query) from the matching source release.
 2. Inspect the files. Extract the ZIP into the skills directory for your client. Keep `references/` beside `SKILL.md`. Back up an existing skill of the same name before replacing it.
 3. Reopen the client in the indexed workspace. Check the skill picker and try the example below.
 
@@ -120,22 +120,22 @@ For details, repeat your trusted CLI sync with the original target and add `--fu
 | `graph-incomplete` | Verify missing edges at the reported site. One `receiver.Run()` on a dynamic receiver can count twice, for member access and invocation. |
 | `markdown-incomplete` | Run `sharpdeps check-docs`. A bracketed range like `[7.25–7.65]` needs a matching definition to become a shortcut link. |
 
-A failed strict sync describes the attempted analysis. Queries still use the last published snapshot. After a normal shutdown, `doctor` ignores the retired coordinator record.
+A failed strict sync describes the attempted analysis. Queries still use the last published snapshot. After a normal shutdown, `doctor` ignores the retired coordinator record. If the C# catalog is complete, `doctor` skips the `--require-complete` suggestion for partial Markdown coverage.
 
-## Upgrade to SharpDeps 2.2
+## Upgrade to SharpDeps 2.3
 
-Update the CLI and extension together. Stop older watchers and MCP processes for the workspace before switching. SharpDeps 2.0 through 2.2 use SQLite schema 6.
+Update the CLI and extension together. Stop older watchers and MCP processes for the workspace before switching. SharpDeps 2.0 through 2.3 use SQLite schema 6.
 
 For `INDEX_SCHEMA_UPGRADE_REQUIRED`, run `sharpdeps sync --trusted --upgrade`. SharpDeps moves the old database and any WAL and SHM files to `.sharpdeps/archive/schema-<version>-<UTC>/` under the writer lock. It then builds the new index. To use a different index path, follow the example below.
 
-For a 2.0 or 2.1 index, run `sharpdeps sync --trusted` with the original target and settings. The first sync rebuilds the index for Syntamark 4.0.2. Until then, `sync --check` reports `stale` for indexes with Markdown, even when no files have changed.
+For a schema 6 index created by 2.0, 2.1 or 2.2, run `sharpdeps sync --trusted --full` once with the original target and settings. This refreshes saved API contracts, interceptor edges and Syntamark 4.1.0 facts. A freshness check alone cannot add this evidence.
 
 Run `sharpdeps check-docs` after the rebuild. Heading links are case-sensitive. For a heading such as `# Setup`, `[start](#setup)` resolves and `[start](#Setup)` is reported as broken. The stored heading ID includes any suffix needed to distinguish duplicate headings. Percent-encoded Japanese fragments are supported.
 
 ```sh
-dotnet tool update --global SharpDeps --version 2.2.0
+dotnet tool update --global SharpDeps --version 2.3.0
 dotnet restore Shop.slnx
-sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v6.sqlite
+sharpdeps sync --trusted --full --target Shop.slnx --index .sharpdeps/v6.sqlite
 sharpdeps sync --check --index .sharpdeps/v6.sqlite
 sharpdeps mcp --index .sharpdeps/v6.sqlite
 ```
@@ -200,7 +200,11 @@ See [Review a change](changes.md) for setup and output fields. These queries req
 
 If `locate` returns several matches, pass the selected local ID to `relations`, for example `{"mode":"context_pack","symbol":"#27"}`. Look up the ID again when the index generation changes.
 
-For `context_pack` or `change_impact`, use `edgeKinds` to filter relations alongside declarations and changes. These modes select the traversal automatically. Use `depth` only for `neighbors`. The `edgeKind` field identifies the relation behind an item. Examples include `calls` for tests, `mentions_symbol` for documentation, `maps_route` for handlers and `uses_hub_context` for SignalR hub declarations. To follow a generated interceptor, set `"edgeKinds":["intercepted_by"]`. For [optional history or runtime evidence](changes.md#add-history-or-runtime-observations), pass `"history":"HEAD~20..HEAD","scope":"src"` together or supply `"trace":".sharpdeps/observations.json"`.
+For `context_pack` or `change_impact`, use `edgeKinds` to filter relations alongside declarations and changes. These modes select the traversal automatically. Use `depth` only for `neighbors`. The `edgeKind` field identifies the relation behind an item. Examples include `calls` for tests, `mentions_symbol` for documentation, `maps_route` for handlers and `uses_hub_context` for SignalR hub declarations.
+
+Roslyn resolves interceptor targets during sync. Use `"edgeKinds":["intercepted_by"]` with `neighbors`, `change_impact` or `context_pack` to query the saved call sites. Use the [CLI for Git history and runtime observations](changes.md#add-history-or-runtime-observations). MCP `relations` rejects `history`, `scope` and `trace`.
+
+In an MCP `context_pack` response, `items[i].evidenceSpan` can refer to earlier items on the same page. If `fileIndex` is present, use `items[fileIndex].evidenceSpan.filePath`. For `keyIndex`, use `items[keyIndex].evidenceSpan.canonicalKey`. Both indexes start at zero and may refer to different items. The CLI keeps `filePath` and `canonicalKey` in each span.
 
 Set `limit` to cap items per page. To continue `context_pack` or `change_impact`, pass `completeness.nextOffset` as `offset`. Restart the query if the generation changes. Use `policy` alone. Policy responses with `exitCode` 4 set `isError`.
 

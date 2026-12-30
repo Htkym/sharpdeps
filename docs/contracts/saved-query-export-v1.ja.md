@@ -1,4 +1,4 @@
-# SharpDeps 2.2 の依存関係マップの出力
+# SharpDeps 2.3 の依存関係マップの出力
 
 [VS Code のマップ](../guide.ja.md)から、現在の表示範囲を共有できます。出力は[保存済み索引](saved-query-provider-v1.ja.md)のスナップショットと画面の選択に結び付いています。
 

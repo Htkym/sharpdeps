@@ -1,4 +1,4 @@
-# SharpDeps 2.2 の保存済み索引を VS Code で読む
+# SharpDeps 2.3 の保存済み索引を VS Code で読む
 
 拡張機能は、CLI と MCP が使う Schema 6 の索引を読みます。ワークスペースごとに `.sharpdeps/index.sqlite` を参照し、リンクされた Git 作業ツリーではメインの索引に作業ツリーの差分を重ねます。
 

@@ -3,11 +3,12 @@ name: sharpdeps-query
 description: Use SharpDeps to trace C# callers, Blazor components, DI registrations, routes and linked Markdown, and select tests for a change.
 ---
 
-# SharpDeps 2.2
+# SharpDeps 2.3
 
 - For source and impact together in a trusted index, call `relations` with `{"mode":"context_pack","symbol":"OrderStore.Save"}`. Pass a symbol, route, file, exact heading or a local `#ID` from `locate`. Use `change_impact` to omit excerpts. Omit `depth` and `direction` in both modes. Disambiguate overloads with the returned `canonicalKey`.
 - Trace HTTP to SignalR from the client with `"edgeKinds":["calls_endpoint","maps_route","uses_hub_context"]`. Check the returned hub declaration and route before requesting more source.
-- For generated interceptors, filter either mode with `"edgeKinds":["intercepted_by"]`. Only add `history` with `scope` or a `trace` file on explicit request. Keep observed samples separate from static calls.
+- Use `"edgeKinds":["intercepted_by"]` for interceptor call sites saved during sync. History and runtime observations are CLI-only. Never send `history`, `scope` or `trace` to `relations`.
+- For `context_pack`, resolve `evidenceSpan.fileIndex` to `items[fileIndex].evidenceSpan.filePath` and `keyIndex` to `items[keyIndex].evidenceSpan.canonicalKey`. Use zero-based indexes within this page.
 - Read `generations` and `completeness` first. Report stale inputs, gaps, exclusions and omissions. Keep candidates separate from confirmed callers. Pass `nextOffset` as `offset` for another page. Restart after a generation change.
 - Compare with `relations` using `{"mode":"diff","from":"before"}` or `{"mode":"diff","tfm":"net10.0..net11.0"}`. Use only registered aliases in `repos`. For examples and dependencies, call `check_docs` with `{"policy":"rules.json"}` alone.
 - Unknown name → start with `locate` before grep. Search Japanese terms, routes or filenames. Follow Markdown links to C# declarations. Reuse `#ID` only within its index epoch.

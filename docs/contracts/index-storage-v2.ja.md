@@ -1,8 +1,8 @@
-# SharpDeps 2.2 の SQLite 索引の保存形式
+# SharpDeps 2.3 の SQLite 索引の保存形式
 
 読み取り中のクライアントは確定済みの世代を参照します。書き込み側が新しい世代を公開した後に結果を比較する場合は、ワークスペース ID、スナップショット ID、世代を確認します。復旧時にはデータベースと WAL、SHM を一緒に扱い、ロックファイルを手動で削除しないでください。
 
-既定の索引は `.sharpdeps/index.sqlite` です。CLI、MCP、VS Code は同じ Schema 6 の索引を読みます。2.0 と 2.1 の索引は、元の設定で `sharpdeps sync --trusted` を一度実行して更新します。古いスキーマには `sharpdeps sync --trusted --upgrade` を使います。書き込みロックを取得し、旧データベースと付随する WAL、SHM を退避してから索引を再構築します。[旧版からの移行](../mcp.ja.md#旧版からの移行)を参照してください。
+既定の索引は `.sharpdeps/index.sqlite` です。CLI、MCP、VS Code は同じ Schema 6 の索引を読みます。2.0、2.1、2.2 の索引は、元の設定で `sharpdeps sync --trusted --full` を一度実行して更新します。古いスキーマには `sharpdeps sync --trusted --upgrade` を使います。書き込みロックを取得し、旧データベースと付随する WAL、SHM を退避してから索引を再構築します。[旧版からの移行](../mcp.ja.md#旧版からの移行)を参照してください。
 
 ## 開発版の Schema 6 からの移行
 

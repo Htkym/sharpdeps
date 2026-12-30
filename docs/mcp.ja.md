@@ -1,4 +1,4 @@
-# SharpDeps 2.2 CLI と MCP
+# SharpDeps 2.3 CLI と MCP
 
 [English](mcp.md) · [旧版からの移行](#旧版からの移行) · [スキルの手動導入](#skills-over-mcp-に未対応の場合) · [照会の例](#照会の例)
 
@@ -8,12 +8,12 @@
 
 C# と Razor の索引作成には、.NET 11 SDK に含まれる `dotnet-format` の Roslyn を使います。対象プロジェクトが別の SDK に固定されている場合も、同じ `dotnet` から .NET 11 SDK を利用できるようにしてください。対応環境は Windows、Linux（musl を含む）、macOS の x64 と Arm64 です。
 
-インストール時に `SharpDeps` を指定すると、SDK が実行環境に合うパッケージを選びます。Windows x64 と Linux x64（glibc）のリリース版では、単独で Markdown を更新するときにネイティブの起動プログラムを使います。Linux x64（musl）など、その他の対応環境では .NET 上で動く CLI を使います。VS Code 拡張機能には汎用版の CLI が付属します。どの環境でも索引の形式は共通です。
+インストール時に `SharpDeps` を指定すると、SDK が実行環境に合うパッケージを選びます。Windows x64 と Linux x64（glibc）のリリース版では、MCP のツール一覧の取得や単独の Markdown 更新にネイティブの起動プログラムを使います。Linux x64（musl）など、その他の対応環境では .NET 上で動く CLI を使います。VS Code 拡張機能には汎用版の CLI が付属します。どの環境でも索引の形式は共通です。
 
 オフラインでインストールする場合は、同じバージョンの `SharpDeps`、`SharpDeps.win-x64`、`SharpDeps.linux-x64`、`SharpDeps.linux-musl-x64`、`SharpDeps.any` の 5 パッケージを同じディレクトリに置きます。インストールコマンドに `--source <ディレクトリ>` を追加してください。
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.2.0
+dotnet tool install --global SharpDeps --version 2.3.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps locate OrderStore 保存
@@ -34,7 +34,7 @@ sharpdeps sync --check
 {"mcpServers":{"sharpdeps":{"command":"sharpdeps","args":["mcp","--root","/path/to/workspace"]}}}
 ```
 
-NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.2.0 --yes -- mcp --root "/path/to/workspace"` を使ってください。
+NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作業ディレクトリの絶対パスを指定する方法もあります。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.3.0 --yes -- mcp --root "/path/to/workspace"` を使ってください。
 
 [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) に対応するクライアントでは、`sharpdeps-query` を個別にインストールする必要はありません。上の設定を使うと、Claude Code では `/sharpdeps:sharpdeps-query IDraftService の実装と呼び出し元を調べて` と入力できます。
 
@@ -56,11 +56,11 @@ NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作�
 
 サーバーは接続中、コンパイラーとグラフのデータを同じプロセスに保持します。別のクライアントが文書を検索した場合は、監視中のプロセスに更新を依頼できます。`--trusted` は対象のビルド処理を確認してから指定してください。
 
-Windows x64 と glibc を使う Linux x64 では、ネイティブの起動プログラムが .NET ランタイムの読み込みに先立って MCP の初期化に応答できます。Linux では、信頼済みの既存索引があるときに影響照会用のデータを読み、[ランタイムのファイルの先読み](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html)を OS に依頼します。照会を受け付ける側は独自の接続で最新の索引とワークスペースの識別子を確認します。
+Windows x64 と Linux x64（glibc）では、信頼済みの既存索引があっても、ネイティブの起動プログラムが .NET ホストの読み込み前に `initialize` と最初の `tools/list` に応答します。両環境でグラフとランタイムのファイルを先読みできます。ツールを呼び出すと、索引の準備が完了するまで待ちます。照会前に .NET ホストが索引とワークスペースの識別子を確認します。
 
 ### メモリに保持するデータ
 
-信頼済みの索引を所有するプロセスは、プロジェクトのヘッダーと検査済みの参照アセンブリをバックグラウンドで読み込みます。MCP はファイルの変更通知をすぐに有効にします。照会が続いている場合、初期走査とコンパイラの準備は照会が 75 ms 途切れるまで、最長 1 秒待ちます。保存通知や明示的な同期要求が届けば、すぐに開始します。必要に応じて、メモリ上の短い式で Roslyn の型解決を準備します。対象プロジェクトのコンパイルは、C# の更新や診断の要求が届いたときに行います。最後の利用から 120 秒が経過すると、コンパイルと構文木のキャッシュを解放し、次の編集に使えるヘッダーと参照メタデータを残します。更新中は解放を延期します。
+信頼済みの索引を所有するプロセスは、プロジェクトのヘッダーと検査済みの参照アセンブリをバックグラウンドで読み込みます。MCP はファイルの変更通知をすぐに有効にします。照会が続いている場合、初期走査とコンパイラの準備は照会が 75 ms 途切れるまで、最長 1 秒待ちます。保存通知や明示的な同期要求が届けば、すぐに開始します。対象プロジェクトのコンパイルは、C# の更新や診断の要求が届いたときに行います。最後の利用から 120 秒が経過すると、コンパイルと構文木のキャッシュを解放し、次の編集に使えるヘッダーと参照メタデータを残します。更新中は解放を延期します。
 
 ヘッダーと参照の準備後、更新が 500 ms 途切れると、使っていないメモリページの回収を OS に依頼します。コンパイルが始まると待機時間を 120 秒に切り替えます。タイマーが発火するたびに現在の期限を確認します。Linux では待機 60 秒の時点でも回収を依頼し、コンパイル結果は 120 秒まで保持します。[Windows のワーキングセット削減](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-emptyworkingset)や [Linux のページ回収](https://man7.org/linux/man-pages/man2/madvise.2.html)で常駐メモリが減ることがあります。Linux では一部のページがスワップに移る場合があります。次の照会時には再読み込みが発生し得ます。単独の `sync` は処理を終えると終了します。
 
@@ -74,7 +74,7 @@ Windows x64 と glibc を使う Linux x64 では、ネイティブの起動プ�
 
 **ローカルの Agent Skills を読み込める場合**は、サーバーが配信する手順と同じものを手動で導入できます。
 
-1. [SharpDeps v2.2.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.2.0) から `sharpdeps-query-2.2.0.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v2.2.0/skills/sharpdeps-query)をコピーしても構いません。
+1. [SharpDeps v2.3.0](https://github.com/Htkym/sharpdeps/releases/tag/v2.3.0) から `sharpdeps-query-2.3.0.zip` と `SHA256SUMS` をダウンロードし、ZIP の SHA-256 を照合します。同じバージョンの[スキルのフォルダー](https://github.com/Htkym/sharpdeps/tree/v2.3.0/skills/sharpdeps-query)をコピーしても構いません。
 2. 中身を確認して、クライアントのスキル用フォルダーに ZIP を展開します。`SKILL.md` と同じ階層に `references/` を残してください。既に同名のスキルがある場合は、上書きする前に退避します。
 3. 索引を作成したプロジェクトでクライアントを開き直し、スキル一覧に `sharpdeps-query` があることを確認します。
 
@@ -124,29 +124,29 @@ CI では `sharpdeps sync --trusted --require-complete --json` で C# の意味�
 | `graph-incomplete` | 表示された箇所で参照先を確認します。`dynamic` の `receiver.Run()` はメンバー参照と呼び出しで 2 件と数える場合があります。 |
 | `markdown-incomplete` | `sharpdeps check-docs` を実行します。`[7.25–7.65]` などの短縮参照は対応する定義がある場合だけリンクになります。 |
 
-厳密同期の失敗時に表示する診断は、今回の解析結果です。検索には直前に保存した索引を使います。正常終了したプロセスの履歴は `doctor` の警告対象から外れます。
+厳密同期の失敗時に表示する診断は、今回の解析結果です。検索には直前に保存した索引を使います。正常終了したプロセスの履歴は `doctor` の警告対象から外れます。C# の解析が完了していれば、Markdown の解析範囲が `Partial` でも `doctor` は `--require-complete` の再実行を勧めません。
 
 ## 旧版からの移行
 
-対象のワークスペースで動いている旧版の監視と MCP サーバーを停止し、CLI と拡張機能を合わせて更新してください。SharpDeps 2.0 から 2.2 までは SQLite のスキーマ 6 を使います。
+対象のワークスペースで動いている旧版の監視と MCP サーバーを停止し、CLI と拡張機能を合わせて更新してください。SharpDeps 2.0 から 2.3 までは SQLite のスキーマ 6 を使います。
 
 `INDEX_SCHEMA_UPGRADE_REQUIRED` が表示されたら、`sharpdeps sync --trusted --upgrade` を実行してください。書き込みロックを取得し、旧データベースと付随する WAL・SHM を `.sharpdeps/archive/schema-<旧バージョン>-<UTC日時>/` に退避してから再構築します。別の場所に索引を作る場合は、以下の例を参照してください。
 
-2.0 または 2.1 の索引を使っていた場合は、以前と同じ対象と設定で `sharpdeps sync --trusted` を実行してください。初回の同期で Syntamark 4.0.2 用に索引を作り直します。Markdown を含む旧形式の索引は、ファイルに変更がなくても再構築前の `sync --check` で `stale` と表示されます。
+2.0、2.1、2.2 で作ったスキーマ 6 の索引は、以前と同じ対象と設定で `sharpdeps sync --trusted --full` を一度実行してください。API の契約、Interceptor の呼び出し箇所、Syntamark 4.1.0 の解析結果を保存します。鮮度の確認だけではこの情報は追加されません。
 
 再構築後に `sharpdeps check-docs` でリンク先を確認してください。見出し ID は大文字と小文字を区別します。見出しが `# Setup` の場合、`[開始](#setup)` は一致し、`[開始](#Setup)` はリンク切れになります。同名の見出しを区別する番号も索引に保存します。パーセント符号化した日本語のリンク先にも対応しています。
 
 ```sh
-dotnet tool update --global SharpDeps --version 2.2.0
+dotnet tool update --global SharpDeps --version 2.3.0
 dotnet restore Shop.slnx
-sharpdeps sync --trusted --target Shop.slnx --index .sharpdeps/v6.sqlite
+sharpdeps sync --trusted --full --target Shop.slnx --index .sharpdeps/v6.sqlite
 sharpdeps sync --check --index .sharpdeps/v6.sqlite
 sharpdeps mcp --index .sharpdeps/v6.sqlite
 ```
 
 以降のコマンドとクライアントには同じ `--index` を指定します。旧版の作業ディレクトリを残して VS Code と索引を共有するには、別のチェックアウトで `--index` を省いて実行します。0.x の個別ツールを使っていた場合は、`SharpDeps` の導入前に `dotnet tool list --global` で `sharpdeps` コマンドの重複を確認してください。
 
-| 旧版のコマンド | 2.2 での操作 |
+| 旧版のコマンド | 2.3 での操作 |
 | --- | --- |
 | `status`、`sync --check-only` | `sync --check` |
 | `index`、`update` | `sync --trusted`。すべて再解析する場合は `--full` を追加 |
@@ -206,7 +206,11 @@ CLI の `check-docs` は MCP の `check_docs` に対応します。MCP の `sync
 
 `locate` が同名の候補を複数返したときは、目的の番号を選び、`{"mode":"context_pack","symbol":"#27"}` のように `relations` に渡します。索引の世代が変わったら番号を取り直してください。
 
-`context_pack` と `change_impact` では、`edgeKinds` で宣言や差分と一緒に表示する関係を選べます。探索範囲は自動で決まります。`depth` は `neighbors` だけで使います。`edgeKind` には根拠となった関係が入ります。例として、テストの `calls`、文書の `mentions_symbol`、ハンドラーの `maps_route`、SignalR ハブ宣言の `uses_hub_context` があります。生成された Interceptor をたどるには `"edgeKinds":["intercepted_by"]` を指定します。[履歴や実行時の記録](changes.ja.md)を重ねるには、`"history":"HEAD~20..HEAD","scope":"src"` の組か `"trace":".sharpdeps/observations.json"` を指定します。
+`context_pack` と `change_impact` では、`edgeKinds` で宣言や差分と一緒に表示する関係を選べます。探索範囲は自動で決まります。`depth` は `neighbors` だけで使います。`edgeKind` には根拠となった関係が入ります。例として、テストの `calls`、文書の `mentions_symbol`、ハンドラーの `maps_route`、SignalR ハブ宣言の `uses_hub_context` があります。
+
+同期時に Roslyn が確認した Interceptor の呼び出し箇所は、`neighbors`、`change_impact`、`context_pack` に `"edgeKinds":["intercepted_by"]` を指定して調べられます。[履歴や実行時の観測](changes.ja.md#変更履歴や実行時の観測を加える)は CLI で指定します。MCP の `relations` は `history`、`scope`、`trace` を受け付けません。
+
+MCP の `context_pack` では、`items[i].evidenceSpan` が同じページの先行項目を参照する場合があります。`fileIndex` があれば `items[fileIndex].evidenceSpan.filePath`、`keyIndex` があれば `items[keyIndex].evidenceSpan.canonicalKey` を使ってください。どちらも 0 から始まり、別々の項目を指すことがあります。CLI は各範囲に `filePath` と `canonicalKey` を返します。
 
 `limit` で 1 ページの件数を絞れます。`context_pack` と `change_impact` の続きは `completeness.nextOffset` を `offset` に渡して取得します。世代が変わった場合は最初から照会し直します。`policy` は単独で使います。`exitCode` が 4 の応答には `isError` が付きます。
 

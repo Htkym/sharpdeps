@@ -1,5 +1,23 @@
 # SharpDeps release notes
 
+## 2.3.0
+
+### English
+
+- Refresh schema 6 indexes with `sharpdeps sync --trusted --full` and the original settings. Sync now stores API contracts and Roslyn-confirmed `intercepted_by` edges.
+- [Review changes](docs/changes.md) across snapshots, target frameworks and registered consumers. Compare a proposed NuGet package with the API used at each call site.
+- Use `context-pack` to gather source, callers and gaps in one request. MCP `context_pack` can refer to earlier paths and keys on the same page. [Read the response](docs/mcp.md#query-tools).
+- Query trusted saved indexes after native MCP discovery on Windows x64 and glibc Linux x64. Use the CLI to add Git history or runtime evidence.
+- Check dependency rules against a baseline and compile Markdown examples with project imports. Syntamark 4.1.0 maps errors to the original code fences and recognizes unique OKF source IDs.
+
+### 日本語
+
+- スキーマ 6 の索引は、以前と同じ設定で `sharpdeps sync --trusted --full` を実行して更新してください。同期時に API の契約と Roslyn が確認した `intercepted_by` を保存します。
+- [変更の影響](docs/changes.ja.md)を、スナップショット、対象フレームワーク、登録済みリポジトリをまたいで調べられます。NuGet パッケージの更新候補と実際に呼び出している API を比較できます。
+- `context-pack` で原文、呼び出し元、未解決の箇所をまとめて取得できます。MCP の `context_pack` では同じページの先行項目にあるパスとキーを参照する場合があります。[応答の読み方](docs/mcp.ja.md#照会の例)
+- Windows x64 と Linux x64（glibc）のネイティブ版では、信頼済みの既存索引の準備に先立って MCP のツール一覧を取得できます。Git 履歴や実行時の観測は CLI で追加します。
+- 禁止依存をベースラインと照合し、プロジェクトの using を引き継いで Markdown の例をコンパイルできます。Syntamark 4.1.0 でエラーを原稿の行に対応付け、OKF の一意な出典 ID を認識します。
+
 ## 2.2.0
 
 - Follow Markdown links to documents and headings with `links_doc` in `inspect` and `relations`. Impact and cycle checks skip these edges.
@@ -21,7 +39,7 @@
 
 ### English
 
-**Migration required.** The CLI, MCP server and VS Code map share SQLite schema 6. Stop older owners, keep the old database with its sidecars and build a fresh index. `--full` cannot convert an older schema. The Quick, Semantic and Query report hosts have been retired. [Migration guide](docs/mcp.md#upgrade-to-sharpdeps-22)
+**Migration required.** The CLI, MCP server and VS Code map share SQLite schema 6. Stop older owners, keep the old database with its sidecars and build a fresh index. `--full` cannot convert an older schema. The Quick, Semantic and Query report hosts have been retired. [Migration guide](docs/mcp.md#upgrade-to-sharpdeps-23)
 
 - Install `SharpDeps` with the .NET 11 SDK. Windows x64 and Linux x64 with glibc have a native launcher for standalone Markdown updates. [Offline package list](docs/mcp.md#create-a-saved-index)
 - Use `sync --check` for freshness and `sync --trusted` for creation and incremental updates. Linked Git worktrees can store changes in an overlay. Trusted MCP sessions can update a compatible index after saves.

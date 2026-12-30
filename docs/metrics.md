@@ -1,4 +1,4 @@
-# SharpDeps 2.2 sync and watch diagnostics
+# SharpDeps 2.3 sync and watch diagnostics
 
 Start with `sharpdeps sync --check --json`. Use the reported epoch to match results to the saved index. To investigate an update in a trusted, restored workspace, run the following commands with your solution and original build options.
 

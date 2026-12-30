@@ -1,4 +1,4 @@
-# SharpDeps 2.2 の書き込み権とローカル IPC v1
+# SharpDeps 2.3 の書き込み権とローカル IPC v1
 
 CLI の `sync`、`watch`、MCP サーバー、VS Code の更新操作は、同じ索引の書き込みロックを使います。確定済みの索引の検索には、このロックは不要です。
 

@@ -1,0 +1,37 @@
+# SharpDeps 2.3
+
+> A local .NET CLI, MCP server and VS Code extension for tracing C#, Razor and Markdown with Roslyn and SQLite.
+
+## Start with the review question
+
+- On a trusted server, start with `relations` and `{"mode":"context_pack","symbol":"IDraftService.SaveAsync"}` for a known symbol, route, path, exact heading or current #ID.
+- Read `generations` and `completeness`. Report freshness, partial reasons, exclusions, unresolved references and truncation. An empty result cannot establish that code is unused.
+- In MCP context_pack items, resolve `evidenceSpan.fileIndex` to `items[fileIndex].evidenceSpan.filePath` and `keyIndex` to `items[keyIndex].evidenceSpan.canonicalKey`. Each index is zero-based within this page.
+- Request another page with `offset` from `completeness.nextOffset`. Restart if the generation changes. Cite verified repository-relative paths and lines.
+- Without MCP, run `sharpdeps context-pack IDraftService.SaveAsync --trusted` in a trusted workspace. CLI JSON keeps the path and key in each evidence span.
+
+## Six MCP tools
+
+- `sync` with `{"checkOnly":true}` checks freshness. Obtain permission before requesting a build.
+- `locate` with `{"queries":["保存"]}` finds terms, routes and file names. Reuse a #ID only within the same index generation.
+- `inspect` with `{"queries":["IDraftService"]}` shows implementations, DI registrations and callers.
+- `relations` follows calls, paths and impact. Filter with `edgeKinds`, including `intercepted_by`. Use `diff` for snapshots or framework pairs.
+- `read` with `{"targets":["LayoutEditor.SaveDraft"]}` returns source on a trusted server. Check stale lines before citing.
+- `check_docs` checks links and explicit symbol references. On a trusted server, pass `{"policy":"rules.json"}` alone for C# examples and dependency rules.
+
+## Trust and setup
+
+- `sharpdeps mcp --root /path/to/workspace` queries a saved index. Tool discovery alone cannot confirm index readiness.
+- `--trusted` permits source reads and automatic refresh of a compatible index. MSBuild targets and source generators can execute project code.
+- Add `--allow-mutations` only to authorize explicit MCP sync requests. Restore dependencies separately.
+- After upgrading a schema 6 index, run `sharpdeps sync --trusted --full` with the original settings. Use `--upgrade` for older schemas.
+- Git history and runtime observations are CLI-only. Never send `history`, `scope` or `trace` to MCP `relations`.
+
+## Guides
+
+- [Install and try the Blazor example](https://github.com/Htkym/sharpdeps/blob/main/README.md)
+- [CLI, MCP arguments and permissions](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md)
+- [Snapshots, consumers and rules](https://github.com/Htkym/sharpdeps/blob/main/docs/changes.md)
+- [Bundled sharpdeps-query skill](https://github.com/Htkym/sharpdeps/blob/main/skills/sharpdeps-query/SKILL.md)
+- [VS Code map](https://github.com/Htkym/sharpdeps/blob/main/docs/guide.md)
+- [日本語ガイド](https://github.com/Htkym/sharpdeps/blob/main/README.ja.md)
