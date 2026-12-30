@@ -57,7 +57,7 @@ public sealed class LithoSharpMarkdownAdapter
     internal static MarkdownPreparedInput PrepareCore(MarkdownGraphRequest request, MarkdownParseOptions options,
         CancellationToken cancellationToken)
     {
-        if (request.RawText.Length <= options.MaxInputUtf16
+        if (options.InputKind == MarkdownInputKind.Document && request.RawText.Length <= options.MaxInputUtf16
             && (options.Features & (MarkdownFeatures.FrontMatter | MarkdownFeatures.Footnotes))
                 == (MarkdownFeatures.FrontMatter | MarkdownFeatures.Footnotes)
             && request.RawText.AsSpan().TrimStart('\uFEFF').StartsWith("---")
@@ -73,22 +73,39 @@ public sealed class LithoSharpMarkdownAdapter
     private static MarkdownParseOptions WithSourceLabels(MarkdownGraphRequest request, MarkdownParseOptions options,
         CancellationToken token)
     {
+        if (MarkdownParser.ScanFrontMatter(request.RawText, options, token).YamlSpan is { } span)
+        {
+            var yaml = request.RawText.AsSpan(span.Start, span.Length);
+            if (!yaml.Contains("sources", StringComparison.Ordinal) && !yaml.Contains('\\')) return options;
+        }
         var header = MarkdownParser.Analyze(request.RawText, MarkdownAnalysisParts.FrontMatter, request.ScopeId,
             request.SourceId, request.SourceVersion, options, token).FrontMatter;
         if (header is not { State: MarkdownFrontMatterState.Parsed, Root: { } root } ||
             root.Entries.FirstOrDefault(e => e.Key.Value == "sources")?.Value is not { Kind: MarkdownYamlKind.Sequence } sources)
             return options;
-        var labels = sources.Children.Select(s => s.Entries.FirstOrDefault(e => e.Key.Value == "id")?.Value)
-            .Where(id => id is { Kind: MarkdownYamlKind.Scalar, ScalarKind: YamlScalarKind.String }
-                && !string.IsNullOrWhiteSpace(id.Value))
-            .Select(id => id!.Value!).GroupBy(id => id, StringComparer.Ordinal).Where(group => group.Count() == 1)
-            .Select(group => group.Key).ToArray();
-        if (labels.Length == 0) return options;
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var source in sources.Children)
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var entry in source.Entries)
+            {
+                if (entry.Key.Value != "id") continue;
+                if (entry.Value is { Kind: MarkdownYamlKind.Scalar, ScalarKind: YamlScalarKind.String, Value: { } label }
+                    && !string.IsNullOrWhiteSpace(label))
+                    counts[label] = counts.GetValueOrDefault(label) + 1;
+                break;
+            }
+        }
+        List<string>? labels = null;
+        foreach (var (label, count) in counts)
+            if (count == 1) (labels ??= []).Add(label);
+        if (labels == null) return options;
+        if (options.ExternalFootnoteLabels is { } existing) labels.AddRange(existing);
         return new MarkdownParseOptions(options.InputKind, options.FrontMatterRecovery, options.MaxInputUtf16,
             options.MaxOutputItems, options.MaxNestingDepth, options.MaxScanUnits, options.ProfileId,
             options.OptionsSchemaVersion, options.Features)
         {
-            ExternalFootnoteLabels = options.ExternalFootnoteLabels is null ? labels : [.. options.ExternalFootnoteLabels, .. labels]
+            ExternalFootnoteLabels = labels
         };
     }
 
