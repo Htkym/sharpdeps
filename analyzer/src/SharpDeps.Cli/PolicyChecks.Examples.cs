@@ -6,6 +6,28 @@ using Syntamark;
 
 internal sealed partial class PolicyChecks
 {
+    private IEnumerable<UsingDirectiveSyntax> GlobalUsings(CSharpCompilation project, CSharpCompilation consumer)
+    {
+        foreach (var tree in project.SyntaxTrees)
+        {
+            SemanticModel? model = null;
+            foreach (var directive in tree.GetCompilationUnitRoot(token).Usings)
+            {
+                if (!directive.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword)) continue;
+                model ??= project.GetSemanticModel(tree);
+                var target = model.GetDeclaredSymbol(directive, token)?.Target
+                    ?? model.GetSymbolInfo(directive.NamespaceOrType, token).Symbol;
+                if (target is not INamespaceOrTypeSymbol import ||
+                    import is INamedTypeSymbol named && (named.IsFileLocal || !PublicSurface.IsExternallyVisible(named)) ||
+                    import is ITypeSymbol type && !consumer.IsSymbolAccessibleWithin(type, consumer.Assembly)) continue;
+
+                var name = SyntaxFactory.ParseTypeName(import.ToDisplayString(SymbolIndexBuilder.DisplayFormat),
+                    options: tree.Options);
+                yield return directive.WithoutTrivia().WithNamespaceOrType(name);
+            }
+        }
+    }
+
     private void CheckExamples(Examples examples, IndexReader reader, Guid uuid)
     {
         using var session = new CliSemanticSession();
@@ -31,8 +53,7 @@ internal sealed partial class PolicyChecks
             nullableContextOptions: owner.Recipe.Nullable, allowUnsafe: owner.Recipe.Unsafe, checkOverflow: owner.Recipe.Checked);
         var reference = CSharpCompilation.Create("SharpDeps.Example", references: [.. compilation.References, compilation.ToMetadataReference()],
             options: options);
-        var globals = compilation.SyntaxTrees.SelectMany(t => t.GetCompilationUnitRoot(token).Usings)
-            .Where(u => u.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword)).ToArray();
+        var globals = GlobalUsings(compilation, reference).ToArray();
         if (globals.Length > 0)
             reference = reference.AddSyntaxTrees(CSharpSyntaxTree.Create(
                 SyntaxFactory.CompilationUnit().AddUsings(globals), parse));
