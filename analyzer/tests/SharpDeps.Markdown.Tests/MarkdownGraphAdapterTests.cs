@@ -154,6 +154,32 @@ public sealed class MarkdownGraphAdapterTests
     }
 
     [Fact]
+    public void OnlyUnambiguousStringSourceIdsResolveExternalFootnotes()
+    {
+        const string raw = """
+            ---
+            sources:
+              - id: design
+              - id: repeated
+              - id: repeated
+              - id: 42
+            ---
+            [^design] [^Design] [^repeated] [^42] [^missing] [^known]
+            """;
+        var request = Request(raw) with
+        {
+            Options = new MarkdownParseOptions(profileId: MarkdownProfile.Documentation) { ExternalFootnoteLabels = ["known"] }
+        };
+        var token = TestContext.Current.CancellationToken;
+        var adapter = new LithoSharpMarkdownAdapter();
+        var prepared = adapter.Prepare(request, true, token);
+        var projection = adapter.Project(request, prepared, true, token);
+        var missing = projection.Facts.Diagnostics.Where(d => d.Id == "LMD031").Select(d => d.RawSpan!.Value);
+        Assert.Equal(["Design", "repeated", "42", "missing"], missing.Select(s => raw.Substring(s.Start, s.Length)));
+        Assert.Throws<ArgumentException>(() => adapter.Project(request with { Options = null }, prepared, true, token));
+    }
+
+    [Fact]
     public void OnlyDefinedShortcutsBecomeLinksAlongsideExplicitReferences()
     {
         const string raw = """

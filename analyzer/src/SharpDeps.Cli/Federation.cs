@@ -1,6 +1,5 @@
 namespace SharpDeps.Cli;
 
-using Microsoft.CodeAnalysis.CSharp;
 using NuGet.Frameworks;
 using NuGet.Packaging;
 using System.Collections.Immutable;
@@ -194,24 +193,8 @@ internal sealed partial class ImpactAnalysis
             using var index = IndexReader.Open(consumer.Workspace.IndexPath, consumer.Id, token);
             var saved = index.ReadProjects(token, resolved.Project).Single();
             var recipe = ProjectCache.Headers(saved.BuildCache, token).Single(h => h.Recipe.Variant.TargetFramework == resolved.Tfm).Recipe;
-            var files = saved.References.ToDictionary(r => Path.GetFullPath(r.Path, consumer.Workspace.Root));
-            var dependencies = new List<MetadataReference> { reference };
-            var external = index.ExternalInputs;
-            foreach (var dependency in recipe.References)
-            {
-                token.ThrowIfCancellationRequested();
-                var dll = dependency.Path;
-                if (!files.TryGetValue(dll, out var proof) || !external.ContainsKey(dll) ||
-                    !Path.IsPathFullyQualified(dll) || dll.StartsWith(@"\\", StringComparison.Ordinal) || dll.StartsWith("//", StringComparison.Ordinal))
-                    throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
-                if (proof.ContentHash == resolved.BinaryHash) continue;
-                CliPaths.RejectLinks(dll);
-                using var stream = WorkspaceFile.OpenRead(dll);
-                if (!SHA256.HashData(stream).AsSpan().SequenceEqual(Convert.FromHexString(proof.ContentHash)))
-                    throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
-                dependencies.Add(MetadataReference.CreateFromFile(dll).WithAliases(dependency.Aliases).WithEmbedInteropTypes(dependency.EmbedInteropTypes));
-            }
-            var compilation = CSharpCompilation.Create("SharpDeps.Package", references: dependencies);
+            var compilation = ApiSurface.ReferenceContext(consumer.Workspace.Root, saved, recipe, index.ExternalInputs,
+                token, reference, resolved.BinaryHash);
             if (compilation.GetAssemblyOrModuleSymbol(reference) is not IAssemblySymbol assembly || assembly.Name != resolved.Name)
                 throw new CliFailure("PACKAGE_ASSEMBLY_MISMATCH", 4);
             var module = new ModuleIdentity(images[0].Entry.FullName, assembly.Name, resolved.Tfm, id,

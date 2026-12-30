@@ -1,5 +1,6 @@
 namespace SharpDeps.Analysis.Markdown;
 
+using System.Buffers;
 using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Text;
@@ -109,6 +110,7 @@ public static class MarkdownIdentityMatcher
         ArgumentNullException.ThrowIfNull(allocateSectionToken);
         MarkdownRuntimePin.RequireFacts(facts);
         var documentId = HarnessIdentity.DocumentId(workspaceUuid,documentUuid);
+        ArgumentNullException.ThrowIfNull(rawText);
         var hash = Hash(rawText);
         if (facts.TextHash != hash || !HasCompleteSectionStructure(facts))
             throw new ArgumentException("Matching requires complete raw section structure bound to the exact supplied raw text.");
@@ -129,8 +131,8 @@ public static class MarkdownIdentityMatcher
             if (section.DirectBodySpan is { } span)
             {
                 if (span.End > rawText.Length) throw new ArgumentException("Section span exceeds the supplied text.");
-                var body = rawText.Substring(span.Start,span.Length);
-                if (body.Any(c => !char.IsWhiteSpace(c))) bodyHash = Hash(body);
+                var body = rawText.AsSpan(span.Start, span.Length);
+                if (!body.IsWhiteSpace()) bodyHash = Hash(body);
             }
             return new MarkdownSectionIdentity(section.LocalKey,"",headingKey,bodyHash);
         }).ToArray();
@@ -220,7 +222,23 @@ public static class MarkdownIdentityMatcher
 
     private static bool Compatible(MarkdownDocumentIdentity a,MarkdownDocumentMatchInput b)
         => string.IsNullOrEmpty(a.ExplicitId) || string.IsNullOrEmpty(b.ExplicitId) || a.ExplicitId == b.ExplicitId;
-    private static string Hash(string text) => Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(text))).ToLowerInvariant();
+    internal static string Hash(ReadOnlySpan<char> text)
+    {
+        byte[]? rented = null;
+        Span<byte> buffer = text.Length <= 512 / 3 ? stackalloc byte[512]
+            : rented = ArrayPool<byte>.Shared.Rent(StrictUtf8.GetByteCount(text));
+        try
+        {
+            var length = StrictUtf8.GetBytes(text, buffer);
+            Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(buffer[..length], digest);
+            return Convert.ToHexStringLower(digest);
+        }
+        finally
+        {
+            if (rented != null) ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
     private static IReadOnlyList<T> Freeze<T>(IEnumerable<T> values) => Array.AsReadOnly(values.ToArray());
     private static bool ValidToken(string token) => !string.IsNullOrWhiteSpace(token) && token == token.Trim();
     private static void ValidateExplicitId(string? id)

@@ -2,12 +2,12 @@
   "format": "sharpdeps-markdown-runtime-pin",
   "schemaVersion": 2,
   "packageId": "Syntamark",
-  "componentVersion": "4.0.2",
+  "componentVersion": "4.1.0",
   "source": "https://api.nuget.org/v3/index.json",
-  "sourceCommit": "1c2631e104c925e02e91a0a4464d5596917eebda",
-  "contentHash": "2bSJ+XLrHL9kg8KYhMC5z5kHK+M0PfcVH3sLIEgRpc3WRfvrkX014fl628lfHPDGl+f9Y5x2d3CqT7fMrkbNMw==",
-  "byteLength": 527715,
-  "sha256": "be8760713bd2e8866a139fa2b98756b3375ec9603a7b989ef3fb04704ebc1f4f",
+  "sourceCommit": "2b4681811dad76a3b7b8443c75f44b8dce509b9c",
+  "contentHash": "nPGntrdozXel1TMqYc5hSJJj3/hf9nlC/djwfz9cFssuR5BZ5uDPem7aup8Qv4gqcm4qzTN/MxRCDvRyLX4+ig==",
+  "byteLength": 530668,
+  "sha256": "d92a091f3a4222998127c357ec6d1da1b5820f5b8958b4f2a1457bc2c86e5c87",
   "targetFramework": "net11.0",
-  "assemblySha256": "0ef292fb0ad27d41eda7708c2693f98e61a27d9a8df22cd62bee9eddabf685de"
+  "assemblySha256": "a518a145e2f57701a49da56c943c8a5aee3e5233a2dc5e834779c0dbd69f8713"
 }

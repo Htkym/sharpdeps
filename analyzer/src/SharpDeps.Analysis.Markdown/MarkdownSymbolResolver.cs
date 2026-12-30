@@ -2,8 +2,6 @@ namespace SharpDeps.Analysis.Markdown;
 
 using System.Collections.ObjectModel;
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.RegularExpressions;
 using SharpDeps.Analysis.Core.Identity;
 
@@ -65,7 +63,6 @@ public static partial class MarkdownSymbolResolver
 {
     private const string BodyReferenceReason = "body-symbol-heuristic: a name in prose does not establish a symbol binding";
     private const string CatalogIncomplete = "catalog-incomplete";
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     // Lexes names in already decoded shared projections; it does not parse Markdown or C#.
     [GeneratedRegex(@"(?:global::)?[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
         RegexOptions.CultureInvariant, 1000)]
@@ -169,7 +166,8 @@ public static partial class MarkdownSymbolResolver
             || identity.ContractVersion != facts.ContractVersion || identity.ProfileId != facts.ProfileId
             || identity.OptionsHash != facts.OptionsHash)
             throw new ArgumentException("Graph parser/profile/options identity must match the shared facts.");
-        var hash = Convert.ToHexStringLower(SHA256.HashData(StrictUtf8.GetBytes(rawText)));
+        ArgumentNullException.ThrowIfNull(rawText);
+        var hash = MarkdownIdentityMatcher.Hash(rawText);
         if (facts.TextHash != hash || document.Location is not { } location || location.SourceId != facts.SourceId
             || location.SourceVersion != facts.SourceVersion || location.ContentHash != hash
             || location.RawSpan != new HarnessRawSpan(0, rawText.Length))

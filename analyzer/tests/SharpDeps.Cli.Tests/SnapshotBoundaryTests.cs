@@ -220,12 +220,10 @@ public sealed partial class IncrementalSyncTests
         var host = CliArguments.Parse(["mcp", "--root", Root, "--trusted"]);
         await using var adapter = new McpQueryAdapter((tool, input, cancel) =>
             CliApplication.CallAsync(host, CliWorkspace.Resolve(host), tool, input, cancel));
-        var observed = await adapter.CallAsync("relations", JsonSerializer.SerializeToElement(new
+        await Assert.ThrowsAsync<McpArgumentException>(() => adapter.CallAsync("relations", JsonSerializer.SerializeToElement(new
         {
             mode = "change_impact", symbol = "Library.Read", history = "HEAD~2..HEAD", scope = ".", trace
-        }), token);
-        Assert.False(observed.Error, observed.Text);
-        Assert.Equal(report.GetRawText(), observed.Text);
+        }), token).AsTask());
         var scoped = await Analyze("impact", "Library.Read", "--history", "HEAD~2..HEAD", "--scope", "Library/");
         Assert.DoesNotContain(scoped.GetProperty("items").EnumerateArray(), i => i.GetProperty("kind").GetString() == "history");
         var items = report.GetProperty("items").EnumerateArray().ToArray();

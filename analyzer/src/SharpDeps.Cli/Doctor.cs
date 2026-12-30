@@ -67,7 +67,7 @@ public static partial class CliApplication
                     epoch = reader.Generation;
                     freshness = reader.RequiresMarkdownUpgrade || IndexPaths.DirtyInputs(workspace.Root, reader.Files(token), token).Length > 0
                         ? "stale" : "fresh";
-                    if (reader.ReadSummary().Coverage == HarnessCoverage.Partial)
+                    if (reader.ReadSummary().Coverage == HarnessCoverage.Partial && !reader.HasCompleteCodeCatalog(token))
                     {
                         actions.Add("sharpdeps sync --trusted --require-complete");
                     }

@@ -1,8 +1,5 @@
 namespace SharpDeps.Cli;
 
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
-
 internal sealed partial class SnapshotCapture(string root, IndexSnapshot input, CancellationToken token, string? selectedPackage = null)
 {
     private readonly Guid workspace = Guid.ParseExact(input.Graph.WorkspaceId[3..], "N");
@@ -25,17 +22,14 @@ internal sealed partial class SnapshotCapture(string root, IndexSnapshot input, 
         var graph = input.Graph;
         var parts = CliProjectReuse.Read(input, token);
         var documents = new SourceDocumentRegistry(Identity.WorkspaceRootId(root), root, graph.WorkspaceId);
-        var stored = input.StoredGeneratedBodies.ToDictionary(b => b.SourceId, b => b.Body);
-        foreach (var body in input.StoredPackageBodies) stored.Add(body.SourceId, body.Body);
+        foreach (var body in input.StoredGeneratedBodies) contents.Add(body.SourceId, body.Body);
+        foreach (var body in input.StoredPackageBodies) contents.Add(body.SourceId, body.Body);
         foreach (var doc in parts.Values.SelectMany(p => p.Generated))
         {
             var source = documents.RegisterGenerated(doc.VariantKey, doc.ProjectName, doc.GeneratorIdentity, doc.HintName,
                 doc.FilePath, doc.ContentHash, doc.ByteLength);
             generators.Add(source.Id, doc);
         }
-        foreach (var (id, body) in stored) contents[id] = body;
-        var generatedByVariant = generators.GroupBy(g => g.Value.VariantKey).ToDictionary(g => g.Key,
-            g => g.Select(i => i.Value with { Text = stored[i.Key] }).ToArray());
         if (graph.Coverage != HarnessCoverage.CompleteWithinScope)
         {
             foreach (var diagnostic in graph.Diagnostics ?? [])
@@ -48,17 +42,7 @@ internal sealed partial class SnapshotCapture(string root, IndexSnapshot input, 
         if (graph.Diagnostics?.Any(d => d.Code == "cli.explicitlySelectedProjects") == true) reasons.Add("selected-projects-only");
         if (parts.Count != graph.Variants.Count) reasons.Add("missing-project-recipes");
 
-        using var compiler = new ProjectBuildRecipeCache();
-        IReadOnlyDictionary<string, Compilation>? compiled = null;
-        if (fresh && (contracts || stored.Values.Any(t => t.Contains("InterceptsLocation", StringComparison.Ordinal))))
-        {
-            var recipes = parts.ToDictionary(p => p.Key, p => p.Value.Recipe);
-            var packageSources = parts.Values.SelectMany(p => p.Packages).GroupBy(p => p.Path)
-                .ToDictionary(g => g.Key, g => g.Select(p => stored[p.SourceId][p.Offset..]).Distinct().Single());
-            if (CanReplay(recipes, packageSources))
-                compiled = compiler.RestoreDeclarations(recipes, recipes.Keys.ToHashSet(), k => generatedByVariant.GetValueOrDefault(k) ?? [], token, packageSources);
-            else reasons.Add("declaration-replay-unavailable");
-        }
+        var unmapped = new HashSet<int>();
         var nodes = graph.Nodes.ToDictionary(n => n.Id);
         var moduleByVariant = new Dictionary<string, int>();
         foreach (var item in parts.Values.OrderBy(p => p.Recipe.Key, StringComparer.Ordinal))
@@ -70,14 +54,14 @@ internal sealed partial class SnapshotCapture(string root, IndexSnapshot input, 
             var id = fileByPath[project];
             var tfm = info.TargetFramework!;
             var variant = graph.Variants.Single(v => v.ProjectId == id && v.TargetFramework == tfm).Id;
-            var code = compiled?.GetValueOrDefault(recipe.Key);
             var source = new ModuleIdentity(project, recipe.AssemblyName, tfm, AssemblyIdentity:
-                code?.Assembly.Identity.ToString() ?? item.Extraction.Symbols.Types.FirstOrDefault()?.AssemblyIdentity);
+                item.Extraction.Symbols.Types.FirstOrDefault()?.AssemblyIdentity);
             var references = Assets(item, ref source);
             var module = modules.Count;
             modules.Add(source);
             moduleByVariant.Add(variant, module);
-            var api = code == null ? null : ApiSurface.Read(code.Assembly, token);
+            var api = fresh && contracts ? item.Contracts?.ToDictionary(StringComparer.Ordinal) : null;
+            if (fresh && contracts && api == null) reasons.Add("declaration-replay-unavailable");
             var types = item.Extraction.Symbols.Types.ToDictionary(t => t.Id);
             var start = symbols.Count;
             var benchmarks = new HashSet<string>();
@@ -91,7 +75,6 @@ internal sealed partial class SnapshotCapture(string root, IndexSnapshot input, 
                 if (attribute is "System.Runtime.CompilerServices.InterceptsLocationAttribute" or
                     "global::System.Runtime.CompilerServices.InterceptsLocationAttribute") interceptors.Add(owner);
             }
-            var unmapped = new HashSet<int>();
             foreach (var type in types.Values)
                 Add(type, null, type.Declarations);
             foreach (var group in item.Extraction.Symbols.Members.GroupBy(m => m.Id))
@@ -112,16 +95,7 @@ internal sealed partial class SnapshotCapture(string root, IndexSnapshot input, 
             }
             foreach (var call in item.Extraction.UnboundCalls)
                 candidates.Add(new(call.Name, tfm, call.Dynamic ? "dynamic" : "unresolved", new(call.Path, call.Line, call.Line)));
-            AddExternal(item, variant, module, references, code);
-            if (code != null && generatedByVariant.TryGetValue(recipe.Key, out var generated) &&
-                generated.Any(g => g.Text!.Contains("InterceptsLocation", StringComparison.Ordinal)))
-                Interceptors(code, module, variant, unmapped);
-            foreach (var index in unmapped)
-            {
-                var interceptor = symbols[index];
-                foreach (var generatedSite in interceptor.Sites.Where(s => s.GeneratorType != null))
-                    candidates.Add(new(interceptor.Name, tfm, "interceptor-site-not-proven", generatedSite));
-            }
+            AddExternal(item, variant, module, references, fresh && contracts);
 
             void Add(IndexedType type, IndexedMember? member, IEnumerable<SymbolDeclarationLocation> declarations)
             {
@@ -202,11 +176,24 @@ internal sealed partial class SnapshotCapture(string root, IndexSnapshot input, 
                         handlers.Add((to.Value, symbols[from.Value].Owner ?? from.Value, edge.Evidence));
                     if (edge.Kind == "uses_hub_context") hubs.Add((links.Count, edge.Evidence));
                 }
+                if (edge.Kind == "intercepted_by" && edge.Certainty == HarnessCertainty.Resolved)
+                {
+                    unmapped.Remove(to.Value);
+                    if (symbols[to.Value].Sites.Any(s => s.GeneratorType != null))
+                        resolution = ResolutionKind.GeneratedMapped;
+                }
                 links.Add(new(from.Value, to.Value, edge.Kind, site, resolution));
             }
             else if (edge.TargetOccurrenceId == null && edge.VariantId == null)
                 foreach (var variant in byNode[edge.TargetNodeId])
                     links.Add(new(from.Value, variant, edge.Kind, site, ResolutionKind.HeuristicCandidate));
+        }
+
+        foreach (var index in unmapped)
+        {
+            var interceptor = symbols[index];
+            foreach (var generatedSite in interceptor.Sites.Where(s => s.GeneratorType != null))
+                candidates.Add(new(interceptor.Name, modules[interceptor.Module].Tfm, "interceptor-site-not-proven", generatedSite));
         }
 
         if (hubs.Count != 0)
@@ -294,56 +281,4 @@ internal sealed partial class SnapshotCapture(string root, IndexSnapshot input, 
                 yield return new(cycle.Project ? "projectCycle" : "namespaceCycle", cycle.Members,
                     new(cycle.File!, cycle.Line, cycle.Line), framework);
     }
-
-    private bool CanReplay(Dictionary<string, ProjectBuildRecipe> recipes, Dictionary<string, string> packageSources)
-    {
-        var paths = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var recipe in recipes.Values)
-        {
-            foreach (var path in recipe.Sources)
-                if (!packageSources.ContainsKey(path) && !fileByPath.ContainsKey(Relative(path))) return false;
-            foreach (var reference in recipe.References)
-            {
-                if (!paths.Add(reference.Path)) continue;
-                var path = reference.Path;
-                if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||
-                    path.StartsWith("//", StringComparison.Ordinal) || !input.ExternalInputs.ContainsKey(path)) return false;
-                CliPaths.RejectLinks(path);
-            }
-            if (recipe.ProjectReferences.Any(p => !recipes.ContainsKey(p.Path))) return false;
-        }
-        return true;
-    }
-
-#pragma warning disable RSEXPERIMENTAL002
-    private void Interceptors(Compilation code, int module, string variant, HashSet<int> unmapped)
-    {
-        var members = indices.Where(i => i.Key.Variant == variant && symbols[i.Value].Module == module)
-            .ToLookup(i => symbols[i.Value].DocId, i => i.Value);
-        foreach (var tree in code.SyntaxTrees)
-        {
-            token.ThrowIfCancellationRequested();
-            if (!Path.IsPathFullyQualified(tree.FilePath) || !fileByPath.TryGetValue(Path.GetRelativePath(root, tree.FilePath).Replace('\\','/'), out var file))
-                continue;
-            var model = code.GetSemanticModel(tree);
-            foreach (var call in tree.GetRoot(token).DescendantNodes().OfType<InvocationExpressionSyntax>())
-            {
-                var target = model.GetInterceptorMethod(call, token);
-                if (target == null) continue;
-                var source = SymbolResolver.NormalizeHarnessMember(model.GetEnclosingSymbol(call.SpanStart, token));
-                if (source?.GetDocumentationCommentId() is { } sourceId &&
-                    members[sourceId].Where(i => symbols[i].Scope is not { } scope || scope == files[file].RelativePath).ToArray() is [var from] &&
-                    target.OriginalDefinition.GetDocumentationCommentId() is { } targetId &&
-                    members[targetId].Where(i => symbols[i].Sites.Any(s => s.GeneratorType != null)).ToArray() is [var to])
-                {
-                    var span = call.GetLocation().GetLineSpan();
-                    links.Add(new(from, to, "intercepted_by", Site(file, span.StartLinePosition.Line + 1,
-                        span.EndLinePosition.Line + 1), ResolutionKind.GeneratedMapped));
-                    unmapped.Remove(to);
-                }
-                else reasons.Add("interceptor-owner-unresolved");
-            }
-        }
-    }
-#pragma warning restore RSEXPERIMENTAL002
 }

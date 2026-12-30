@@ -2,7 +2,7 @@
 
   <ItemGroup>
     <PackageVersion Include="CsCheck" Version="2.14.1" />
-    <PackageVersion Include="Syntamark" Version="[4.0.2]" />
+    <PackageVersion Include="Syntamark" Version="[4.1.0]" />
     <PackageVersion Include="NuGet.Packaging" Version="8.0.0" />
     <PackageVersion Include="NuGet.Frameworks" Version="8.0.0" />
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="11.0.0" />

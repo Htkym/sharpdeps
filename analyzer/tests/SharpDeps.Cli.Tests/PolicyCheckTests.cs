@@ -11,9 +11,11 @@ public sealed partial class IncrementalSyncTests
         File.WriteAllText(project, """
             <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
               <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+              <ImplicitUsings>enable</ImplicitUsings>
             </PropertyGroup></Project>
             """);
         File.WriteAllText(LibrarySourcePath, """
+            global using Alias = System.Text.StringBuilder;
             public static class Library
             {
                 public const int Number = 0;
@@ -43,7 +45,7 @@ public sealed partial class IncrementalSyncTests
             Library.Read is also available.
 
             ~~~csharp
-            System.IO.File.WriteAllText(@"{{marker}}", "executed");
+            File.WriteAllText(@"{{marker}}", new Alias("executed").ToString());
             _ = Library.Read();
             ~~~
 
@@ -77,8 +79,7 @@ public sealed partial class IncrementalSyncTests
         Assert.Equal(13, span.GetProperty("endLine").GetInt32());
         var clean = await RunPolicy(Settings("net11.0"), 0);
         Assert.Equal(0, clean.GetProperty("newViolations").GetInt32());
-        Assert.Contains(clean.GetProperty("findings").EnumerateArray(),
-            item => item.GetProperty("resolutionKind").GetString() == "HeuristicCandidate");
+        Assert.Empty(clean.GetProperty("findings").EnumerateArray());
         Assert.DoesNotContain(marker, clean.GetRawText());
         Assert.False(File.Exists(marker));
         var missing = await RunPolicy(Settings("net9.0"), 4);

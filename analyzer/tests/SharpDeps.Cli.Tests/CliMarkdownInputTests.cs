@@ -433,7 +433,7 @@ public sealed class CliMarkdownInputTests
     }
 
     [Fact]
-    public async Task StrictSyncPreservesSourceFootnoteDiagnosticsAndIndexesTheNote()
+    public async Task StrictSyncResolvesSourceFootnotesAndIndexesTheNote()
     {
         using var fixture = new Fixture();
         var token = TestContext.Current.CancellationToken;
@@ -458,11 +458,36 @@ public sealed class CliMarkdownInputTests
         Assert.True(exit == 0, output.ToString());
         using var saved = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, token);
         var snapshot = saved.Snapshot(token);
-        Assert.Contains(snapshot.Graph.Diagnostics!, d => d.Code == "markdown.parser-diagnostic.LMD031");
+        Assert.DoesNotContain(snapshot.Graph.Diagnostics!, d => d.Code == "markdown.parser-diagnostic.LMD031");
         Assert.Contains(snapshot.Graph.Nodes, n => n.Kind == HarnessNodeKind.Section && n.Name == "Orders");
         var issues = IndexTools.Query(fixture.Root, fixture.Options.IndexPath, "check_docs",
             JsonSerializer.SerializeToElement(new { workspaceUuid = fixture.Options.WorkspaceUuid }), cancellationToken: token);
         Assert.Contains("issues: 0", issues);
+    }
+
+    [Fact]
+    public async Task DoctorDoesNotRecommendRebuildingCompleteCodeForMissingFootnotes()
+    {
+        using var fixture = new Fixture();
+        var token = TestContext.Current.CancellationToken;
+        File.WriteAllText(fixture.MarkdownPath, "An unbound citation[^missing].\n");
+        await fixture.Restore(token);
+        using var output = new StringWriter();
+        var exit = await CliApplication.RunAsync(["sync", "--root", fixture.Root, "--trusted", "--require-complete", "--json"],
+            output, TextWriter.Null, token);
+        Assert.True(exit == 0, output.ToString());
+        using var saved = IndexReader.Open(fixture.Options.IndexPath, fixture.Options.WorkspaceUuid, token);
+        var graph = saved.Snapshot(token).Graph;
+        Assert.Equal(HarnessCoverage.Partial, graph.Coverage);
+        Assert.Contains(graph.Diagnostics!, d => d.Code == "markdown.parser-diagnostic.LMD031");
+        Assert.Contains(graph.Diagnostics!, d => d.Code == "cli.completeCodeCatalog");
+        using var info = new StringWriter();
+        Assert.Equal(0, await CliApplication.RunAsync(["doctor", "--root", fixture.Root, "--json"], info, TextWriter.Null, token));
+        using var doctor = JsonDocument.Parse(info.ToString());
+        var result = doctor.RootElement.GetProperty("result");
+        Assert.Equal("fresh", result.GetProperty("freshness").GetString());
+        Assert.DoesNotContain("sharpdeps sync --trusted --require-complete",
+            result.GetProperty("actions").EnumerateArray().Select(a => a.GetString()));
     }
 
     [Fact]

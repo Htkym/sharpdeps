@@ -74,6 +74,10 @@ public sealed partial class IncrementalSyncTests
             => snapshot.StoredGeneratedBodies.Single(b => b.Body.Contains("InterceptsLocation")).Body;
         Assert.NotEqual(Interceptor(initial.Snapshot), Interceptor(cold.Snapshot));
         Assert.Equal(Interceptor(cold.Snapshot), Interceptor(reader.Snapshot(token)));
+        var saved = reader.Snapshot(token).Graph;
+        var callSite = Assert.Single(saved.Edges, e => e.Kind == "intercepted_by");
+        Assert.NotNull(callSite.SourceOccurrenceId);
+        Assert.Contains("intercepted_by", await QueryText("relations", "App.Setup", "--edge-kind", "intercepted_by"));
         var impact = await Analyze("impact", "App.Setup", "--edge-kind", "intercepted_by");
         var replacement = Assert.Single(impact.GetProperty("items").EnumerateArray(),
             i => i.GetProperty("kind").GetString() == "intercepted_by");

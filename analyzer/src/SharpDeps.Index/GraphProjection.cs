@@ -39,7 +39,7 @@ internal static class GraphProjection
         "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client",
         "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service",
         "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute",
-        "binds_options", "calls_js", "serializes_polymorphic", "persists_entity", "links_doc"];
+        "binds_options", "calls_js", "serializes_polymorphic", "persists_entity", "links_doc", "intercepted_by"];
 
     private static class EdgeIds
     {

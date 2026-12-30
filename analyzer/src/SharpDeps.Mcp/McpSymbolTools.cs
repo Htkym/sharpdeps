@@ -37,15 +37,12 @@ public sealed partial class McpQueryAdapter
                 "package": {"type":"string","maxLength":128},
                 "project": {"type":"string","maxLength":1024},
                 "candidate": {"type":"string","maxLength":1024},
-                "history": {"type":"string","maxLength":512},
-                "scope": {"type":"string","maxLength":1024},
-                "trace": {"type":"string","maxLength":1024},
                 "offset": {"type":"integer","minimum":0,"maximum":2147483647},
                 "maxChars": {"type":"integer","minimum":1,"maximum":100000},
                 "gitDiff": {"type": "string", "minLength": 1, "maxLength": 256},
                 "symbols": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "direction": {"type": "string", "enum": ["both", "incoming", "outgoing"], "description":"neighbors or shortest_path only"},
-                "edgeKinds": {"type": "array", "minItems": 1, "maxItems": 27, "items": {"type": "string", "enum": ["implements", "inherits", "overrides", "calls", "instantiates", "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute", "binds_options", "calls_js", "serializes_polymorphic", "persists_entity", "links_doc", "intercepted_by"]}},
+                "edgeKinds": {"type": "array", "minItems": 1, "maxItems": 28, "items": {"type": "string", "enum": ["implements", "inherits", "overrides", "calls", "instantiates", "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute", "binds_options", "calls_js", "serializes_polymorphic", "persists_entity", "links_doc", "intercepted_by"]}},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 2, "description":"neighbors only"},
                 "to": {"type": "string", "minLength": 1, "maxLength": 1024},
                 "includeTests": {"type": "boolean"},
@@ -117,16 +114,13 @@ public sealed partial class McpQueryAdapter
                     var name = field.Name;
                     if (name is "mode" or "from" or "tfm" or "repos" or "package" or "project" or "candidate") continue;
                     if (mode == "diff" ? name is not ("to" or "limit")
-                        : name is not ("symbol" or "maxChars" or "offset" or "limit" or "edgeKinds" or "history" or "scope" or "trace"))
+                        : name is not ("symbol" or "maxChars" or "offset" or "limit" or "edgeKinds"))
                         throw Invalid($"Omit {name} for {mode}.");
                 }
-                if (request.TryGetProperty("history", out _) != request.TryGetProperty("scope", out _))
-                    throw Invalid("Supply history and scope together.");
                 if (mode == "diff" ? to && !request.TryGetProperty("from", out _) : !symbol)
                     throw Invalid(mode == "diff" ? "Use from with to." : $"Supply a symbol for {mode}.");
             }
-            else if (request.EnumerateObject().Any(a => a.Name is "from" or "tfm" or "repos" or "package" or "maxChars" or "project" or "candidate" or "offset" or "history" or "scope" or "trace") ||
-                request.TryGetProperty("edgeKinds", out var edges) && edges.EnumerateArray().Any(e => e.ValueEquals("intercepted_by")))
+            else if (request.EnumerateObject().Any(a => a.Name is "from" or "tfm" or "repos" or "package" or "maxChars" or "project" or "candidate" or "offset"))
                 throw Invalid("Use context_pack, change_impact or diff for comparison fields.");
             else if (mode == "impact")
             {
