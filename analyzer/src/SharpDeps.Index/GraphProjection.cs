@@ -3,6 +3,7 @@ namespace SharpDeps.Index;
 internal static class GraphProjection
 {
     internal delegate void Insert(string sql, params ReadOnlySpan<(string Name, object? Value)> values);
+    internal delegate void InsertIntegers(string sql, params ReadOnlySpan<(string Name, int Value)> values);
     private sealed record Position(string Source, string Path, int Start, int Length, int First, int Last);
 
     private sealed record SymbolRow(HarnessNode Node, Position[] Locations, string Name, string FullName,
@@ -51,8 +52,8 @@ internal static class GraphProjection
         => (SearchTokenizer.Index(name, fullName, metadata?.Heading, metadata?.Name),
             SearchTokenizer.Index(metadata?.Signature, metadata?.Body, path));
 
-    internal static void Write(IndexSnapshot snapshot, IndexValidationLookups lookups, string root, IReadOnlyDictionary<string, int[]> sourceLines, Insert insert,
-        HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token,
+    internal static void Write(IndexSnapshot snapshot, IndexValidationLookups lookups, string root, IReadOnlyDictionary<string, int[]> sourceLines,
+        Insert insert, InsertIntegers integers, HashSet<string>? changed, Dictionary<string,int>? previous, CancellationToken token,
         IndexSnapshot? prior, Dictionary<string,int>? priorDocuments,
         int maxSid, Func<string,SqliteCommand> query)
     {
@@ -255,6 +256,9 @@ internal static class GraphProjection
                 if (!ids.ContainsKey(node.Id) && snapshot.Overlay.Ids.TryGetValue(node.Id, out var sid))
                     ids.Add(node.Id, sid);
 
+        var degrees = changed == null && !markdownOnly && snapshot.Overlay == null && next <= CsrGraphCache.MaximumSid
+            ? new int[next + 1] : null;
+        var testSymbols = degrees == null ? null : new System.Collections.BitArray(degrees.Length);
         void WriteSymbols()
         {
             using var writing = PhaseMetrics.Measure("projection.symbols");
@@ -267,22 +271,25 @@ internal static class GraphProjection
                 if (tokens is not { } terms) continue;
                 if (changed != null && previous?.ContainsKey(node.Id) == true) RemoveSymbol(sid);
                 var file = fileIds[primary.Source];
+                object id = sid;
+                object fileId = file;
                 insert("""
-                    INSERT INTO symbols VALUES($sid,$project,$file,$kind,$name,$full,$signature,$route,$start,$end,0,$test,$generated,$outline)
-                    """, ("$sid",sid), ("$project",fileProjects[file]), ("$file",file), ("$kind",kind),
+                    INSERT INTO symbols VALUES($sid,$project,$file,$kind,$name,$full,$signature,$route,$start,$end,$degree,$test,$generated,$outline)
+                    """, ("$sid",id), ("$project",fileProjects[file]), ("$file",fileId), ("$kind",kind),
                     ("$name",name), ("$full",fullName), ("$signature",metadata?.Signature ?? node.Signature),
-                    ("$route",kind == 12 ? name : node.Anchor), ("$start",primary.First), ("$end",primary.Last), ("$test",isTest),
+                    ("$route",kind == 12 ? name : node.Anchor), ("$start",primary.First), ("$end",primary.Last),
+                    ("$degree",degrees?[sid] ?? 0), ("$test",isTest),
                     ("$generated",Role(primary) == 4), ("$outline",outline));
                 var key = name.ToLowerInvariant();
                 var qualified = fullName.ToLowerInvariant();
                 insert("INSERT INTO exact_catalog VALUES($sid,$name,$full,$node)",
-                    ("$sid",sid), ("$name",key), ("$full",key == qualified ? null : qualified),
+                    ("$sid",id), ("$name",key), ("$full",key == qualified ? null : qualified),
                     ("$node",node.Id));
-                foreach (var pos in locations.Skip(1))
-                    insert("INSERT INTO symbol_partials VALUES($sid,$file,$role,$start,$end)",
+                foreach (var pos in locations.AsSpan(1))
+                    integers("INSERT INTO symbol_partials VALUES($sid,$file,$role,$start,$end)",
                         ("$sid",sid), ("$file",fileIds[pos.Source]), ("$role",Role(pos)), ("$start",pos.First), ("$end",pos.Last));
                 insert("INSERT INTO search_fts(rowid,sid,file_id,scope,title_tokens,body_tokens) VALUES($sid,$sid,$file,$scope,$title,$body)",
-                    ("$sid",sid), ("$file",file), ("$scope",kind is 10 or 11 ? "docs" : "code"),
+                    ("$sid",id), ("$file",fileId), ("$scope",kind is 10 or 11 ? "docs" : "code"),
                     ("$title",terms.Title), ("$body",terms.Body));
             }
             if (changed != null && (priorDocuments ?? previous) is { } removedCandidates)
@@ -306,20 +313,30 @@ internal static class GraphProjection
         var edges = new Dictionary<(int Source,int Target,int Kind),(int File,int Line,int Hits,int Certainty)>(
             Math.Min(graph.Edges.Count, ids.Count * 4));
         var links = new List<(int Site, int Line, string Target, int Kind, int? File, int? Symbol, int Status)>();
+        var precompute = parallel && degrees != null;
+        KeyValuePair<(int Source, int Target, int Kind), (int File, int Line, int Hits, int Certainty)>[] ordered = [];
+        byte[]? cycleSummary = null;
+        byte[]? packed = null;
         if (parallel)
         {
             var catalogWrites = new List<(string Sql, (string Name, object? Value)[] Parameters)>();
-            var ready = Task.WhenAll(Task.Run(Aggregate, token), Task.Run(() =>
-                PrepareCatalog((sql, values) => catalogWrites.Add((sql, values.ToArray()))), token));
-            try { WriteSymbols(); }
-            finally { ready.GetAwaiter().GetResult(); }
+            var catalog = Task.Run(() => PrepareCatalog((sql, values) => catalogWrites.Add((sql, values.ToArray()))), token);
+            try
+            {
+                if (precompute) Aggregate();
+                var relations = Task.Run(precompute ? PrepareRelations : Aggregate, token);
+                try { WriteSymbols(); }
+                finally { relations.GetAwaiter().GetResult(); }
+            }
+            finally { catalog.GetAwaiter().GetResult(); }
             foreach (var (sql, values) in catalogWrites) insert(sql, values);
         }
         else
         {
+            if (degrees != null) Aggregate();
             WriteSymbols();
             PrepareCatalog(insert);
-            Aggregate();
+            if (degrees == null) Aggregate();
         }
 
         void PrepareCatalog(Insert insert)
@@ -413,14 +430,52 @@ internal static class GraphProjection
                 if (!hasTarget || !ids.TryGetValue(sourceId, out var from)) continue;
                 AddEdge(edges, from, to, edge, site, line);
             }
-        }
-        if (!markdownOnly)
-        foreach (var node in graph.Nodes)
-            if (node.Kind == HarnessNodeKind.Member && node.ParentId is {} parent && ids.TryGetValue(parent, out var owner)
-                && ids.TryGetValue(node.Id, out var member) && positions.TryGetValue(node.Id, out var pos))
+            if (!markdownOnly)
             {
-                edges[(owner,member,20)] = (fileIds[pos.Source],pos.First,1,1);
+                foreach (var node in graph.Nodes)
+                    if (node.Kind == HarnessNodeKind.Member && node.ParentId is {} parent && ids.TryGetValue(parent, out var owner)
+                        && ids.TryGetValue(node.Id, out var member) && positions.TryGetValue(node.Id, out var pos))
+                    {
+                        edges[(owner,member,20)] = (fileIds[pos.Source],pos.First,1,1);
+                    }
             }
+            if (testSymbols != null && degrees != null)
+            {
+                foreach (var row in symbolRows)
+                    if (row.IsTest) testSymbols[ids[row.Node.Id]] = true;
+                foreach (var ((source, target, kind), site) in edges)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (site.Certainty == 1 && ArchitectureCycles.IsCodeDependency(kind) && !testSymbols[source])
+                        degrees[target]++;
+                }
+            }
+        }
+
+        void PrepareRelations()
+        {
+            ordered = edges.ToArray();
+            using (PhaseMetrics.Measure("projection.sort"))
+                Array.Sort(ordered, static (left, right) => left.Key.CompareTo(right.Key));
+            if (markdownOnly) return;
+            using (PhaseMetrics.Measure("projection.cycles"))
+            {
+                var cycles = new ArchitectureCycles(token);
+                foreach (var row in symbolRows)
+                    if (!row.IsTest) cycles.AddSymbol(ids[row.Node.Id], row.Node.Id, nodes);
+                foreach (var ((from,to,kind),site) in ordered)
+                    cycles.AddEdge(from, to, kind, site.File, site.Line, site.Hits);
+                var summary = cycles.Summary(fileIds.ToDictionary(p => p.Value, p => files[p.Key].RelativePath));
+                cycleSummary = ArchitectureCycles.Encode(summary, graph.Generation);
+            }
+            if (changed == null)
+            {
+                using var adjacency = PhaseMetrics.Measure("projection.pack");
+                packed = CsrGraphCache.PackOrdered(ordered.Length, ordered.Select(pair =>
+                    new CsrGraphCache.Edge(pair.Key.Source,pair.Key.Target,pair.Key.Kind,pair.Value.Hits,pair.Value.Certainty)));
+            }
+        }
+
         var retainedEdges = new HashSet<(int Source, int Target, int Kind)>();
         if (changed != null && (!markdownOnly || snapshot.Partition?.Retained.Count > 0))
         {
@@ -443,27 +498,17 @@ internal static class GraphProjection
                 insert("DELETE FROM edges WHERE src_sid=$src AND dst_sid=$dst AND kind_id=$kind",
                     ("$src",key.Source), ("$dst",key.Target), ("$kind",key.Kind));
         }
-        var ordered = edges.ToArray();
+        if (!precompute) PrepareRelations();
         using (PhaseMetrics.Measure("projection.relations"))
         {
-            Array.Sort(ordered, static (left, right) => left.Key.CompareTo(right.Key));
             foreach (var (key,value) in ordered)
                 if (!retainedEdges.Contains(key))
-                    insert("INSERT OR REPLACE INTO edges VALUES($src,$dst,$kind,$file,$line,$hits,$certainty)",
+                    integers("INSERT OR REPLACE INTO edges VALUES($src,$dst,$kind,$file,$line,$hits,$certainty)",
                         ("$src",key.Source), ("$dst",key.Target), ("$kind",key.Kind), ("$file",value.File), ("$line",value.Line),
                         ("$hits",value.Hits), ("$certainty",value.Certainty));
         }
         if (markdownOnly) return;
-        using (PhaseMetrics.Measure("projection.cycles"))
-        {
-            var cycles = new ArchitectureCycles(token);
-            foreach (var row in symbolRows)
-                if (!row.IsTest) cycles.AddSymbol(ids[row.Node.Id], row.Node.Id, nodes);
-            foreach (var ((from,to,kind),site) in ordered)
-                cycles.AddEdge(from, to, kind, site.File, site.Line, site.Hits);
-            var summary = cycles.Summary(fileIds.ToDictionary(p => p.Value, p => files[p.Key].RelativePath));
-            insert("INSERT OR REPLACE INTO meta VALUES('scc_summary_v1',$data)", ("$data",ArchitectureCycles.Encode(summary, graph.Generation)));
-        }
+        insert("INSERT OR REPLACE INTO meta VALUES('scc_summary_v1',$data)", ("$data",cycleSummary));
         if (changed == null)
         {
             using var adjacency = PhaseMetrics.Measure("projection.adjacency");
@@ -490,21 +535,23 @@ internal static class GraphProjection
                 CREATE TRIGGER IF NOT EXISTS csr_tests_delete AFTER DELETE ON symbols WHEN OLD.is_test=1
                     BEGIN DELETE FROM meta WHERE key='csr_tests'; END;
                 """);
-            var packed = CsrGraphCache.PackOrdered(ordered.Length, ordered.Select(pair =>
-                new CsrGraphCache.Edge(pair.Key.Source,pair.Key.Target,pair.Key.Kind,pair.Value.Hits,pair.Value.Certainty)));
-            var tests = new System.Collections.BitArray(Math.Min(next, CsrGraphCache.MaximumSid) + 1);
-            using (var command = query("SELECT sid FROM symbols WHERE is_test=1"))
-            using (var rows = command.ExecuteReader())
+            var tests = testSymbols ?? new System.Collections.BitArray(Math.Min(next, CsrGraphCache.MaximumSid) + 1);
+            if (testSymbols == null)
+            {
+                using var command = query("SELECT sid FROM symbols WHERE is_test=1");
+                using var rows = command.ExecuteReader();
                 while (rows.Read())
                 {
                     token.ThrowIfCancellationRequested();
                     if (rows.GetInt64(0) is > 0 and <= CsrGraphCache.MaximumSid and var sid)
                         tests[(int)sid] = true;
                 }
+            }
             var flags = new byte[(tests.Length + 7) / 8];
             tests.CopyTo(flags, 0);
             insert("INSERT OR REPLACE INTO meta VALUES('csr_rows',$data),('csr_base',$epoch),('csr_tests',$tests)",
                 ("$data",packed), ("$epoch",graph.Generation), ("$tests",flags));
+            if (degrees != null) return;
         }
         insert("""
             WITH degree AS MATERIALIZED (

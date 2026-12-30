@@ -4,16 +4,15 @@ using Microsoft.CodeAnalysis.CSharp;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 
-internal sealed record ApiSurface(string Name, string Kind, string Signature, string Contract, string? Defaults, string? Owner = null)
+internal sealed class PackageReferences
 {
-    private static readonly SymbolDisplayFormat WithoutDefaults = PublicApiHashBuilder.Format(SymbolDisplayPropertyStyle.NameOnly).WithParameterOptions(
-            PublicApiHashBuilder.Signature.ParameterOptions & ~SymbolDisplayParameterOptions.IncludeDefaultValue);
+    private readonly Dictionary<(string Path, string Hash), PortableExecutableReference> images = [];
 
-    internal static CSharpCompilation ReferenceContext(string root, IndexProject saved, ProjectBuildRecipe recipe,
+    internal CSharpCompilation Bind(string root, IndexProject saved, ProjectBuildRecipe recipe,
         IReadOnlyDictionary<string, long> external, CancellationToken token, MetadataReference? replacement = null, string? replacedHash = null)
     {
-        var files = saved.References.ToDictionary(r => Path.GetFullPath(r.Path, root));
-        var dependencies = new List<MetadataReference>();
+        var files = saved.References.ToDictionary(r => Path.GetFullPath(r.Path, root), DesignTimeSolution.PathComparer);
+        var dependencies = new List<MetadataReference>(recipe.References.Length + 1);
         if (replacement != null) dependencies.Add(replacement);
         foreach (var dependency in recipe.References)
         {
@@ -27,60 +26,85 @@ internal sealed record ApiSurface(string Name, string Kind, string Signature, st
             using var stream = WorkspaceFile.OpenRead(dll);
             if (stream.Length != proof.ByteLength || stream.Length > IndexSnapshotValidator.MaximumInputTotalBytes)
                 throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
-            var image = GC.AllocateUninitializedArray<byte>(checked((int)stream.Length));
-            stream.ReadExactly(image);
-            if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(proof.ContentHash)))
+            var key = (dll, proof.ContentHash);
+            if (!images.TryGetValue(key, out var reference))
+            {
+                var image = GC.AllocateUninitializedArray<byte>(checked((int)stream.Length));
+                stream.ReadExactly(image);
+                if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(proof.ContentHash)))
+                    throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
+                images[key] = reference = MetadataReference.CreateFromImage(ImmutableCollectionsMarshal.AsImmutableArray(image), filePath: dll);
+            }
+            else if (!SHA256.HashData(stream).AsSpan().SequenceEqual(Convert.FromHexString(proof.ContentHash)))
                 throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
-            dependencies.Add(MetadataReference.CreateFromImage(ImmutableCollectionsMarshal.AsImmutableArray(image),
-                filePath: dll).WithAliases(dependency.Aliases).WithEmbedInteropTypes(dependency.EmbedInteropTypes));
+            dependencies.Add(reference.WithAliases(dependency.Aliases).WithEmbedInteropTypes(dependency.EmbedInteropTypes));
         }
         return CSharpCompilation.Create("SharpDeps.Package", references: dependencies);
     }
+}
+
+internal sealed record ApiSurface(string Name, string Kind, string Signature, string Contract, string? Defaults, string? Owner = null)
+{
+    private static readonly SymbolDisplayFormat WithoutDefaults = PublicApiHashBuilder.Format(SymbolDisplayPropertyStyle.NameOnly).WithParameterOptions(
+            PublicApiHashBuilder.Signature.ParameterOptions & ~SymbolDisplayParameterOptions.IncludeDefaultValue);
+
+    internal static (byte[] Hash, KeyValuePair<string, ApiSurface>[] Contracts) Capture(IAssemblySymbol assembly,
+        byte[]? hash, CliProjectReuse.Cached? previous, CancellationToken token)
+    {
+        if (hash != null && previous?.Contracts != null && hash.AsSpan().SequenceEqual(previous.ApiHash))
+            return (hash, previous.Contracts);
+        var api = Read(assembly, token, hash == null, out var computed);
+        return (hash ?? computed!, api.ToArray());
+    }
 
     internal static Dictionary<string, ApiSurface> Read(IAssemblySymbol assembly, CancellationToken token)
+        => Read(assembly, token, false, out _);
+
+    private static Dictionary<string, ApiSurface> Read(IAssemblySymbol assembly, CancellationToken token, bool fingerprint, out byte[]? hash)
     {
         var result = new Dictionary<string, ApiSurface>(StringComparer.Ordinal);
-        foreach (var type in SymbolIndexBuilder.EnumerateTypes(assembly.GlobalNamespace))
+        string name = "";
+        string? doc = null;
+        hash = PublicApiHashBuilder.Scan(assembly, token, fingerprint, Visit);
+        return result;
+
+        void Visit(ISymbol member, string? signature)
         {
-            token.ThrowIfCancellationRequested();
-            if (!PublicSurface.IsExternallyVisible(type)) continue;
-            var name = type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
-            if (type.GetDocumentationCommentId() is { } doc)
+            if (member is INamedTypeSymbol type)
             {
-                var signature = SymbolIndexBuilder.TypeKeyOf(type);
-                var contract = $"{type.DeclaredAccessibility} {type.TypeKind} {type.IsAbstract} {type.IsSealed} " +
+                name = type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+                doc = type.GetDocumentationCommentId();
+                if (doc == null) return;
+                var definition = $"{type.DeclaredAccessibility} {type.TypeKind} {type.IsAbstract} {type.IsSealed} " +
                     $"{type.ToDisplayString(WithoutDefaults)} : {type.BaseType?.ToDisplayString(WithoutDefaults)} " +
                     string.Join(",", type.Interfaces.Select(i => i.ToDisplayString(WithoutDefaults)).Order(StringComparer.Ordinal));
-                result.TryAdd(doc, new(name, "type", signature, contract, null));
+                result.TryAdd(doc, new(name, "type", SymbolIndexBuilder.TypeKeyOf(type, doc), definition, null));
+                return;
             }
-            foreach (var member in type.GetMembers())
+            if (member.GetDocumentationCommentId() is not { } id) return;
+            var defaults = member is IMethodSymbol method && method.Parameters.Any(p => p.HasExplicitDefaultValue)
+                ? signature ?? member.ToDisplayString(PublicApiHashBuilder.Signature) : null;
+            var contract = signature == null || member is IPropertySymbol || defaults != null
+                ? member.ToDisplayString(WithoutDefaults) : signature;
+            if (member is IPropertySymbol property)
             {
-                if (!PublicSurface.IsExternallyVisible(member) || member is INamedTypeSymbol ||
-                    member is IMethodSymbol { AssociatedSymbol: not null } ||
-                    member.GetDocumentationCommentId() is not { } id) continue;
-                var contract = member.ToDisplayString(WithoutDefaults);
-                if (member is IPropertySymbol property)
-                {
-                    static string Accessor(IMethodSymbol? accessor, string name) => PublicSurface.IsExternallyVisible(accessor)
-                        ? $" {accessor!.DeclaredAccessibility} {name};" : "";
-                    contract += " {" + Accessor(property.GetMethod, "get") +
-                        Accessor(property.SetMethod, property.SetMethod?.IsInitOnly == true ? "init" : "set") + " }";
-                }
-                var defaults = member is IMethodSymbol method && method.Parameters.Any(p => p.HasExplicitDefaultValue)
-                    ? member.ToDisplayString(PublicApiHashBuilder.Signature) : null;
-                result.TryAdd(id, new(name + "." + member.Name, SymbolIndexBuilder.MemberKindOf(member),
-                    SymbolResolver.HarnessSignatureOf(member), contract, defaults, type.GetDocumentationCommentId()));
+                static string Accessor(IMethodSymbol? accessor, string name) => PublicSurface.IsExternallyVisible(accessor)
+                    ? $" {accessor!.DeclaredAccessibility} {name};" : "";
+                contract += " {" + Accessor(property.GetMethod, "get") +
+                    Accessor(property.SetMethod, property.SetMethod?.IsInitOnly == true ? "init" : "set") + " }";
             }
+            result.TryAdd(id, new(name + "." + member.Name, SymbolIndexBuilder.MemberKindOf(member),
+                SymbolResolver.HarnessSignatureOf(member, id), contract, defaults, doc));
         }
-        return result;
     }
 }
 
 internal sealed partial class SnapshotCapture
 {
+    private PackageReferences? packageReferences;
     private sealed record ResolvedReference(ModuleIdentity Identity, string Path);
-    private readonly Dictionary<string, (string FullName, string Hash, string Mvid)> verifiedReferences = [];
-    private readonly Dictionary<string, Dictionary<string, ApiSurface>> surfaces = [];
+    private readonly Dictionary<string, (string FullName, string Hash, string Mvid)> verifiedReferences = new(DesignTimeSolution.PathComparer);
+    private readonly Dictionary<string, Dictionary<string, ApiSurface>> surfaces = new(DesignTimeSolution.PathComparer);
 
     private Dictionary<string, ResolvedReference> Assets(CliProjectReuse.Cached item, ref ModuleIdentity module)
     {
@@ -114,8 +138,7 @@ internal sealed partial class SnapshotCapture
             reasons.Add($"assets-target-unavailable:{project}:{module.Tfm}");
             return result;
         }
-        var references = item.Recipe.References.Select(r => r.Path).ToHashSet(OperatingSystem.IsWindows()
-            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var references = item.Recipe.References.Select(r => r.Path).ToHashSet(DesignTimeSolution.PathComparer);
         var folders = assets.GetProperty("packageFolders").EnumerateObject().Select(f => f.Name).ToArray();
         foreach (var library in framework.EnumerateObject())
         {
@@ -195,9 +218,9 @@ internal sealed partial class SnapshotCapture
             {
                 if (!surfaces.TryGetValue(reference.Path, out var members))
                 {
-                    compilation ??= ApiSurface.ReferenceContext(root, input.Projects.Single(p => p.Path == source.Project),
+                    compilation ??= (packageReferences ??= new()).Bind(root, input.Projects.Single(p => p.Path == source.Project),
                         item.Recipe, input.ExternalInputs, token);
-                    var pe = compilation.References.OfType<PortableExecutableReference>().FirstOrDefault(r => r.FilePath == reference.Path)
+                    var pe = compilation.References.OfType<PortableExecutableReference>().FirstOrDefault(r => DesignTimeSolution.PathComparer.Equals(r.FilePath, reference.Path))
                         ?? throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
                     if (compilation.GetAssemblyOrModuleSymbol(pe) is not IAssemblySymbol assembly || assembly.Identity.ToString() != target.AssemblyIdentity)
                         throw new CliFailure("PACKAGE_ASSEMBLY_MISMATCH", 4);

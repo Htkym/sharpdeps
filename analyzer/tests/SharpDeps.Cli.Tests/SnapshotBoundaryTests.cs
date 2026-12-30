@@ -98,6 +98,89 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task SnapshotAnalysisFollowsPlatformCasingWithoutAcceptingDifferentReferenceBytes()
+    {
+        using var writer = await RestoreAndOpenWriterAsync();
+        await PublishInitialAsync(writer, token);
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var snapshot = reader.Snapshot(token);
+        var saved = snapshot.Projects.First();
+        var recipe = ProjectCache.Headers(saved.BuildCache, token).Single().Recipe;
+        var reference = recipe.References.First(r => r.Path.EndsWith("System.Runtime.dll", StringComparison.OrdinalIgnoreCase));
+        var path = reference.Path.ToUpperInvariant();
+        if (path == reference.Path) path = reference.Path.ToLowerInvariant();
+        var variant = recipe with { References = [reference with { Path = path }] };
+        var references = new PackageReferences();
+
+        if (OperatingSystem.IsWindows())
+            Assert.Single(references.Bind(Root, saved, variant, snapshot.ExternalInputs, token).References);
+        else
+            Assert.Throws<CliFailure>(() => references.Bind(Root, saved, variant, snapshot.ExternalInputs, token));
+
+        var direct = recipe with { References = [reference] };
+        var original = Assert.Single(references.Bind(Root, saved, direct, snapshot.ExternalInputs, token).References);
+        var alias = recipe with { References = [reference with { Aliases = ["second"] }] };
+        var aliased = Assert.Single(references.Bind(Root, saved, alias, snapshot.ExternalInputs, token).References);
+        Assert.Equal(["second"], aliased.Properties.Aliases);
+        Assert.Equal(reference.Aliases, original.Properties.Aliases);
+        var forged = saved with { References = [new(reference.Path, 0, new string('0', 64), new FileInfo(reference.Path).Length)] };
+        var rejected = Assert.Throws<CliFailure>(() => references.Bind(Root, forged, direct, snapshot.ExternalInputs, token));
+        Assert.Equal("PACKAGE_REFERENCE_UNVERIFIED", rejected.Code);
+    }
+
+    [Fact]
+    public void CompactEvidenceReferencesStayWithinTheCurrentResponse()
+    {
+        var analysis = new ImpactAnalysis([], [], [], TestContext.Current.CancellationToken);
+        var span = new EvidenceSpan("local", "App/Orders.cs", 1, 1, "net11.0", new string('a', 64));
+        var caller = new ImpactItem("calls", "App.保存", ResolutionKind.VerifiedStatic, span, Signature: "List<string> \"a\"");
+        ImpactItem[] rows = [caller, caller with { EvidenceSpan = span with { StartLine = 2, EndLine = 2 } },
+            caller with { EvidenceSpan = span with { Repo = "other" } }];
+        JsonElement Page(int offset, bool compact) => JsonSerializer.SerializeToElement(
+            analysis.Pack(rows, false, 16000, offset, 3, new(), compact), CliApplication.Json);
+        var first = Page(0, true);
+        var repeated = first[1].GetProperty("evidenceSpan");
+        Assert.Equal(0, repeated.GetProperty("fileIndex").GetInt32());
+        Assert.Equal(0, repeated.GetProperty("keyIndex").GetInt32());
+        Assert.Equal(2, repeated.GetProperty("startLine").GetInt32());
+        Assert.False(repeated.TryGetProperty("filePath", out _));
+        Assert.False(repeated.TryGetProperty("canonicalKey", out _));
+        Assert.Equal(span.FilePath, first[2].GetProperty("evidenceSpan").GetProperty("filePath").GetString());
+        Assert.Equal(Page(0, false)[1].GetRawText(), Page(1, true)[0].GetRawText());
+        var expected = JsonSerializer.Serialize(rows[..2], CliApplication.Json);
+        string Limit(int budget) => JsonSerializer.Serialize(analysis.Pack(rows, false, budget, 0, 3, new()), CliApplication.Json);
+        Assert.Equal(expected, Limit(expected.Length));
+        Assert.Single(JsonElement.Parse(Limit(expected.Length - 1)).EnumerateArray());
+    }
+
+    [Fact]
+    public async Task SnapshotAnalysisKeepsRepositoryOrderAndDetectsSameStampEditsInCachedConsumers()
+    {
+        using var first = new IncrementalSyncTests();
+        using var second = new IncrementalSyncTests();
+        foreach (var fixture in new[] { this, first, second })
+        {
+            using var writer = await fixture.RestoreAndOpenWriterAsync();
+            await fixture.PublishInitialAsync(writer, token);
+        }
+        var host = CliArguments.Parse(["mcp", "--root", Root, "--trusted", "--repo", "z=" + first.Root, "--repo", "a=" + second.Root]);
+        using var session = new AnalysisSession(host, CliWorkspace.Resolve(host));
+        var request = CliArguments.Parse(["context-pack", "Library.Read", "--json"]);
+        var saved = session.Run(request, token);
+        Assert.Equal(saved, session.Run(request, token));
+        var path = second.LibrarySourcePath;
+        var stamp = File.GetLastWriteTimeUtc(path);
+        second.WriteLibrary("1", 0);
+        File.SetLastWriteTimeUtc(path, stamp);
+        var changed = JsonElement.Parse(session.Run(request, token));
+        var generations = changed.GetProperty("generations").EnumerateArray().ToArray();
+        Assert.Equal(["local", "z", "a"], generations.Select(g => g.GetProperty("repo").GetString()));
+        Assert.Equal(["fresh", "fresh", "stale"], generations.Select(g => g.GetProperty("freshness").GetString()));
+        Assert.Contains("a:stale:Library/Library.cs",
+            changed.GetProperty("completeness").GetProperty("unresolved").EnumerateArray().Select(i => i.GetString()));
+    }
+
+    [Fact]
     public async Task SnapshotAnalysisPinsGenerationsAndKeepsWarningsOutsideTheBudget()
     {
         File.WriteAllText(AppSourcePath, "class App { public void Run(int x) { } public void Run(string x) { } }");

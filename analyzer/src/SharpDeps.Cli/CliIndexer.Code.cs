@@ -136,7 +136,7 @@ public static partial class CliIndexer
             var canCompile = warmed is null && !scoped && options.TargetFramework is null && SemanticEnvironment.SupportsThreadedBuild;
             using var localCompiler = canCompile && session == null ? new ProjectBuildRecipeCache() : null;
             var compiler = canCompile ? session?.Acquire(previous?.Graph.Generation ?? 0) ?? localCompiler : null;
-            compiler?.PrepareSdk(previous == null || previous.Files.Any(f => f.Kind == "razor"), token);
+            compiler?.PrepareSdk(token);
             var gitWorkspace = warmed == null && IsGitWorkspace(root);
             using var prepared = warmed is null && !gitWorkspace && !scoped
                 ? CliOutputDirectories.TryPrepare(root, semanticTarget, options, token) : null;
@@ -165,8 +165,15 @@ public static partial class CliIndexer
                     .Select(f => Path.Combine(root, f.RelativePath)));
             var pending = selected.Select(Path.GetFullPath).Distinct(PathComparer).ToArray();
             var capturedFiles = new InputText?[pending.Length];
+            var capturedSources = compiler == null ? null : new ConcurrentDictionary<string, byte[]>(PathComparer);
+            void CaptureSource(string path, byte[] bytes)
+            {
+                if (bytes.Length <= ProjectBuildRecipeCache.BufferedSourceLimit && path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                    capturedSources![path] = bytes;
+            }
+            Action<string, byte[]>? capture = capturedSources == null ? null : CaptureSource;
             var readOptions = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 4), CancellationToken = token };
-            await Parallel.ForEachAsync(Enumerable.Range(0, pending.Length), readOptions, async (index, cancellation) =>
+            var reading = Parallel.ForEachAsync(Enumerable.Range(0, pending.Length), readOptions, async (index, cancellation) =>
             {
                 var path = InsideRoot(root, pending[index]);
                 var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
@@ -176,16 +183,32 @@ public static partial class CliIndexer
                     return;
                 }
                 var kind = IsMarkdown(path) ? "markdown" : IsRazor(path) ? "razor" : IsJavaScript(relative) ? "javascript" : "configuration";
-                capturedFiles[index] = await CaptureNew(path, relative, kind, cancellation);
+                capturedFiles[index] = await CaptureNew(path, relative, kind, cancellation, capture);
             });
-            foreach (var captured in capturedFiles)
-                if (captured != null && !manifest.TryAdd(captured.File.RelativePath, captured))
-                    throw new CliIndexException("CLI_PATH_ALIAS");
-            await Capture(target, "configuration");
-            foreach (var path in selectedPaths)
-                await Capture(path, "configuration");
+            var loading = compiler != null && previous == null && prepared != null
+                ? SemanticLoader.LoadCandidateAsync(loadOptions, token, prepared, compiler, capturedSources, reading) : null;
+            try
+            {
+                await reading;
+                foreach (var captured in capturedFiles)
+                    if (captured != null && !manifest.TryAdd(captured.File.RelativePath, captured))
+                        throw new CliIndexException("CLI_PATH_ALIAS");
+                await Capture(target, "configuration");
+                foreach (var path in selectedPaths)
+                    await Capture(path, "configuration");
+            }
+            catch
+            {
+                if (loading != null)
+                {
+                    await ((Task)loading).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    if (loading.IsCompletedSuccessfully) loading.Result.Dispose();
+                }
+                throw;
+            }
             enterStage("semantic-load");
-            var loading = warmed is null ? SemanticLoader.LoadCandidateAsync(loadOptions, token, prepared, compiler) : null;
+            if (warmed == null)
+                loading ??= SemanticLoader.LoadCandidateAsync(loadOptions, token, prepared, compiler, capturedSources);
             if (loading is not null)
             {
                 try
@@ -212,6 +235,7 @@ public static partial class CliIndexer
                 }
             }
             using var coldLoad = loading is null ? null : await loading;
+            capturedSources?.Clear();
             var loaded = warmed ?? coldLoad!.Result;
             var reused = cached.Keys.Except(loaded.Compilations.Keys).ToHashSet(StringComparer.Ordinal);
             if (reused.Count != 0)
@@ -615,14 +639,13 @@ public static partial class CliIndexer
                         ? (coldLoad?.Recipes?[key] ?? cached[key].Recipe) with { Variant = variant }
                         : ProjectBuildRecipe.Capture(projectMap[key], variant, loadOptions);
                     recipe = recipe.WithSyntaxInputs(input.Compilation, generatedByVariant.GetValueOrDefault(key) ?? [], cancellation);
-                    var apiHash = apiHashes?.GetValueOrDefault(key) ?? PublicApiHashBuilder.Compute(input.Compilation, cancellation);
+                    var (apiHash, contracts) = ApiSurface.Capture(input.Compilation.Assembly,
+                        apiHashes?.GetValueOrDefault(key), cached.GetValueOrDefault(key), cancellation);
                     built[key] = new(recipe, apiHash,
                         (generatedByVariant.GetValueOrDefault(key) ?? []).Select(d => d with { Text = null }).ToArray(),
                         extractions[key], packagePaths.GetValueOrDefault(key), packageSources[key].ToArray())
                     {
-                        Contracts = cached.TryGetValue(key, out var previousBuild) && previousBuild.Contracts != null &&
-                            apiHash.AsSpan().SequenceEqual(previousBuild.ApiHash)
-                            ? previousBuild.Contracts : ApiSurface.Read(input.Compilation.Assembly, cancellation).ToArray()
+                        Contracts = contracts
                     };
                     return ValueTask.CompletedTask;
                 });
@@ -644,7 +667,7 @@ public static partial class CliIndexer
                 {
                     ContentUpdate = TryRefreshContent(options.WorkspaceUuid, previous!, manifest,
                         recipes, external, plan!.Changed, builds, cached, reused, snapshotId, generation, projects, symbols,
-                        sourceOffsets, token);
+                        sourceOffsets, loaded.Compilations, token);
                     if (ContentUpdate != null)
                     {
                         deltaPaths = plan.Changed.ToHashSet(StringComparer.Ordinal);
@@ -746,7 +769,7 @@ public static partial class CliIndexer
             using var diskModule = ModuleMetadata.CreateFromStream(new MemoryStream(content, writable: false));
             if (diskModule.GetModuleVersionId() != moduleVersion)
                 throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
-            var hash = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
+            var hash = Convert.ToHexStringLower(SHA256.HashData(content));
             RejectLinks(path);
             referenceFiles.Add(path, (new("cli-reference:" + relative, relative, "reference", hash, bytes, null) { MtimeNs = IncrementalSyncPlanner.Timestamp(path) }, moduleVersion));
         }

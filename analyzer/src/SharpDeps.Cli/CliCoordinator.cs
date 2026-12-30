@@ -85,17 +85,20 @@ internal sealed class CliCoordinator : IAsyncDisposable
         interruptScan?.Invoke();
     }
 
-    private async Task WaitForReadPauseAsync()
+    internal async Task WaitForReadPauseAsync(CancellationToken token, Task? interrupt = null)
     {
         if (queries == null) return;
-        var requested = startRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
         const int quietMilliseconds = 75, maxDelayMilliseconds = 1000;
         var limit = Environment.TickCount64 + maxDelayMilliseconds;
-        while (!requested.Task.IsCompleted)
+        while (!token.IsCancellationRequested && interrupt?.IsCompleted != true)
         {
-            var remaining = Math.Min(queries.LastReadTick + quietMilliseconds, limit) - Environment.TickCount64;
+            var lastRead = queries.LastReadTick;
+            if (lastRead == 0) return;
+            var remaining = Math.Min(lastRead + quietMilliseconds, limit) - Environment.TickCount64;
             if (remaining <= 0) break;
-            await Task.WhenAny(requested.Task, Task.Delay((int)remaining));
+            var pause = Task.Delay((int)remaining, token);
+            if (interrupt == null) await pause.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            else await Task.WhenAny(interrupt, pause);
         }
     }
 
@@ -110,7 +113,8 @@ internal sealed class CliCoordinator : IAsyncDisposable
             AdvanceRevision();
             state = "dirty";
             var ready = writer.CanReadSnapshot;
-            var idle = queries != null && !ready ? null : WaitForReadPauseAsync();
+            startRequested = queries != null && ready ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+            var idle = queries != null && !ready ? null : WaitForReadPauseAsync(lifetime.Token, startRequested?.Task);
             watch.Start(idle);
             if (executor == null || !ready || idle == null) return;
             var options = selection.Options;
@@ -124,6 +128,17 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 return await CliIndexer.DiscoverInputs(options.Root, options.IndexPath, lifetime.Token);
             }
         }
+    }
+
+    private void PrepareResident(CoordinatorWatch monitor)
+    {
+        if (queries == null || executor == null || preparation != null || monitor != watch) return;
+        var options = monitor.Selection.Options;
+        var idle = WaitForReadPauseAsync(lifetime.Token);
+        PrepareSemantics(idle, options);
+        documents ??= idle.ContinueWith(_ => lifetime.IsCancellationRequested
+            ? Task.CompletedTask : executor.PrepareDocumentsAsync(options, lifetime.Token),
+            CancellationToken.None, TaskContinuationOptions.LongRunning, TaskScheduler.Default).Unwrap();
     }
 
     private void PrepareSemantics(Task idle, CliIndexOptions options)
@@ -176,7 +191,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
         {
             if (stopping || !ReferenceEquals(watch, source)) return;
             AdvanceRevision();
-            if (code) PrepareSemantics(Task.CompletedTask, source.Selection.Options);
+            if (code && queries == null) PrepareSemantics(Task.CompletedTask, source.Selection.Options);
             if (state != "updating") state = "dirty";
         }
     }
@@ -338,10 +353,9 @@ internal sealed class CliCoordinator : IAsyncDisposable
                                 built.AdoptCommittedState?.Invoke();
                                 queries?.Prepare(writer.WorkspaceUuid, operation.Token);
                                 if (monitor != null) _ = writer.ScheduleCheckpointAsync();
-                                if (queries != null && executor != null && monitor != null && built.SyncMode == "tier2-full")
-                                    documents ??= Task.Factory.StartNew(() => executor.PrepareDocumentsAsync(monitor.Selection.Options, lifetime.Token),
-                                        CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
                             }
+                            if (monitor != null && (batch.Update.Options.RecheckContentHashes || batch.Update.Full))
+                                PrepareResident(monitor);
                         }
                         catch (Exception)
                         {

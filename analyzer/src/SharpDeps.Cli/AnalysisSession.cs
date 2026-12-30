@@ -62,11 +62,15 @@ internal sealed class AnalysisSession(CliArguments host, CliWorkspace workspace)
         var excluded = new SortedSet<string>(StringComparer.Ordinal);
         var truncated = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var uuid = CliWorkspaceState.Open(workspace.Root, false).WorkspaceUuid;
-        var verified = host.Has("repo") ? new HashSet<KeyValuePair<string, long>>() : null;
+        HashSet<KeyValuePair<string, long>>? verified = null;
 
         AnalysisSnapshot? before = from == null ? null : Saved(from);
         if (to != null) return Compare(before!, Saved(to));
-        var local = Pin("local", workspace, uuid, command == "snapshot" || from != null || command == "diff" || package != null);
+        var reader = Reader("local", workspace);
+        var local = reader.Access(uuid, token, (index, _) =>
+            Capture("local", workspace, uuid, command == "snapshot" || from != null || command == "diff" || package != null,
+                reader, index, unresolved));
+        Pin(local);
         var current = local.Frame;
         if (command == "snapshot")
         {
@@ -93,7 +97,9 @@ internal sealed class AnalysisSession(CliArguments host, CliWorkspace workspace)
             return Compare(before ?? current, current);
         }
 
+        if (registrations.Count > 0 && !local.Stale) verified = [.. local.External];
         var selected = options.Get("repos")?.Split(',').ToHashSet(StringComparer.Ordinal);
+        var targets = new List<(string Name, CliWorkspace Target, Guid Id, IndexToolSession Reader)>(registrations.Count);
         var names = new HashSet<string>(StringComparer.Ordinal) { "local" };
         foreach (var registration in registrations)
         {
@@ -108,13 +114,24 @@ internal sealed class AnalysisSession(CliArguments host, CliWorkspace workspace)
                 var root = CliPaths.Root(parts[1]);
                 var id = CliWorkspaceState.Open(root, false).WorkspaceUuid;
                 var other = new CliWorkspace(root, CliPaths.InRoot(root, ".sharpdeps/index.sqlite"), false);
-                if (pins.Any(p => p.Id == id)) throw new CliFailure("DUPLICATE_REPOSITORY", 2);
-                Pin(alias, other, id, package != null);
+                if (id == uuid || targets.Any(p => p.Id == id)) throw new CliFailure("DUPLICATE_REPOSITORY", 2);
+                targets.Add((alias, other, id, Reader(alias, other)));
             }
             catch (Exception error) when (error is IndexStoreException or IOException or UnauthorizedAccessException or
                 CliFailure { ExitCode: not 2 } or Microsoft.Data.Sqlite.SqliteException)
             {
                 unresolved.Add(alias + ":" + CliApplication.GraphFailure(error).Code);
+            }
+        }
+        if (targets.Count > 0)
+        {
+            var results = targets.Count > 1 && targets.All(t => cached.ContainsKey(t.Name))
+                ? Task.WhenAll(targets.Select(t => Task.Run(() => Load(t), token))).GetAwaiter().GetResult()
+                : targets.Select(Load).ToArray();
+            foreach (var (view, issues) in results)
+            {
+                if (view != null) Pin(view);
+                unresolved.UnionWith(issues);
             }
         }
         foreach (var missing in selected ?? []) unresolved.Add(missing + ":repository-not-registered");
@@ -138,13 +155,14 @@ internal sealed class AnalysisSession(CliArguments host, CliWorkspace workspace)
             if (reusable && unresolved.Count == 0 && rows.Length <= 10000)
                 selection = new(query, tfm, project, [.. stamps], rows);
         }
-        var items = analysis.Pack(rows, command != "impact", budget, offset, options.Number("limit", int.MaxValue, 1, 10000), truncated);
+        var items = analysis.Pack(rows, command != "impact", budget, offset, options.Number("limit", int.MaxValue, 1, 10000),
+            truncated, compact: host.Command == "mcp" && command == "context_pack");
         var completenessReport = Complete();
         if (completenessReport.Retry != "ANALYSIS_GENERATION_CHANGED" && items.Count > 0 && truncated.ContainsKey("items"))
             completenessReport = completenessReport with { NextOffset = offset + items.Count, Retry = "Use offset with the same generations." };
         if (completenessReport.Retry == "ANALYSIS_GENERATION_CHANGED") items.Clear();
         if (!options.Has("json"))
-            return Text(query, completenessReport, items.Select(Render));
+            return Text(query, completenessReport, items.Select(row => Render(row.Item)));
         return JsonSerializer.Serialize(new { symbol = query, generations = stamps, items, completeness = completenessReport }, CliApplication.Json);
 
         AnalysisSnapshot Saved(string label)
@@ -154,14 +172,39 @@ internal sealed class AnalysisSession(CliArguments host, CliWorkspace workspace)
             return saved;
         }
 
-        AnalysisView Pin(string name, CliWorkspace target, Guid id, bool contracts)
+        IndexToolSession Reader(string name, CliWorkspace target)
         {
             if (!readers.TryGetValue(name, out var session))
                 readers.Add(name, session = new IndexToolSession(target.IndexPath));
-            return session.Access(id, token, (reader, _) => Capture(name, target, id, contracts, session, reader));
+            return session;
         }
 
-        AnalysisView Capture(string name, CliWorkspace target, Guid id, bool contracts, IndexToolSession session, IndexReader reader)
+        (AnalysisView? View, List<string> Issues) Load((string Name, CliWorkspace Target, Guid Id, IndexToolSession Reader) entry)
+        {
+            var issues = new List<string>();
+            try
+            {
+                var view = entry.Reader.Access(entry.Id, token, (reader, _) =>
+                    Capture(entry.Name, entry.Target, entry.Id, package != null, entry.Reader, reader, issues));
+                return (view, issues);
+            }
+            catch (Exception error) when (error is IndexStoreException or IOException or UnauthorizedAccessException or
+                CliFailure { ExitCode: not 2 } or Microsoft.Data.Sqlite.SqliteException)
+            {
+                issues.Add(entry.Name + ":" + CliApplication.GraphFailure(error).Code);
+                return (null, issues);
+            }
+        }
+
+        void Pin(AnalysisView view)
+        {
+            cached[view.Name] = view;
+            pins.Add(view);
+            Stamp(view.Name, view.Frame, view.Stale ? "stale" : "fresh");
+        }
+
+        AnalysisView Capture(string name, CliWorkspace target, Guid id, bool contracts, IndexToolSession session, IndexReader reader,
+            ICollection<string> issues)
         {
             if (name == "local" && options.Get("symbol") is { } term && term.StartsWith('#') &&
                 int.TryParse(term.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var sid))
@@ -176,14 +219,14 @@ internal sealed class AnalysisSession(CliArguments host, CliWorkspace workspace)
             var manifest = view?.Manifest ?? reader.Files(token);
             var external = view?.External ?? reader.ExternalInputs;
             var unverified = verified is { Count: > 0 } ? external.Where(entry => !verified.Contains(entry)).ToDictionary() : external;
+            var capture = view == null ? new SnapshotCapture(target.Root, reader.Snapshot(token), token, package) : null;
             string[] dirty = [];
             var unchanged = false;
             Parallel.Invoke(new ParallelOptions { CancellationToken = token },
-                () => dirty = IndexPaths.DirtyInputs(target.Root, manifest, token),
+                () => dirty = IndexPaths.DirtyInputs(target.Root, manifest, token, capture == null ? null : capture.RecordLines),
                 () => unchanged = IncrementalSyncPlanner.ExternalUnchanged(unverified));
             var stale = dirty.Length > 0 || reader.RequiresMarkdownUpgrade || !unchanged;
-            if (!stale) verified?.UnionWith(unverified);
-            foreach (var file in dirty) unresolved.Add($"{name}:stale:{file}");
+            foreach (var file in dirty) issues.Add($"{name}:stale:{file}");
             var files = view?.Files ?? manifest.Where(f => !f.Deleted).ToDictionary(f => f.RelativePath);
             var outside = view?.Frame.ExcludedProjects;
             if (view == null || view.Stale || view.Inventory != inventory)
@@ -198,21 +241,18 @@ internal sealed class AnalysisSession(CliArguments host, CliWorkspace workspace)
                     if (relative.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) projects.Add(relative);
                     if (selectedOnly && !CliIndexer.IsMarkdown(relative)) continue;
                     stale = true;
-                    unresolved.Add($"{name}:new:{relative}");
+                    issues.Add($"{name}:new:{relative}");
                 }
                 outside = [.. projects];
             }
             if (view == null || view.Stale != stale || stale || view.Inventory != inventory)
             {
-                var input = reader.Snapshot(token);
-                var frame = new SnapshotCapture(target.Root, input, token, package).Capture(!stale, contracts);
+                capture ??= new SnapshotCapture(target.Root, reader.Snapshot(token), token, package);
+                var frame = capture.Capture(!stale, contracts);
                 if (outside is { Length: > 0 })
                     frame = frame with { ExcludedProjects = frame.ExcludedProjects.Union(outside).Order(StringComparer.Ordinal).ToArray() };
                 view = new(name, id, target, session, frame, contracts, stale || frame.PartialReasons.Contains("stale"), package, files, manifest, external, inventory);
-                cached[name] = view;
             }
-            pins.Add(view);
-            Stamp(name, view.Frame, view.Stale ? "stale" : "fresh");
             return view;
         }
 

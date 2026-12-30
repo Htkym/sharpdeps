@@ -106,10 +106,19 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
     }
     private bool Allowed(Symbol s) => !s.IsTest || Flag("includeTests") || Text("mode") == "impact";
 
+    private string Mode => reader.HasOverlay ? "worktree-overlay" : request.WorktreeReadonly ? "worktree-readonly" : "local";
+
+    private void RequireCurrentMarkdown()
+    {
+        if (reader.RequiresMarkdownUpgrade)
+            throw new IndexStoreException("INDEX_REBUILD_REQUIRED", "Run sharpdeps sync to update the Markdown index.");
+    }
+
     internal string Run(string tool, bool json)
     {
+        if (tool == "relations" && Text("mode") == "impact") return Impact();
         var epoch = reader.Generation;
-        var mode = reader.HasOverlay ? "worktree-overlay" : request.WorktreeReadonly ? "worktree-readonly" : "local";
+        var mode = Mode;
         if (mode != "local") output.AppendLine("mode: " + mode);
         var max = Number("maxChars",tool == "inspect" ? 5000 : tool == "read" ? 8000 : 20000);
         if (tool == "status")
@@ -124,8 +133,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
             var detail = upgrade ? " (Markdown format changed, run sync)" : dirty.Length == 0 ? "" : $" ({dirty.Length} files: {string.Join(", ",dirty.Take(10))})";
             return $"{output}{freshness}{detail} (epoch: {epoch}) db: {dbBytes} B";
         }
-        if (reader.RequiresMarkdownUpgrade)
-            throw new IndexStoreException("INDEX_REBUILD_REQUIRED", "Run sharpdeps sync to update the Markdown index.");
+        RequireCurrentMarkdown();
         switch (tool)
         {
             case "locate":
@@ -167,7 +175,6 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                 if (remapped) output.Insert(0, "[dirty-remapped: run sync to refresh callers]\n");
                 break;
             case "relations":
-                if (Text("mode") == "impact") return Impact(epoch, mode);
                 var source = Summary(Resolve(Text("symbol")));
                 output.AppendLine($"# {source}");
                 AddResult(source, true);
@@ -439,8 +446,11 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         return cache.ImpactSeeds[term] = checked((int)id);
     }
 
-    private string Impact(long epoch, string mode)
+    internal string Impact()
     {
+        RequireCurrentMarkdown();
+        var epoch = reader.Generation;
+        var mode = Mode;
         var targets = cache.PrepareImpact(reader,token);
         List<string>[] groups = [[],[],[]];
         var changed = request.GitDiff?.Invoke(reader);

@@ -210,17 +210,6 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         using var image = Reference(path).GetMetadata();
     }
 
-    internal void PrepareBinding(string runtime, CancellationToken token)
-    {
-        var tree = CSharpSyntaxTree.ParseText("class Binding { string Format(object value) => value.ToString(); }",
-            cancellationToken: token);
-        var compilation = CSharpCompilation.Create("SharpDeps.Binding", [tree], [Reference(runtime)]);
-        var model = compilation.GetSemanticModel(tree);
-        _ = model.GetMethodBodyDiagnostics(cancellationToken: token);
-        var call = tree.GetRoot(token).DescendantNodes().OfType<InvocationExpressionSyntax>().Single();
-        _ = model.GetOperation(call, token);
-    }
-
     internal sealed record BodyEdit(string PreviousHash, SyntaxNode Previous, SyntaxNode Body, GeneratedSourceDocumentInfo[] Generated)
     {
         internal TextSpan Before => Previous.Span;
@@ -338,7 +327,11 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             try
             {
                 foreach (var wave in BuildOrder(graph, pending))
+                {
+                    if (checking is not null && wave.Length > 1)
+                        Array.Sort(wave, (a, b) => graph[b].Additional.Length.CompareTo(graph[a].Additional.Length));
                     await Parallel.ForEachAsync(wave, token, CompileProject);
+                }
             }
             finally
             {
@@ -611,7 +604,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             if (i < trees.Length)
             {
                 var path = recipe.Sources[i];
-                trees[i] = CSharpSyntaxTree.ParseText(Read(path, recipe.ChecksumAlgorithm, token), parse, path, token);
+                trees[i] = CSharpSyntaxTree.ParseText(Read(path, recipe.ChecksumAlgorithm, token, sourceBytes), parse, path, token);
                 return;
             }
             i -= trees.Length;
@@ -664,7 +657,6 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         var shared = SharedRazorLoader(analyzersToRun);
         GeneratorLoader LoaderFor(string path)
         {
-            if (sdkAnalyzers?.Contains(path) == true) return sdkLoader!;
             if (shared is not null && (path == shared.Compiler || path == shared.Utilities))
                 return shared.Loader;
             return loaders.GetOrAdd(Path.GetDirectoryName(path)!,
@@ -765,13 +757,19 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         return name.Version?.Major == 11 && Convert.ToHexString(name.GetPublicKeyToken() ?? []) == "ADB9793829DDAE60" ? path : null;
     }
 
-    internal static SourceText Read(string path, SourceHashAlgorithm algorithm, CancellationToken token)
+    internal const int BufferedSourceLimit = 32 * 1024;
+
+    internal static SourceText Read(string path, SourceHashAlgorithm algorithm, CancellationToken token,
+        IReadOnlyDictionary<string, byte[]>? sources = null)
     {
         token.ThrowIfCancellationRequested();
-        using var input = WorkspaceFile.OpenRead(path);
-        var length = input.Length;
-        if (length > 32 * 1024) return SourceText.From(input, checksumAlgorithm: algorithm);
-        var buffer = WorkspaceFile.Read(input, length);
+        if (sources == null || !sources.TryGetValue(path, out var buffer))
+        {
+            using var input = WorkspaceFile.OpenRead(path);
+            var length = input.Length;
+            if (length > BufferedSourceLimit) return SourceText.From(input, checksumAlgorithm: algorithm);
+            buffer = WorkspaceFile.Read(input, length);
+        }
         if (buffer is [0 or 0xFE or 0xFF, ..])
             return SourceText.From(new MemoryStream(buffer), checksumAlgorithm: algorithm);
         return SourceText.From(buffer, buffer.Length, checksumAlgorithm: algorithm);

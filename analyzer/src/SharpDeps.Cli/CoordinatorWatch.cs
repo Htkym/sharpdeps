@@ -15,7 +15,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     private const int QuietMilliseconds = 12;
     private const int SourceQuietMilliseconds = 75;
     private long lastNotification;
-    private int sourceChanged;
+    private int sourceChanges;
     private int nativeAvailable;
     private int ending;
     private bool notificationsEnabled = true;
@@ -32,8 +32,8 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     {
         if (!Relevant(selection.Options, change)) return;
         var code = IsSource(change.FullPath) || change is RenamedEventArgs moved && IsSource(moved.OldFullPath);
-        if (change.ChangeType != WatcherChangeTypes.Changed && code)
-            Interlocked.Exchange(ref sourceChanged, 1);
+        if (code)
+            Interlocked.Or(ref sourceChanges, (int)change.ChangeType);
         Invalidate(change, code);
 
         static bool IsSource(string path) => CliIndexer.IsInput(path) && !CliIndexer.IsMarkdown(path);
@@ -177,10 +177,14 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     {
         using var metrics = PhaseMetrics.Measure("watch.settle");
         var delay = QuietMilliseconds;
+        WatcherChangeTypes changes = 0;
         do
         {
-            if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = SourceQuietMilliseconds;
+            changes |= (WatcherChangeTypes)Interlocked.Exchange(ref sourceChanges, 0);
+            if ((changes & ~WatcherChangeTypes.Changed) != 0) delay = SourceQuietMilliseconds;
         } while (await wake.WaitAsync(TimeSpan.FromMilliseconds(delay), stopped.Token));
+        if (changes != 0)
+            await owner.WaitForReadPauseAsync(stopped.Token);
     }
 
     private async Task<bool> WaitForChangeAsync()

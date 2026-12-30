@@ -118,7 +118,8 @@ public static class SymbolIndexBuilder
                 var namespaceId = ns.Length == 0 ? null : Identity.NamespaceId(variant, ns);
                 if (namespaceId != null) namespaces.TryAdd(namespaceId, new(namespaceId, variant, ns));
 
-                var key = TypeKeyOf(type, out var documentation);
+                var documentation = type.GetDocumentationCommentId();
+                var key = TypeKeyOf(type, documentation);
                 var id = Identity.TypeId(variant, key);
                 var parent = type.ContainingType is { } outer ? Identity.TypeId(variant, TypeKeyOf(outer)) : null;
                 var (declarations, _) = Declarations(type, documents, variant, cancellationToken);
@@ -155,10 +156,12 @@ public static class SymbolIndexBuilder
                     var memberKey = MemberKey(member, type, out var documentationId);
                     var normalized = SymbolResolver.NormalizeHarnessMember(member)!;
                     var local = member is IMethodSymbol { MethodKind: MethodKind.LocalFunction };
+                    var signature = local ? memberKey : ReferenceEquals(normalized, member)
+                        ? SymbolResolver.HarnessSignatureOf(member, documentationId)
+                        : SymbolResolver.HarnessSignatureOf(normalized);
                     members.Add(new(Identity.MemberId(variant, memberKey), variant, id, MemberKindOf(member),
                         local ? $"{normalized.Name}.{member.Name}" : member.Name, AccessibilityOf(member), documentationId,
-                        (member as IMethodSymbol)?.Arity ?? 0, MemberSignatureOf(member), sites,
-                        local ? memberKey : SymbolResolver.HarnessSignatureOf(normalized), projected));
+                        (member as IMethodSymbol)?.Arity ?? 0, MemberSignatureOf(member), sites, signature, projected));
                 }
             }
         }
@@ -170,12 +173,11 @@ public static class SymbolIndexBuilder
     }
 
     /// <summary>Stable declaration key: documentation id first, structural key second.</summary>
-    public static string TypeKeyOf(INamedTypeSymbol type) => TypeKeyOf(type, out _);
+    public static string TypeKeyOf(INamedTypeSymbol type) => TypeKeyOf(type, type.GetDocumentationCommentId());
 
-    private static string TypeKeyOf(INamedTypeSymbol type, out string? documentationId)
+    internal static string TypeKeyOf(INamedTypeSymbol type, string? documentationId)
     {
         var ownerType = SymbolResolver.OwningReportType(type);
-        documentationId = type.GetDocumentationCommentId();
         var keyDocumentation = ReferenceEquals(type, ownerType) ? documentationId : ownerType.GetDocumentationCommentId();
         type = ownerType;
         var fallback = string.IsNullOrWhiteSpace(keyDocumentation);

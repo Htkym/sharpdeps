@@ -361,7 +361,25 @@ async function verify(executable, scratch) {
       name: 'relations',
       arguments: { mode: 'context_pack', symbol: 'Installed.Lookup' }
     });
-    assert.deepEqual(JSON.parse(text(pack)), context);
+    const response = JSON.parse(text(pack));
+    const spans = response.items.map((item) => item.evidenceSpan);
+    for (const [i, item] of response.items.entries()) {
+      const span = { ...spans[i] };
+      for (const [index, field] of [
+        ['fileIndex', 'filePath'],
+        ['keyIndex', 'canonicalKey']
+      ]) {
+        if (!(index in span)) continue;
+        const j = span[index];
+        assert.ok(Number.isInteger(j) && j >= 0 && j < i);
+        assert.equal(span.repo, spans[j].repo);
+        assert.ok(!(field in span) && typeof spans[j][field] === 'string');
+        span[field] = spans[j][field];
+        delete span[index];
+      }
+      item.evidenceSpan = span;
+    }
+    assert.deepEqual(response, context);
     const snapshot = cli('snapshot', 'before', '--trusted');
     assert.equal(snapshot.snapshotId, updated.snapshotId);
     const comparison = await request('tools/call', {

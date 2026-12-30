@@ -8,6 +8,8 @@ using Microsoft.CodeAnalysis.Text;
 
 internal sealed class SourceFile(string text, bool changed)
 {
+    private sealed record SavedParameters(string Signature, ParameterListSyntax List);
+    private SavedParameters? parameters;
     private SyntaxTree? syntax;
     internal string Text { get; } = text;
     internal int[] Lines { get; } = GraphProjection.LineStarts(text);
@@ -32,6 +34,7 @@ internal sealed class SourceFile(string text, bool changed)
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void Rebase(SourceFile previous, CancellationToken token)
     {
+        parameters = previous.parameters;
         if (previous.syntax is not { } tree) return;
         var (start, end, replacement) = WorkspaceFile.Change(previous.Text, Text);
         var edit = new TextChange(TextSpan.FromBounds(start, end), replacement);
@@ -133,7 +136,7 @@ internal sealed class SourceFile(string text, bool changed)
             }
     }
 
-    private static bool Matches(MemberDeclarationSyntax node, GraphQuery.Symbol symbol, string? signature, bool razor)
+    private bool Matches(MemberDeclarationSyntax node, GraphQuery.Symbol symbol, string? signature, bool razor)
     {
         static string TypeName(BaseTypeDeclarationSyntax type) => type.Identifier.ValueText +
             (type is TypeDeclarationSyntax { TypeParameterList: { } args } ? args.ToString() : "");
@@ -168,7 +171,11 @@ internal sealed class SourceFile(string text, bool changed)
         var prefix = arity == 0 ? "" : $"`{arity}";
         if (!signature.StartsWith(prefix+"(",StringComparison.Ordinal)) return false;
         var actual = methodNode.ParameterList.Parameters;
-        var saved = SyntaxFactory.ParseParameterList(signature[prefix.Length..(end+1)]).Parameters;
+        if (end == prefix.Length + 1) return actual.Count == 0;
+        var parsed = parameters;
+        if (parsed?.Signature != signature)
+            parameters = parsed = new(signature, SyntaxFactory.ParseParameterList(signature[prefix.Length..(end + 1)]));
+        var saved = parsed.List.Parameters;
         if (actual.Count != saved.Count) return false;
         for (var i = 0; i < actual.Count; i++)
         {

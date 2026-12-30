@@ -107,7 +107,10 @@ public sealed class SymbolResolver
         .WithGenericsOptions(SymbolDisplayGenericsOptions.IncludeTypeParameters);
 
     public static string HarnessSignatureOf(ISymbol symbol)
-        => string.Concat(symbol.GetDocumentationCommentId(), "|", symbol.ToDisplayString(SignatureFormat));
+        => HarnessSignatureOf(symbol, symbol.GetDocumentationCommentId());
+
+    internal static string HarnessSignatureOf(ISymbol symbol, string? documentationId)
+        => string.Concat(documentationId, "|", symbol.ToDisplayString(SignatureFormat));
 
     public HarnessTargetSymbol? DescribeHarnessTarget(ITypeSymbol target, ISymbol? member, string ownerVariantKey)
     {

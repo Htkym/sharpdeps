@@ -1,9 +1,16 @@
 namespace SharpDeps.Cli;
 
-internal sealed record ImpactItem(string Kind, string Symbol, ResolutionKind ResolutionKind, EvidenceSpan EvidenceSpan,
+using System.Text.Json.Serialization;
+
+internal sealed record ImpactItem(string Kind, string Symbol, ResolutionKind ResolutionKind, [property: JsonIgnore] EvidenceSpan EvidenceSpan,
     string? Target = null, string? Signature = null, string? Reason = null, string? GeneratorType = null,
     string? HintName = null, string? Text = null, SnapshotChange? Change = null, string[]? Commits = null, int? Observations = null, ModuleIdentity? CurrentResolved = null,
-    int? ChangeIndex = null, string? EdgeKind = null);
+    int? ChangeIndex = null, string? EdgeKind = null)
+{
+    internal object? CompactSpan { get; init; }
+    [JsonPropertyName("evidenceSpan")]
+    public object Location => CompactSpan ?? EvidenceSpan;
+}
 
 internal sealed partial class ImpactAnalysis(List<AnalysisView> views, List<SnapshotChange> changes,
     SortedSet<string> unresolved, CancellationToken token)
@@ -199,10 +206,36 @@ internal sealed partial class ImpactAnalysis(List<AnalysisView> views, List<Snap
         }
     }
 
-    internal List<ImpactItem> Pack(ImpactItem[] ordered, bool snippet, int budget, int offset, int limit,
-        SortedDictionary<string, int> truncated)
+    [JsonConverter(typeof(PackedItem.Converter))]
+    internal readonly struct PackedItem
     {
-        var selected = new List<ImpactItem>();
+        private readonly byte[] json;
+        internal ImpactItem Item { get; }
+        internal int Length { get; }
+
+        internal PackedItem(ImpactItem item)
+        {
+            Item = item;
+            json = JsonSerializer.SerializeToUtf8Bytes(item, CliApplication.Json);
+            Length = Encoding.UTF8.GetCharCount(json);
+        }
+
+        public sealed class Converter : JsonConverter<PackedItem>
+        {
+            public override PackedItem Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+                => throw new NotSupportedException();
+
+            public override void Write(Utf8JsonWriter writer, PackedItem value, JsonSerializerOptions options)
+                => writer.WriteRawValue(value.json, skipInputValidation: true);
+        }
+    }
+
+    internal List<PackedItem> Pack(ImpactItem[] ordered, bool snippet, int budget, int offset, int limit,
+        SortedDictionary<string, int> truncated, bool compact = false)
+    {
+        var selected = new List<PackedItem>();
+        var paths = compact ? new Dictionary<(string, string), int>() : null;
+        var keys = compact ? new Dictionary<(string, string), int>() : null;
         var shared = new Dictionary<SnapshotChange, int>();
         var covered = new Dictionary<(string, string), HashSet<int>>();
         budget -= 2;
@@ -244,14 +277,30 @@ internal sealed partial class ImpactAnalysis(List<AnalysisView> views, List<Snap
                 }
                 if (excerpt != null) item = item with { Text = excerpt.ToString() };
             }
-            var size = JsonSerializer.Serialize(item, CliApplication.Json).Length + (selected.Count == 0 ? 0 : 1);
-            if (size > budget && item.Text != null)
+            if (paths != null && keys != null)
+            {
+                var fileIndex = Previous(paths, key);
+                var keyIndex = Previous(keys, (span.Repo, span.CanonicalKey));
+                if (fileIndex != null || keyIndex != null)
+                    item = item with
+                    {
+                        CompactSpan = new
+                        {
+                            span.Repo, filePath = fileIndex == null ? span.FilePath : null, fileIndex,
+                            span.StartLine, span.EndLine, span.Tfm,
+                            canonicalKey = keyIndex == null ? span.CanonicalKey : null, keyIndex
+                        }
+                    };
+            }
+            var packed = new PackedItem(item);
+            if (selected.Count > 0) budget--;
+            if (packed.Length > budget && item.Text != null)
             {
                 item = item with { Text = null };
-                size = JsonSerializer.Serialize(item, CliApplication.Json).Length + (selected.Count == 0 ? 0 : 1);
+                packed = new(item);
                 truncated["excerpts"] = truncated.GetValueOrDefault("excerpts") + 1;
             }
-            if (size > budget)
+            if (packed.Length > budget)
             {
                 truncated["items"] = ordered.Length - offset - selected.Count;
                 break;
@@ -261,10 +310,13 @@ internal sealed partial class ImpactAnalysis(List<AnalysisView> views, List<Snap
                 for (var line = first; line <= last; line++) lines!.Add(line);
                 if (last < span.EndLine) truncated["excerptLines"] = truncated.GetValueOrDefault("excerptLines") + span.EndLine - last;
             }
-            selected.Add(item);
-            budget -= size;
+            selected.Add(packed);
+            budget -= packed.Length;
         }
         return selected;
+
+        int? Previous(Dictionary<(string, string), int> seen, (string, string) value)
+            => value.Item2.Length < 6 || seen.TryAdd(value, selected.Count) ? null : seen[value];
 
         string? Excerpt((string Repo, string Path) key, int start, int end)
         {

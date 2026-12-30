@@ -182,18 +182,151 @@ public sealed class McpTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task NativeInitializationLeavesPipelinedRequestsForTheManagedHost(bool initialized)
+    public async Task NativeInitializationRepliesThroughTheListAndPreservesTheNextRequest(bool list)
     {
         var token = TestContext.Current.CancellationToken;
-        var first = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}""";
-        var next = """{"jsonrpc":"2.0","id":"日本","method":"tools/list"}""";
-        var bytes = Encoding.UTF8.GetBytes((initialized ? first + "\n" : "") + next);
-        var end = initialized ? bytes.AsSpan().IndexOf("日本"u8) + 1 : bytes.Length;
+        var opening = """
+            {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
+            {"jsonrpc":"2.0","method":"notifications/initialized"}
+            """ + "\n";
+        if (list) opening += """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""" + "\n";
+        var call = """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sync"}}""";
+        var next = """{"jsonrpc":"2.0","id":"日本","method":"ping"}""";
+        var bytes = Encoding.UTF8.GetBytes(opening + call + "\n" + next);
+        var end = bytes.AsSpan().IndexOf("日本"u8) + 1;
         using var input = new MemoryStream(bytes, 0, end);
         using var output = new MemoryStream();
         var pending = await new McpHost(output).InitializeAsync(input, token);
-        Assert.Equal(bytes[(Array.IndexOf(bytes, (byte)'\n') + 1)..end], pending.ToArray());
-        Assert.Equal(initialized, output.Length != 0);
+        Assert.Equal(bytes[Encoding.UTF8.GetByteCount(opening)..end], pending.ToArray());
+        var results = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(list ? 2 : 1, results.Length);
+        if (list) Assert.Equal(6, JsonElement.Parse(results[1]).GetProperty("result").GetProperty("tools").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StartupImpactPreservesPendingCallsAndCancellation(bool overlap)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var pipe = new Pipe();
+        var replies = new Pipe();
+        await using var input = pipe.Reader.AsStream();
+        await using var output = replies.Writer.AsStream();
+        using var results = new StreamReader(replies.Reader.AsStream());
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var request = """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"relations","arguments":{"mode":"impact","symbol":"Shop.Store"}}}""" + "\n";
+        var next = (overlap
+            ? """{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"""
+            : """{"jsonrpc":"2.0","id":"次","method":"tools/call","params":{"name":"sync"}}""") + "\n";
+        var startup = new McpHost(output).ServeStartupAsync(input, default, () => false, (_, ct) =>
+        {
+            started.SetResult();
+            if (overlap) ct.WaitHandle.WaitOne();
+            ct.ThrowIfCancellationRequested();
+            return ("impact", false);
+        }, token);
+        await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(request), token);
+        await started.Task.WaitAsync(token);
+        if (!overlap)
+        {
+            var reply = JsonElement.Parse((await results.ReadLineAsync(token))!);
+            Assert.Equal(7, reply.GetProperty("id").GetInt32());
+            Assert.Equal("impact", reply.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
+        }
+        await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(next), token);
+        var rest = await startup.WaitAsync(token);
+        Assert.Equal(overlap ? request + next : next, Encoding.UTF8.GetString(rest.Span));
+        await output.DisposeAsync();
+        Assert.Null(await results.ReadLineAsync(token));
+    }
+
+    [Fact]
+    public async Task ReadyDuringAnIdleReadTransfersTheNextPingAndPartialRequest()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var pipe = new Pipe();
+        await using var input = pipe.Reader.AsStream();
+        using var output = new MemoryStream();
+        var ready = false;
+        var startup = new McpHost(output).ServeStartupAsync(input, default, () => Volatile.Read(ref ready),
+            (_, _) => throw new InvalidOperationException(), token);
+        var requests = Encoding.UTF8.GetBytes("""
+            {"jsonrpc":"2.0","id":1,"method":"ping"}
+            {"jsonrpc":"2.0","id":"次","method":"ping"}
+            """);
+        var split = requests.AsSpan().IndexOf("次"u8) + 1;
+        Volatile.Write(ref ready, true);
+        await pipe.Writer.WriteAsync(requests.AsMemory(0, split), token);
+        var pending = await startup.WaitAsync(token);
+        Assert.Empty(output.ToArray());
+        Assert.Equal(requests[..split], pending.ToArray());
+        await pipe.Writer.WriteAsync(requests.AsMemory(split), token);
+        await pipe.Writer.CompleteAsync();
+        await new McpHost(output).ServeAsync(input, null, token, pending);
+        var replies = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, replies.Length);
+        Assert.Equal(1, JsonElement.Parse(replies[0]).GetProperty("id").GetInt32());
+        Assert.Equal("次", JsonElement.Parse(replies[1]).GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task ModernListHandoffStillRequiresRequestMetadata()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var commands = """
+            {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+            {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+            {"jsonrpc":"2.0","id":3,"method":"tools/list"}
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(commands));
+        using var output = new MemoryStream();
+        var native = new McpHost(output);
+        var pending = await native.InitializeAsync(input, token);
+        Assert.True(native.ModernSession);
+        using var managedOutput = new MemoryStream();
+        await new McpHost(managedOutput, modernSession: native.ModernSession).ServeAsync(input, null, token, pending);
+        var reply = JsonElement.Parse(managedOutput.ToArray());
+        Assert.Equal(3, reply.GetProperty("id").GetInt32());
+        Assert.Equal(-32602, reply.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Fact]
+    public async Task SyncCanFinishWhileImpactPreparationIsPending()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var input = new MemoryStream("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sync"}}"""u8.ToArray());
+        using var output = new MemoryStream();
+        var preparation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var adapter = new McpQueryAdapter((name, _, _) => Task.FromResult((name, false)));
+        await new McpHost(output, preparation.Task).ServeAsync(input, adapter, token, drain: true)
+            .WaitAsync(TimeSpan.FromSeconds(5), token);
+        var reply = JsonElement.Parse(output.ToArray());
+        Assert.Equal("sync", reply.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task PendingPreparationDoesNotBlockDiscoveryOrCancellation()
+    {
+        var commands = """
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"relations","arguments":{"mode":"impact","symbol":"Store"}}}
+            {"jsonrpc":"2.0","id":2,"method":"tools/list"}
+            {"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}
+            """;
+        var token = TestContext.Current.CancellationToken;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(commands));
+        using var output = new MemoryStream();
+        await using var adapter = new McpQueryAdapter((_, _, _) => throw new InvalidOperationException());
+        var preparation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await new McpHost(output, preparation.Task).ServeAsync(input, adapter, token, drain: true)
+            .WaitAsync(TimeSpan.FromSeconds(5), token);
+        var reply = JsonElement.Parse(output.ToArray());
+        Assert.Equal(2, reply.GetProperty("id").GetInt32());
+        Assert.Equal(6, reply.GetProperty("result").GetProperty("tools").GetArrayLength());
     }
 
     [Fact]

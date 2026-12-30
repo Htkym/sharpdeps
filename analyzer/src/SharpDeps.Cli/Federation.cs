@@ -2,13 +2,13 @@ namespace SharpDeps.Cli;
 
 using NuGet.Frameworks;
 using NuGet.Packaging;
-using System.Collections.Immutable;
 using System.IO.Compression;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 
 internal sealed partial class ImpactAnalysis
 {
+    private PackageReferences? packageReferences;
     private readonly Dictionary<(string Repo, int Symbol), SnapshotChange> affected = [];
     private readonly Dictionary<(string Repo, string Project, string Assembly, string Tfm), (ModuleIdentity Module, Dictionary<string, ApiSurface> Api)> archives = [];
 
@@ -186,14 +186,15 @@ internal sealed partial class ImpactAnalysis
             using var input = images[0].Entry.Open();
             var bytes = new byte[checked((int)images[0].Entry.Length)];
             input.ReadExactly(bytes);
-            using var pe = new PEReader(ImmutableArray.Create(bytes));
+            var image = ImmutableCollectionsMarshal.AsImmutableArray(bytes);
+            using var pe = new PEReader(image);
             var metadata = pe.GetMetadataReader();
             var mvid = metadata.GetGuid(metadata.GetModuleDefinition().Mvid);
-            var reference = MetadataReference.CreateFromImage(bytes);
+            var reference = MetadataReference.CreateFromImage(image);
             using var index = IndexReader.Open(consumer.Workspace.IndexPath, consumer.Id, token);
             var saved = index.ReadProjects(token, resolved.Project).Single();
             var recipe = ProjectCache.Headers(saved.BuildCache, token).Single(h => h.Recipe.Variant.TargetFramework == resolved.Tfm).Recipe;
-            var compilation = ApiSurface.ReferenceContext(consumer.Workspace.Root, saved, recipe, index.ExternalInputs,
+            var compilation = (packageReferences ??= new()).Bind(consumer.Workspace.Root, saved, recipe, index.ExternalInputs,
                 token, reference, resolved.BinaryHash);
             if (compilation.GetAssemblyOrModuleSymbol(reference) is not IAssemblySymbol assembly || assembly.Name != resolved.Name)
                 throw new CliFailure("PACKAGE_ASSEMBLY_MISMATCH", 4);

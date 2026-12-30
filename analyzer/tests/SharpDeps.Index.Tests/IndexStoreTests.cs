@@ -48,6 +48,9 @@ public sealed class IndexStoreTests
         writer.WriteFull(snapshot, token);
         using var pin = fixture.Reader();
         Assert.IsType<byte[]>(pin.Meta("scc_summary_v1"));
+        Assert.Equal(2L, Incoming(pin, "A.Service"));
+        Assert.Equal(2L, Incoming(pin, "B.Service"));
+        Assert.Equal(0L, Incoming(pin, "Outside.Service"));
         var result = Check();
         Assert.Contains("cycle_project BApp -> CApp -> AApp -> BApp", result);
         Assert.Contains("cycle_namespace B -> C -> A -> B", result);
@@ -63,6 +66,14 @@ public sealed class IndexStoreTests
         using var current = fixture.Reader();
         Assert.IsType<byte[]>(current.Meta("scc_summary_v1"));
         Assert.Empty(current.ReadCycles(token));
+        Assert.Equal(1L, Incoming(pin, "C.Service"));
+        Assert.Equal(0L, Incoming(current, "C.Service"));
+
+        static long Incoming(IndexReader reader, string name)
+        {
+            using var command = reader.Command("SELECT in_degree FROM symbols WHERE full_name=$name", ("$name",name));
+            return (long)command.ExecuteScalar()!;
+        }
 
         string Check() => IndexTools.Query(fixture.Root, fixture.IndexPath, "check_docs",
             JsonSerializer.SerializeToElement(new { workspaceUuid = fixture.Workspace, checks = new[] { "cycles" } }),

@@ -147,24 +147,80 @@ internal static class ProjectCache
 
     internal static bool Same(Cached left, Cached right, string? edited = null)
     {
-        if (edited != null && left.Extraction.Evidence.Where(Outside).SequenceEqual(right.Extraction.Evidence.Where(Outside)))
+        if (edited == null || left.Extraction.Evidence.Where(Outside).SequenceEqual(right.Extraction.Evidence.Where(Outside)))
         {
-            left = left with { Extraction = left.Extraction with { Evidence = [] } };
-            right = right with { Extraction = right.Extraction with { Evidence = [] } };
+            var sharedContracts = ReferenceEquals(left.Contracts, right.Contracts);
+            (left, right) = (Remaining(left, right), Remaining(right, left));
+
+            Cached Remaining(Cached project, Cached other)
+            {
+                var source = project.Extraction.Symbols;
+                var target = other.Extraction.Symbols;
+                return project with
+                {
+                    Contracts = sharedContracts ? null : project.Contracts,
+                    Extraction = project.Extraction with
+                    {
+                        Evidence = edited == null ? Differing(project.Extraction.Evidence, other.Extraction.Evidence) : [],
+                        Symbols = new(Differing(source.Namespaces, target.Namespaces),
+                            Differing(source.Types, target.Types), Differing(source.Members, target.Members))
+                    }
+                };
+            }
+
+            static T[] Differing<T>(T[] source, T[] other) where T : class
+            {
+                if (ReferenceEquals(source, other)) return [];
+                if (source.Length != other.Length) return source;
+                var count = 0;
+                for (var i = 0; i < source.Length; i++)
+                    if (!ReferenceEquals(source[i], other[i])) count++;
+                if (count == 0) return [];
+                if (count == source.Length) return source;
+                var result = new T[count];
+                var index = 0;
+                for (var i = 0; i < source.Length; i++)
+                    if (!ReferenceEquals(source[i], other[i])) result[index++] = source[i];
+                return result;
+            }
         }
         bool Outside(CollectedEvidence row) => row.Evidence.DocumentId != edited;
 
-        using var first = new MemoryStream();
-        var expected = Encode([left], first, edited);
-        using var second = new MemoryStream(expected.Length);
-        return expected.SequenceEqual(Encode([right], second, edited));
+        using var encoder = new Encoder();
+        var expected = encoder.Encode([left], edited).ToArray();
+        return encoder.Encode([right], edited).SequenceEqual(expected);
     }
 
-    internal static ReadOnlySpan<byte> Encode(Cached[] projects, MemoryStream output, string? edited = null)
+    internal sealed class Encoder : IDisposable
     {
-        output.SetLength(0);
-        using var w = new SnapshotEncoder(output);
-        var endpoints = new Dictionary<string, (int Id, Endpoint Value)>(StringComparer.Ordinal);
+        private readonly MemoryStream output;
+        private readonly SnapshotEncoder writer;
+        private readonly Dictionary<string, (int Id, Endpoint Value)> endpoints = new(StringComparer.Ordinal);
+
+        internal Encoder(int capacity = 0)
+        {
+            output = new(capacity);
+            writer = new(output);
+        }
+
+        internal ReadOnlySpan<byte> Encode(Cached[] projects, string? edited = null)
+        {
+            writer.Reset();
+            endpoints.Clear();
+            WriteProjects(writer, endpoints, projects, edited);
+            return output.GetBuffer().AsSpan(0, (int)output.Length);
+        }
+
+        public void Dispose()
+        {
+            writer.Dispose();
+            output.Dispose();
+        }
+    }
+
+    private static void WriteProjects(SnapshotEncoder w, Dictionary<string, (int Id, Endpoint Value)> endpoints,
+        Cached[] projects, string? edited)
+    {
         var nextEndpoint = 0;
         w.Write(CurrentVersion);
         w.Items(projects, project =>
@@ -215,7 +271,6 @@ internal static class ProjectCache
                 w.Text(api.Contract); w.Text(api.Defaults); w.Text(api.Owner);
             });
         });
-        return output.GetBuffer().AsSpan(0, (int)output.Length);
 
         void Declaration(SymbolDeclarationLocation x)
         {

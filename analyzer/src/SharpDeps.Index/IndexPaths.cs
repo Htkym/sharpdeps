@@ -62,10 +62,11 @@ internal static class IndexPaths
     [DllImport("kernel32", ExactSpelling = true, SetLastError = true)]
     private static extern bool ReadFile(SafeFileHandle file, ref byte buffer, int count, out int read, nint overlapped);
 
-    internal static string[] DirtyInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token)
+    internal static string[] DirtyInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
+        Action<string, string>? recordText = null)
     {
         var dirty = new List<string>();
-        CheckInputs(root, files, token, null, null, dirty);
+        CheckInputs(root, files, token, null, recordText, dirty);
         dirty.Sort(StringComparer.Ordinal);
         return dirty.ToArray();
     }
@@ -75,11 +76,10 @@ internal static class IndexPaths
         => CheckInputs(root, files, token, storedBodies, recordText, null);
 
     internal static Task VerifyRetainedAsync(string root, IndexFile[] files, CancellationToken token)
-        => Task.Run(() => CheckInputs(root, files, token, null, null, null,
-            Math.Max(1, Environment.ProcessorCount - 1)), token);
+        => Task.Run(() => VerifyInputs(root, files, token), token);
 
     private static void CheckInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
-        IReadOnlyDictionary<string, string>? storedBodies, Action<string,string>? recordText, List<string>? dirty, int parallelism = -1)
+        IReadOnlyDictionary<string, string>? storedBodies, Action<string,string>? recordText, List<string>? dirty)
     {
         var rootPrefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
         if (files.Count < (OperatingSystem.IsWindows() ? 16 : 128))
@@ -91,7 +91,7 @@ internal static class IndexPaths
             try
             {
                 Parallel.For(0, files.Count,
-                    new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = parallelism },
+                    new ParallelOptions { CancellationToken = token },
                     () => new HashSet<string>(StringComparer.Ordinal),
                     (i, _, directories) =>
                     {
@@ -148,8 +148,13 @@ internal static class IndexPaths
             if (!path.StartsWith(rootPrefix, comparison))
                 throw new IndexStoreException("INDEX_INVALID_PATH", "Input is outside the declared workspace.");
             if (!OperatingSystem.IsWindows() || input.Deleted) ExistingAttributes(path);
-            for (var dir = Path.GetDirectoryName(path); !string.IsNullOrEmpty(dir) && directories?.Add(dir) != false; dir = Path.GetDirectoryName(dir))
-                ExistingAttributes(dir);
+            for (var dir = Path.GetDirectoryName(path.AsSpan()); !dir.IsEmpty; dir = Path.GetDirectoryName(dir))
+            {
+                if (directories != null && directories.GetAlternateLookup<ReadOnlySpan<char>>().Contains(dir)) break;
+                var parent = dir.ToString();
+                ExistingAttributes(parent);
+                directories?.Add(parent);
+            }
             if (input.Deleted)
             {
                 if (File.Exists(path) || Directory.Exists(path)) Changed();

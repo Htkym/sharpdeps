@@ -13,6 +13,25 @@ internal sealed class BoundedMcpInput(Stream input, ReadOnlyMemory<byte> prefix)
 
     internal void ConsumeLine() => start = next;
 
+    internal Task<int>? ReadAhead(CancellationToken token)
+    {
+        if (next != end || end - start == buffer.Length) return null;
+        if (start > 0)
+        {
+            buffer.AsSpan(start, end - start).CopyTo(buffer);
+            next = end -= start;
+            start = 0;
+        }
+        return AppendAsync(token);
+    }
+
+    private async Task<int> AppendAsync(CancellationToken token)
+    {
+        var read = await input.ReadAsync(buffer.AsMemory(end), token).AsTask().WaitAsync(token);
+        end += read;
+        return read;
+    }
+
     private static byte[] Allocate(ReadOnlyMemory<byte> prefix)
     {
         var bytes = new byte[MaximumMessageBytes + 1];

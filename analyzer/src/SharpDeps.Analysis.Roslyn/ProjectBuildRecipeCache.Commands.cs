@@ -5,12 +5,13 @@ internal sealed partial class ProjectBuildRecipeCache
     private sealed record Invocation(ProjectBuildRecipe Recipe, CSharpParseOptions Parse, CSharpCompilationOptions Options);
 
     private Dictionary<string, Invocation>? invocations;
+    private IReadOnlyDictionary<string, byte[]>? sourceBytes;
 
     private readonly TaskCompletionSource compilationReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task CompilationReady => compilationReady.Task;
 
     internal async Task<SemanticColdLoad?> TryLoadAsync(DesignTimeSolution.Command[] commands, SemanticLoadOptions options,
-        CancellationToken token)
+        CancellationToken token, IReadOnlyDictionary<string, byte[]>? capturedSources = null)
     {
         if (!states.IsEmpty) ClearProjects();
         var loaded = false;
@@ -27,6 +28,7 @@ internal sealed partial class ProjectBuildRecipeCache
                 recipes[i] = inputs[i].Recipe with { ProjectReferences = links };
             }
             invocations = inputs.ToDictionary(input => input.Recipe.Key);
+            sourceBytes = capturedSources;
             await FinishPreparation();
             compilationReady.TrySetResult();
             var batch = await CompileAsync(recipes, options, token);
@@ -45,6 +47,7 @@ internal sealed partial class ProjectBuildRecipeCache
         finally
         {
             invocations = null;
+            sourceBytes = null;
             if (!loaded) ClearProjects();
         }
 

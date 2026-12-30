@@ -9,14 +9,15 @@ var rid = windows ? "win-x64" : "linux-x64";
 var directory = Path.Combine(Path.GetDirectoryName(executable)!, ".store", "sharpdeps", version, "sharpdeps." + rid,
     version, "tools", "net11.0", rid);
 
-ReadOnlyMemory<byte> prefix = default;
-CliWorkspace? trustedIndex = null;
 var mcp = args is ["mcp", ..];
+using var startup = mcp ? new StartupInput() : null;
+var trustedIndex = false;
 if (mcp && OperatingSystem.IsLinux()) AppContext.SetSwitch("System.Globalization.Invariant", true);
 if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains("--full") && !args.Contains("--check"))
 {
-    NativeLibrary.SetDllImportResolver(typeof(SQLitePCL.SQLite3Provider_e_sqlite3).Assembly, (name, _, _) =>
-        name == "e_sqlite3" ? NativeLibrary.Load(Path.Combine(directory, windows ? "e_sqlite3.dll" : "libe_sqlite3.so")) : 0);
+    DllImportResolver resolve = (name, _, _) =>
+        name == "e_sqlite3" ? NativeLibrary.Load(Path.Combine(directory, windows ? "e_sqlite3.dll" : "libe_sqlite3.so")) : 0;
+    NativeLibrary.SetDllImportResolver(typeof(SQLitePCL.SQLite3Provider_e_sqlite3).Assembly, resolve);
     using var cancellation = new CancellationTokenSource();
     ConsoleCancelEventHandler stop = (_, e) => { e.Cancel = true; cancellation.Cancel(); };
     Console.CancelKeyPress += stop;
@@ -30,10 +31,17 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
             using var input = Console.OpenStandardInput();
             using var output = Console.OpenStandardOutput();
             var transport = new McpHost(output);
+            ReadOnlyMemory<byte> prefix;
             if (host.Has("trusted") && File.Exists(workspace.IndexPath))
             {
-                trustedIndex = workspace;
-                prefix = transport.InitializeAsync(input, cancellation.Token).GetAwaiter().GetResult();
+                trustedIndex = true;
+                var initialize = transport.InitializeAsync(input, cancellation.Token);
+                if (!workspace.WorktreeReadonly)
+                {
+                    NativeLibrary.SetDllImportResolver(typeof(IndexToolSession).Assembly, resolve);
+                    startup!.Prepare(workspace);
+                }
+                prefix = initialize.GetAwaiter().GetResult();
             }
             else
             {
@@ -41,10 +49,11 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
                     (name, arguments) => CliApplication.ToolError(host, workspace, name, arguments) is { } e
                         ? CliApplication.Message(e.Code, e) : null, cancellation.Token).GetAwaiter().GetResult();
                 if (prefix.IsEmpty) return 0;
-                if (!host.Has("root")) args = [.. args, "--root", workspace.Root];
-                if (!host.Has("index") && !workspace.WorktreeReadonly)
-                    args = [.. args, "--index", workspace.IndexPath];
             }
+            if (!host.Has("root")) args = [.. args, "--root", workspace.Root];
+            if (!host.Has("index") && !host.Has("local-index") && !workspace.WorktreeReadonly)
+                args = [.. args, "--index", workspace.IndexPath];
+            startup!.Start(workspace, host, prefix, transport.ModernSession);
             result = CliApplication.ManagedCommand;
         }
         else
@@ -71,7 +80,6 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
     if (result != CliApplication.ManagedCommand) return result;
     if (cancellation.IsCancellationRequested) return 130;
 }
-var graph = OperatingSystem.IsLinux() && trustedIndex != null ? Task.Run(() => PrefetchGraph(trustedIndex)) : null;
 Task? assemblies = null;
 try { return LaunchManaged(); }
 catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
@@ -81,7 +89,6 @@ catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoun
 }
 finally
 {
-    graph?.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
     assemblies?.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
 }
 
@@ -100,7 +107,7 @@ unsafe int LaunchManaged()
     var fxr = Marshal.PtrToStringAuto((nint)buffer)!;
     var dotnet = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(fxr)!, "..", "..", ".."));
     var app = Path.Combine(directory, "SharpDeps.Cli.dll");
-    if (OperatingSystem.IsLinux() && trustedIndex != null)
+    if (trustedIndex)
     {
         var runtime = Path.Combine(dotnet, "shared", "Microsoft.NETCore.App", Path.GetFileName(Path.GetDirectoryName(fxr))!);
         assemblies = Task.Run(() => PrefetchRuntime(runtime, directory));
@@ -125,7 +132,7 @@ unsafe int LaunchManaged()
             var handle = NativeLibrary.Load(fxr);
             var root = values[^4] = Marshal.StringToCoTaskMemAuto(dotnet);
             var path = values[^3] = Marshal.StringToCoTaskMemAuto(app);
-            if (!prefix.IsEmpty)
+            if (mcp)
             {
                 var type = values[^2] = Marshal.StringToCoTaskMemAuto("Program, SharpDeps.Cli");
                 var method = values[^1] = Marshal.StringToCoTaskMemAuto("ResumeMcp");
@@ -162,8 +169,14 @@ unsafe int Resume(nint host, nint* argv, nint root, nint path, nint type, nint m
         nint entry;
         result = lookup(type, method, -1, 0, 0, &entry);
         if (result != 0) return result;
-        fixed (byte* bytes = prefix.Span)
-            return ((delegate* unmanaged<nint*, int, byte*, int, int>)entry)(argv + 1, args.Length, bytes, prefix.Length);
+        var run = (delegate* unmanaged<nint*, int, nint, nint, int>)entry;
+        var state = GCHandle.Alloc(startup);
+        try
+        {
+            var receive = (delegate* unmanaged<nint, nint, int, int>)&StartupInput.Receive;
+            return run(argv + 1, args.Length, GCHandle.ToIntPtr(state), (nint)receive);
+        }
+        finally { state.Free(); }
     }
     finally { close(context); }
 }
@@ -178,40 +191,35 @@ static void ReserveDescriptorTable()
         fcntl(standardInput, duplicateCloseOnExec, 128), ownsHandle: true);
 }
 
-static void PrefetchGraph(CliWorkspace workspace)
-{
-    ReserveDescriptorTable();
-    var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
-    using var reader = IndexReader.Open(workspace.IndexPath, uuid);
-    using var command = reader.Command("""
-        SELECT value FROM meta WHERE key IN ('csr_rows','csr_index_v2','impact_targets_v1')
-            AND typeof(value)='blob' AND length(value)<=8388608
-        """);
-    using var rows = command.ExecuteReader();
-    while (rows.Read()) { }
-}
-
 static void PrefetchRuntime(string runtime, string directory)
 {
-    string[] framework = ["libhostpolicy.so", "Microsoft.NETCore.App.runtimeconfig.json", "Microsoft.NETCore.App.deps.json",
-        "libcoreclr.so", "System.Private.CoreLib.dll", "libcoreclrtraceptprovider.so", "libSystem.Native.so",
-        "libclrjit.so", "System.Console.dll", "System.Runtime.dll", "System.Runtime.InteropServices.dll",
+    if (OperatingSystem.IsLinux()) ReserveDescriptorTable();
+    var windows = OperatingSystem.IsWindows();
+    string[] framework = [windows ? "hostpolicy.dll" : "libhostpolicy.so", "Microsoft.NETCore.App.runtimeconfig.json", "Microsoft.NETCore.App.deps.json",
+        windows ? "coreclr.dll" : "libcoreclr.so", "System.Private.CoreLib.dll",
+        windows ? "clrjit.dll" : "libclrjit.so", "System.Console.dll", "System.Runtime.dll", "System.Runtime.InteropServices.dll",
         "System.Collections.dll", "System.Linq.dll", "System.Memory.dll", "System.Text.Json.dll", "System.IO.Pipelines.dll",
         "System.Data.Common.dll", "System.ComponentModel.TypeConverter.dll", "System.Text.RegularExpressions.dll",
-        "System.Text.Encodings.Web.dll", "System.Security.Cryptography.dll", "libSystem.Security.Cryptography.Native.OpenSsl.so",
+        "System.Text.Encodings.Web.dll", "System.Security.Cryptography.dll",
         "System.Diagnostics.Process.dll", "System.IO.Pipes.dll", "System.Net.Primitives.dll", "System.Net.Sockets.dll",
-        "System.Diagnostics.DiagnosticSource.dll"];
+        "System.Diagnostics.DiagnosticSource.dll", .. windows ? Array.Empty<string>() :
+            ["libcoreclrtraceptprovider.so", "libSystem.Native.so", "libSystem.Security.Cryptography.Native.OpenSsl.so"]];
     string[] tool = ["SharpDeps.Cli.runtimeconfig.json", "SharpDeps.Cli.deps.json", "SharpDeps.Cli.dll", "SharpDeps.Index.dll",
-        "SharpDeps.Mcp.dll", "libe_sqlite3.so", "Microsoft.Data.Sqlite.dll", "SQLitePCLRaw.core.dll",
+        "SharpDeps.Mcp.dll", windows ? "e_sqlite3.dll" : "libe_sqlite3.so", "Microsoft.Data.Sqlite.dll", "SQLitePCLRaw.core.dll",
         "SQLitePCLRaw.provider.e_sqlite3.dll", "SharpDeps.Analysis.Core.dll", "SharpDeps.Analysis.Markdown.dll",
         "Syntamark.dll", "SharpDeps.Analysis.Contracts.dll"];
-    Parallel.For(0, framework.Length + tool.Length, i =>
+    Parallel.For(0, framework.Length + tool.Length, new ParallelOptions { MaxDegreeOfParallelism = windows ? 2 : -1 }, i =>
     {
         const int willNeed = 3, block = 2 << 20;
         var path = i < framework.Length ? Path.Combine(runtime, framework[i]) : Path.Combine(directory, tool[i - framework.Length]);
         try
         {
             using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (windows)
+            {
+                RandomAccess.Read(file, stackalloc byte[4096], 0);
+                return;
+            }
             var length = Math.Min(RandomAccess.GetLength(file), 32L << 20);
             for (long offset = 0; offset < length; offset += block)
                 posix_fadvise(file, offset, block, willNeed);

@@ -271,6 +271,42 @@ public sealed partial class IncrementalSyncTests
         Assert.Contains(after.Snapshot(token).Graph.Nodes, node => node.Anchor == "hidden");
     }
 
+    [Fact]
+    public async Task StandaloneSyncChecksNewInputsAlongsideAnExistingMarkdownEdit()
+    {
+        await Restore(token);
+        using (var writer = OpenWriter())
+            await PublishInitialAsync(writer, token);
+        File.AppendAllText(GuidePath, "\n## Revised\n");
+        File.WriteAllText(Path.Combine(Root, "New.md"), "# Added\n");
+        using var output = new StringWriter();
+        var code = await CliApplication.TryStandaloneAsync(["sync", "--trusted", "--root", Root, "--json", "--quiet"],
+            output, TextWriter.Null, token);
+        Assert.Equal(0, code);
+        using var reader = OpenReader(token);
+        Assert.NotEmpty(reader.Search("Revised", token: token));
+        Assert.NotEmpty(reader.Search("Added", token: token));
+    }
+
+    [Fact]
+    public async Task StandaloneSyncRequiresReadableRetainedFilesBeforePublishingTheEditedGuide()
+    {
+        await Restore(token);
+        using (var writer = OpenWriter())
+            await PublishInitialAsync(writer, token);
+        File.AppendAllText(GuidePath, "\n## Revised\n");
+        Task<int> Sync() => CliApplication.TryStandaloneAsync(["sync", "--trusted", "--root", Root, "--json", "--quiet"],
+            TextWriter.Null, TextWriter.Null, token);
+        using (File.Open(LibrarySourcePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.NotEqual(0, await Sync());
+        using (var before = OpenReader(token))
+            Assert.Equal(1, before.Generation);
+        Assert.Equal(0, await Sync());
+        using var after = OpenReader(token);
+        Assert.Equal(2, after.Generation);
+        Assert.NotEmpty(after.Search("Revised", token: token));
+    }
+
     private Task<int> RunSyncAsync(TextWriter output)
         => CliApplication.RunAsync(["sync", "--trusted", "--root", Root, "--target",
             options.Target, "--index", options.IndexPath, "--configuration", options.Configuration, "--json"],
