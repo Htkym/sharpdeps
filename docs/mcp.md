@@ -56,7 +56,7 @@ In a trusted workspace with a matching index, the server prepares the graph and 
 
 The server keeps compiler and graph data in process. A second client can ask the active watcher to refresh documents. Only trust a workspace after reviewing its build logic. Clients can select tools from their descriptions without loading a skill or server instructions.
 
-On Windows x64 and Linux x64 with glibc, the native launcher answers `initialize` and the first `tools/list` before loading the managed host, even with a trusted saved index. Both platforms can prefetch graph data and runtime files. Tool calls wait for index preparation. The managed session checks workspace identity and the index before serving queries.
+On Windows x64 and glibc-based Linux x64, the native launcher answers `initialize` and the first `tools/list` before loading the managed host. With a trusted local index, it can also answer sequential `relations(mode:"impact")` calls during startup. It checks the workspace identity and reads the same saved graph as the managed host. Concurrent calls, Git diffs, shared worktree indexes and writes go through the managed host.
 
 ### What stays in memory
 
