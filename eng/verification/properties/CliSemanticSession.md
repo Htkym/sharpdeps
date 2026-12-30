@@ -1,6 +1,6 @@
 # Watch startup and semantic cache ownership
 
-Run `spock check --exact --no-config --no-cache eng/verification/properties/CliSemanticSession.spock` with Spock 0.20.0.
+Run `spock check --exact --no-config --no-cache eng/verification/properties/CliSemanticSession.spock` with Spock 0.21.0.
 
 The model covers one writer lease, one startup scan, at most one foreground request and up to two total revision changes.
 `current` requires the committed revision and the input content to match the latest request and save.
