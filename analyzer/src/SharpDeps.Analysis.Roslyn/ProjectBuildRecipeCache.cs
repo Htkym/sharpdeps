@@ -327,7 +327,11 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             try
             {
                 foreach (var wave in BuildOrder(graph, pending))
+                {
+                    if (checking is not null && wave.Length > 1)
+                        Array.Sort(wave, (a, b) => graph[b].Additional.Length.CompareTo(graph[a].Additional.Length));
                     await Parallel.ForEachAsync(wave, token, CompileProject);
+                }
             }
             finally
             {

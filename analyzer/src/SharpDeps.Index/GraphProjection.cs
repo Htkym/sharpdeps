@@ -306,6 +306,10 @@ internal static class GraphProjection
         var edges = new Dictionary<(int Source,int Target,int Kind),(int File,int Line,int Hits,int Certainty)>(
             Math.Min(graph.Edges.Count, ids.Count * 4));
         var links = new List<(int Site, int Line, string Target, int Kind, int? File, int? Symbol, int Status)>();
+        var precompute = parallel && changed == null && snapshot.Partition?.Retained.Count is not > 0;
+        KeyValuePair<(int Source, int Target, int Kind), (int File, int Line, int Hits, int Certainty)>[] ordered = [];
+        byte[]? cycleSummary = null;
+        byte[]? packed = null;
         if (parallel)
         {
             var catalogWrites = new List<(string Sql, (string Name, object? Value)[] Parameters)>();
@@ -413,14 +417,42 @@ internal static class GraphProjection
                 if (!hasTarget || !ids.TryGetValue(sourceId, out var from)) continue;
                 AddEdge(edges, from, to, edge, site, line);
             }
-        }
-        if (!markdownOnly)
-        foreach (var node in graph.Nodes)
-            if (node.Kind == HarnessNodeKind.Member && node.ParentId is {} parent && ids.TryGetValue(parent, out var owner)
-                && ids.TryGetValue(node.Id, out var member) && positions.TryGetValue(node.Id, out var pos))
+            if (!markdownOnly)
             {
-                edges[(owner,member,20)] = (fileIds[pos.Source],pos.First,1,1);
+                foreach (var node in graph.Nodes)
+                    if (node.Kind == HarnessNodeKind.Member && node.ParentId is {} parent && ids.TryGetValue(parent, out var owner)
+                        && ids.TryGetValue(node.Id, out var member) && positions.TryGetValue(node.Id, out var pos))
+                    {
+                        edges[(owner,member,20)] = (fileIds[pos.Source],pos.First,1,1);
+                    }
             }
+            if (precompute) PrepareRelations();
+        }
+
+        void PrepareRelations()
+        {
+            ordered = edges.ToArray();
+            using (PhaseMetrics.Measure("projection.sort"))
+                Array.Sort(ordered, static (left, right) => left.Key.CompareTo(right.Key));
+            if (markdownOnly) return;
+            using (PhaseMetrics.Measure("projection.cycles"))
+            {
+                var cycles = new ArchitectureCycles(token);
+                foreach (var row in symbolRows)
+                    if (!row.IsTest) cycles.AddSymbol(ids[row.Node.Id], row.Node.Id, nodes);
+                foreach (var ((from,to,kind),site) in ordered)
+                    cycles.AddEdge(from, to, kind, site.File, site.Line, site.Hits);
+                var summary = cycles.Summary(fileIds.ToDictionary(p => p.Value, p => files[p.Key].RelativePath));
+                cycleSummary = ArchitectureCycles.Encode(summary, graph.Generation);
+            }
+            if (changed == null)
+            {
+                using var adjacency = PhaseMetrics.Measure("projection.pack");
+                packed = CsrGraphCache.PackOrdered(ordered.Length, ordered.Select(pair =>
+                    new CsrGraphCache.Edge(pair.Key.Source,pair.Key.Target,pair.Key.Kind,pair.Value.Hits,pair.Value.Certainty)));
+            }
+        }
+
         var retainedEdges = new HashSet<(int Source, int Target, int Kind)>();
         if (changed != null && (!markdownOnly || snapshot.Partition?.Retained.Count > 0))
         {
@@ -443,10 +475,9 @@ internal static class GraphProjection
                 insert("DELETE FROM edges WHERE src_sid=$src AND dst_sid=$dst AND kind_id=$kind",
                     ("$src",key.Source), ("$dst",key.Target), ("$kind",key.Kind));
         }
-        var ordered = edges.ToArray();
+        if (!precompute) PrepareRelations();
         using (PhaseMetrics.Measure("projection.relations"))
         {
-            Array.Sort(ordered, static (left, right) => left.Key.CompareTo(right.Key));
             foreach (var (key,value) in ordered)
                 if (!retainedEdges.Contains(key))
                     insert("INSERT OR REPLACE INTO edges VALUES($src,$dst,$kind,$file,$line,$hits,$certainty)",
@@ -454,16 +485,7 @@ internal static class GraphProjection
                         ("$hits",value.Hits), ("$certainty",value.Certainty));
         }
         if (markdownOnly) return;
-        using (PhaseMetrics.Measure("projection.cycles"))
-        {
-            var cycles = new ArchitectureCycles(token);
-            foreach (var row in symbolRows)
-                if (!row.IsTest) cycles.AddSymbol(ids[row.Node.Id], row.Node.Id, nodes);
-            foreach (var ((from,to,kind),site) in ordered)
-                cycles.AddEdge(from, to, kind, site.File, site.Line, site.Hits);
-            var summary = cycles.Summary(fileIds.ToDictionary(p => p.Value, p => files[p.Key].RelativePath));
-            insert("INSERT OR REPLACE INTO meta VALUES('scc_summary_v1',$data)", ("$data",ArchitectureCycles.Encode(summary, graph.Generation)));
-        }
+        insert("INSERT OR REPLACE INTO meta VALUES('scc_summary_v1',$data)", ("$data",cycleSummary));
         if (changed == null)
         {
             using var adjacency = PhaseMetrics.Measure("projection.adjacency");
@@ -490,8 +512,6 @@ internal static class GraphProjection
                 CREATE TRIGGER IF NOT EXISTS csr_tests_delete AFTER DELETE ON symbols WHEN OLD.is_test=1
                     BEGIN DELETE FROM meta WHERE key='csr_tests'; END;
                 """);
-            var packed = CsrGraphCache.PackOrdered(ordered.Length, ordered.Select(pair =>
-                new CsrGraphCache.Edge(pair.Key.Source,pair.Key.Target,pair.Key.Kind,pair.Value.Hits,pair.Value.Certainty)));
             var tests = new System.Collections.BitArray(Math.Min(next, CsrGraphCache.MaximumSid) + 1);
             using (var command = query("SELECT sid FROM symbols WHERE is_test=1"))
             using (var rows = command.ExecuteReader())
