@@ -29,8 +29,9 @@ public sealed partial class McpHost
     }
 
     internal static async Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token, ReadOnlyMemory<byte> pending,
-        bool modernSession, Task? preparation = null)
+        bool modernSession, Task? preparation = null, Func<(ReadOnlyMemory<byte>, bool)>? receive = null)
     {
+        if (receive != null) (pending, modernSession) = receive();
         using var input = Console.OpenStandardInput();
         using var output = Console.OpenStandardOutput();
         var host = new McpHost(output, preparation, modernSession);
@@ -42,6 +43,35 @@ public sealed partial class McpHost
     {
         var reader = new BoundedMcpInput(input, default);
         await ReadCallAsync(reader, null, token, stopAfterList: true);
+        return reader.Pending;
+    }
+
+    internal async Task<ReadOnlyMemory<byte>> ServeStartupAsync(Stream input, ReadOnlyMemory<byte> prefix,
+        Func<bool> ready, Func<JsonElement, CancellationToken, (string Text, bool Error)> impact, CancellationToken token)
+    {
+        var reader = new BoundedMcpInput(input, prefix);
+        while (!ready() && await ReadCallAsync(reader, null, token) is { } call)
+        {
+            if (ready() || call.Name != "relations" || Text(call.Arguments, "mode") != "impact"
+                || call.Arguments.TryGetProperty("gitDiff", out _)) return reader.Pending;
+            try { McpQueryAdapter.ValidateArguments(call.Name, call.Arguments); }
+            catch (McpArgumentException) { return reader.Pending; }
+            if (reader.ReadAhead(token) is not { } next) return reader.Pending;
+            using var query = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var task = Task.Run(() => impact(call.Arguments, query.Token), query.Token);
+            await Task.WhenAny(next, task);
+            if (next.IsCompleted)
+            {
+                await query.CancelAsync();
+                try { await task; }
+                catch (OperationCanceledException) when (query.IsCancellationRequested) { }
+                await next;
+                return reader.Pending;
+            }
+            ToolReply(call.Id, call.Modern, await task, token);
+            reader.ConsumeLine();
+            if (await next == 0) return default;
+        }
         return reader.Pending;
     }
 

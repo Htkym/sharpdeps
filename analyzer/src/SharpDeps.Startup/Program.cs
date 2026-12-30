@@ -11,13 +11,15 @@ var directory = Path.Combine(Path.GetDirectoryName(executable)!, ".store", "shar
 
 ReadOnlyMemory<byte> prefix = default;
 CliWorkspace? trustedIndex = null;
+CliArguments? trustedHost = null;
 var modern = false;
 var mcp = args is ["mcp", ..];
 if (mcp && OperatingSystem.IsLinux()) AppContext.SetSwitch("System.Globalization.Invariant", true);
 if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains("--full") && !args.Contains("--check"))
 {
-    NativeLibrary.SetDllImportResolver(typeof(SQLitePCL.SQLite3Provider_e_sqlite3).Assembly, (name, _, _) =>
-        name == "e_sqlite3" ? NativeLibrary.Load(Path.Combine(directory, windows ? "e_sqlite3.dll" : "libe_sqlite3.so")) : 0);
+    DllImportResolver resolve = (name, _, _) =>
+        name == "e_sqlite3" ? NativeLibrary.Load(Path.Combine(directory, windows ? "e_sqlite3.dll" : "libe_sqlite3.so")) : 0;
+    NativeLibrary.SetDllImportResolver(typeof(SQLitePCL.SQLite3Provider_e_sqlite3).Assembly, resolve);
     using var cancellation = new CancellationTokenSource();
     ConsoleCancelEventHandler stop = (_, e) => { e.Cancel = true; cancellation.Cancel(); };
     Console.CancelKeyPress += stop;
@@ -35,6 +37,8 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
             {
                 trustedIndex = workspace;
                 prefix = transport.InitializeAsync(input, cancellation.Token).GetAwaiter().GetResult();
+                NativeLibrary.SetDllImportResolver(typeof(IndexToolSession).Assembly, resolve);
+                if (!workspace.WorktreeReadonly) trustedHost = host;
             }
             else
             {
@@ -42,10 +46,10 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
                     (name, arguments) => CliApplication.ToolError(host, workspace, name, arguments) is { } e
                         ? CliApplication.Message(e.Code, e) : null, cancellation.Token).GetAwaiter().GetResult();
                 if (prefix.IsEmpty) return 0;
-                if (!host.Has("root")) args = [.. args, "--root", workspace.Root];
-                if (!host.Has("index") && !workspace.WorktreeReadonly)
-                    args = [.. args, "--index", workspace.IndexPath];
             }
+            if (!host.Has("root")) args = [.. args, "--root", workspace.Root];
+            if (!host.Has("index") && !host.Has("local-index") && !workspace.WorktreeReadonly)
+                args = [.. args, "--index", workspace.IndexPath];
             modern = transport.ModernSession;
             result = CliApplication.ManagedCommand;
         }
@@ -74,6 +78,7 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
     if (cancellation.IsCancellationRequested) return 130;
 }
 var graph = trustedIndex != null ? Task.Run(() => PrefetchGraph(trustedIndex)) : null;
+using var startup = trustedHost != null ? new StartupInput(trustedIndex!, trustedHost, prefix, modern) : null;
 Task? assemblies = null;
 try { return LaunchManaged(); }
 catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
@@ -164,8 +169,19 @@ unsafe int Resume(nint host, nint* argv, nint root, nint path, nint type, nint m
         nint entry;
         result = lookup(type, method, -1, 0, 0, &entry);
         if (result != 0) return result;
+        var run = (delegate* unmanaged<nint*, int, nint, int, int, nint, int>)entry;
+        if (startup != null)
+        {
+            var state = GCHandle.Alloc(startup);
+            try
+            {
+                var receive = (delegate* unmanaged<nint, nint, int, int>)&StartupInput.Receive;
+                return run(argv + 1, args.Length, GCHandle.ToIntPtr(state), 0, 0, (nint)receive);
+            }
+            finally { state.Free(); }
+        }
         fixed (byte* bytes = prefix.Span)
-            return ((delegate* unmanaged<nint*, int, byte*, int, int, int>)entry)(argv + 1, args.Length, bytes, prefix.Length, modern ? 1 : 0);
+            return run(argv + 1, args.Length, (nint)bytes, prefix.Length, modern ? 1 : 0, 0);
     }
     finally { close(context); }
 }

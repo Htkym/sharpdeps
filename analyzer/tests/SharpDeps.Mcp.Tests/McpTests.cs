@@ -203,6 +203,46 @@ public sealed class McpTests
         if (list) Assert.Equal(6, JsonElement.Parse(results[1]).GetProperty("result").GetProperty("tools").GetArrayLength());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StartupImpactPreservesPendingCallsAndCancellation(bool overlap)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var pipe = new Pipe();
+        var replies = new Pipe();
+        await using var input = pipe.Reader.AsStream();
+        await using var output = replies.Writer.AsStream();
+        using var results = new StreamReader(replies.Reader.AsStream());
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var request = """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"relations","arguments":{"mode":"impact","symbol":"Shop.Store"}}}""" + "\n";
+        var next = (overlap
+            ? """{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"""
+            : """{"jsonrpc":"2.0","id":"次","method":"tools/call","params":{"name":"sync"}}""") + "\n";
+        var startup = new McpHost(output).ServeStartupAsync(input, default, () => false, (_, ct) =>
+        {
+            started.SetResult();
+            if (overlap) ct.WaitHandle.WaitOne();
+            ct.ThrowIfCancellationRequested();
+            return ("impact", false);
+        }, token);
+        await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(request), token);
+        await started.Task.WaitAsync(token);
+        if (!overlap)
+        {
+            var reply = JsonElement.Parse((await results.ReadLineAsync(token))!);
+            Assert.Equal(7, reply.GetProperty("id").GetInt32());
+            Assert.Equal("impact", reply.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
+        }
+        await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(next), token);
+        var rest = await startup.WaitAsync(token);
+        Assert.Equal(overlap ? request + next : next, Encoding.UTF8.GetString(rest.Span));
+        await output.DisposeAsync();
+        Assert.Null(await results.ReadLineAsync(token));
+    }
+
     [Fact]
     public async Task ModernListHandoffStillRequiresRequestMetadata()
     {
