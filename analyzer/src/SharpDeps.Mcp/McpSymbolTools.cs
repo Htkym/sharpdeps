@@ -9,7 +9,7 @@ public sealed partial class McpQueryAdapter
     internal static readonly JsonElement Tools = JsonElement.Parse("""
         [
             {"name": "locate",
-             "description": "Find concepts and unknown names. Use relations context_pack for exact headings or routes.",
+             "description": "Find unknown names. For exact headings use context_pack.",
              "inputSchema": {"type": "object", "properties": {
                 "queries": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "scope": {"type": "string", "enum": ["all", "code", "docs"], "description": "Defaults to all. docs may refresh the trusted Markdown index."},
@@ -17,7 +17,7 @@ public sealed partial class McpQueryAdapter
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100}
             }, "additionalProperties": false, "required": ["queries"]}},
             {"name": "inspect",
-             "description": "宣言・実装・呼び出し元。Inspect C# or Blazor symbols, DI, calls_via_interface and linked docs.",
+             "description": "Inspect C# or Blazor declarations, DI, callers and docs.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "queries": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
@@ -26,7 +26,7 @@ public sealed partial class McpQueryAdapter
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "relations", "description": "見出しやシンボルから根拠を一括取得。Trusted context_pack returns source, callers, DI, routes, tests, docs and gaps. change_impact omits code. Filter by edgeKinds. Use to for paths, impact for tests, diff for labels or TFM pairs.",
+            {"name": "relations", "description": "Trusted context_pack returns declarations, source lines, callers, DI, routes, tests, docs and gaps. fileIndex/keyIndex index earlier items from 0. change_impact omits code. Use to for paths, diff for labels or TFMs.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "symbol": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Symbol, #ID or doc ID."},
@@ -48,7 +48,7 @@ public sealed partial class McpQueryAdapter
                 "includeTests": {"type": "boolean"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 256}
             }, "additionalProperties": false}},
-            {"name": "read", "description": "Read trusted source by symbol, #ID or file and line.",
+            {"name": "read", "description": "Read missing source by symbol, #ID or file and line.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "targets": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},

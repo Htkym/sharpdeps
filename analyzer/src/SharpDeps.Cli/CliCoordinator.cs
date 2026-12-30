@@ -116,7 +116,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
             var options = selection.Options;
             if (watch.NativeAvailable)
                 startup = (watch.Revision, DiscoverAsync());
-            if (queries == null) PrepareSemantics(idle, options);
+            PrepareSemantics(idle, options);
 
             async Task<CliIndexer.Inventory> DiscoverAsync()
             {

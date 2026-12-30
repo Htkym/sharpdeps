@@ -42,11 +42,21 @@ public static partial class CliApplication
             return files.Where(f => !f.IsStored && !excluded.Contains(f.RelativePath));
         }
 
-        internal void Begin(SyncInputs inputs, SyncPlan plan)
+        internal void Begin(SyncInputs inputs)
         {
+            var directories = new HashSet<string>(StringComparer.Ordinal);
+            var changed = new List<string>();
+            foreach (var file in inputs.Files)
+            {
+                token.ThrowIfCancellationRequested();
+                if (file.Deleted || file.Kind != "markdown") continue;
+                var info = CliIndexer.ScannedEntry.From(CliPaths.Input(root, file.RelativePath, directories));
+                if (!IncrementalSyncPlanner.HasSameStamp(file, info)) changed.Add(file.RelativePath);
+            }
+            if (changed.Count == 0) return;
             Watch();
             if (invalid) return;
-            retained = Retained(inputs.Files, plan.Changed).ToArray();
+            retained = Retained(inputs.Files, [.. changed]).ToArray();
             verification = IndexPaths.VerifyRetainedAsync(root, retained, token);
         }
 
@@ -103,7 +113,7 @@ public static partial class CliApplication
             {
                 lease = IndexWriter.Open(root, path, uuid, true, () =>
                 {
-                    discovery = CliIndexer.DiscoverInputs(root, path, deadline.Token);
+                    if (!OperatingSystem.IsWindows()) discovery = CliIndexer.DiscoverInputs(root, path, deadline.Token);
                     _ = CoordinatorProtocol.Discover(root, path, uuid);
                 });
             }
@@ -119,6 +129,12 @@ public static partial class CliApplication
                         using (var reader = lease.ReadCurrent(deadline.Token))
                         {
                             var inputs = SyncInputs.Read(reader, deadline.Token);
+                            if (attempt == 0 && check != null)
+                            {
+                                if (inputs.OptionsHash != IncrementalSyncPlanner.OptionsHash(update.Options, root, update.Options.Target))
+                                    return ManagedCommand;
+                                check.Begin(inputs);
+                            }
                             update = IncrementalSyncPlanner.Plan(update, inputs, deadline.Token, discovery);
                             if (update.Noop is { } noop)
                             {
@@ -129,7 +145,6 @@ public static partial class CliApplication
                             if (update.Options.Plan is not { Rebuild: false, Changed.Length: > 0 } plan) return ManagedCommand;
                             if (plan.MarkdownOnly)
                             {
-                                if (attempt == 0) check?.Begin(inputs, plan);
                                 if (!options.Has("quiet") && attempt == 0)
                                     await stderr.WriteLineAsync("sharpdeps: extraction started (no automatic restore)");
                                 built = await CliIndexer.BuildDocumentsAsync(update.Options, reader, deadline.Token);
@@ -143,7 +158,7 @@ public static partial class CliApplication
                                 built = edit;
                             }
                         }
-                        if (attempt == 0 && check != null) built = check.Attach(built);
+                        if (attempt == 0 && check != null && built.SyncMode == "markdown-delta") built = check.Attach(built);
                         result = built.Result();
                         built.Publish(lease, deadline.Token);
                         break;

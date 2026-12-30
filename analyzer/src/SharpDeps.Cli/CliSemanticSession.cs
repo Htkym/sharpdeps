@@ -19,33 +19,19 @@ internal sealed class CliSemanticSession : IDisposable
     private bool updating;
     private bool disposed;
     internal static readonly TimeSpan Idle = TimeSpan.FromSeconds(120);
-    private static readonly TimeSpan PreparationIdle = TimeSpan.FromMilliseconds(500);
 
     internal void Prepare(CliIndexOptions options, CancellationToken token)
     {
         if (!SdkRoslyn.Available) return;
-        Task? binding = null;
-        ProjectBuildRecipeCache? compiler;
-        try { compiler = PrepareHeaders(options, token, out binding); }
-        finally { binding?.GetAwaiter().GetResult(); }
-        lock (gate)
-            if (compiler != null && compiler == cache && binding != null && !disposed && !updating && expiry == null)
-                Touch(PreparationIdle);
-    }
-
-    private ProjectBuildRecipeCache? PrepareHeaders(CliIndexOptions options, CancellationToken token, out Task? binding)
-    {
-        binding = null;
         ProjectBuildRecipeCache compiler;
         IReadOnlyDictionary<string, long> external;
         var references = new HashSet<string>(StringComparer.Ordinal);
         var directories = new HashSet<string>(StringComparer.Ordinal);
-        string? runtime = null;
         using (var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token))
         {
             lock (gate)
             {
-                if (disposed || cache != null || generation > reader.Generation) return null;
+                if (disposed || cache != null || generation > reader.Generation) return;
                 generation = reader.Generation;
                 compiler = cache = new();
             }
@@ -77,29 +63,22 @@ internal sealed class CliSemanticSession : IDisposable
                 var saved = new CachedHeaders(SHA256.HashData(packed), SHA256.HashData(bytes), bytes.Length, items);
                 lock (gate)
                 {
-                    if (cache != compiler || updating) return null;
+                    if (cache != compiler || updating) return;
                     headers[path] = saved;
                 }
                 foreach (var item in items)
                 foreach (var reference in item.Recipe.References)
-                {
-                    if (!references.Add(reference.Path) || runtime != null ||
-                        Path.GetFileName(reference.Path) != "System.Runtime.dll" || !Current(reference.Path)) continue;
-                    runtime = reference.Path;
-                    binding = Task.Factory.StartNew(() =>
-                    {
-                        Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-                        compiler.PrepareBinding(runtime, token);
-                    }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-                }
+                    references.Add(reference.Path);
             }
         }
+        using var pool = compiler.ShareMetadata();
         foreach (var path in references)
         {
             token.ThrowIfCancellationRequested();
-            if (path != runtime && Current(path)) compiler.PrepareReference(path);
+            lock (gate)
+                if (cache != compiler || updating) return;
+            if (Current(path)) pool.PrepareReference(path);
         }
-        return compiler;
 
         bool Current(string path)
         {

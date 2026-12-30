@@ -1,9 +1,16 @@
 namespace SharpDeps.Cli;
 
-internal sealed record ImpactItem(string Kind, string Symbol, ResolutionKind ResolutionKind, EvidenceSpan EvidenceSpan,
+using System.Text.Json.Serialization;
+
+internal sealed record ImpactItem(string Kind, string Symbol, ResolutionKind ResolutionKind, [property: JsonIgnore] EvidenceSpan EvidenceSpan,
     string? Target = null, string? Signature = null, string? Reason = null, string? GeneratorType = null,
     string? HintName = null, string? Text = null, SnapshotChange? Change = null, string[]? Commits = null, int? Observations = null, ModuleIdentity? CurrentResolved = null,
-    int? ChangeIndex = null, string? EdgeKind = null);
+    int? ChangeIndex = null, string? EdgeKind = null)
+{
+    internal object? CompactSpan { get; init; }
+    [JsonPropertyName("evidenceSpan")]
+    public object Location => CompactSpan ?? EvidenceSpan;
+}
 
 internal sealed partial class ImpactAnalysis(List<AnalysisView> views, List<SnapshotChange> changes,
     SortedSet<string> unresolved, CancellationToken token)
@@ -200,9 +207,11 @@ internal sealed partial class ImpactAnalysis(List<AnalysisView> views, List<Snap
     }
 
     internal List<ImpactItem> Pack(ImpactItem[] ordered, bool snippet, int budget, int offset, int limit,
-        SortedDictionary<string, int> truncated)
+        SortedDictionary<string, int> truncated, bool compact = false)
     {
         var selected = new List<ImpactItem>();
+        var paths = compact ? new Dictionary<(string, string), int>() : null;
+        var keys = compact ? new Dictionary<(string, string), int>() : null;
         var shared = new Dictionary<SnapshotChange, int>();
         var covered = new Dictionary<(string, string), HashSet<int>>();
         budget -= 2;
@@ -244,6 +253,21 @@ internal sealed partial class ImpactAnalysis(List<AnalysisView> views, List<Snap
                 }
                 if (excerpt != null) item = item with { Text = excerpt.ToString() };
             }
+            if (paths != null && keys != null)
+            {
+                var fileIndex = Previous(paths, key);
+                var keyIndex = Previous(keys, (span.Repo, span.CanonicalKey));
+                if (fileIndex != null || keyIndex != null)
+                    item = item with
+                    {
+                        CompactSpan = new
+                        {
+                            span.Repo, filePath = fileIndex == null ? span.FilePath : null, fileIndex,
+                            span.StartLine, span.EndLine, span.Tfm,
+                            canonicalKey = keyIndex == null ? span.CanonicalKey : null, keyIndex
+                        }
+                    };
+            }
             var size = JsonSerializer.Serialize(item, CliApplication.Json).Length + (selected.Count == 0 ? 0 : 1);
             if (size > budget && item.Text != null)
             {
@@ -265,6 +289,9 @@ internal sealed partial class ImpactAnalysis(List<AnalysisView> views, List<Snap
             budget -= size;
         }
         return selected;
+
+        int? Previous(Dictionary<(string, string), int> seen, (string, string) value)
+            => value.Item2.Length < 6 || seen.TryAdd(value, selected.Count) ? null : seen[value];
 
         string? Excerpt((string Repo, string Path) key, int start, int end)
         {

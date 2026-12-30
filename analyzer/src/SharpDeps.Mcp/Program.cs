@@ -8,7 +8,7 @@ using System.Text.Json;
 public sealed partial class McpHost
 {
     internal const string Instructions = """
-        Start with one relations(mode="context_pack",symbol=...) for a symbol, route, file, exact heading in any language or #ID from this epoch. An HTTP client alone includes handlers, SignalR hubs and routes. Cite repo-relative path:line as code. Use sync checkOnly for freshness. Ask before builds.
+        Start with relations(mode="context_pack",symbol=...) for a symbol, route, file, exact heading in any language or current #ID. Cite evidenceSpan path:line and text directly. Read only missing lines. Use sync checkOnly for freshness. Ask before builds.
         """;
 
     private const string Modern = "2026-07-28";
@@ -17,18 +17,23 @@ public sealed partial class McpHost
     private static readonly JsonElement Empty = JsonElement.Parse("{}"u8);
     private readonly ArrayBufferWriter<byte> buffer = new(4096);
     private readonly Stream output;
-    private Task? preparation;
-    private bool modernSession;
+    private readonly Task? preparation;
+    internal bool ModernSession { get; private set; }
     private sealed record Call(Task Task, CancellationTokenSource Cancellation);
 
-    internal McpHost(Stream output) => this.output = output;
+    internal McpHost(Stream output, Task? preparation = null, bool modernSession = false)
+    {
+        this.output = output;
+        this.preparation = preparation;
+        ModernSession = modernSession;
+    }
 
     internal static async Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token, ReadOnlyMemory<byte> pending,
-        Task? preparation = null)
+        bool modernSession, Task? preparation = null)
     {
         using var input = Console.OpenStandardInput();
         using var output = Console.OpenStandardOutput();
-        var host = new McpHost(output) { preparation = preparation };
+        var host = new McpHost(output, preparation, modernSession);
         await host.ServeAsync(input, adapter, token, pending);
         return 0;
     }
@@ -36,7 +41,7 @@ public sealed partial class McpHost
     internal async Task<ReadOnlyMemory<byte>> InitializeAsync(Stream input, CancellationToken token)
     {
         var reader = new BoundedMcpInput(input, default);
-        await ReadCallAsync(reader, null, token, initializeOnly: true);
+        await ReadCallAsync(reader, null, token, stopAfterList: true);
         return reader.Pending;
     }
 
@@ -60,7 +65,7 @@ public sealed partial class McpHost
     private sealed record ToolCall(string Name, JsonElement Arguments, JsonElement Id, string Key, bool Modern);
 
     private async ValueTask<ToolCall?> ReadCallAsync(BoundedMcpInput reader, Action<string>? cancel, CancellationToken token,
-        bool initializeOnly = false)
+        bool stopAfterList = false)
     {
         while (await reader.ReadLineAsync(token) is { } line)
         {
@@ -83,7 +88,6 @@ public sealed partial class McpHost
                 continue;
             }
 
-            if (initializeOnly && method != "initialize") return null;
             var args = request.TryGetProperty("params", out var parameters) ? parameters : Empty;
             if (!request.TryGetProperty("id", out var id))
             {
@@ -110,7 +114,7 @@ public sealed partial class McpHost
                 Error(id, -32022, "Unsupported protocol version", version);
                 continue;
             }
-            if (version == null && (modernSession || method == "server/discover"))
+            if (version == null && (ModernSession || method == "server/discover"))
             {
                 Error(id, -32602, "Include _meta.io.modelcontextprotocol/protocolVersion.");
                 continue;
@@ -122,12 +126,7 @@ public sealed partial class McpHost
                 Error(id, -32602, "Include _meta.io.modelcontextprotocol/clientCapabilities.");
                 continue;
             }
-            modernSession = modern;
-            if (preparation != null && method is "tools/list" or "tools/call")
-            {
-                await preparation;
-                preparation = null;
-            }
+            ModernSession = modern;
             if (method == "tools/call")
             {
                 if (Text(args, "name") is not { } name)
@@ -185,7 +184,7 @@ public sealed partial class McpHost
                 Reply(id,false,_ => { });
             else
                 Error(id,-32601,"Method not found.");
-            if (initializeOnly)
+            if (stopAfterList && method == "tools/list")
             {
                 reader.ConsumeLine();
                 return null;
@@ -246,6 +245,7 @@ public sealed partial class McpHost
     {
         try
         {
+            if (preparation != null) await preparation.WaitAsync(token);
             var result = await adapter.DispatchAsync(name,arguments,token);
             ToolReply(id, modern, result, token);
         }

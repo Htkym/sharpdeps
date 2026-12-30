@@ -11,6 +11,7 @@ var directory = Path.Combine(Path.GetDirectoryName(executable)!, ".store", "shar
 
 ReadOnlyMemory<byte> prefix = default;
 CliWorkspace? trustedIndex = null;
+var modern = false;
 var mcp = args is ["mcp", ..];
 if (mcp && OperatingSystem.IsLinux()) AppContext.SetSwitch("System.Globalization.Invariant", true);
 if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains("--full") && !args.Contains("--check"))
@@ -45,6 +46,7 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
                 if (!host.Has("index") && !workspace.WorktreeReadonly)
                     args = [.. args, "--index", workspace.IndexPath];
             }
+            modern = transport.ModernSession;
             result = CliApplication.ManagedCommand;
         }
         else
@@ -71,7 +73,7 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
     if (result != CliApplication.ManagedCommand) return result;
     if (cancellation.IsCancellationRequested) return 130;
 }
-var graph = OperatingSystem.IsLinux() && trustedIndex != null ? Task.Run(() => PrefetchGraph(trustedIndex)) : null;
+var graph = trustedIndex != null ? Task.Run(() => PrefetchGraph(trustedIndex)) : null;
 Task? assemblies = null;
 try { return LaunchManaged(); }
 catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
@@ -100,7 +102,7 @@ unsafe int LaunchManaged()
     var fxr = Marshal.PtrToStringAuto((nint)buffer)!;
     var dotnet = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(fxr)!, "..", "..", ".."));
     var app = Path.Combine(directory, "SharpDeps.Cli.dll");
-    if (OperatingSystem.IsLinux() && trustedIndex != null)
+    if (trustedIndex != null)
     {
         var runtime = Path.Combine(dotnet, "shared", "Microsoft.NETCore.App", Path.GetFileName(Path.GetDirectoryName(fxr))!);
         assemblies = Task.Run(() => PrefetchRuntime(runtime, directory));
@@ -125,7 +127,7 @@ unsafe int LaunchManaged()
             var handle = NativeLibrary.Load(fxr);
             var root = values[^4] = Marshal.StringToCoTaskMemAuto(dotnet);
             var path = values[^3] = Marshal.StringToCoTaskMemAuto(app);
-            if (!prefix.IsEmpty)
+            if (mcp)
             {
                 var type = values[^2] = Marshal.StringToCoTaskMemAuto("Program, SharpDeps.Cli");
                 var method = values[^1] = Marshal.StringToCoTaskMemAuto("ResumeMcp");
@@ -163,7 +165,7 @@ unsafe int Resume(nint host, nint* argv, nint root, nint path, nint type, nint m
         result = lookup(type, method, -1, 0, 0, &entry);
         if (result != 0) return result;
         fixed (byte* bytes = prefix.Span)
-            return ((delegate* unmanaged<nint*, int, byte*, int, int>)entry)(argv + 1, args.Length, bytes, prefix.Length);
+            return ((delegate* unmanaged<nint*, int, byte*, int, int, int>)entry)(argv + 1, args.Length, bytes, prefix.Length, modern ? 1 : 0);
     }
     finally { close(context); }
 }
@@ -180,7 +182,7 @@ static void ReserveDescriptorTable()
 
 static void PrefetchGraph(CliWorkspace workspace)
 {
-    ReserveDescriptorTable();
+    if (OperatingSystem.IsLinux()) ReserveDescriptorTable();
     var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
     using var reader = IndexReader.Open(workspace.IndexPath, uuid);
     using var command = reader.Command("""
@@ -193,25 +195,32 @@ static void PrefetchGraph(CliWorkspace workspace)
 
 static void PrefetchRuntime(string runtime, string directory)
 {
-    string[] framework = ["libhostpolicy.so", "Microsoft.NETCore.App.runtimeconfig.json", "Microsoft.NETCore.App.deps.json",
-        "libcoreclr.so", "System.Private.CoreLib.dll", "libcoreclrtraceptprovider.so", "libSystem.Native.so",
-        "libclrjit.so", "System.Console.dll", "System.Runtime.dll", "System.Runtime.InteropServices.dll",
+    var windows = OperatingSystem.IsWindows();
+    string[] framework = [windows ? "hostpolicy.dll" : "libhostpolicy.so", "Microsoft.NETCore.App.runtimeconfig.json", "Microsoft.NETCore.App.deps.json",
+        windows ? "coreclr.dll" : "libcoreclr.so", "System.Private.CoreLib.dll",
+        windows ? "clrjit.dll" : "libclrjit.so", "System.Console.dll", "System.Runtime.dll", "System.Runtime.InteropServices.dll",
         "System.Collections.dll", "System.Linq.dll", "System.Memory.dll", "System.Text.Json.dll", "System.IO.Pipelines.dll",
         "System.Data.Common.dll", "System.ComponentModel.TypeConverter.dll", "System.Text.RegularExpressions.dll",
-        "System.Text.Encodings.Web.dll", "System.Security.Cryptography.dll", "libSystem.Security.Cryptography.Native.OpenSsl.so",
+        "System.Text.Encodings.Web.dll", "System.Security.Cryptography.dll",
         "System.Diagnostics.Process.dll", "System.IO.Pipes.dll", "System.Net.Primitives.dll", "System.Net.Sockets.dll",
-        "System.Diagnostics.DiagnosticSource.dll"];
+        "System.Diagnostics.DiagnosticSource.dll", .. windows ? Array.Empty<string>() :
+            ["libcoreclrtraceptprovider.so", "libSystem.Native.so", "libSystem.Security.Cryptography.Native.OpenSsl.so"]];
     string[] tool = ["SharpDeps.Cli.runtimeconfig.json", "SharpDeps.Cli.deps.json", "SharpDeps.Cli.dll", "SharpDeps.Index.dll",
-        "SharpDeps.Mcp.dll", "libe_sqlite3.so", "Microsoft.Data.Sqlite.dll", "SQLitePCLRaw.core.dll",
+        "SharpDeps.Mcp.dll", windows ? "e_sqlite3.dll" : "libe_sqlite3.so", "Microsoft.Data.Sqlite.dll", "SQLitePCLRaw.core.dll",
         "SQLitePCLRaw.provider.e_sqlite3.dll", "SharpDeps.Analysis.Core.dll", "SharpDeps.Analysis.Markdown.dll",
         "Syntamark.dll", "SharpDeps.Analysis.Contracts.dll"];
-    Parallel.For(0, framework.Length + tool.Length, i =>
+    Parallel.For(0, framework.Length + tool.Length, new ParallelOptions { MaxDegreeOfParallelism = windows ? 2 : -1 }, i =>
     {
         const int willNeed = 3, block = 2 << 20;
         var path = i < framework.Length ? Path.Combine(runtime, framework[i]) : Path.Combine(directory, tool[i - framework.Length]);
         try
         {
             using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (windows)
+            {
+                RandomAccess.Read(file, stackalloc byte[4096], 0);
+                return;
+            }
             var length = Math.Min(RandomAccess.GetLength(file), 32L << 20);
             for (long offset = 0; offset < length; offset += block)
                 posix_fadvise(file, offset, block, willNeed);

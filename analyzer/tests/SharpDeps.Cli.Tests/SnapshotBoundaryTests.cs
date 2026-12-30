@@ -98,6 +98,27 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public void CompactEvidenceReferencesStayWithinTheCurrentResponse()
+    {
+        var analysis = new ImpactAnalysis([], [], [], TestContext.Current.CancellationToken);
+        var span = new EvidenceSpan("local", "App/Orders.cs", 1, 1, "net11.0", new string('a', 64));
+        var caller = new ImpactItem("calls", "App.Run", ResolutionKind.VerifiedStatic, span);
+        ImpactItem[] rows = [caller, caller with { EvidenceSpan = span with { StartLine = 2, EndLine = 2 } },
+            caller with { EvidenceSpan = span with { Repo = "other" } }];
+        JsonElement Page(int offset, bool compact) => JsonSerializer.SerializeToElement(
+            analysis.Pack(rows, false, 16000, offset, 3, new(), compact), CliApplication.Json);
+        var first = Page(0, true);
+        var repeated = first[1].GetProperty("evidenceSpan");
+        Assert.Equal(0, repeated.GetProperty("fileIndex").GetInt32());
+        Assert.Equal(0, repeated.GetProperty("keyIndex").GetInt32());
+        Assert.Equal(2, repeated.GetProperty("startLine").GetInt32());
+        Assert.False(repeated.TryGetProperty("filePath", out _));
+        Assert.False(repeated.TryGetProperty("canonicalKey", out _));
+        Assert.Equal(span.FilePath, first[2].GetProperty("evidenceSpan").GetProperty("filePath").GetString());
+        Assert.Equal(Page(0, false)[1].GetRawText(), Page(1, true)[0].GetRawText());
+    }
+
+    [Fact]
     public async Task SnapshotAnalysisPinsGenerationsAndKeepsWarningsOutsideTheBudget()
     {
         File.WriteAllText(AppSourcePath, "class App { public void Run(int x) { } public void Run(string x) { } }");

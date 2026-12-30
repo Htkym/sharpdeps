@@ -149,8 +149,26 @@ internal static class ProjectCache
     {
         if (edited != null && left.Extraction.Evidence.Where(Outside).SequenceEqual(right.Extraction.Evidence.Where(Outside)))
         {
-            left = left with { Extraction = left.Extraction with { Evidence = [] } };
-            right = right with { Extraction = right.Extraction with { Evidence = [] } };
+            var before = left.Extraction.Symbols;
+            var after = right.Extraction.Symbols;
+            var sharedContracts = ReferenceEquals(left.Contracts, right.Contracts);
+            left = Remaining(left, before, after);
+            right = Remaining(right, after, before);
+
+            Cached Remaining(Cached project, Symbols source, Symbols other) => project with
+            {
+                Contracts = sharedContracts ? null : project.Contracts,
+                Extraction = project.Extraction with
+                {
+                    Evidence = [],
+                    Symbols = new(Differing(source.Namespaces, other.Namespaces),
+                        Differing(source.Types, other.Types), Differing(source.Members, other.Members))
+                }
+            };
+
+            static T[] Differing<T>(T[] source, T[] other) where T : class =>
+                ReferenceEquals(source, other) ? [] : source.Length != other.Length ? source
+                    : source.Where((item, i) => !ReferenceEquals(item, other[i])).ToArray();
         }
         bool Outside(CollectedEvidence row) => row.Evidence.DocumentId != edited;
 

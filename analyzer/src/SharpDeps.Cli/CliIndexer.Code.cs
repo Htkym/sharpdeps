@@ -136,7 +136,7 @@ public static partial class CliIndexer
             var canCompile = warmed is null && !scoped && options.TargetFramework is null && SemanticEnvironment.SupportsThreadedBuild;
             using var localCompiler = canCompile && session == null ? new ProjectBuildRecipeCache() : null;
             var compiler = canCompile ? session?.Acquire(previous?.Graph.Generation ?? 0) ?? localCompiler : null;
-            compiler?.PrepareSdk(previous == null || previous.Files.Any(f => f.Kind == "razor"), token);
+            compiler?.PrepareSdk(token);
             var gitWorkspace = warmed == null && IsGitWorkspace(root);
             using var prepared = warmed is null && !gitWorkspace && !scoped
                 ? CliOutputDirectories.TryPrepare(root, semanticTarget, options, token) : null;

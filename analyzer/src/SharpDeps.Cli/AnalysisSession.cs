@@ -138,7 +138,8 @@ internal sealed class AnalysisSession(CliArguments host, CliWorkspace workspace)
             if (reusable && unresolved.Count == 0 && rows.Length <= 10000)
                 selection = new(query, tfm, project, [.. stamps], rows);
         }
-        var items = analysis.Pack(rows, command != "impact", budget, offset, options.Number("limit", int.MaxValue, 1, 10000), truncated);
+        var items = analysis.Pack(rows, command != "impact", budget, offset, options.Number("limit", int.MaxValue, 1, 10000),
+            truncated, compact: host.Command == "mcp" && command == "context_pack");
         var completenessReport = Complete();
         if (completenessReport.Retry != "ANALYSIS_GENERATION_CHANGED" && items.Count > 0 && truncated.ContainsKey("items"))
             completenessReport = completenessReport with { NextOffset = offset + items.Count, Retry = "Use offset with the same generations." };
