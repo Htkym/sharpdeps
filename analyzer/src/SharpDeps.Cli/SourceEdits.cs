@@ -147,7 +147,7 @@ public static partial class CliIndexer
         PackageCheck[] headers, CancellationToken token)
     {
         var packages = snapshot.StoredPackageBodies.ToDictionary(b => b.SourceId);
-        foreach (var header in headers)
+        CliPackageSource.ForEach(headers, token, header =>
         {
             foreach (var input in header.Packages)
             {
@@ -158,7 +158,7 @@ public static partial class CliIndexer
                 if (binding.EvidenceHash != input.EvidenceHash || binding.Text != body || binding.CompilationOffset != input.Offset)
                     throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
             }
-        }
+        });
         VerifyMembership(options, plan, snapshot.ExternalInputs, token);
     }
 }

@@ -98,7 +98,13 @@ public sealed class PackageSourceTests
                   <ItemGroup><PackageReference Include="Fixture" Version="1.0.0" /></ItemGroup>
                 </Project>
                 """);
-            const string source = "public class RestoredFromArchive { }";
+            const string source = """
+                [System.Runtime.CompilerServices.CompilerGenerated]
+                public class RestoredFromArchive
+                {
+                    static RestoredFromArchive() { _ = new System.Collections.Generic.List<int> { 1, 2 }; }
+                }
+                """;
             using (var zip = ZipFile.Open(Path.Combine(feed, "Fixture.1.0.0.nupkg"), ZipArchiveMode.Create))
             {
                 Write("Fixture.nuspec", "<package><metadata><id>Fixture</id><version>1.0.0</version><authors>Test</authors><description>Source</description></metadata></package>");
@@ -113,9 +119,12 @@ public sealed class PackageSourceTests
             }
             await OracleProcess.ExecuteAsync(root, ["restore", "App.csproj", "--source", feed, "-p:NuGetAudit=false"], token, cache);
             await OracleProcess.ExecuteAsync(root,
-                [typeof(CliIndexer).Assembly.Location, "sync", "--trusted", "--root", root, "--json", "--quiet"], token, cache);
+                [typeof(CliIndexer).Assembly.Location, "sync", "--trusted", "--root", root, "--require-complete", "--json", "--quiet"], token, cache);
             using var reader = IndexReader.Open(Path.Combine(root, ".sharpdeps", "index.sqlite"), CliWorkspaceState.Open(root, false).WorkspaceUuid);
-            Assert.Equal(source, Assert.Single(reader.Snapshot(token).StoredPackageBodies).Body);
+            var saved = reader.Snapshot(token);
+            Assert.Equal(source, Assert.Single(saved.StoredPackageBodies).Body);
+            var ctor = Assert.Single(saved.Graph.Nodes, node => node.Name == ".cctor");
+            Assert.Contains(saved.Graph.Edges, edge => edge.SourceNodeId == ctor.Id && edge.Kind == "constructs");
         }
         finally { dir.Delete(true); }
     }

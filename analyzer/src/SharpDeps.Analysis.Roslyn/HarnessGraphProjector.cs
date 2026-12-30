@@ -12,17 +12,14 @@ public sealed record HarnessProjectVariant(string Key, string ProjectId, string 
         Configuration, Platform, RuntimeIdentifier);
 }
 
-internal sealed class MemberIdentityCollisionException(HarnessProjectVariant project, IndexedMember first, IndexedMember second)
+internal sealed class MemberIdentityCollisionException(HarnessProjectVariant project, IndexedMember first, IndexedMember second,
+    IReadOnlyDictionary<string, IndexedType> types)
     : ArgumentException("A legacy member ID collides with a different declaration.", "index")
 {
     public string Project { get; } = project.Name;
     public string TargetFramework { get; } = project.TargetFramework;
-    public string FirstDeclaration { get; } = Describe(first);
-    public string SecondDeclaration { get; } = Describe(second);
-
-    private static string Describe(IndexedMember member) => member.Declarations.FirstOrDefault() is { } site
-        ? $"{member.Name} ({Path.GetFileName(site.RelativePath)}:{site.StartLine + 1})"
-        : member.Name;
+    internal (string Type, IndexedMember Member)[] Declarations { get; } =
+        [(types[first.TypeId].FullName, first), (types.GetValueOrDefault(second.TypeId)?.FullName ?? "", second)];
 }
 
 /// <summary>Pure projection of the existing Roslyn collection; no file reads, UUID allocation or host activation.</summary>
@@ -111,7 +108,7 @@ public static class HarnessGraphProjector
             {
                 if (group.FirstOrDefault(m => m.ProjectVariantId != member.ProjectVariantId || m.TypeId != member.TypeId
                     || m.DocumentationId != member.DocumentationId || m.Signature != member.Signature || m.Kind != member.Kind) is { } conflict)
-                    throw new MemberIdentityCollisionException(projects.First(p => p.Key == type.ProjectVariantId), member, conflict);
+                    throw new MemberIdentityCollisionException(projects.First(p => p.Key == type.ProjectVariantId), member, conflict, typesById);
                 declarations = group.SelectMany(m => m.HarnessDeclarations ?? m.Declarations).Distinct().ToArray();
             }
             AddSymbol(member.Id, member.ProjectVariantId, HarnessNodeKind.Member, member.Name, signature,
@@ -190,11 +187,11 @@ public static class HarnessGraphProjector
             var name = mapping.Route!;
             if (routes.ContainsKey(name)) continue;
             var project = ProjectFor(mapping.SourceVariantId);
-            var id = HarnessIdentity.LogicalSymbolId(workspaceUuid, project.ProjectId, "route", name);
+            var id = HarnessIdentity.LogicalSymbolId(workspaceId, project.ProjectId, "route", name);
             var location = EvidenceLocation(mapping.Evidence);
             nodes.Add(id, new(id, HarnessNodeKind.Route, name, project.ProjectId, location, name, "route"));
             var variant = project.Id;
-            var occurrenceId = HarnessIdentity.SymbolOccurrenceId(workspaceUuid, id, variant);
+            var occurrenceId = HarnessIdentity.SymbolOccurrenceId(workspaceId, id, variant);
             var occurrence = new HarnessSymbolOccurrence(occurrenceId, id, variant, location, [location]);
             occurrences.Add(occurrenceId, occurrence);
             routes.Add(name, occurrence);
@@ -525,7 +522,7 @@ public static class HarnessGraphProjector
                 HarnessNodeKind.Type => "type",
                 _ => symbolKind!
             };
-            var logicalId = HarnessIdentity.LogicalSymbolId(workspaceUuid, project.ProjectId, identityKind, signature);
+            var logicalId = HarnessIdentity.LogicalSymbolId(workspaceId, project.ProjectId, identityKind, signature);
             var locations = declarations.Count == 1 ? Array.AsReadOnly(new[] { Location(declarations[0]) })
                 : Freeze(declarations.Select(Location).Distinct()
                     .OrderByDescending(l => documents[l.SourceId].RelativePath.EndsWith(".razor", StringComparison.OrdinalIgnoreCase))
@@ -537,7 +534,7 @@ public static class HarnessGraphProjector
             if (nodes.TryGetValue(logicalId, out var prior) && prior with { Outline = outline } != node)
                 throw new ArgumentException("Logical declaration metadata differs across variants.", nameof(index));
             nodes[logicalId] = node;
-            var id = HarnessIdentity.SymbolOccurrenceId(workspaceUuid, logicalId, project.Id);
+            var id = HarnessIdentity.SymbolOccurrenceId(workspaceId, logicalId, project.Id);
             var occurrence = new HarnessSymbolOccurrence(id, logicalId, project.Id, location, locations);
             occurrences.Add(id, occurrence);
             symbols.Add(legacyId, occurrence);
@@ -557,7 +554,7 @@ public static class HarnessGraphProjector
             var id = symbol.LegacyMemberId is null ? typeId
                 : HarnessIdentity.ExternalSymbolId(workspaceUuid, symbol.AssemblyIdentity, symbol.Kind, symbol.CanonicalSignature);
             var variant = variants[key].Id;
-            var occurrenceId = HarnessIdentity.SymbolOccurrenceId(workspaceUuid, id, variant);
+            var occurrenceId = HarnessIdentity.SymbolOccurrenceId(workspaceId, id, variant);
             var site = new HarnessSymbolOccurrence(occurrenceId, id, variant, null);
             part.External.Add((key, symbol), (typeId, site));
             return site;

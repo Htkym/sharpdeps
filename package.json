@@ -72,6 +72,18 @@
         "category": "SharpDeps"
       },
       {
+        "command": "sharpdeps.showEvidence",
+        "title": "Show Change Evidence",
+        "category": "SharpDeps",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "sharpdeps.compareSnapshots",
+        "title": "Compare Snapshots or Target Frameworks",
+        "category": "SharpDeps",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
         "command": "sharpdeps.showTypeDependencies",
         "title": "Show Type Dependencies (cursor)",
         "category": "SharpDeps"
@@ -98,6 +110,13 @@
       }
     ],
     "menus": {
+      "editor/context": [
+        {
+          "command": "sharpdeps.showEvidence",
+          "when": "isWorkspaceTrusted && resourceScheme == file && (editorLangId == csharp || editorLangId == markdown)",
+          "group": "navigation@9"
+        }
+      ],
       "explorer/context": [
         {
           "command": "sharpdeps.showDependencyMap",

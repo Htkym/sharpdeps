@@ -167,11 +167,11 @@ public static partial class CliIndexer
             if (markdownReader is not null)
             {
                 var offeredPlan = options.Plan!;
-                var changed = offeredPlan.Changed.ToHashSet(StringComparer.Ordinal);
+                deltaPaths = offeredPlan.Changed.ToHashSet(StringComparer.Ordinal);
                 var queries = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var path in offeredPlan.Inputs)
                 {
-                    if (!IsMarkdown(path) || !changed.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
+                    if (!IsMarkdown(path) || !deltaPaths.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
                         continue;
                     var input = await Capture(path, "markdown");
                     enterStage("markdown-extraction");
@@ -179,7 +179,7 @@ public static partial class CliIndexer
                     coldDocuments.Add(input.File.SourceId, prepared);
                     queries.UnionWith(Lookup(prepared));
                 }
-                previous = markdownReader.ForMarkdown(queries, linked, changed, token);
+                previous = markdownReader.ForMarkdown(queries, linked, deltaPaths, token);
                 if (previous.Graph.Generation != offeredPlan.Generation)
                     throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
             }
@@ -201,7 +201,7 @@ public static partial class CliIndexer
                 throw new CliIndexException("INDEX_REBUILD_REQUIRED", "Run sharpdeps sync to update the Markdown index.");
             TrackedKey = plan?.TrackedKey;
             if (markdownOnly) syncMode = "markdown-delta";
-            deltaPaths = (plan?.Changed ?? []).ToHashSet(StringComparer.Ordinal);
+            if (markdownReader == null) deltaPaths = (plan?.Changed ?? []).ToHashSet(StringComparer.Ordinal);
             var optionsHash = markdownOnly ? previous!.OptionsHash : IncrementalSyncPlanner.OptionsHash(options, root, target);
             Dictionary<string, SearchSymbol> classification;
             HarnessGraphEnvelope graph;
@@ -209,19 +209,47 @@ public static partial class CliIndexer
             Dictionary<string, int> diagnostics;
             var savedSearch = new Dictionary<string, IndexSearchText>();
             var retainedDocuments = new List<IndexDocumentIdentity>();
-            IndexFile[] retainedFiles = [];
+            IReadOnlyList<IndexFile> retainedFiles = [];
             var directories = new Dictionary<string, long>(PathComparer);
             if (markdownOnly)
             {
                 var saved = previous!;
                 recipes = saved.Projects;
                 external = saved.ExternalInputs;
-                retainedFiles = saved.Files.Where(f => !f.Deleted && !deltaPaths.Contains(f.RelativePath)).ToArray();
-                ReserveBytes(retainedFiles.Sum(f => f.ByteLength));
-                foreach (var path in plan!.Inputs.Where(CliIndexer.IsMarkdown))
-                    if (deltaPaths.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
-                        await Capture(path, "markdown");
-                var removedSources = saved.Files.Where(f => deltaPaths.Contains(f.RelativePath)).Select(f => f.SourceId).ToHashSet();
+                var removedSources = new HashSet<string>(StringComparer.Ordinal);
+                var retained = new List<IndexFile>(saved.Files.Count);
+                long retainedBytes = 0;
+                var unchanged = 0;
+                foreach (var file in saved.Files)
+                {
+                    if (deltaPaths.Contains(file.RelativePath))
+                    {
+                        removedSources.Add(file.SourceId);
+                        if (!file.Deleted && manifest.TryGetValue(file.RelativePath, out var input) &&
+                            input.File.ContentHash == file.ContentHash) unchanged++;
+                    }
+                    else if (!file.Deleted)
+                    {
+                        retained.Add(file);
+                        retainedBytes = checked(retainedBytes + file.ByteLength);
+                    }
+                }
+                if (plan!.VerifyChanges != null && unchanged == deltaPaths.Count)
+                    return new(saved, () =>
+                    {
+                        IndexPaths.VerifyInputs(root, manifest.Values.Select(x => x.File).ToArray(), publicationToken);
+                        VerifyMembership(options, plan, external, publicationToken);
+                    }) { SyncMode = "noop" };
+                retainedFiles = retained;
+                ReserveBytes(retainedBytes);
+                if (markdownReader == null)
+                {
+                    foreach (var path in plan!.Inputs.Where(CliIndexer.IsMarkdown))
+                        if (deltaPaths.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
+                            await Capture(path, "markdown");
+                }
+                else
+                    foreach (var input in manifest.Values) RejectLinks(input.AbsolutePath);
                 graph = SemanticGraph(saved.Graph, snapshotId, generation, removedSources);
                 if (saved.Partition?.Retained.Count > 0) graph = graph with { Markdown = saved.Graph.Markdown };
                 retainedDocuments.AddRange(saved.Documents.Where(d => !deltaPaths.Contains(d.RelativePath)));
@@ -397,7 +425,7 @@ public static partial class CliIndexer
                 identities.OrderBy(d => d.RelativePath, StringComparer.Ordinal).ToArray(), search, generatedBodies, packageBodies)
             {
                 EditProofs = EditProofs,
-                CallerHints = EncodedCallerHints,
+                CallerHints = markdownOnly ? previous!.CallerHints : EncodedCallerHints,
                 BundleRoots = bundleRoots.OrderByDescending(path => path.Length).ToArray(),
                 ProjectedRelations = semanticEdges,
                 TrackedKey = TrackedKey,

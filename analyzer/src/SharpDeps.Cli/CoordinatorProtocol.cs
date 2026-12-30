@@ -28,8 +28,6 @@ internal sealed record CoordinatorReply(int Protocol, Guid Instance, string Requ
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false, MaxDepth = 8)]
 [JsonSerializable(typeof(CoordinatorOwner))]
-[JsonSerializable(typeof(CoordinatorRequest))]
-[JsonSerializable(typeof(CoordinatorReply))]
 internal partial class CoordinatorJson : JsonSerializerContext;
 
 internal static class CoordinatorProtocol
@@ -75,6 +73,9 @@ internal static class CoordinatorProtocol
 
     internal static CoordinatorOwner? Discover(string root, string indexPath, Guid uuid)
         => ReadOwner(MetadataPath(indexPath), root, indexPath, uuid);
+
+    internal static bool Released(string root, string indexPath, Guid uuid)
+        => ReadOwner(MetadataPath(indexPath) + ".released", root, indexPath, uuid) != null;
 
     private static CoordinatorOwner? ReadOwner(string path, string root, string indexPath, Guid uuid)
     {

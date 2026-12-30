@@ -7,6 +7,24 @@ internal sealed partial class CliArguments
 {
     internal string GraphTool => Command switch { "sync" => "status", "check" or "check-docs" => "check_docs", _ => Command };
 
+    internal static CliArguments Comparison(JsonElement input)
+    {
+        var mode = input.GetProperty("mode").GetString()!;
+        var args = new List<string> { mode == "change_impact" ? "impact" : mode, "--json" };
+        foreach (var field in input.EnumerateObject())
+        {
+            if (field.Name == "mode") continue;
+            if (field.Name == "edgeKinds")
+            {
+                foreach (var edge in field.Value.EnumerateArray()) args.AddRange(["--edge-kind", edge.GetString()!]);
+                continue;
+            }
+            args.Add(field.Name == "maxChars" ? "--max-chars" : "--" + field.Name);
+            args.Add(field.Value.ToString());
+        }
+        return Parse([.. args]);
+    }
+
     internal JsonElement GraphRequest()
     {
         var input = new Dictionary<string, object>();
@@ -19,7 +37,8 @@ internal sealed partial class CliArguments
         else if (Get("symbol") is { } symbol) input["symbol"] = symbol;
         if (Many("checks") is { } checks)
             input["checks"] = checks.SelectMany(value => value.Split(',', StringSplitOptions.TrimEntries));
-        else if (Command == "check") input["checks"] = new[] { "docs", "cycles", "di", "routes" };
+        else if (Command == "check" && !Has("policy")) input["checks"] = new[] { "docs", "cycles", "di", "routes" };
+        if (Get("policy") is { } path) input["policy"] = path;
         foreach (var (option, property) in new[] { ("scope", "scope"),
             ("path-prefix", "pathPrefix"), ("direction", "direction"), ("to", "to") })
             if (Get(option) is { } value) input[property] = value;
@@ -51,10 +70,11 @@ public static partial class CliApplication
             using var session = new IndexToolSession(workspace.IndexPath, workspace.OverlayPath);
             var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var pending = new Lazy<Task<CliCoordinator?>>(() => Task.Run(() => StartMcpOwner(host, workspace, session, listening), token));
+            var analysis = new Lazy<AnalysisSession>(() => new(host, workspace));
             try
             {
                 await using var adapter = new McpQueryAdapter((tool, input, ct) =>
-                    CallAsync(host, workspace, tool, input, ct, session, pending));
+                    CallAsync(host, workspace, tool, input, ct, session, pending, analysis));
                 if (!host.Has("trusted") || !File.Exists(workspace.IndexPath))
                     return await McpHost.RunAsync(adapter, token, prefix);
                 var preparation = Task.Run(async () =>
@@ -75,6 +95,7 @@ public static partial class CliApplication
             }
             finally
             {
+                if (analysis.IsValueCreated) analysis.Value.Dispose();
                 if (pending.IsValueCreated && await pending.Value is { } owner) await owner.DisposeAsync();
             }
         }
@@ -111,11 +132,24 @@ public static partial class CliApplication
             try { owner = new CliCoordinator(writer, queries: session); }
             catch { writer.Dispose(); throw; }
             listening.SetResult();
-            if (writer.CanReadSnapshot) owner.StartWatch(WithWorkspace(update, writer.WorkspaceUuid), WatchResync);
+            owner.StartWatch(WithWorkspace(update, writer.WorkspaceUuid), WatchResync);
             return owner;
         }
         catch (CliFailure error) when (error.Code is "TARGET_INVALID" or "TARGET_AMBIGUOUS") { return null; }
         catch (IndexStoreException error) when (error.Code is "INDEX_BUSY" or "INDEX_NO_SNAPSHOT") { return null; }
+    }
+
+    private static async Task PrepareFirstImpactAsync(CliArguments host, CliWorkspace workspace, IndexToolSession session,
+        Guid id, CancellationToken token)
+    {
+        try
+        {
+            if (session.Prepare(id, token, warmup: true) is not { } symbol) return;
+            await using var adapter = new McpQueryAdapter((tool, input, ct) => CallAsync(host, workspace, tool, input, ct, session));
+            await McpHost.PrepareImpactAsync(adapter, symbol, token);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        { PhaseMetrics.Decision("query.prepare", "deferred"); }
     }
 
     private static CoordinatorUpdate McpSelection(CliWorkspace workspace, bool full)
@@ -125,18 +159,20 @@ public static partial class CliApplication
         return update with { Full = full };
     }
 
-    private static async Task<string> UpdateResidentAsync(CliCoordinator owner, CliWorkspace workspace,
-        bool full, CancellationToken token)
+    private static async Task<string> UpdateResidentAsync(CliArguments host, CliCoordinator owner, CliWorkspace workspace,
+        bool full, CancellationToken token, IndexToolSession? session = null)
     {
         var update = WithWorkspace(McpSelection(workspace, full), owner.Owner.WorkspaceUuid);
         var reply = await owner.UpdateAsync(update, "mcp", token);
         if (reply.ErrorCode is { } code) throw new CliFailure(code, ExitFor(code));
-        if (owner.Watch == null) owner.StartWatch(update with { Full = false }, WatchResync);
+        if (reply.Result?.UpdateMode == "tier2-full" && session != null)
+            await PrepareFirstImpactAsync(host, workspace, session, owner.Owner.WorkspaceUuid, token);
         return SyncText(reply.Result!);
     }
 
     internal static async Task<(string Text, bool Error)> CallAsync(CliArguments host, CliWorkspace workspace,
-        string tool, JsonElement input, CancellationToken token, IndexToolSession? session = null, Lazy<Task<CliCoordinator?>>? pending = null)
+        string tool, JsonElement input, CancellationToken token, IndexToolSession? session = null, Lazy<Task<CliCoordinator?>>? pending = null,
+        Lazy<AnalysisSession>? analysis = null)
     {
         try
         {
@@ -149,7 +185,7 @@ public static partial class CliApplication
                 {
                     var full = input.TryGetProperty("full", out var value) && value.GetBoolean();
                     if (pending != null && await pending.Value is { } writer)
-                        return (await UpdateResidentAsync(writer, workspace, full, token), false);
+                        return (await UpdateResidentAsync(host, writer, workspace, full, token, session), false);
                     using var output = new StringWriter();
                     var exit = await RunAsync(["sync", "--root", workspace.Root,
                         .. workspace.WorktreeReadonly ? Array.Empty<string>() : new[] { "--index", workspace.IndexPath },
@@ -158,11 +194,24 @@ public static partial class CliApplication
                 }
             }
             var trusted = host.Has("trusted");
+            if (tool == "relations" && input.TryGetProperty("mode", out var mode) &&
+                mode.GetString() is "context_pack" or "change_impact" or "diff")
+            {
+                var query = CliArguments.Comparison(input);
+                if (analysis != null) return (analysis.Value.Run(query, token), false);
+                using var single = new AnalysisSession(host, workspace);
+                return (single.Run(query, token), false);
+            }
+            if (tool == "check_docs" && input.TryGetProperty("policy", out var policy))
+            {
+                var report = PolicyChecks.Run(workspace, policy.GetString()!, trusted, token);
+                return (report.Render(true), report.ExitCode == 4);
+            }
             if (trusted && !workspace.WorktreeReadonly && (tool == "check_docs"
                 || tool == "locate" && input.TryGetProperty("scope", out var scope) && scope.GetString() == "docs"))
             {
                 if (pending?.IsValueCreated == true && await pending.Value is { } owner)
-                    await UpdateResidentAsync(owner, workspace, false, token);
+                    await UpdateResidentAsync(host, owner, workspace, false, token);
                 else await IncrementalSyncPlanner.SyncMarkdownAsync(workspace.Root, workspace.IndexPath, token);
             }
             var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;

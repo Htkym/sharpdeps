@@ -26,6 +26,23 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task ABodyEditCannotLeaveARenamedLocalInTheSavedGraph()
+    {
+        const string source = "class App { public int Use() { int Old() => 1; return Old(); } }";
+        File.WriteAllText(AppSourcePath, source);
+        using var writer = await RestoreAndOpenWriterAsync();
+        await PublishInitialAsync(writer, token);
+        using var executor = new CoordinatorExecutor(writer);
+        File.WriteAllText(AppSourcePath, source.Replace("Old", "New"));
+        await PublishOnceAsync(writer, executor);
+        using var reader = OpenReader(token);
+        var graph = reader.Snapshot(token).Graph;
+        Assert.DoesNotContain(graph.Nodes, n => n.Name == "Use.Old");
+        var local = Assert.Single(graph.Nodes, n => n.Name == "Use.New");
+        Assert.Contains(graph.Edges, e => e.Kind == "calls" && e.TargetNodeId == local.Id);
+    }
+
+    [Fact]
     public async Task SameWidthEditRefreshesValidationInterceptorLocations()
     {
         var app = Path.Combine(Root, "App", "App.cs");
@@ -57,6 +74,16 @@ public sealed partial class IncrementalSyncTests
             => snapshot.StoredGeneratedBodies.Single(b => b.Body.Contains("InterceptsLocation")).Body;
         Assert.NotEqual(Interceptor(initial.Snapshot), Interceptor(cold.Snapshot));
         Assert.Equal(Interceptor(cold.Snapshot), Interceptor(reader.Snapshot(token)));
+        var impact = await Analyze("impact", "App.Setup", "--edge-kind", "intercepted_by");
+        var replacement = Assert.Single(impact.GetProperty("items").EnumerateArray(),
+            i => i.GetProperty("kind").GetString() == "intercepted_by");
+        Assert.Equal("GeneratedMapped", replacement.GetProperty("resolutionKind").GetString());
+        var api = replacement.GetProperty("evidenceSpan").GetProperty("canonicalKey").GetString()!;
+        var reverse = await Analyze("context-pack", api, "--edge-kind", "intercepted_by");
+        var site = Assert.Single(reverse.GetProperty("items").EnumerateArray(),
+            i => i.GetProperty("kind").GetString() == "intercepted_by");
+        Assert.Equal("App.Setup", site.GetProperty("symbol").GetString());
+        Assert.Contains("services.AddValidation()", site.GetProperty("text").GetString());
     }
 
     [Fact]

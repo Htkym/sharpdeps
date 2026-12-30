@@ -195,11 +195,12 @@ internal sealed record ProjectBuildRecipe(ProjectVariantInfo Variant, string Ass
 internal sealed partial class ProjectBuildRecipeCache : IDisposable
 {
     private readonly ConcurrentDictionary<string, Lazy<GeneratorLoader>> loaders = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, PortableExecutableReference> metadata;
+    private readonly ConcurrentDictionary<(string Path, long WriteTicks, long Length), Lazy<PortableExecutableReference>> metadata;
+    private readonly ConcurrentDictionary<string, PortableExecutableReference> pinned = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ProjectState> states = new();
     private readonly ConcurrentDictionary<string, Compilation> references = new();
 
-    internal ProjectBuildRecipeCache() => metadata = new(StringComparer.Ordinal);
+    internal ProjectBuildRecipeCache() => metadata = new();
     private ProjectBuildRecipeCache(ProjectBuildRecipeCache source) => metadata = source.metadata;
 
     internal ProjectBuildRecipeCache ShareMetadata() => new(this);
@@ -484,14 +485,34 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
     {
         var dependencies = Reachable(graph[owner], graph);
         var pending = new HashSet<string>(dependencies) { owner };
-        var built = new ConcurrentDictionary<string, Compilation>();
-        foreach (var wave in BuildOrder(graph, pending))
-            Parallel.ForEach(wave, new ParallelOptions { CancellationToken = token }, key =>
-                built[key] = FromSaved(graph[key], DirectReferences(graph[key], built), savedGenerated, token));
+        var built = RestoreDeclarations(graph, pending, savedGenerated, token);
         var compilation = ((CSharpCompilation)built[owner]).AddReferences(Closure(graph[owner], graph, dependencies)
             .Except(graph[owner].ProjectReferences.Select(r => r.Path))
             .Select(id => built[id].ToMetadataReference()));
         return WithDiagnosticOptions(compilation, graph[owner], token, out _);
+    }
+
+    internal IReadOnlyDictionary<string, Compilation> RestoreDeclarations(IReadOnlyDictionary<string, ProjectBuildRecipe> graph,
+        HashSet<string> pending, Func<string, GeneratedSourceDocumentInfo[]> savedGenerated, CancellationToken token,
+        IReadOnlyDictionary<string, string>? packageSources = null)
+    {
+        var built = new ConcurrentDictionary<string, Compilation>();
+        foreach (var wave in BuildOrder(graph, pending))
+            Parallel.ForEach(wave, new ParallelOptions { CancellationToken = token }, key =>
+            {
+                var recipe = graph[key];
+                var packages = packageSources == null ? [] : recipe.Sources.Where(packageSources.ContainsKey).ToArray();
+                if (packages.Length > 0) recipe = recipe with { Sources = recipe.Sources.Except(packages).ToArray() };
+                var source = FromSaved(recipe, DirectReferences(recipe, built), savedGenerated, token);
+                if (packages.Length > 0)
+                {
+                    var parse = recipe.ParseOptions().WithFeatures(recipe.Settings?.Features);
+                    source = source.AddSyntaxTrees(packages.Select(path =>
+                        CSharpSyntaxTree.ParseText(packageSources![path], parse, path, Encoding.UTF8, token)));
+                }
+                built[key] = source;
+            });
+        return built;
     }
 
     internal static bool BodyOnly(ProjectBuildRecipe recipe, ProjectVariantInfo current, Compilation compilation,
@@ -569,7 +590,18 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
     }
 
     private PortableExecutableReference Reference(string path) =>
-        metadata.GetOrAdd(path, static p => MetadataReference.CreateFromFile(p));
+        pinned.GetOrAdd(path, static (p, pool) =>
+        {
+            var file = new FileInfo(p);
+            return pool.GetOrAdd((p, file.LastWriteTimeUtc.Ticks, file.Length), static stamp =>
+                new(() => MetadataReference.CreateFromFile(stamp.Path))).Value;
+        }, metadata);
+
+    private void ClearMetadata()
+    {
+        pinned.Clear();
+        metadata.Clear();
+    }
 
     private CSharpCompilation CreateCompilation(ProjectBuildRecipe recipe, CancellationToken token, out CSharpParseOptions parseOptions)
     {

@@ -76,6 +76,12 @@ knowledge-compiler などで作った Open Knowledge Format（OKF）v0.3 のノ�
 
 AI に調査を依頼するときは、根拠となるファイル名と行番号、索引の鮮度、結果の省略の有無も尋ねてください。`dirty-remapped` は宣言の位置を現在のファイルで確認した印です。呼び出し元は前回の同期時点の情報です。[引数と制限](docs/mcp.ja.md#照会の例)
 
+## 変更の影響をまとめて調べる
+
+`sharpdeps context-pack IDraftService.SaveAsync --trusted` で、宣言、実装、呼び出し元と未解決の範囲を一度に確認できます。MCP では `relations` に `{"mode":"context_pack","symbol":"IDraftService.SaveAsync"}` を渡します。
+
+[変更の影響を調べる](docs/changes.ja.md) では、保存した世代の比較、フレームワークごとの差分、パッケージの更新で影響を受ける利用箇所、コード例と禁止依存の検査を扱います。
+
 ## CLI で下書き保存の処理を追う
 
 内容を確認した SharpDeps のリポジトリで、PowerShell または POSIX シェルから実行します。`--root` を指定して、サンプル用の索引をリポジトリ全体の索引と分けます。

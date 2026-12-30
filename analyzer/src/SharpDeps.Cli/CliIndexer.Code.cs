@@ -658,6 +658,8 @@ public static partial class CliIndexer
                 coverageDiagnostic = CliIndexDiagnostics.Incomplete(loaded.Report, variants, graph.Diagnostics ?? [],
                     diagnosticExamples, extractions, symbols.Documents);
             diagnostics = (graph.Diagnostics ?? []).ToDictionary(d => d.Code, d => d.Count, StringComparer.Ordinal);
+            var dataReads = extractions.Values.Sum(e => e.Stats.ProvenDataReads);
+            if (dataReads > 0) diagnostics["cli.provenAnonymousDataReads"] = dataReads;
             diagnostics["cli.configurationInventoryUnverified"] = 1;
             diagnostics["cli.semanticVariantsLoaded"] = inputs.Length;
             if (warmed is not null)

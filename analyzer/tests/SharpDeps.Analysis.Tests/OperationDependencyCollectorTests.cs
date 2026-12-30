@@ -1,4 +1,6 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace SharpDeps.Analysis.Tests;
 
@@ -58,6 +60,108 @@ public sealed class OperationDependencyCollectorTests
                 parallel.Declarations.Select(e => e.Evidence).OrderBy(e => e.Id));
         }
         return new Collected(index, result.Evidence, result.Stats);
+    }
+
+    [Theory]
+    [InlineData("", 2)]
+    [InlineData("var alias = rows; alias.Clear();", 0)]
+    [InlineData("rows[0] = new object();", 0)]
+    [InlineData("rows.Add(new { Value = 7 });", 0)]
+    [InlineData("Publish(rows);", 0)]
+    [InlineData("var escaped = from n in new[] { 0 }.AsQueryable() select rows.Select(x => (int)0).ToArray();", 0)]
+    [InlineData("Publish(report);", 0)]
+    [InlineData("System.Linq.Expressions.Expression<System.Func<string>> use = () => JsonSerializer.Serialize(report, new JsonSerializerOptions());", 0)]
+    [InlineData("_ = JsonSerializer.Serialize<Sink<object>>(report, new JsonSerializerOptions());", 0)]
+    [InlineData("System.Action callback = () => Publish(rows); callback();", 0)]
+    public void DynamicDataReadsRequireOneClosedAnonymousShape(string mutation, int proven)
+    {
+        var code = $$"""
+            using System.Collections.Generic;
+            using System.Linq;
+            using System.Text.Json;
+            class Sample
+            {
+                class Sink<T> { public static implicit operator Sink<T>(T value) { Publish(value); return new(); } }
+                static void Publish(object data) { }
+                public static long[] Read()
+                {
+                    var rows = new List<object>();
+                    rows.Add(new { Value = 3L });
+                    var report = new { Id = 0, Entries = rows };
+                    {{mutation}}
+                    _ = JsonSerializer.Serialize(report, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true });
+                    foreach (var item in rows) _ = (long)((dynamic)item).Value;
+                    return rows.Select(item => (long)((dynamic)item).Value).ToArray();
+                }
+            }
+            """;
+        using var sources = new TestSources();
+        var (input, registry, symbols, _) = sources.Analyze([("Sample.cs", code)]);
+        var resolver = new SymbolResolver(new Dictionary<string, IReadOnlyDictionary<string, string>>
+        {
+            [input.VariantId] = new Dictionary<string, string> { ["Sample"] = input.VariantId }
+        }) { ErrorFreeVariants = new HashSet<string> { input.VariantId } };
+        var facts = new OperationDependencyCollector(resolver, registry, symbols, ProfileHash)
+            .CollectProject(input, TestContext.Current.CancellationToken);
+        Assert.Equal(proven, facts.Stats.ProvenDataReads);
+        Assert.Equal(2 - proven, facts.Stats.DynamicReferences);
+    }
+
+    [Fact]
+    public void AnInterceptedSerializerCannotProveTheElementTypeOfAnAnonymousProjection()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var options = CSharpParseOptions.Default.WithFeatures([new("InterceptorsNamespaces", "Hooks")]);
+        var tree = CSharpSyntaxTree.ParseText("""
+            using System.Collections.Generic;
+            using System.Linq;
+            using System.Text.Json;
+            class Sample
+            {
+                int[] Values()
+                {
+                    var data = new List<object>();
+                    data.Add(new { Count = 3 });
+                    var wrapper = new { Data = data };
+                    _ = JsonSerializer.Serialize(wrapper, new JsonSerializerOptions());
+                    return data.Select(row => (int)((dynamic)row).Count).ToArray();
+                }
+            }
+            """, options, "Sample.cs", cancellationToken: token);
+        var compilation = TestSources.Compile([tree]);
+        var invocation = tree.GetRoot(token).DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Single(node => node.Expression.ToString() == "JsonSerializer.Serialize");
+#pragma warning disable RSEXPERIMENTAL002
+        var site = compilation.GetSemanticModel(tree).GetInterceptableLocation(invocation, token)!;
+        var replacement = CSharpSyntaxTree.ParseText($$"""
+            namespace System.Runtime.CompilerServices
+            {
+                [System.AttributeUsage(System.AttributeTargets.Method)]
+                file class InterceptsLocationAttribute(int version, string data) : System.Attribute {}
+            }
+            namespace Hooks
+            {
+                static class Serializer
+                {
+                    {{site.GetInterceptsLocationAttributeSyntax()}}
+                    public static string Serialize<T>(T input, System.Text.Json.JsonSerializerOptions options)
+                    {
+                        dynamic value = input;
+                        value.Data[0] = new object();
+                        return "";
+                    }
+                }
+            }
+            """, options, "Interceptor.cs", cancellationToken: token);
+        var mapped = compilation.AddSyntaxTrees(replacement);
+        var model = mapped.GetSemanticModel(tree);
+        Assert.NotNull(model.GetInterceptorMethod(invocation, token));
+#pragma warning restore RSEXPERIMENTAL002
+        Assert.DoesNotContain(mapped.GetDiagnostics(token), d => d.Severity == DiagnosticSeverity.Error);
+        var access = tree.GetRoot(token).DescendantNodes().OfType<MemberAccessExpressionSyntax>()
+            .Single(node => node.Name.Identifier.ValueText == "Count");
+        var operation = Assert.IsAssignableFrom<IDynamicMemberReferenceOperation>(model.GetOperation(access, token));
+        Assert.False(AnonymousDataRead.Proven(operation, model, token));
     }
 
     [Fact]
@@ -756,8 +860,8 @@ public sealed class OperationDependencyCollectorTests
             Assert.Equal(owner.Id, entry.CanonicalSourceMemberId);
             Assert.Equal("roslyn-operation", entry.Producer);
         });
-        var localCall = Assert.Single(collected.From("Service", "calls"), entry => !entry.TargetIsExternal && entry.Evidence.TargetMemberId is not null
-            && !collected.Index.Members.Any(member => member.Id == entry.Evidence.TargetMemberId));
+        var localMember = Assert.Single(collected.Index.Members, member => member.Name == "Run.Local");
+        var localCall = Assert.Single(collected.From("Service", "calls"), entry => entry.CanonicalTargetMemberId == localMember.Id);
         Assert.Equal(owner.Id, localCall.CanonicalSourceMemberId);
         Assert.Equal(localCall.Evidence.TargetMemberId, localCall.CanonicalTargetMemberId);
         Assert.NotEqual(owner.Id, localCall.CanonicalTargetMemberId);

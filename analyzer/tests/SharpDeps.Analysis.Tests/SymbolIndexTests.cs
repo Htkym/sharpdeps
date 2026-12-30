@@ -49,6 +49,27 @@ public sealed class SymbolIndexTests
     }
 
     [Fact]
+    public void DisambiguatesTopLevelAndNestedLocalFunctionsInsideExpressionBodies()
+    {
+        var index = BuildFromSource(("Program.cs", """
+            int Compute() => 0;
+            System.Console.WriteLine(Compute());
+            class C
+            {
+                System.Func<int> Factory() => () => { int Compute() => 1; return Compute(); };
+                class Nested
+                {
+                    int Run() { int Compute() => 2; return Compute(); }
+                }
+            }
+            """));
+        var locals = index.Members.Where(m => m.Name.EndsWith(".Compute", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(3, locals.Select(m => m.Id).Distinct().Count());
+        Assert.Equal(3, locals.Select(m => m.TypeId).Distinct().Count());
+        Assert.Equal(3, locals.Length);
+    }
+
+    [Fact]
     public void MergesPartialDeclarationsIntoOneTypeWithSeveralLocations()
     {
         const string definition = "namespace Sample;\n\npublic sealed partial class PartialThing\n{\n    public string First { get; set; } = string.Empty;\n    partial void Update(ref int value);\n}\n";
@@ -251,6 +272,13 @@ public sealed class SymbolIndexTests
         var excluded = SymbolIndexBuilder.Build(unregistered, inputs, token);
         Assert.DoesNotContain(excluded.Types, entry => entry.Name == "GeneratedType");
         Assert.DoesNotContain(excluded.Members, entry => entry.Name == "Run");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, bytes);
+        var saved = sources.Registry();
+        var physical = saved.Register(path);
+        var captured = SymbolIndexBuilder.Build(saved, inputs, token);
+        Assert.Equal(physical.Id, Assert.Single(Assert.Single(captured.Types, t => t.Name == "GeneratedType").Declarations).DocumentId);
     }
 
     [Fact]

@@ -38,6 +38,8 @@ public static class IndexSnapshotValidator
             Require(rest[range] is not ("" or "." or ".."), invalid);
     }
 
+    private static readonly System.Buffers.SearchValues<char> Printable = System.Buffers.SearchValues.Create(
+        Enumerable.Range(' ', '~' - ' ' + 1).Select(i => (char)i).ToArray());
     private static readonly System.Buffers.SearchValues<char> Hex = System.Buffers.SearchValues.Create("0123456789abcdef");
 
     public static void ValidateHash(string hash)
@@ -144,7 +146,7 @@ public static class IndexSnapshotValidator
             Require(nodes.TryGetValue(occurrence.LogicalSymbolId, out var logical) && IsSymbol(logical.Kind),
                 "Occurrence logical symbol does not exist.");
             Require(variants.TryGetValue(occurrence.VariantId, out var variant), "Occurrence variant does not exist.");
-            Require(occurrence.Id == HarnessIdentity.SymbolOccurrenceId(workspace, occurrence.LogicalSymbolId, occurrence.VariantId),
+            Require(occurrence.Id == HarnessIdentity.SymbolOccurrenceId(graph.WorkspaceId, occurrence.LogicalSymbolId, occurrence.VariantId),
                 "Occurrence identity does not match its logical symbol and variant.");
             if (logical.Kind != NodeKind.ExternalSymbol)
                 Require(owners[logical.Id].Project == variant.ProjectId, "Occurrence variant belongs to another project.");
@@ -518,7 +520,7 @@ public static class IndexSnapshotValidator
             throw InvalidSnapshot(label + " must be nonempty and owner-normalized.");
     }
 
-    private static bool PrintableAscii(string value) => !value.AsSpan().ContainsAnyExceptInRange(' ', '~');
+    private static bool PrintableAscii(string value) => !value.AsSpan().ContainsAnyExcept(Printable);
 
     internal static bool ContainsControlCharacters(ReadOnlySpan<char> value)
         => value.ContainsAnyInRange('\0', '\u001f') || value.ContainsAnyInRange('\u007f', '\u009f');

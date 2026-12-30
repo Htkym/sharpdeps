@@ -2,6 +2,11 @@ namespace SharpDeps.Cli;
 
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization;
+
+[JsonSerializable(typeof(CoordinatorRequest))]
+[JsonSerializable(typeof(CoordinatorReply))]
+internal partial class CoordinatorJson;
 
 internal sealed partial record CoordinatorUpdate
 {
@@ -33,6 +38,27 @@ internal sealed class CoordinatorExecutor(IndexWriter writer) : IDisposable
     private readonly MarkdownPreparedCache preparedCache = new();
     private readonly CliSemanticSession semanticSession = new();
     internal CliSemanticSession SemanticSession => semanticSession;
+
+    internal async Task PrepareDocumentsAsync(CliIndexOptions options, CancellationToken token)
+    {
+        try
+        {
+            using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+            if (reader.RequiresMarkdownUpgrade || reader.Files(token).FirstOrDefault(f =>
+                f is { Kind: "markdown", Deleted: false, ByteLength: > 0 and <= 65536 }) is not { } file) return;
+            var path = CliPaths.InRoot(options.Root, file.RelativePath);
+            var plan = new SyncPlan(reader.Generation, [path], [file.RelativePath], false);
+            using var candidate = preparedCache.BeginUpdate();
+            var build = await CliIndexer.BuildDocumentsAsync(options with { Plan = plan, AllowSemanticReuse = true }, reader, token, candidate);
+            if (build.Snapshot.Files.Any(f => f.RelativePath == file.RelativePath && f.ContentHash == file.ContentHash))
+                candidate.Adopt();
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            PhaseMetrics.Decision("markdown.preparation", "deferred");
+        }
+    }
+
     public void Dispose()
     {
         try

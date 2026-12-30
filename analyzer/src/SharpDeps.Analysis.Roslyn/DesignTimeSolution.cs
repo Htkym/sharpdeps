@@ -44,7 +44,7 @@ internal static class DesignTimeSolution
     }
 
     internal static Evaluation? TryEvaluate(IReadOnlyDictionary<string, string> properties, string path,
-        CancellationToken token, Func<string, string>? validatePath = null)
+        CancellationToken token, Func<string, string>? validatePath = null, ProjectCollection.ProjectAddedEventHandler? capture = null)
     {
         ProjectCollection? collection = null;
         try
@@ -69,6 +69,7 @@ internal static class DesignTimeSolution
             if (!single) globals["SolutionDir"] = Path.GetDirectoryName(path) + Path.DirectorySeparatorChar;
             if (validatePath is not null) paths = paths.Select(validatePath).ToArray();
             var current = collection = new ProjectCollection(globals);
+            if (capture != null) current.ProjectAdded += capture;
             var context = EvaluationContext.Create(EvaluationContext.SharingPolicy.Shared);
             var indices = paths.Select((file, index) => (file, index)).ToDictionary(p => p.file, p => p.index, PathComparer);
             var projects = new ProjectInstance[paths.Length];
@@ -88,6 +89,7 @@ internal static class DesignTimeSolution
                 { ProjectCollection = current, GlobalProperties = globals, EvaluationContext = context });
                 durations[i] = Stopwatch.GetElapsedTime(start);
             });
+            if (capture != null) current.ProjectAdded -= capture;
             if (projects.Any(p => !p.GetPropertyValue("UsingMicrosoftNETSdk").Equals("true", StringComparison.OrdinalIgnoreCase)
                 || p.GetPropertyValue("TargetFramework").Length == 0 || p.GetPropertyValue("TargetFrameworks").Length > 0
                 || p.GetPropertyValue("TargetFrameworkIdentifier") is not (".NETCoreApp" or ".NETStandard")

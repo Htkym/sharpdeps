@@ -1,5 +1,10 @@
 # SharpDeps 2.2 の検索
 
+- 信頼済みの索引で宣言と影響をまとめて調べるときは `relations` に `{"mode":"context_pack","symbol":"OrderStore.Save"}` を渡す。シンボル、ルート、ファイル、見出し、または手元の `locate` で取得した `#ID` を指定できる。抜粋が不要な場合は `change_impact` を使う。両モードでは `depth` と `direction` を省く。オーバーロードは候補の `canonicalKey` で選ぶ。
+- HTTP から SignalR までたどるときは、クライアントを起点に `"edgeKinds":["calls_endpoint","maps_route","uses_hub_context"]` を指定する。追加照会の前に、結果内のハブ宣言とルートを確認する。
+- 生成された Interceptor を調べるときは上記のどちらかのモードで `"edgeKinds":["intercepted_by"]` を指定する。`history` と `scope` の組や `trace` ファイルは明示された場合のみ使い、観測サンプル数と静的な呼び出しを区別する。
+- `generations` と `completeness` を先に確認する。未解析、対象外、鮮度、打ち切りを区別し、候補を確定した呼び出しと混同しない。続きは `nextOffset` を `offset` に渡す。世代が変わったら最初から照会する。
+- 世代の差分は `relations` に `{"mode":"diff","from":"before"}`、対象フレームワークの比較は `{"mode":"diff","tfm":"net10.0..net11.0"}` を渡す。横断照会はホストが登録した別名だけを `repos` に指定する。文書と禁止依存の検査は `check_docs` に `{"policy":"rules.json"}` だけを渡す。
 - 名前が分からない場合は grep より先に `locate` を使う。日本語の用語やルート、ファイル名から文書と C# の宣言をたどる。`#ID` は同じ世代でのみ使う。
 - 名前や ID が分かる場合は `inspect` に 8 件まで渡せる。実装と DI 登録は `impl_bridge`、インターフェイス経由の呼び出しは `calls_via_interface` で確認する。残りの実装は `relations` に `edgeKinds:["implements"]` を指定して調べる。
 - 保存後に未同期の C# を調べるには、信頼済みの環境で `inspect` に `{"queries":["OrderStore.Save"],"includeDiagnostics":true}` を渡す。`dirty_diagnostics` にエラー、警告、呼び出し先の増減が表示される。呼び出し元の確認には再同期が必要。

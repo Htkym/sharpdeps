@@ -88,7 +88,8 @@ public sealed partial class IndexWriter : IDisposable
             }
             var started = ProcessStartUtc().ToString("o");
             lease.SetLength(0);
-            System.Text.Json.JsonSerializer.Serialize(lease, new IndexWriterOwner(Environment.ProcessId, started, root, path, schemaVersion), LeaseJson.Default.IndexWriterOwner);
+            lease.Write(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                new IndexWriterOwner(Environment.ProcessId, started, root, path, schemaVersion), LeaseJson.Default.IndexWriterOwner));
             lease.Flush();
             var connection = Connect(path, workspace, existing, schemaVersion);
             return new IndexWriter(root,path,workspaceUuid,lease,connection,schemaVersion) { Created = !existing, LeaseStartUtc = started, Archive = archive };

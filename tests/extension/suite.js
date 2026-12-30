@@ -100,6 +100,8 @@ exports.run = async function () {
     if (scenario === 'trust') {
       assert(!vscode.workspace.isTrusted);
       await vscode.commands.executeCommand('sharpdeps.updateSavedIndex');
+      await vscode.commands.executeCommand('sharpdeps.showEvidence');
+      await vscode.commands.executeCommand('sharpdeps.compareSnapshots');
       assert.equal(api.getCurrentSnapshot(), undefined);
       assert(!fs.existsSync(path.join(root, '.sharpdeps')));
       assert(!fs.existsSync(path.join(root, 'obj')));
@@ -107,6 +109,11 @@ exports.run = async function () {
       return;
     }
     assert(vscode.workspace.isTrusted);
+    if (installed)
+      fs.writeFileSync(
+        path.join(root, 'Expressions.cs'),
+        'using System.Text.RegularExpressions; public static partial class Expressions { [GeneratedRegex("x")] public static partial Regex Pattern(); }'
+      );
     await invoke(['restore', 'Input.csproj', '--verbosity', 'quiet']);
     const sync = async () =>
       JSON.parse(
@@ -284,6 +291,29 @@ exports.run = async function () {
       .toBe(true);
     assert.equal(api.getCurrentSnapshot().generation, next.epoch);
     record('marks the saved generation stale and refreshes after a CLI change', next.epoch);
+    if (installed) {
+      const command = vscode.commands.executeCommand('sharpdeps.showEvidence');
+      const picker = frame.page().locator('.quick-input-widget:visible');
+      const input = picker.locator('input').first();
+      await input.fill('Expressions.Pattern');
+      await input.press('Enter');
+      await picker
+        .getByText(/Read-only preview/)
+        .first()
+        .click({ timeout: 15000 });
+      await command;
+      const generated = vscode.window.activeTextEditor;
+      assert.equal(generated?.document.uri.scheme, 'sharpdeps-generated');
+      assert.match(generated.document.uri.path, /RegexGenerator/);
+      assert.match(generated.document.getText(generated.selection), /Pattern/);
+      assert.equal(generated.document.isDirty, false);
+      assert.equal(api.getCurrentSnapshot().generation, next.epoch);
+      record('reveals the generated method in a virtual document from the same generation', {
+        path: generated.document.uri.path,
+        start: generated.selection.start,
+        end: generated.selection.end
+      });
+    }
   } catch (error) {
     results.push({
       name: 'shared index navigation',

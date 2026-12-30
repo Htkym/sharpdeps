@@ -58,6 +58,12 @@ The map starts with up to 60 projects and 200 edges. A read-only CLI process ser
 
 In a trusted workspace, open `vscode://htkym.sharpdeps/reveal?sid=142&mode=impact` or `vscode://htkym.sharpdeps/reveal?sid=142&to=305`. Replace the example IDs with IDs from the current index.
 
+## Open change evidence
+
+In a trusted workspace, select a symbol and run **SharpDeps: Show Change Evidence** from the Command Palette. Choose an overload by signature and framework. Select a location to open a local file verified against the same generation. Save edits before comparing them.
+
+Run **SharpDeps: Compare Snapshots or Target Frameworks** and enter a pair such as `net10.0..net11.0` or [saved labels](changes.md). Leave the second label blank for the current index. Choose a `Read-only preview` to open generated C# at the matching lines. SharpDeps checks the saved generation and the source hash and reads up to 2 MiB from the index. Historical locations show `View only`. In **Show Change Evidence**, choose **Show more results** to continue within the same generation.
+
 ## Coverage and freshness
 
 Counts describe the displayed results. **Partial** indicates incomplete index coverage. **Unverified** means that the displayed generation alone does not establish a match with the current files and build settings. If a change makes the view stale, save your edits and update the index. A refresh alone cannot include edits that have never been indexed.

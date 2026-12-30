@@ -2,7 +2,9 @@ namespace SharpDeps.Analysis.Roslyn.Symbols;
 
 public static class PublicApiHashBuilder
 {
-    private static readonly SymbolDisplayFormat Signature = new(
+    internal static readonly SymbolDisplayFormat Signature = Format(SymbolDisplayPropertyStyle.ShowReadWriteDescriptor);
+
+    internal static SymbolDisplayFormat Format(SymbolDisplayPropertyStyle style) => new(
         typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
         genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters | SymbolDisplayGenericsOptions.IncludeTypeConstraints
             | SymbolDisplayGenericsOptions.IncludeVariance,
@@ -11,7 +13,7 @@ public static class PublicApiHashBuilder
             | SymbolDisplayMemberOptions.IncludeConstantValue | SymbolDisplayMemberOptions.IncludeExplicitInterface,
         parameterOptions: SymbolIndexBuilder.SignatureParameters | SymbolDisplayParameterOptions.IncludeName
             | SymbolDisplayParameterOptions.IncludeDefaultValue | SymbolDisplayParameterOptions.IncludeExtensionThis,
-        propertyStyle: SymbolDisplayPropertyStyle.ShowReadWriteDescriptor,
+        propertyStyle: style,
         miscellaneousOptions: SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier
             | SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers);
 

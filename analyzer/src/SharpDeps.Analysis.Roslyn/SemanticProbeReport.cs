@@ -23,11 +23,11 @@ public sealed record SemanticVariantInfo(
     string ProjectPath,
     string? TargetFramework);
 
-internal sealed record DiagnosticSite(string Path, int Line)
+internal sealed record DiagnosticSite(string Path, int Line, string? Symbol = null)
 {
-    internal static DiagnosticSite? From(Location? location)
+    internal static DiagnosticSite? From(Location? location, string? symbol = null)
         => location is { IsInSource: true } && location.GetLineSpan() is { IsValid: true } span
-            ? new(span.Path, span.StartLinePosition.Line + 1) : null;
+            ? new(span.Path, span.StartLinePosition.Line + 1, symbol) : null;
 }
 
 public sealed record ProjectVariantInfo(

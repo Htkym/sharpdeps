@@ -27,7 +27,7 @@ internal static class GitDiffSeedExtractor
         var paths = new Dictionary<string,List<Hunk>>(StringComparer.Ordinal);
         string? path = null;
         Hunk? hunk = null;
-        foreach (var line in Git("diff","--relative","--unified=0","--no-color","--no-ext-diff","--no-textconv",
+        foreach (var line in Git(root, token, "diff","--relative","--unified=0","--no-color","--no-ext-diff","--no-textconv",
             "--no-renames","--src-prefix=a/","--dst-prefix=b/",reference,"--").Split('\n'))
         {
             token.ThrowIfCancellationRequested();
@@ -47,7 +47,7 @@ internal static class GitDiffSeedExtractor
             else if (hunk != null && line.StartsWith('-')) hunk.Before.Add(line[1..]);
             else if (hunk != null && line.StartsWith('+')) hunk.After.Add(line[1..]);
         }
-        foreach (var file in Git("ls-files","--others","--exclude-standard","-z","--",".").Split('\0',StringSplitOptions.RemoveEmptyEntries))
+        foreach (var file in Git(root, token, "ls-files","--others","--exclude-standard","-z","--",".").Split('\0',StringSplitOptions.RemoveEmptyEntries))
             if (CliIndexer.IsInput(file) && !file.Split('/').Any(part => part is ".sharpdeps" or "bin" or "obj"))
                 paths.TryAdd(file, []);
         var seeds = new SortedSet<int>();
@@ -132,34 +132,35 @@ internal static class GitDiffSeedExtractor
         }
         return new(seeds.ToArray(),cascade ? "cascade" : docs && paths.Count != 0 ? "docs-only" : "local",incomplete);
 
-        string Git(params string[] args)
+    }
+
+    internal static string Git(string root, CancellationToken token, params string[] args)
+    {
+        var start = new ProcessStartInfo(CliIndexer.GitExecutable(),
+            ["-c","core.quotepath=false","-c","core.fsmonitor=false","-c","diff.external=",..args])
         {
-            var start = new ProcessStartInfo(CliIndexer.GitExecutable(),
-                ["-c","core.quotepath=false","-c","core.fsmonitor=false","-c","diff.external=",..args])
+            WorkingDirectory = root, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StartDetached = true
+        };
+        using var process = Process.Start(start)!;
+        using var cancel = token.Register(() => { if (!process.HasExited) process.Kill(true); });
+        var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null,token);
+        var result = new StringBuilder();
+        var buffer = new char[16384];
+        while (process.StandardOutput.Read(buffer) is > 0 and var n)
+        {
+            if (result.Length + n > 32 * 1024 * 1024)
             {
-                WorkingDirectory = root, RedirectStandardOutput = true, RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8, StartDetached = true
-            };
-            using var process = Process.Start(start)!;
-            using var cancel = token.Register(() => { if (!process.HasExited) process.Kill(true); });
-            var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null,token);
-            var result = new StringBuilder();
-            var buffer = new char[16384];
-            while (process.StandardOutput.Read(buffer) is > 0 and var n)
-            {
-                if (result.Length + n > 32 * 1024 * 1024)
-                {
-                    process.Kill(true);
-                    throw new CliFailure("GIT_DIFF_TOO_LARGE", 4);
-                }
-                result.Append(buffer,0,n);
+                process.Kill(true);
+                throw new CliFailure("GIT_DIFF_TOO_LARGE", 4);
             }
-            process.WaitForExit();
-            errors.GetAwaiter().GetResult();
-            token.ThrowIfCancellationRequested();
-            if (process.ExitCode != 0) throw new CliFailure("GIT_DIFF_FAILED", 2);
-            return result.ToString();
+            result.Append(buffer,0,n);
         }
+        process.WaitForExit();
+        errors.GetAwaiter().GetResult();
+        token.ThrowIfCancellationRequested();
+        if (process.ExitCode != 0) throw new CliFailure("GIT_DIFF_FAILED", 2);
+        return result.ToString();
     }
 
     private static bool ApiChanged(string text, List<Hunk> changes, CancellationToken token)

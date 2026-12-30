@@ -4,6 +4,7 @@ internal sealed class CliFailure(string code, int exitCode) : Exception(code)
 {
     public string Code { get; } = code;
     public int ExitCode { get; } = exitCode;
+    internal JsonElement? Choices { get; init; }
 }
 
 internal sealed record CliWorkspaceState(int SchemaVersion, Guid WorkspaceUuid, string CursorKey)

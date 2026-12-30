@@ -76,6 +76,12 @@ For an Open Knowledge Format (OKF) v0.3 vault from knowledge-compiler, check exp
 
 Ask your agent to cite file names and lines, report index freshness and flag incomplete results. A `dirty-remapped` declaration has current source lines. Its callers still come from the saved index. [Tool arguments and limits](docs/mcp.md#query-tools)
 
+## Review a change
+
+Run `sharpdeps context-pack IDraftService.SaveAsync --trusted` for the declaration, implementation, callers and gaps in one request. Over MCP, call `relations` with `{"mode":"context_pack","symbol":"IDraftService.SaveAsync"}`.
+
+[Review a change](docs/changes.md) shows how to compare snapshots and frameworks, check package consumers, compile Markdown examples and flag new dependency violations.
+
 ## Reproduce the Blazor trace in the CLI
 
 From a trusted checkout of SharpDeps, run these commands in a POSIX shell or PowerShell. The explicit root keeps the sample index separate.

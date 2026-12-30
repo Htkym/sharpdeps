@@ -4,6 +4,12 @@ internal sealed class SnapshotEncoder(Stream output) : BinaryWriter(output, new 
 {
     private readonly Dictionary<string, int> strings = new(StringComparer.Ordinal);
 
+    internal void Reset()
+    {
+        BaseStream.SetLength(0);
+        strings.Clear();
+    }
+
     internal bool TryIntern(string value) => strings.TryAdd(value, strings.Count + 2);
 
     internal void Text(string? value)

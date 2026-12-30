@@ -16,6 +16,8 @@
 
 読み取り側はワークスペース、スナップショット、世代、解析範囲を検査してから、宣言・出現箇所・参照を表示します。マップの表示だけではプロジェクトを評価しません。未信頼のワークスペースでは同梱の CLI を使い、ワークスペースによる実行環境の上書きを無視します。
 
+信頼済みのワークスペースでは、`--trusted` で起動したプロセスに `GeneratedSource` と `generated/` で始まる相対パスを渡して生成コードを開けます。索引に保存された生成ファイルだけが対象です。応答の `generatedSource` は UTF-8 で 2 MiB までです。上限を超える場合は本文を返さず、`truncationReasons` に `GENERATED_SOURCE_TOO_LARGE` を入れます。拡張機能はワークスペース ID、スナップショット ID、世代と `contentHash` を照合し、読み取り専用の仮想文書で該当行を選択します。
+
 ## 更新と移動
 
 `SharpDeps: Update Saved Index` は解析対象と構成を確認し、共通の `sync` を呼び出します。`SharpDeps: Refresh Dependency Map` は確定済みの世代を読み直します。**Impact** では影響範囲とホップ数、**Shortest path** では 2 点間の経路、**Cycles** では循環依存を確認できます。

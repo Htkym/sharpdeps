@@ -5,6 +5,11 @@ description: Use SharpDeps to trace C# callers, Blazor components, DI registrati
 
 # SharpDeps 2.2
 
+- For source and impact together in a trusted index, call `relations` with `{"mode":"context_pack","symbol":"OrderStore.Save"}`. Pass a symbol, route, file, exact heading or a local `#ID` from `locate`. Use `change_impact` to omit excerpts. Omit `depth` and `direction` in both modes. Disambiguate overloads with the returned `canonicalKey`.
+- Trace HTTP to SignalR from the client with `"edgeKinds":["calls_endpoint","maps_route","uses_hub_context"]`. Check the returned hub declaration and route before requesting more source.
+- For generated interceptors, filter either mode with `"edgeKinds":["intercepted_by"]`. Only add `history` with `scope` or a `trace` file on explicit request. Keep observed samples separate from static calls.
+- Read `generations` and `completeness` first. Report stale inputs, gaps, exclusions and omissions. Keep candidates separate from confirmed callers. Pass `nextOffset` as `offset` for another page. Restart after a generation change.
+- Compare with `relations` using `{"mode":"diff","from":"before"}` or `{"mode":"diff","tfm":"net10.0..net11.0"}`. Use only registered aliases in `repos`. For examples and dependencies, call `check_docs` with `{"policy":"rules.json"}` alone.
 - Unknown name → start with `locate` before grep. Search Japanese terms, routes or filenames. Follow Markdown links to C# declarations. Reuse `#ID` only within its index epoch.
 - Known symbols → use `inspect` for up to eight names or IDs. Follow `impl_bridge` to registrations and `calls_via_interface` to indirect callers. For more implementations, use `relations` with `edgeKinds:["implements"]`.
 - Edited C# → in a trusted workspace, pass `{"queries":["OrderStore.Save"],"includeDiagnostics":true}` to `inspect`. Check `dirty_diagnostics` for errors, warnings and changes to outgoing calls on disk. Saved callers still need a sync.

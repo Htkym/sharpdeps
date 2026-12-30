@@ -11,13 +11,15 @@ internal static class CliOutputDirectories
     {
         if (!SemanticEnvironment.SupportsThreadedBuild || options.TargetFramework is not null) return null;
         var properties = Properties(options);
-        var evaluation = DesignTimeSolution.TryEvaluate(properties, target, token, path => CliPaths.InRoot(root, path));
+        var roots = new System.Collections.Concurrent.ConcurrentDictionary<string, ProjectRootElement>(DesignTimeSolution.PathComparer);
+        var evaluation = DesignTimeSolution.TryEvaluate(properties, target, token, path => CliPaths.InRoot(root, path),
+            (_, added) => roots[added.ProjectRootElement.FullPath] = added.ProjectRootElement);
         if (evaluation is null) return null;
         var keep = false;
         try
         {
             var additional = evaluation.Collection.GlobalProperties.Keys.Except(properties.Keys, StringComparer.OrdinalIgnoreCase).ToArray();
-            var files = new List<string>();
+            var files = new HashSet<string>(DesignTimeSolution.PathComparer);
             foreach (var project in evaluation.Projects)
             {
                 var sdk = Path.TrimEndingDirectorySeparator(project.GetPropertyValue("MSBuildToolsPath"));
@@ -31,12 +33,12 @@ internal static class CliOutputDirectories
                         || file.StartsWith(manifests + Path.DirectorySeparatorChar, comparison)
                         || file.StartsWith(packs + Path.DirectorySeparatorChar, comparison))
                         continue;
-                    var xml = ProjectRootElement.TryOpen(file, evaluation.Collection);
+                    if (!files.Add(file)) continue;
+                    var xml = roots.GetValueOrDefault(file) ?? ProjectRootElement.TryOpen(file, evaluation.Collection);
                     if (xml == null || xml.Targets.Count != 0 || xml.UsingTasks.Count != 0) return null;
                     var source = xml.RawXml;
                     if (additional.Any(name => source.Contains(name, StringComparison.OrdinalIgnoreCase)))
                         return null;
-                    files.Add(xml.FullPath);
                 }
             }
             evaluation.TrackInputs(files);

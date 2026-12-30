@@ -25,6 +25,7 @@ public sealed partial class CliTests
         Assert.Equal("net11.0", gap.GetProperty("targetFramework").GetString());
 
         Assert.Equal("Entry.cs", gap.GetProperty("file").GetString());
+        Assert.Equal("Run", gap.GetProperty("symbol").GetString());
         Assert.Equal(1, gap.GetProperty("line").GetInt32());
         var strict = await Run([.. args, "--require-complete"]);
         Assert.Equal(4, strict.Exit);
@@ -32,6 +33,7 @@ public sealed partial class CliTests
         Assert.DoesNotContain("dotnet restore", strict.Json);
         var detail = JsonElement.Parse(strict.Json).GetProperty("indexDiagnostic");
         Assert.Equal("graph-incomplete", detail.GetProperty("reason").GetString());
+        Assert.Equal("GRAPH_PROJECTION_INCOMPLETE", detail.GetProperty("category").GetString());
         Assert.Equal(gap.GetRawText(), Assert.Single(detail.GetProperty("causes").EnumerateArray()).GetRawText());
 
         File.WriteAllText(source, "#error PRIVATE_SOURCE_TEXT");
@@ -39,6 +41,7 @@ public sealed partial class CliTests
         Assert.Equal(4, failed.Exit);
         Assert.Contains("CS1029", failed.Json);
         Assert.Contains("compilation-errors", failed.Json);
+        Assert.Contains("COMPILE_ERRORS", failed.Json);
         Assert.DoesNotContain("PRIVATE_SOURCE_TEXT", failed.Json);
         Assert.DoesNotContain(Path.GetFileName(fixture.Root), failed.Json);
         using var current = IndexReader.Open(fixture.IndexPath, CliWorkspaceState.Open(fixture.Root, false).WorkspaceUuid, token);
@@ -73,6 +76,7 @@ public sealed partial class CliTests
         Assert.Equal(4, strict.Exit);
         Assert.Equal("CLI_RESTORE_REQUIRED", Code(strict.Json));
         Assert.Contains("restore-required", strict.Json);
+        Assert.Equal("RESTORE_REQUIRED", JsonElement.Parse(strict.Json).GetProperty("indexDiagnostic").GetProperty("category").GetString());
         var uuid = CliWorkspaceState.Open(fixture.Root,false).WorkspaceUuid;
         using (var saved = IndexReader.Open(fixture.IndexPath,uuid,token)) Assert.Equal(1,saved.Generation);
         await OracleProcess.ExecuteAsync(fixture.Root,["restore","Unrestored.csproj","-v:q"],token);

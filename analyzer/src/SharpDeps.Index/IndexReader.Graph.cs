@@ -53,6 +53,9 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
     internal sealed class Cache
     {
         internal readonly Dictionary<int,Symbol> Symbols = [];
+        internal ArrayBufferWriter<byte>? ImpactBuffer;
+        internal readonly Dictionary<string, int> ImpactSeeds = new(StringComparer.Ordinal);
+        internal readonly Dictionary<(string Query, string Scope, bool Tests, bool Impact), Symbol> Resolved = [];
         internal SavedQueryGraph? SavedGraph;
         internal CallerHints? Hints;
         private ImpactTargets.Ranked? impactTargets;
@@ -79,7 +82,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         {
             if (impactTargets != null) return impactTargets;
             var graph = Adjacency(reader,token);
-            return impactTargets = ImpactTargets.Read(reader, token).Rank(graph, token);
+            return impactTargets = ImpactTargets.ReadRanked(reader, graph, token);
         }
 
         internal (string Path, SourceFile? File) LastEdit;
@@ -148,7 +151,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                     throw new IndexStoreException("WORKSPACE_UNTRUSTED","Source access requires --trusted.");
                 foreach (var query in Terms(tool == "read" ? "targets" : "queries"))
                 {
-                    var symbol = Resolve(query);
+                    var symbol = Resolve(query, tool == "read");
                     var header = output.Length;
                     symbol = request.Trusted ? Source(symbol,tool == "read",bodies,max) : Summary(symbol);
                     output.Insert(header, $"# {symbol}{Environment.NewLine}");
@@ -277,12 +280,26 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
         }
     }
 
-    private Symbol Resolve(string query) => Find(query,2) switch
+    private Symbol Resolve(string query, bool read = false)
     {
-        [] => throw new IndexStoreException("SYMBOL_NOT_FOUND",$"No match for {query}. Use locate."),
-        [var symbol] => symbol,
-        var choices => throw new IndexStoreException("SYMBOL_AMBIGUOUS",$"Choose a #sid via locate: {choices[0]} or {choices[1]}")
-    };
+        token.ThrowIfCancellationRequested();
+        var key = (query, Text("scope", "all"), Flag("includeTests"), Text("mode") == "impact");
+        if (cache.Resolved.TryGetValue(key, out var resolved)) return resolved;
+        var found = Find(query, read ? 3 : 2);
+        if (read && found is [var first, var second] &&
+            (first.Kind, second.Kind) is ("document", "file") or ("file", "document") &&
+            first.Path == query.Replace('\\', '/') && second.Path == first.Path &&
+            first.StartLine == second.StartLine && first.EndLine == second.EndLine)
+            return first.Kind == "document" ? first : second;
+        resolved = found switch
+        {
+            [] => throw new IndexStoreException("SYMBOL_NOT_FOUND",$"No match for {query}. Use locate."),
+            [var symbol] => symbol,
+            var choices => throw new IndexStoreException("SYMBOL_AMBIGUOUS",$"Choose a #sid via locate: {choices[0]} or {choices[1]}")
+        };
+        if (cache.Resolved.Count >= 512) cache.Resolved.Clear();
+        return cache.Resolved[key] = resolved;
+    }
 
     private string Site(Edge edge)
     {
@@ -406,6 +423,22 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
 
     private static readonly string[] ImpactFields = ["affectedTests","affectedEndpoints","affectedDocs"];
 
+    private int ImpactSeed(string term)
+    {
+        token.ThrowIfCancellationRequested();
+        if (reader.HasOverlay || term.StartsWith('#') || Text("scope", "all") != "all") return Resolve(term).Sid;
+        if (cache.ImpactSeeds.TryGetValue(term, out var sid)) return sid;
+        using var exact = reader.Command("""
+            SELECT s.sid FROM symbols s JOIN all_files f USING(file_id) JOIN (
+                SELECT min(sid) AS sid FROM (SELECT sid FROM exact_catalog WHERE name=$q OR full_name=$q LIMIT 2)
+                HAVING count(*)=1
+            ) uniqueMatch ON s.sid=uniqueMatch.sid
+            """, ("$q", term.ToLowerInvariant()));
+        if (exact.ExecuteScalar() is not long id) return Resolve(term).Sid;
+        if (cache.ImpactSeeds.Count >= 512) cache.ImpactSeeds.Clear();
+        return cache.ImpactSeeds[term] = checked((int)id);
+    }
+
     private string Impact(long epoch, string mode)
     {
         var targets = cache.PrepareImpact(reader,token);
@@ -501,7 +534,8 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                 }
             }
         }
-        var result = new ArrayBufferWriter<byte>(2048);
+        var result = limit == 0 ? cache.ImpactBuffer ??= new(2048) : new ArrayBufferWriter<byte>(2048);
+        result.ResetWrittenCount();
         using (var writer = new Utf8JsonWriter(result))
         {
             writer.WriteStartObject();
@@ -544,7 +578,7 @@ internal sealed class GraphQuery(IndexReader reader, string root, QueryRequest r
                         SELECT sid FROM symbols WHERE file_id=$file UNION SELECT sid FROM symbol_partials WHERE file_id=$file
                         """, ("$file",fileId))) yield return sid;
                 }
-                else yield return Resolve(term).Sid;
+                else yield return ImpactSeed(term);
             }
         }
     }

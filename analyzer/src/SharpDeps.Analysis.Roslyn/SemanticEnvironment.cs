@@ -16,7 +16,7 @@ public static class SemanticEnvironment
     internal static string? RegisteredSdkPath => registeredInstance?.MSBuildPath;
     internal static string? RegisteredSdkVersion => registeredInstance?.Version.ToString();
 
-    internal static bool SupportsThreadedBuild => registeredInstance?.Version.Major >= 11;
+    internal static bool SupportsThreadedBuild => registeredInstance?.Version.Major >= 10;
 
     /// <summary>
     /// Locates and registers an MSBuild instance. Returns false with a reason when

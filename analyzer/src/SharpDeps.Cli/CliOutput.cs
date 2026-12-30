@@ -6,12 +6,12 @@ using SharpDeps.Mcp;
 
 public static partial class CliApplication
 {
-    private sealed record CliIssue(string Code, string Message);
+    private sealed record CliIssue(string Code, string Message, JsonElement? Choices = null);
     private sealed record CliReport(string ApiVersion, string? Command, string RequestId,
         CliIndexDiagnostic? IndexDiagnostic, CliIssue[] Errors);
 
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, GenerationMode = JsonSourceGenerationMode.Serialization)]
     [JsonSerializable(typeof(CliReport))]
     [JsonSerializable(typeof(CliIndexDiagnostic))]
     private partial class ReportJson : JsonSerializerContext;
@@ -20,11 +20,11 @@ public static partial class CliApplication
         CliArguments? options)
     {
         var (code, exit) = error is CliIndexException failure ? (failure.Code, failure.ExitCode) : GraphFailure(error);
-        var message = Message(code, error);
+        var message = Message(code, error, includeChoices: !args.Contains("--json"));
         var diagnostic = options?.Command == "sync" ? CliIndexDiagnostics.Get(error) : null;
         if (args.Contains("--json"))
             await stdout.WriteLineAsync(JsonSerializer.Serialize(new CliReport("1", options?.Command,
-                options?.RequestId ?? "cli", diagnostic, [new(code, message)]), ReportJson.Default.CliReport));
+                options?.RequestId ?? "cli", diagnostic, [new(code, message, (error as CliFailure)?.Choices)]), ReportJson.Default.CliReport));
         else await stdout.WriteLineAsync(message + Describe(diagnostic));
         return exit;
     }
@@ -39,11 +39,23 @@ public static partial class CliApplication
         return File.Exists(workspace.IndexPath) ? null : new("INDEX_MISSING", 3);
     }
 
-    internal static string Message(string code, Exception error) => code + (code switch
+    internal static string Message(string code, Exception error, bool includeChoices = true) => code + (code switch
     {
         "CLI_RESTORE_REQUIRED" => ": run dotnet restore for the selected target and retry sync.",
         "CLI_SEMANTIC_LOAD_INCOMPLETE" => ": " + Guidance(CliIndexDiagnostics.Get(error)),
         "CLI_MEMBER_ID_COLLISION" => ": two declarations have the same member identity.",
+        "SYMBOL_AMBIGUOUS" when error is CliFailure { Choices: { } choices } =>
+            ": select a canonicalKey or docId." + (includeChoices ? " " + choices.GetRawText() : ""),
+        "SYMBOL_NOT_FOUND" when error is CliFailure => ": use locate to check the symbol, project and target framework.",
+        "SNAPSHOT_NAME_INVALID" => ": use 1-64 ASCII letters, numbers, dots, hyphens or underscores. Start with a letter or number.",
+        "SNAPSHOT_ALREADY_EXISTS" => ": use a new label to preserve the saved generation.",
+        "SNAPSHOT_NOT_FOUND" => ": save a generation with sharpdeps snapshot <label> --trusted.",
+        "TFM_PAIR_REQUIRED" => ": use --tfm net10.0..net11.0 to compare two frameworks.",
+        "ANALYSIS_GENERATION_CHANGED" => ": an index changed during the query. Retry the request.",
+        "REPOSITORY_REQUIRED" or "REPOSITORY_REGISTRATION_INVALID" => ": register a consumer with --repo alias=absolute-directory.",
+        "TRACE_BUILD_MISMATCH" => ": the trace does not match the indexed commit, assembly and target framework.",
+        "HISTORY_RANGE_REQUIRED" => ": specify --history base..head and --scope directory in a Git checkout.",
+        "POLICY_INVALID" => ": check examples.project, examples.tfm, forbid rules and baseline keys in the policy JSON.",
         "WORKTREE_REQUIRES_LOCAL_INDEX" => ": use --local-index for an independent worktree index.",
         "INDEX_MISSING" => ": run sharpdeps sync --trusted in the workspace.",
         "WORKSPACE_UNTRUSTED" => ": use --trusted only for a trusted workspace.",

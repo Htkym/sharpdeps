@@ -22,7 +22,7 @@ internal sealed partial class ProjectBuildRecipeCache
             try { PrepareSdk(sdk, warmRazor, token); }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
-                metadata.Clear();
+                ClearMetadata();
                 PhaseMetrics.Decision("semantic.preparation", "unavailable");
             }
         });
@@ -133,7 +133,7 @@ internal sealed partial class ProjectBuildRecipeCache
             if (file.Exists && file.Length == size && file.LastWriteTimeUtc == write &&
                 (file.Attributes & FileAttributes.ReparsePoint) == 0) continue;
             sdkAnalyzers = null;
-            metadata.Clear();
+            ClearMetadata();
             break;
         }
     }

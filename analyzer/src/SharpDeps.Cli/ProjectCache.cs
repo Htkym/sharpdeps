@@ -6,7 +6,7 @@ using static CliProjectReuse;
 
 internal static class ProjectCache
 {
-    private const byte CurrentVersion = 16;
+    private const byte CurrentVersion = 17;
 
     internal sealed record Header(ProjectBuildRecipe Recipe, byte[] ApiHash, GeneratedSourceDocumentInfo[] Generated,
         CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages,
@@ -19,7 +19,7 @@ internal static class ProjectCache
     {
         using var reader = new SnapshotDecoder(bytes, token);
         var version = reader.ReadByte();
-        if (version is not (14 or 15 or CurrentVersion)) throw new InvalidDataException();
+        if (version is not (14 or 15 or 16 or CurrentVersion)) throw new InvalidDataException();
         if (reader.Read7BitEncodedInt() != 2)
             return Decode(bytes, token).Select(Header.From).ToArray();
         return [ReadHeader(reader, version)];
@@ -81,6 +81,7 @@ internal static class ProjectCache
                 w.Write7BitEncodedInt(t.Count);
                 w.Write7BitEncodedInt(t.Stats.BodiesScanned); w.Write7BitEncodedInt(t.Stats.UnresolvedOperations);
                 w.Write7BitEncodedInt(t.Stats.DynamicReferences); w.Write7BitEncodedInt(t.Stats.CandidateOnlySymbols);
+                w.Write7BitEncodedInt(t.Stats.ProvenDataReads);
                 if (w.Present(t.DeclarationHash)) w.Write(t.DeclarationHash!);
             });
             w.Text(op.Layout);
@@ -136,7 +137,7 @@ internal static class ProjectCache
         var restore = r.ReadBoolean() ? new CliPackageSource.RestorePaths(r.Required(), r.Required(), r.Text(), r.Text()) : null;
         var packages = r.RequiredItems(() => new PackageInput(r.Required(), r.Required(), r.Required(), Number()));
         var operations = r.ReadBoolean() ? new OperationPartition(r.Required(), r.RequiredItems(() =>
-            new OperationSlice(Number(), new(Number(), Number(), Number(), Number()),
+            new OperationSlice(Number(), new(Number(), Number(), Number(), Number()) { ProvenDataReads = version >= 17 ? Number() : 0 },
                 r.ReadBoolean() ? r.ReadBytes(32) : null)), r.Text()) : null;
         return new(recipe, api, generated, restore, packages, operations);
     }
@@ -146,6 +147,13 @@ internal static class ProjectCache
 
     internal static bool Same(Cached left, Cached right, string? edited = null)
     {
+        if (edited != null && left.Extraction.Evidence.Where(Outside).SequenceEqual(right.Extraction.Evidence.Where(Outside)))
+        {
+            left = left with { Extraction = left.Extraction with { Evidence = [] } };
+            right = right with { Extraction = right.Extraction with { Evidence = [] } };
+        }
+        bool Outside(CollectedEvidence row) => row.Evidence.DocumentId != edited;
+
         using var first = new MemoryStream();
         var expected = Encode([left], first, edited);
         using var second = new MemoryStream(expected.Length);
@@ -195,6 +203,7 @@ internal static class ProjectCache
             var stats = project.Extraction.Stats;
             w.Write(stats.BodiesScanned); w.Write(stats.UnresolvedOperations);
             w.Write(stats.DynamicReferences); w.Write(stats.CandidateOnlySymbols);
+            w.Write7BitEncodedInt(stats.ProvenDataReads);
             w.Items(project.Extraction.UnboundCalls, c =>
             {
                 w.Text(c.Name); w.Text(c.Path); w.Write7BitEncodedInt(c.Line); w.Write7BitEncodedInt(c.Column); w.Write(c.Dynamic); w.Write(c.Test);
@@ -277,7 +286,7 @@ internal static class ProjectCache
     {
         using var r = new SnapshotDecoder(bytes, token);
         var version = r.ReadByte();
-        if (version is not (14 or 15 or CurrentVersion)) throw new InvalidDataException();
+        if (version is not (14 or 15 or 16 or CurrentVersion)) throw new InvalidDataException();
         var endpoints = new List<Endpoint>();
         var projects = r.RequiredItems(() =>
         {
@@ -290,7 +299,8 @@ internal static class ProjectCache
                 r.Required(), r.Required(), r.Text(), N(), r.Required(), r.RequiredItems(Declaration), r.Text(), r.Items(Declaration)));
             var symbols = new Symbols(namespaces, types, members);
             var evidence = r.RequiredItems(Evidence);
-            var stats = new OperationCollectionStats(r.ReadInt32(), r.ReadInt32(), r.ReadInt32(), r.ReadInt32());
+            var stats = new OperationCollectionStats(r.ReadInt32(), r.ReadInt32(), r.ReadInt32(), r.ReadInt32())
+                { ProvenDataReads = version >= 17 ? N() : 0 };
             var calls = version < 16 ? [] : r.RequiredItems(() => new UnboundCall(r.Required(), r.Required(), N(), N(), r.ReadBoolean(), r.ReadBoolean()));
             return new Cached(header.Recipe, header.ApiHash, header.Generated,
                 new(symbols, evidence, stats, header.Operations) { UnboundCalls = calls }, header.RestorePaths, header.Packages);

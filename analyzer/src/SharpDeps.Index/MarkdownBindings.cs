@@ -56,11 +56,13 @@ internal static class MarkdownBindings
         var grouped = snapshot.Catalog.GroupBy(s => nodes[s.NodeId].Kind == HarnessNodeKind.Type)
             .SelectMany(group => group.Key ? group.OrderBy(s => s.ShortName.Length).ThenBy(s => s.ShortName, StringComparer.Ordinal)
                 : group.AsEnumerable());
+        using var block = new MemoryStream();
+        using var part = new SnapshotEncoder(block);
+        var filter = new byte[FilterSize];
         writer.Items(grouped.Chunk(GroupSize).ToArray(), group =>
         {
-            var filter = new byte[FilterSize];
-            using var block = new MemoryStream();
-            using var part = new SnapshotEncoder(block);
+            Array.Clear(filter);
+            part.Reset();
             part.Items(group, symbol =>
             {
                 token.ThrowIfCancellationRequested();

@@ -8,11 +8,7 @@ using System.Text.Json;
 public sealed partial class McpHost
 {
     internal const string Instructions = """
-        読み取り専用の環境でも、このサーバーから接続先のリポジトリを検索できます。
-        Search the repository directly with these tools, even when shell commands are unavailable or the working directory is empty.
-        Start with locate for keywords, paths, routes or documentation. Use inspect for known symbols and service registrations.
-        Pass a returned #ID to inspect, read or relations. Use read for source lines, check_docs for links and sync with checkOnly for freshness.
-        Cite repository-relative paths. Builds require permission.
+        Start with one relations(mode="context_pack",symbol=...) for a symbol, route, file, exact heading in any language or #ID from this epoch. An HTTP client alone includes handlers, SignalR hubs and routes. Cite repo-relative path:line as code. Use sync checkOnly for freshness. Ask before builds.
         """;
 
     private const string Modern = "2026-07-28";

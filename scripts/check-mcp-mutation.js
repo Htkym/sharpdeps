@@ -86,6 +86,54 @@ async function verifyIdleHost(executable, cwd) {
   }
 }
 
+function verifySdk10(executable, scratch, config) {
+  const cwd = path.join(scratch, 'sdk10');
+  fs.mkdirSync(cwd);
+  const options = { cwd, encoding: 'utf8', windowsHide: true, timeout: 60000 };
+  if (!/^10\.0\.\d+ /m.test(execFileSync('dotnet', ['--list-sdks'], options))) return;
+  fs.writeFileSync(
+    path.join(cwd, 'global.json'),
+    JSON.stringify({ sdk: { version: '10.0.100', rollForward: 'latestFeature' } })
+  );
+  fs.copyFileSync(config, path.join(cwd, 'NuGet.Config'));
+  const project =
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>';
+  fs.mkdirSync(path.join(cwd, 'Module'));
+  fs.mkdirSync(path.join(cwd, 'Service'));
+  fs.writeFileSync(
+    path.join(cwd, 'App.slnx'),
+    '<Solution><Project Path="Module/Module.csproj" /><Project Path="Service/Service.csproj" /></Solution>'
+  );
+  fs.writeFileSync(path.join(cwd, 'Module/Module.csproj'), project + '</Project>');
+  fs.writeFileSync(
+    path.join(cwd, 'Module/Entry.cs'),
+    'using System.Text.RegularExpressions; public static partial class Entry { [GeneratedRegex("item")] public static partial Regex Try(); }'
+  );
+  fs.writeFileSync(
+    path.join(cwd, 'Service/Query.cs'),
+    'public class Query { public bool Check(string value) => Entry.Try().IsMatch(value); }'
+  );
+  for (const target of ['', '<Target Name="CustomBuild" />']) {
+    fs.writeFileSync(
+      path.join(cwd, 'Service/Service.csproj'),
+      project +
+        '<ItemGroup><ProjectReference Include="../Module/Module.csproj"/></ItemGroup>' +
+        target +
+        '</Project>'
+    );
+    execFileSync('dotnet', ['restore', 'App.slnx'], options);
+    const run = (...args) =>
+      JSON.parse(
+        execFileSync(executable, [...args, '--root', cwd, '--trusted', '--json'], options)
+      );
+    assert.equal(run('sync', '--full', '--require-complete').coverage, 'CompleteWithinScope');
+    const { items } = run('context-pack', 'Entry.Try');
+    assert.ok(items.some((i) => i.kind === 'generated' && i.symbol === 'Entry.Try'));
+    assert.ok(items.some((i) => i.kind === 'calls' && i.symbol === 'Query.Check'));
+  }
+  return execFileSync('dotnet', ['--version'], options).trim();
+}
+
 async function verify(executable, scratch) {
   const root = path.join(scratch, 'workspace 日本語');
   fs.mkdirSync(root);
@@ -194,12 +242,21 @@ async function verify(executable, scratch) {
     assert.ok(!fs.existsSync(path.join(root, '.sharpdeps')), 'Discovery created an index');
     const cold = text(await request('tools/call', { name: 'sync', arguments: {} }));
     assert.match(cold, /tier2-full/);
+    const firstStart = performance.now();
+    const firstImpact = await request('tools/call', {
+      name: 'relations',
+      arguments: { mode: 'impact', symbol: 'Service.Value' }
+    });
+    const firstImpactMs = performance.now() - firstStart;
+    const impact = JSON.parse(text(firstImpact));
+    assert.deepEqual(impact.seeds, ['Service.Value']);
     const baseline = text(
       await request('tools/call', { name: 'locate', arguments: { queries: ['Service'] } })
     );
     assert.match(baseline, /Service\.cs:1/);
     const indexed = cli('sync', '--check');
     assert.equal(indexed.freshness, 'fresh');
+    assert.equal(impact.epoch, indexed.epoch);
     const fromMcp = cli('locate', 'Service');
     assert.equal(fromMcp.epoch, indexed.epoch);
     assert.equal(fromMcp.text, baseline);
@@ -294,6 +351,34 @@ async function verify(executable, scratch) {
       const payload = text(await request('tools/call', { name, arguments: args }));
       assert.equal(payload, result.text, 'Installed CLI and MCP differ for ' + name);
     }
+    const context = cli('context-pack', 'Installed.Lookup', '--trusted');
+    assert.ok(
+      context.items.some((item) => item.kind === 'declaration' && item.text.includes('Lookup'))
+    );
+    assert.ok(context.items.some((item) => item.resolutionKind === 'HeuristicCandidate'));
+    assert.ok(context.completeness.partialReasons.some((s) => s.includes('dynamicReferences')));
+    const pack = await request('tools/call', {
+      name: 'relations',
+      arguments: { mode: 'context_pack', symbol: 'Installed.Lookup' }
+    });
+    assert.deepEqual(JSON.parse(text(pack)), context);
+    const snapshot = cli('snapshot', 'before', '--trusted');
+    assert.equal(snapshot.snapshotId, updated.snapshotId);
+    const comparison = await request('tools/call', {
+      name: 'relations',
+      arguments: { mode: 'diff', from: 'before' }
+    });
+    assert.deepEqual(JSON.parse(text(comparison)).changes, []);
+    const policy = '.sharpdeps/policy.json';
+    fs.writeFileSync(
+      path.join(root, policy),
+      JSON.stringify({ examples: { project: 'App.csproj', tfm: 'net11.0' } })
+    );
+    const findings = await request('tools/call', { name: 'check_docs', arguments: { policy } });
+    assert.equal(findings.isError, true);
+    const report = JSON.parse(findings.content[0].text);
+    assert.equal(report.exitCode, 4);
+    assert.ok(report.completeness.partialReasons.includes('code-incomplete'));
     const checked = cli('sync', '--check');
     assert.equal(checked.freshness, 'fresh');
     assert.equal(checked.snapshotId, updated.snapshotId);
@@ -312,8 +397,10 @@ async function verify(executable, scratch) {
     }
     const freshIdleRss = await verifyIdleHost(executable, root);
     return {
+      sdk10: verifySdk10(executable, scratch, path.join(root, 'NuGet.Config')),
       initializeMs,
       toolsListMs,
+      firstImpactMs,
       schemaBytes,
       cold,
       syncResult,

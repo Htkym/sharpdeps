@@ -96,10 +96,9 @@ public sealed class SymbolResolver
     public string? ResolveCanonicalMemberId(ISymbol? member, string ownerVariantKey)
         => ResolveMemberId(NormalizeHarnessMember(member), ownerVariantKey);
 
-    // A lexical body owner is not the callee. Unindexed locals remain unresolved in the projection.
     public string? ResolveCanonicalTargetMemberId(ISymbol? member, string ownerVariantKey)
         => member is IMethodSymbol { MethodKind: MethodKind.LocalFunction or MethodKind.AnonymousFunction }
-            ? ResolveMemberId(member, ownerVariantKey)
+            ? ResolveMemberId(member.OriginalDefinition, ownerVariantKey)
             : ResolveCanonicalMemberId(member, ownerVariantKey);
 
     private static readonly SymbolDisplayFormat SignatureFormat = SymbolIndexBuilder.DisplayFormat

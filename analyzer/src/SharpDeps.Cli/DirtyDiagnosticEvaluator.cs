@@ -17,42 +17,13 @@ internal sealed class DirtyDiagnosticEvaluator(CliWorkspace workspace, Guid uuid
         if ((project.ExecuteScalar() as string ?? reader.EditProofs?.Owners.GetValueOrDefault(symbol.Path)) is not { } path)
             return Unavailable;
         var original = CliPaths.InRoot(workspace.BaseRoot, symbol.Path);
-        var headers = new Dictionary<string,ProjectCache.Header[]>();
-        var candidates = Read(path).Where(h => h.Recipe.Sources.Any(s => CliPaths.SamePath(s, original))).ToArray();
+        var saved = new SavedCompilation(workspace, reader, session, request);
+        var candidates = saved.Read(path).Where(h => h.Recipe.Sources.Any(s => CliPaths.SamePath(s, original))).ToArray();
         if (candidates.Length == 0) return Unavailable;
         if (!source.Changed && !reader.HasOverlay && candidates.All(h => h.Recipe.Variant.ErrorDiagnosticCount == 0))
             return $"diagnostics: clean (synced epoch {reader.Generation})";
         var owner = candidates.OrderByDescending(h => h.Recipe.Variant.ErrorDiagnosticCount).First();
-        var recipes = new Dictionary<string,ProjectBuildRecipe>();
-        var generated = new Dictionary<string,GeneratedSourceDocumentInfo[]>();
-        var directories = new HashSet<string>(StringComparer.Ordinal);
-        var external = reader.ExternalInputs;
-        var pending = new Queue<ProjectCache.Header>([owner]);
-        while (pending.TryDequeue(out var item))
-        {
-            request.ThrowIfCancellationRequested();
-            var recipe = item.Recipe;
-            if (recipes.ContainsKey(recipe.Key)) continue;
-            var sources = recipe.Sources.Select(file => CliPaths.Input(workspace.Root, Relative(file), directories).FullName).ToArray();
-            foreach (var input in recipe.Configs.Concat(recipe.References.Select(r => r.Path)))
-            {
-                if (!Path.IsPathFullyQualified(input) || input.StartsWith(@"\\", StringComparison.Ordinal)
-                    || input.StartsWith("//", StringComparison.Ordinal) || !external.ContainsKey(input)) return Unavailable;
-                CliPaths.RejectLinks(input, directories);
-            }
-            recipes.Add(recipe.Key, recipe with { Sources = sources });
-            generated.Add(recipe.Key, item.Generated.Select(g => g with
-            {
-                Text = reader.StoredBody(Convert.FromHexString(g.ContentHash), g.ByteLength)
-            }).ToArray());
-            foreach (var reference in recipe.ProjectReferences)
-            {
-                var relative = Relative(reference.Path.Split('|')[0]);
-                if (Read(relative).FirstOrDefault(h => h.Recipe.Key == reference.Path) is not { } dependency) return Unavailable;
-                pending.Enqueue(dependency);
-            }
-        }
-        var compilation = session.CompileDeclarations(reader.Generation, recipes, owner.Recipe.Key, key => generated[key], request);
+        if (saved.Compile(owner, out var recipes) is not { } compilation) return Unavailable;
         var file = CliPaths.InRoot(workspace.Root, symbol.Path);
         if (compilation.SyntaxTrees.FirstOrDefault(t => CliPaths.SamePath(t.FilePath, file)) is not { } oldTree) return Unavailable;
         var text = oldTree.GetText(request);
@@ -77,14 +48,6 @@ internal sealed class DirtyDiagnosticEvaluator(CliWorkspace workspace, Guid uuid
                 AppendCalls(reader, symbol, graph, recipes.Values, member, model, output, token);
             return output.ToString().TrimEnd();
         }, request);
-
-        ProjectCache.Header[] Read(string relative)
-        {
-            if (headers.TryGetValue(relative, out var saved)) return saved;
-            var expected = CliPaths.InRoot(workspace.BaseRoot, relative);
-            return headers[relative] = session.Headers(reader, relative, request)
-                .Where(h => h.Recipe.Variant.CompilationObtained && CliPaths.SamePath(h.Recipe.Variant.ProjectPath, expected)).ToArray();
-        }
     }
 
     internal static string WithinDeadline(Func<CancellationToken,string> inspect, CancellationToken request)
@@ -145,4 +108,53 @@ internal sealed class DirtyDiagnosticEvaluator(CliWorkspace workspace, Guid uuid
         foreach (var (name, change) in calls.Values.Where(pair => pair.Change != 0).OrderBy(pair => pair.Name, StringComparer.Ordinal))
             output.AppendLine($"{(change > 0 ? '+' : '-')}calls {name}" + (Math.Abs(change) == 1 ? "" : $" (x{Math.Abs(change)})"));
     }
+}
+
+internal sealed class SavedCompilation(CliWorkspace workspace, IndexReader reader, CliSemanticSession session, CancellationToken request)
+{
+    private readonly Dictionary<string,ProjectCache.Header[]> headers = [];
+
+    internal ProjectCache.Header[] Read(string relative)
+    {
+        if (headers.TryGetValue(relative, out var saved)) return saved;
+        var expected = CliPaths.InRoot(workspace.BaseRoot, relative);
+        return headers[relative] = session.Headers(reader, relative, request)
+            .Where(h => h.Recipe.Variant.CompilationObtained && CliPaths.SamePath(h.Recipe.Variant.ProjectPath, expected)).ToArray();
+    }
+
+    internal CSharpCompilation? Compile(ProjectCache.Header owner, out Dictionary<string,ProjectBuildRecipe> recipes)
+    {
+        recipes = [];
+        var generated = new Dictionary<string,GeneratedSourceDocumentInfo[]>();
+        var directories = new HashSet<string>(StringComparer.Ordinal);
+        var external = reader.ExternalInputs;
+        var pending = new Queue<ProjectCache.Header>([owner]);
+        while (pending.TryDequeue(out var item))
+        {
+            request.ThrowIfCancellationRequested();
+            var recipe = item.Recipe;
+            if (recipes.ContainsKey(recipe.Key)) continue;
+            var sources = recipe.Sources.Select(file => CliPaths.Input(workspace.Root, Relative(file), directories).FullName).ToArray();
+            foreach (var input in recipe.Configs.Concat(recipe.References.Select(r => r.Path)))
+            {
+                if (!Path.IsPathFullyQualified(input) || input.StartsWith(@"\\", StringComparison.Ordinal)
+                    || input.StartsWith("//", StringComparison.Ordinal) || !external.ContainsKey(input)) return null;
+                CliPaths.RejectLinks(input, directories);
+            }
+            recipes.Add(recipe.Key, recipe with { Sources = sources });
+            generated.Add(recipe.Key, item.Generated.Select(g => g with
+            {
+                Text = reader.StoredBody(Convert.FromHexString(g.ContentHash), g.ByteLength)
+            }).ToArray());
+            foreach (var reference in recipe.ProjectReferences)
+            {
+                var relative = Relative(reference.Path.Split('|')[0]);
+                if (Read(relative).FirstOrDefault(h => h.Recipe.Key == reference.Path) is not { } dependency) return null;
+                pending.Enqueue(dependency);
+            }
+        }
+        return session.CompileDeclarations(reader.Generation, recipes, owner.Recipe.Key, key => generated[key], request);
+    }
+
+    private string Relative(string path) => Path.GetRelativePath(workspace.BaseRoot, path).Replace('\\', '/');
 }

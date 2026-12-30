@@ -7,7 +7,8 @@ import { SavedQueryProvider } from './analyzer/queryProvider';
 import { affectsSavedInput } from './analyzer/savedInputChanges';
 import { SavedIndexAutoRefresh, readSavedIndexStatus } from './analyzer/savedIndexAutoRefresh';
 import { CodeMapPanel } from './view/codeMapPanel';
-import { openSavedLocation } from './commands/openSavedLocation';
+import { openSavedLocation, registerGeneratedSources } from './commands/openSavedLocation';
+import { showEvidence } from './commands/showEvidence';
 import { updateSavedIndex } from './commands/updateSavedIndex';
 import { SavedUpdateError, type SavedUpdateResult } from './analyzer/savedUpdateClient';
 import { readRevealUri, trustDecision } from './security/trust';
@@ -61,9 +62,11 @@ export function activate(context: vscode.ExtensionContext) {
   };
   let requestGeneration = 0;
   let inputVersion = 0;
+  let evidenceStop: AbortController | undefined;
   const VIEW_STATE_KEY = 'sharpdeps.viewState';
   context.subscriptions.push(output, {
     dispose: () => {
+      evidenceStop?.abort();
       requestGeneration++;
       closePendingSavedClient();
       closeSavedProvider();
@@ -367,6 +370,7 @@ export function activate(context: vscode.ExtensionContext) {
     };
   }
   context.subscriptions.push(
+    registerGeneratedSources(),
     vscode.workspace.onDidGrantWorkspaceTrust(notifySavedUpdateState),
     vscode.window.registerWebviewPanelSerializer(CodeMapPanel.viewType, {
       async deserializeWebviewPanel(panel, state) {
@@ -431,6 +435,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.workspace.onDidSaveTextDocument((document) => changed(document.uri, 'savedChange')),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (!event.affectsConfiguration('sharpdeps')) return;
+      evidenceStop?.abort();
       inputVersion++;
       if (savedProvider) {
         savedProvider.markStale('profileChange');
@@ -448,6 +453,46 @@ export function activate(context: vscode.ExtensionContext) {
       } else configureSavedAutoRefresh();
     })
   );
+
+  async function inspectEvidence(compare: boolean) {
+    if (!requireTrustedWorkspace()) return;
+    evidenceStop?.abort();
+    const stop = new AbortController();
+    evidenceStop = stop;
+    const editor = vscode.window.activeTextEditor;
+    const position = editor?.selection;
+    const version = editor?.document.version;
+    const inputs = inputVersion;
+    const uri = editor?.document.uri;
+    try {
+      const root = await chooseRoot(
+        uri?.scheme === 'file' && vscode.workspace.getWorkspaceFolder(uri) ? uri : undefined
+      );
+      const current = (opened?: vscode.TextEditor) =>
+        !stop.signal.aborted &&
+        vscode.workspace.isTrusted &&
+        !!root &&
+        inWorkspace(root) &&
+        inputVersion === inputs &&
+        vscode.window.activeTextEditor === (opened ?? editor) &&
+        (!!opened ||
+          !editor ||
+          (position !== undefined &&
+            editor.document.version === version &&
+            editor.selection.isEqual(position)));
+      if (!root || !current()) return;
+      await showEvidence({
+        compare,
+        root,
+        cwd: context.extensionUri.fsPath,
+        cliPath: cliPath(),
+        current,
+        stop
+      });
+    } finally {
+      if (evidenceStop === stop) evidenceStop = undefined;
+    }
+  }
 
   async function showTypeFromEditor(kind: 'dependencies' | 'dependents'): Promise<void> {
     if (!requireTrustedWorkspace()) return;
@@ -656,6 +701,7 @@ export function activate(context: vscode.ExtensionContext) {
       }
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      evidenceStop?.abort();
       cancelAnalysis();
       const provider = savedProvider;
       if (
@@ -676,6 +722,8 @@ export function activate(context: vscode.ExtensionContext) {
       configureSavedAutoRefresh();
     }),
     vscode.commands.registerCommand('sharpdeps.updateSavedIndex', () => updateCurrentSavedIndex()),
+    vscode.commands.registerCommand('sharpdeps.showEvidence', () => inspectEvidence(false)),
+    vscode.commands.registerCommand('sharpdeps.compareSnapshots', () => inspectEvidence(true)),
     vscode.commands.registerCommand('sharpdeps.showDependencyMap', (uri?: vscode.Uri) =>
       showSavedIndex(uri)
     ),

@@ -108,6 +108,8 @@ public static partial class CliIndexer
             var types = local.Types.ToDictionary(t => t.Id);
             var members = local.Members.ToDictionary(m => m.Id);
             var originalSymbols = direct.Extraction.Symbols;
+            if (originalSymbols.Members.Count(m => types.ContainsKey(m.TypeId)) != members.Count ||
+                originalSymbols.Members.Any(m => types.ContainsKey(m.TypeId) && !members.ContainsKey(m.Id))) return null;
             var symbols = originalSymbols with
             {
                 Types = originalSymbols.Types.Select(t => types.GetValueOrDefault(t.Id,t)).ToArray(),
@@ -136,6 +138,7 @@ public static partial class CliIndexer
             var bytes = ProjectCache.Encode([next],buffer).ToArray();
             SourcePartition? partition = null;
             if (input.Text.Length != length || previous.SourceLayouts[original.SourceId] != EvidenceParts.Layout(layout)
+                || !direct.Extraction.Evidence.Select(e => e.Evidence.Id).SequenceEqual(next.Extraction.Evidence.Select(e => e.Evidence.Id))
                 || !ProjectCache.Encode([CliProjectReuse.Rebind(direct,hashes)],buffer).SequenceEqual(bytes))
             {
                 partition = ProjectSource(previous,new(absolute,updated,input.Text,false),0,direct,next,

@@ -201,8 +201,11 @@ public sealed partial class IncrementalSyncTests
                 new(actual, [], [], Environment.ProcessId));
             var saved = CliProjectReuse.Read(actual, token);
             foreach (var (key, expected) in CliProjectReuse.Read(cold.Snapshot, token))
+            {
                 Assert.Equal(expected.Extraction.Operations!.Trees.Select(t => (t.Count, t.Stats)),
                     saved[key].Extraction.Operations!.Trees.Select(t => (t.Count, t.Stats)));
+                Assert.Equal(expected.Extraction.UnboundCalls, saved[key].Extraction.UnboundCalls);
+            }
             Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(10)));
         }
 
@@ -214,6 +217,7 @@ public sealed partial class IncrementalSyncTests
                 string Edit() => {{body}};
                 string Last(string[] words) => words.First().TrimEnd();
                 object Read(dynamic item) => item.Value;
+                object Invoke(dynamic item) => item.Value();
             }
             """;
     }

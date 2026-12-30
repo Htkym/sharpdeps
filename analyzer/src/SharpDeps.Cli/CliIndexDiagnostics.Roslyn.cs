@@ -31,11 +31,25 @@ internal static partial class CliIndexDiagnostics
     }
 
     internal static CliIndexException Collision(MemberIdentityCollisionException error)
-        => Attach(new CliIndexException("CLI_MEMBER_ID_COLLISION"), new("semantic-extraction", "semantic-load",
+    {
+        var sites = error.Declarations.Select(d =>
+        {
+            var site = d.Member.Declarations.FirstOrDefault();
+            var file = site?.RelativePath;
+            if (file != null)
+            {
+                try { IndexSnapshotValidator.ValidateRelativePath(file); }
+                catch (IndexStoreException) { file = null; }
+            }
+            return new CollisionSite(Declaration(d.Type), Declaration(d.Member.Name), file, site?.StartLine + 1);
+        }).ToArray();
+        return Attach(new CliIndexException("CLI_MEMBER_ID_COLLISION"), new("semantic-extraction", "semantic-load",
             "member-id-collision", Project: Identifier(error.Project), TargetFramework: Identifier(error.TargetFramework),
-            Declarations: [Declaration(error.FirstDeclaration), Declaration(error.SecondDeclaration)]));
+            Declarations: sites.Select(s => s.File == null ? s.Member : $"{s.Member} ({Path.GetFileName(s.File)}:{s.Line})").ToArray(),
+            DeclarationSites: sites));
+    }
 
-    private static string Declaration(string value) => value.Length <= 256 &&
+    private static string Declaration(string value) => value is { Length: > 0 and <= 256 } &&
         !value.Any(c => c is '/' or '\\' || char.IsControl(c)) ? value : "(unavailable)";
 
     internal static CliIndexDiagnostic Incomplete(SemanticProbeReport report, IReadOnlyList<ProjectVariantInfo> variants,
@@ -62,12 +76,32 @@ internal static partial class CliIndexDiagnostics
                 _ => v.VariantKey == example?.SourceVariantId
             });
             DiagnosticSite? site = null;
-            if (diagnostic.Code == "roslyn.dynamicReferences" && sample != null)
-                site = extractions[sample.VariantKey].DynamicSite;
+            string? symbol = null;
+            if (sample != null && diagnostic.Code is "roslyn.dynamicReferences" or "roslyn.unresolvedReferences" or "roslyn.candidateSymbols")
+            {
+                var extraction = extractions[sample.VariantKey];
+                var isDynamic = diagnostic.Code == "roslyn.dynamicReferences";
+                if (isDynamic) site = extraction.DynamicSite;
+                if ((isDynamic || extraction.Stats is { CandidateOnlySymbols: 0 } or { UnresolvedOperations: 0 }) &&
+                    extraction.UnboundCalls.FirstOrDefault(c => c.Dynamic == isDynamic) is { } call)
+                {
+                    site = new(call.Path, call.Line);
+                    symbol = call.Name;
+                }
+            }
             else if (example?.Evidence.PhysicalSpan is { } span &&
                 documents.FirstOrDefault(d => d.Id == example.Evidence.DocumentId) is { } document)
+            {
                 site = new(document.RelativePath, span.StartLine + 1);
-            causes.Add(Cause(diagnostic.Code, diagnostic.Count, sample, site: site));
+                if (sample != null)
+                {
+                    var symbols = extractions[sample.VariantKey].Symbols;
+                    var source = example.CanonicalSourceMemberId ?? example.Evidence.SourceMemberId;
+                    symbol = symbols.Members.FirstOrDefault(m => m.Id == source)?.Name
+                        ?? symbols.Types.FirstOrDefault(t => t.Id == example.Evidence.SourceEntityId)?.Name;
+                }
+            }
+            causes.Add(Cause(diagnostic.Code, diagnostic.Count, sample, site: site) with { Symbol = Identifier(symbol ?? site?.Symbol) });
         }
         var first = causes.FirstOrDefault();
         return new("semantic-extraction", "semantic-load", reason, SdkVersion: Identifier(SemanticEnvironment.RegisteredSdkVersion),

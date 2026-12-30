@@ -96,6 +96,10 @@ sharpdeps check --checks cycles,di
 
 Run `sharpdeps check` for all four checks. The CLI command `check-docs` and MCP tool `check_docs` default to `docs` only.
 
+For declarations, callers, tests and documentation in one response, run `sharpdeps context-pack IDraftService.SaveAsync --trusted`. With MCP, use `relations` with `{"mode":"context_pack","symbol":"IDraftService.SaveAsync"}`. Check `completeness` for gaps.
+
+[Review a change](https://github.com/Htkym/sharpdeps/blob/main/docs/changes.md) covers saved comparisons, framework differences, package consumers and policy checks.
+
 Install `SharpDeps` by name. The SDK selects the runtime package. An offline feed needs `SharpDeps`, `SharpDeps.win-x64`, `SharpDeps.linux-x64`, `SharpDeps.linux-musl-x64` and `SharpDeps.any` at the same version. Keep the .NET 11 SDK available for Roslyn even when your project selects another SDK.
 
 [Installation and platforms](https://github.com/Htkym/sharpdeps/blob/main/docs/mcp.md#create-a-saved-index) · [VS Code guide](https://github.com/Htkym/sharpdeps/blob/main/docs/guide.md) · [License](https://github.com/Htkym/sharpdeps/blob/main/LICENSE)

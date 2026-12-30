@@ -384,6 +384,13 @@ public sealed partial class IncrementalSyncTests
         var distinct = JsonElement.Parse(session.Query(Root, "relations", sameClass, token: token));
         Assert.Equal("Sales.Direct", Assert.Single(distinct.GetProperty("affectedTests").EnumerateArray()).GetString());
         Assert.False(distinct.GetProperty("truncated").GetBoolean());
+        var id = "#" + JsonElement.Parse(session.Query(Root, "locate", JsonSerializer.SerializeToElement(
+            new { workspaceUuid = options.WorkspaceUuid, queries = new[] { "Sales.Direct.Read" }, includeTests = true }), true, token))
+            .GetProperty("results")[0].GetProperty("sid").GetInt32();
+        Assert.Contains("Sales.Direct", Tests(id));
+        var hidden = JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, symbol = id });
+        Assert.Equal("SYMBOL_NOT_FOUND", Assert.Throws<IndexStoreException>(() =>
+            session.Query(Root, "relations", hidden, token: token)).Code);
         Assert.Equal(["Sales.Inherited"], Tests("Sales.Base", "Sales.Derived.One"));
         Assert.Equal(["Sales.Inherited"], Tests("Sales.Derived.One", "Sales.Base"));
         Assert.DoesNotContain("Sales.Different", Tests("Sales.Handler"));
@@ -408,6 +415,12 @@ public sealed partial class IncrementalSyncTests
         (await executor.BuildAsync(update, token)).Publish(writer, token);
         var latest = JsonElement.Parse(session.Query(Root, "relations", batch, token: token));
         Assert.Equal(["Renamed.md"], latest.GetProperty("affectedDocs").Deserialize<string[]>()!);
+
+        Assert.Equal(["Sales.Unused"], Tests("sales.api.unrelated"));
+        File.WriteAllText(AppSourcePath, File.ReadAllText(AppSourcePath).Replace("public static int Unrelated() => 1;",
+            "public static int Unrelated() => 1; public static int Unrelated(int value) => value;"));
+        await PublishOnceAsync(writer, executor);
+        Assert.Equal("SYMBOL_AMBIGUOUS", Assert.Throws<IndexStoreException>(() => Tests("Sales.Api.Unrelated")).Code);
 
         string[] Tests(params string[] symbols)
         {

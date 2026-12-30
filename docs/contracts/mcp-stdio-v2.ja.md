@@ -54,3 +54,7 @@
 ソースを読むには `--trusted` が必要です。この指定があると `check_docs` と `locate` の `scope=docs` は変更された Markdown を同期します。既存の索引と自動選択した解析条件が一致すれば、保存の監視も始まります。監視中はプロジェクトのビルド処理やソースジェネレーターが動く場合があります。
 
 クライアントから `sync` で更新を要求するには `--trusted --allow-mutations` を指定してください。`checkOnly: true` は更新を行いません。メインの索引を参照する Git 作業ツリーでは、明示的な同期で作業ツリー専用の `.sharpdeps/overlay.sqlite` に差分を書き込みます。独立した索引と監視が必要な場合は先に CLI で `sharpdeps sync --trusted --local-index` を実行します。
+
+## 変更の確認
+
+信頼済みの `relations` で `context_pack`、`change_impact`、`diff` を使えます。比較の対象はホストが起動時に登録したリポジトリと現在のルートです。`context_pack` と `change_impact` では `edgeKinds` に `intercepted_by` も指定できます。比較モードに `depth` や `direction` を渡すと、`MCP_ARGUMENT_INVALID` で該当の引数名を返します。履歴を調べる場合は `history` と `scope` の両方が必要です。`trace` はルート内の観測記録を指定します。`check_docs` の `policy` は他の引数と併用できません。比較とポリシーの検査は保存済みの世代を読み、同期や復元を要求しません。[照会の例](../mcp.ja.md)を参照してください。

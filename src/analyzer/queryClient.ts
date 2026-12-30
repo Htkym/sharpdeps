@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import type { ProjectionCycleGroup } from '../view/protocolV2';
 
@@ -79,6 +80,7 @@ export interface QueryWireReply {
   nextCursor?: string;
   cycleGroups?: ProjectionCycleGroup[];
   contentHash?: string;
+  generatedSource?: string;
   diagnostics: { code: string; message: string }[];
   errors: { code: string; message: string }[];
 }
@@ -96,7 +98,8 @@ export class QueryClientError extends Error {
 }
 
 export interface Selection extends Record<string, unknown> {
-  kind: 'Status' | 'Browse' | 'Search' | 'Impact' | 'Symbol' | 'TypeAt' | 'File';
+  kind:
+    'Status' | 'Browse' | 'Search' | 'Impact' | 'Symbol' | 'TypeAt' | 'File' | 'GeneratedSource';
   requestId: string;
   scope: {
     variantIds: string[];
@@ -411,6 +414,11 @@ export function validateQueryReply(value: unknown): QueryWireReply {
     (value.cycleGroups !== undefined && !cycleGroups(value.cycleGroups)) ||
     (value.contentHash !== undefined &&
       (!isText(value.contentHash) || !/^[0-9a-f]{64}$/.test(value.contentHash))) ||
+    (value.generatedSource !== undefined &&
+      (typeof value.generatedSource !== 'string' ||
+        value.generatedSource.includes('\0') ||
+        Buffer.byteLength(value.generatedSource) > 2 * 1024 * 1024 ||
+        createHash('sha256').update(value.generatedSource).digest('hex') !== value.contentHash)) ||
     !Number.isSafeInteger(snapshot.generation) ||
     (snapshot.generation as number) < 0 ||
     (snapshot.resultFilterVersion !== undefined &&

@@ -14,7 +14,7 @@ internal static class IncrementalSyncPlanner
     internal static string OptionsHash(CliIndexOptions options, string root, string target)
     {
         var projects = (options.ProjectPaths ?? []).Select(path => CliPaths.InRoot(root, path)).Order(StringComparer.Ordinal);
-        string[] values = ["sharpdeps.sync/4", MarkdownRuntimePin.ParserVersion, MarkdownRuntimePin.ContractVersion,
+        string[] values = ["sharpdeps.sync/5", MarkdownRuntimePin.ParserVersion, MarkdownRuntimePin.ContractVersion,
             MarkdownRuntimePin.ProfileId, MarkdownRuntimePin.Options.Hash, root, target, options.WorkspaceUuid.ToString("N"), Environment.GetEnvironmentVariable("NUGET_PACKAGES") ?? "",
             options.Configuration, options.Platform ?? "", options.TargetFramework ?? "", .. projects];
         return Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('\0', values))));
