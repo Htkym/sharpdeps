@@ -28,10 +28,10 @@ public sealed partial class McpHost
         ModernSession = modernSession;
     }
 
-    internal static async Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token, ReadOnlyMemory<byte> pending,
-        bool modernSession, Task? preparation = null, Func<(ReadOnlyMemory<byte>, bool)>? receive = null)
+    internal static async Task<int> RunAsync(McpQueryAdapter adapter, CancellationToken token,
+        Func<(ReadOnlyMemory<byte>, bool)>? receive, Task? preparation = null)
     {
-        if (receive != null) (pending, modernSession) = receive();
+        var (pending, modernSession) = receive?.Invoke() ?? default;
         using var input = Console.OpenStandardInput();
         using var output = Console.OpenStandardOutput();
         var host = new McpHost(output, preparation, modernSession);

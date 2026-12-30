@@ -1,25 +1,21 @@
 using SharpDeps.Cli;
 using SharpDeps.Mcp;
 
-return await Program.RunAsync(args, default);
+return await Program.RunAsync(args);
 
 internal partial class Program
 {
     private delegate int Receive(nint state, nint bytes, int capacity);
 
     [UnmanagedCallersOnly]
-    public static int ResumeMcp(nint argv, int count, nint data, int size, int modern, nint receive)
+    public static int ResumeMcp(nint argv, int count, nint state, nint receive)
     {
         try
         {
             var args = new string[count];
             for (var i = 0; i < count; i++)
                 args[i] = Marshal.PtrToStringAuto(Marshal.ReadIntPtr(argv, i * IntPtr.Size))!;
-            if (receive != 0)
-                return RunAsync(args, default, receive: cancellation => TakeInput(data, receive, cancellation)).GetAwaiter().GetResult();
-            var prefix = new byte[size];
-            if (size != 0) Marshal.Copy(data, prefix, 0, size);
-            return RunAsync(args, prefix, modern != 0).GetAwaiter().GetResult();
+            return RunAsync(args, state, receive).GetAwaiter().GetResult();
         }
         catch (Exception) { return 7; }
     }
@@ -41,8 +37,7 @@ internal partial class Program
         finally { pin.Free(); }
     }
 
-    internal static async Task<int> RunAsync(string[] args, ReadOnlyMemory<byte> prefix, bool modern = false,
-        Func<CancellationTokenSource, (ReadOnlyMemory<byte>, bool)>? receive = null)
+    internal static async Task<int> RunAsync(string[] args, nint state = 0, nint receive = 0)
     {
         if (OperatingSystem.IsLinux() && (args is ["mcp", ..] || args is [var cmd, ..] && cmd.Equals("watch", StringComparison.OrdinalIgnoreCase)))
             AppContext.SetSwitch("System.Globalization.Invariant", true);
@@ -51,8 +46,8 @@ internal partial class Program
         if (args is ["mcp", ..])
         {
             Console.SetOut(TextWriter.Null);
-            return await CliApplication.McpAsync(args, Console.Error, cancellation.Token, prefix, modern,
-                receive == null ? null : () => receive(cancellation));
+            return await CliApplication.McpAsync(args, Console.Error, cancellation.Token,
+                receive == 0 ? null : () => TakeInput(state, receive, cancellation));
         }
         return await CliApplication.RunAsync(args, Console.Out, Console.Error, cancellation.Token);
     }

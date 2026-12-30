@@ -9,10 +9,8 @@ var rid = windows ? "win-x64" : "linux-x64";
 var directory = Path.Combine(Path.GetDirectoryName(executable)!, ".store", "sharpdeps", version, "sharpdeps." + rid,
     version, "tools", "net11.0", rid);
 
-ReadOnlyMemory<byte> prefix = default;
 CliWorkspace? trustedIndex = null;
 StartupInput? startup = null;
-var modern = false;
 var mcp = args is ["mcp", ..];
 if (mcp && OperatingSystem.IsLinux()) AppContext.SetSwitch("System.Globalization.Invariant", true);
 if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains("--full") && !args.Contains("--check"))
@@ -33,6 +31,7 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
             using var input = Console.OpenStandardInput();
             using var output = Console.OpenStandardOutput();
             var transport = new McpHost(output);
+            ReadOnlyMemory<byte> prefix;
             if (host.Has("trusted") && File.Exists(workspace.IndexPath))
             {
                 trustedIndex = workspace;
@@ -49,9 +48,8 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
             if (!host.Has("root")) args = [.. args, "--root", workspace.Root];
             if (!host.Has("index") && !host.Has("local-index") && !workspace.WorktreeReadonly)
                 args = [.. args, "--index", workspace.IndexPath];
-            modern = transport.ModernSession;
-            if (trustedIndex != null && !workspace.WorktreeReadonly)
-                startup = new StartupInput(workspace, host, prefix, modern);
+            startup = new StartupInput(workspace, host, prefix, transport.ModernSession,
+                readImpact: trustedIndex != null && !workspace.WorktreeReadonly);
             result = CliApplication.ManagedCommand;
         }
         else
@@ -174,19 +172,14 @@ unsafe int Resume(nint host, nint* argv, nint root, nint path, nint type, nint m
         nint entry;
         result = lookup(type, method, -1, 0, 0, &entry);
         if (result != 0) return result;
-        var run = (delegate* unmanaged<nint*, int, nint, int, int, nint, int>)entry;
-        if (startup != null)
+        var run = (delegate* unmanaged<nint*, int, nint, nint, int>)entry;
+        var state = GCHandle.Alloc(startup);
+        try
         {
-            var state = GCHandle.Alloc(startup);
-            try
-            {
-                var receive = (delegate* unmanaged<nint, nint, int, int>)&StartupInput.Receive;
-                return run(argv + 1, args.Length, GCHandle.ToIntPtr(state), 0, 0, (nint)receive);
-            }
-            finally { state.Free(); }
+            var receive = (delegate* unmanaged<nint, nint, int, int>)&StartupInput.Receive;
+            return run(argv + 1, args.Length, GCHandle.ToIntPtr(state), (nint)receive);
         }
-        fixed (byte* bytes = prefix.Span)
-            return run(argv + 1, args.Length, (nint)bytes, prefix.Length, modern ? 1 : 0, 0);
+        finally { state.Free(); }
     }
     finally { close(context); }
 }

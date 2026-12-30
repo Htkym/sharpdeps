@@ -9,26 +9,18 @@ internal sealed class StartupInput : IDisposable
     private IndexToolSession? saved;
     private volatile bool ready;
 
-    internal StartupInput(CliWorkspace workspace, CliArguments host, ReadOnlyMemory<byte> prefix, bool modern)
+    internal StartupInput(CliWorkspace workspace, CliArguments host, ReadOnlyMemory<byte> prefix, bool modern, bool readImpact)
     {
         Console.CancelKeyPress += Cancel;
-        pending = Task.Run(async () =>
+        pending = readImpact ? Task.Run(ServeAsync) : Task.FromResult((prefix, modern));
+
+        async Task<(ReadOnlyMemory<byte>, bool)> ServeAsync()
         {
             using var input = Console.OpenStandardInput();
             using var output = Console.OpenStandardOutput();
             var transport = new McpHost(output, modernSession: modern);
-            try
-            {
-                var remaining = await transport.ServeStartupAsync(input, prefix, () => ready, Impact, stop.Token);
-                return (remaining, transport.ModernSession);
-            }
-            finally { Console.CancelKeyPress -= Cancel; }
-        });
-
-        void Cancel(object? sender, ConsoleCancelEventArgs args)
-        {
-            args.Cancel = true;
-            stop.Cancel();
+            var remaining = await transport.ServeStartupAsync(input, prefix, () => ready, Impact, stop.Token);
+            return (remaining, transport.ModernSession);
         }
 
         (string Text, bool Error) Impact(JsonElement arguments, CancellationToken token)
@@ -53,6 +45,12 @@ internal sealed class StartupInput : IDisposable
                 return (CliApplication.Message(CliApplication.GraphFailure(error).Code, error), true);
             }
         }
+    }
+
+    private void Cancel(object? sender, ConsoleCancelEventArgs args)
+    {
+        args.Cancel = true;
+        stop.Cancel();
     }
 
     [UnmanagedCallersOnly]
@@ -80,6 +78,7 @@ internal sealed class StartupInput : IDisposable
 
     private void Release()
     {
+        Console.CancelKeyPress -= Cancel;
         lock (gate)
         {
             ready = true;

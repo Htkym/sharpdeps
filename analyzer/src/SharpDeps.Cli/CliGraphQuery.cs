@@ -61,8 +61,8 @@ internal sealed partial class CliArguments
 
 public static partial class CliApplication
 {
-    internal static async Task<int> McpAsync(string[] args, TextWriter error, CancellationToken token, ReadOnlyMemory<byte> prefix = default, bool modern = false,
-        Func<(ReadOnlyMemory<byte>, bool)>? receive = null)
+    internal static async Task<int> McpAsync(string[] args, TextWriter error, CancellationToken token,
+        Func<(ReadOnlyMemory<byte>, bool)>? receive)
     {
         try
         {
@@ -77,7 +77,7 @@ public static partial class CliApplication
                 await using var adapter = new McpQueryAdapter((tool, input, ct) =>
                     CallAsync(host, workspace, tool, input, ct, session, pending, analysis));
                 if (!host.Has("trusted") || !File.Exists(workspace.IndexPath))
-                    return await McpHost.RunAsync(adapter, token, prefix, modern, receive: receive);
+                    return await McpHost.RunAsync(adapter, token, receive);
                 var preparation = Task.Run(async () =>
                 {
                     var owner = workspace.WorktreeReadonly ? null : pending.Value;
@@ -91,7 +91,7 @@ public static partial class CliApplication
                     catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
                     { PhaseMetrics.Decision("query.prepare","deferred"); }
                 }, token);
-                try { return await McpHost.RunAsync(adapter, token, prefix, modern, preparation, receive); }
+                try { return await McpHost.RunAsync(adapter, token, receive, preparation); }
                 finally { await preparation; }
             }
             finally
