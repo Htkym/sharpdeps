@@ -11,12 +11,12 @@ internal sealed class StartupInput : IDisposable
 
     internal StartupInput(CliWorkspace workspace, CliArguments host, ReadOnlyMemory<byte> prefix, bool modern)
     {
+        Console.CancelKeyPress += Cancel;
         pending = Task.Run(async () =>
         {
             using var input = Console.OpenStandardInput();
             using var output = Console.OpenStandardOutput();
             var transport = new McpHost(output, modernSession: modern);
-            Console.CancelKeyPress += Cancel;
             try
             {
                 var remaining = await transport.ServeStartupAsync(input, prefix, () => ready, Impact, stop.Token);
@@ -68,6 +68,7 @@ internal sealed class StartupInput : IDisposable
             }
             self.Release();
             var (bytes, modern) = self.pending.GetAwaiter().GetResult();
+            self.stop.Token.ThrowIfCancellationRequested();
             var buffer = new Span<byte>((void*)target, capacity);
             buffer[0] = modern ? (byte)1 : (byte)0;
             bytes.Span.CopyTo(buffer[1..]);

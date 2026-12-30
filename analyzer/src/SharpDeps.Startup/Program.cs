@@ -11,7 +11,7 @@ var directory = Path.Combine(Path.GetDirectoryName(executable)!, ".store", "shar
 
 ReadOnlyMemory<byte> prefix = default;
 CliWorkspace? trustedIndex = null;
-CliArguments? trustedHost = null;
+StartupInput? startup = null;
 var modern = false;
 var mcp = args is ["mcp", ..];
 if (mcp && OperatingSystem.IsLinux()) AppContext.SetSwitch("System.Globalization.Invariant", true);
@@ -38,7 +38,6 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
                 trustedIndex = workspace;
                 prefix = transport.InitializeAsync(input, cancellation.Token).GetAwaiter().GetResult();
                 NativeLibrary.SetDllImportResolver(typeof(IndexToolSession).Assembly, resolve);
-                if (!workspace.WorktreeReadonly) trustedHost = host;
             }
             else
             {
@@ -51,6 +50,8 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
             if (!host.Has("index") && !host.Has("local-index") && !workspace.WorktreeReadonly)
                 args = [.. args, "--index", workspace.IndexPath];
             modern = transport.ModernSession;
+            if (trustedIndex != null && !workspace.WorktreeReadonly)
+                startup = new StartupInput(workspace, host, prefix, modern);
             result = CliApplication.ManagedCommand;
         }
         else
@@ -75,10 +76,13 @@ if (mcp || args is ["sync", ..] && args.Contains("--trusted") && !args.Contains(
     }
     finally { Console.CancelKeyPress -= stop; }
     if (result != CliApplication.ManagedCommand) return result;
-    if (cancellation.IsCancellationRequested) return 130;
+    if (cancellation.IsCancellationRequested)
+    {
+        startup?.Dispose();
+        return 130;
+    }
 }
 var graph = trustedIndex != null ? Task.Run(() => PrefetchGraph(trustedIndex)) : null;
-using var startup = trustedHost != null ? new StartupInput(trustedIndex!, trustedHost, prefix, modern) : null;
 Task? assemblies = null;
 try { return LaunchManaged(); }
 catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
@@ -88,6 +92,7 @@ catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoun
 }
 finally
 {
+    startup?.Dispose();
     graph?.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
     assemblies?.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
 }
