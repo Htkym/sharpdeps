@@ -1,8 +1,8 @@
-# SharpDeps 2.2 の依存関係マップを VS Code で使う
+# SharpDeps 2.3 の依存関係マップを VS Code で使う
 
 [English](guide.md) · 日本語 · [README](../README.ja.md)
 
-SharpDeps 2.2 の拡張機能は、[CLI と MCP サーバー](mcp.ja.md) が保存した C# や Markdown の依存関係を表示します。同じ索引を使うには、各クライアントで同じワークスペースフォルダーを開いてください。拡張機能には CLI が付属します。
+SharpDeps 2.3 の拡張機能は、[CLI と MCP サーバー](mcp.ja.md) が保存した C# や Markdown の依存関係を表示します。同じ索引を使うには、各クライアントで同じワークスペースフォルダーを開いてください。拡張機能には CLI が付属します。
 
 ## 最初に行う操作
 
@@ -40,7 +40,7 @@ sharpdeps sync --root "$PWD" --target App.slnx --trusted
 
 ## 旧版から移行する
 
-Quick と Semantic のレポート用ホスト、`sharpdeps.analysisMode` と `sharpdeps.resultProvider` の設定は廃止されました。SharpDeps 2.2 は SQLite のスキーマ 6 を使います。2.0 または 2.1 の索引は、元の設定で `sharpdeps sync --trusted` を一度実行して更新します。それ以前のスキーマでは `sharpdeps sync --trusted --upgrade` で旧索引を退避して再構築します。
+Quick と Semantic のレポート用ホスト、`sharpdeps.analysisMode` と `sharpdeps.resultProvider` の設定は廃止されました。SharpDeps 2.3 は SQLite のスキーマ 6 を使います。2.0、2.1、2.2 の索引は、元の設定で `sharpdeps sync --trusted --full` を一度実行して更新します。それ以前のスキーマでは `sharpdeps sync --trusted --upgrade` で旧索引を退避して再構築します。
 
 CLI の `--index` で別名の索引を作った場合、マップはその索引を自動で選びません。共有するには既定の `.sharpdeps/index.sqlite` を使います。
 

@@ -1,10 +1,10 @@
-# SharpDeps 2.2 の MCP stdio の照会仕様
+# SharpDeps 2.3 の MCP stdio の照会仕様
 
 ## 接続と入力
 
 `sharpdeps mcp` は標準入出力で JSON-RPC を扱います。各リクエストは 1 行に収め、UTF-8 で 64 KiB 以内にします。`server/discover` には `2026-07-28` を使います。`initialize` は `2025-11-25` のほか、従来の `2025-06-18`、`2025-03-26`、`2024-11-05` も扱います。
 
-クライアントは応答の ID を要求に対応付けます。ツールの一覧やスキルを取得できても、索引の有無や鮮度は分かりません。`sync` に `{"checkOnly":true}` を渡して確認します。[接続の例](../mcp.ja.md#mcp-サーバーを接続する)も参照してください。
+クライアントは応答の ID を要求に対応付けます。ツールの一覧やスキルを取得できても、索引の有無や鮮度は分かりません。`sync` に `{"checkOnly":true}` を渡して確認します。[接続の例](../mcp.ja.md#mcp-サーバーを接続する)も参照してください。 Windows x64 と Linux x64（glibc）のネイティブ版は、信頼済みの既存索引があっても `initialize` と最初の `tools/list` に先に応答します。信頼済みのローカル索引に対する逐次の影響照会は、Git 差分を使わない場合に限り、ホストの準備中にも応答できます。
 
 ## Skills over MCP
 
@@ -57,4 +57,6 @@
 
 ## 変更の確認
 
-信頼済みの `relations` で `context_pack`、`change_impact`、`diff` を使えます。比較の対象はホストが起動時に登録したリポジトリと現在のルートです。`context_pack` と `change_impact` では `edgeKinds` に `intercepted_by` も指定できます。比較モードに `depth` や `direction` を渡すと、`MCP_ARGUMENT_INVALID` で該当の引数名を返します。履歴を調べる場合は `history` と `scope` の両方が必要です。`trace` はルート内の観測記録を指定します。`check_docs` の `policy` は他の引数と併用できません。比較とポリシーの検査は保存済みの世代を読み、同期や復元を要求しません。[照会の例](../mcp.ja.md)を参照してください。
+信頼済みの `relations` で `context_pack`、`change_impact`、`diff` を使えます。比較の対象はホストが起動時に登録したリポジトリと現在のルートです。`context_pack` と `change_impact` では `edgeKinds` に `intercepted_by` も指定できます。比較モードに `depth` や `direction` を渡すと、`MCP_ARGUMENT_INVALID` で該当の引数名を返します。履歴と実行時の記録は CLI 専用です。`relations` は `history`、`scope`、`trace` を受け付けません。`check_docs` の `policy` は他の引数と併用できません。比較とポリシーの検査は保存済みの世代を読み、同期や復元を要求しません。[照会の例](../mcp.ja.md)を参照してください。
+
+MCP の `context_pack` では、`items[i].evidenceSpan` が同じページの先行項目を参照する場合があります。`fileIndex` があれば `items[fileIndex].evidenceSpan.filePath`、`keyIndex` があれば `items[keyIndex].evidenceSpan.canonicalKey` を使ってください。どちらも 0 から始まり、別々の項目を指すことがあります。CLI は各範囲に `filePath` と `canonicalKey` を返します。

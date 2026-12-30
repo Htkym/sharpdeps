@@ -7,13 +7,13 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>sharpdeps</ToolCommandName>
     <PackageId>SharpDeps</PackageId>
-    <Version>2.2.0</Version>
+    <Version>2.3.0</Version>
     <PackageType>McpServer</PackageType>
     <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackMcpServerManifest</TargetsForTfmSpecificContentInPackage>
     <PackageIcon>icon.png</PackageIcon>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Description>Local C# code search and dependency analysis for AI coding agents. Use the SharpDeps CLI or Model Context Protocol (MCP) server to find callers, interface implementations, dependency injection registrations, ASP.NET Core routes and linked Markdown. Includes incremental Roslyn indexing and Skills over MCP.</Description>
-    <PackageTags>dotnet;csharp;roslyn;mcp;mcp-server;skills-over-mcp;agent-skills;code-search;call-graph;dependency-analysis;static-analysis;dependency-injection;aspnetcore;razor;markdown;cli</PackageTags>
+    <Description>Trace C# and Razor callers, dependency injection, generated interceptors and HTTP routes with Roslyn and SQLite. Compare API snapshots and NuGet dependencies, enforce architecture rules, and check Markdown code examples. Use the local CLI or get source evidence in one MCP context_pack request.</Description>
+    <PackageTags>dotnet;csharp;roslyn;architecture;api-diff;interceptors;mcp;mcp-server;skills-over-mcp;agent-skills;code-search;call-graph;dependency-analysis;static-analysis;dependency-injection;aspnetcore;razor;markdown;cli</PackageTags>
     <PackageReleaseNotes>https://github.com/Htkym/sharpdeps/releases/tag/v$(Version)</PackageReleaseNotes>
     <PackageProjectUrl>https://github.com/Htkym/sharpdeps</PackageProjectUrl>
     <UseAppHost>false</UseAppHost>

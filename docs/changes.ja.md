@@ -38,7 +38,9 @@ sharpdeps context-pack IDraftService --from before --trusted
 
 公開 API、呼び出し、DI 登録、ルート、循環依存の差を調べます。行の移動だけでは差分は出ません。`relatedDocuments` は見直し候補の文書です。本文にシンボル名があるだけでは記述の誤りとは判定できません。各一覧の既定の上限は 200 件です。`--limit` で変更できます。
 
-複数のフレームワークを対象とするプロジェクトでは、両方を同期した後で `sharpdeps diff --tfm net10.0..net11.0 --trusted --json` を実行します。`notApplicable` は単一ターゲット、`notAnalyzed` は比較に必要な解析結果が欠けていることを表します。生成コードはシンボル名や生成ファイルのパスから元の部分宣言をたどれます。Roslyn が Interceptor の対応を確認できた箇所には、呼び出しと置換先を結ぶ `intercepted_by` が付きます。`impact` や `context-pack` に `--edge-kind intercepted_by` を付けると、この対応をどちらの方向にもたどれます。
+複数のフレームワークを対象とするプロジェクトでは、両方を同期した後で `sharpdeps diff --tfm net10.0..net11.0 --trusted --json` を実行します。`notApplicable` は単一ターゲット、`notAnalyzed` は比較に必要な解析結果が欠けていることを表します。生成コードはシンボル名や生成ファイルのパスから元の部分宣言をたどれます。同期時に Roslyn が Interceptor の対応を確認できた箇所には、呼び出しと置換先を結ぶ `intercepted_by` が付きます。`relations`、`impact`、`context-pack` に `--edge-kind intercepted_by` を付けると、保存済みの関係を調べられます。Interceptor の照会にプロジェクトの再コンパイルは不要です。
+
+MCP の `context_pack` では、`items[i].evidenceSpan` が同じページの先行項目を参照する場合があります。`fileIndex` があれば `items[fileIndex].evidenceSpan.filePath`、`keyIndex` があれば `items[keyIndex].evidenceSpan.canonicalKey` を使ってください。どちらも 0 から始まり、別々の項目を指すことがあります。CLI は各範囲に `filePath` と `canonicalKey` を返します。
 
 ## パッケージの公開前に利用側への影響を調べる
 
@@ -71,11 +73,17 @@ sharpdeps diff --package MyLibrary --candidate artifacts/MyLibrary.3.0.0.nupkg -
 }
 ```
 
-`sharpdeps check --policy rules.json --trusted --json` を実行します。`examples` と `forbid` は片方だけでも使えます。C# のコード例は指定したプロジェクトの参照でコンパイルし、実行はしません。診断には Markdown 原文の見出しと行が付きます。`VerifiedStatic` は確認済みの項目、`HeuristicCandidate` は見直し候補です。禁止依存は既定で直接参照を検査します。許容する既存の違反の `key` を `baseline` に加えると、一覧には残しつつ新規違反の判定から外せます。
+`sharpdeps check --policy rules.json --trusted --json` を実行します。`examples` と `forbid` は片方だけでも使えます。禁止依存は既定で直接参照を検査します。許容する既存の違反の `key` を `baseline` に加えると、一覧には残しつつ新規違反の判定から外せます。
+
+`cs`、`csharp`、`c#` のコードフェンスは、例を実行せずにコンパイルします。例には、選択した対象フレームワークのプロジェクト参照、暗黙の using、プロジェクトの外から参照できる `global using` 宣言を引き継ぎます。`VerifiedStatic` のコンパイルエラーには、リストや引用内の例でも Markdown 原文の見出しと行が付きます。フェンスのない文書は再解析しません。本文で名前が一致した箇所は検索で確認できます。
+
+OKF ノートでは、出典ごとに一意の文字列を `sources[].id` に指定します。`[^id]` が大文字と小文字まで一致すれば、本文の脚注定義は不要です。未定義や重複の場合には `LMD031` の警告が残ります。
 
 終了コード 0 は新規違反なし、1 は新規違反あり、2 は引数の誤り、3 は索引なし、4 は解析不完全、5 は信頼設定の不足を表します。
 
 ## 変更履歴や実行時の観測を加える
+
+履歴や観測結果は CLI で指定します。MCP の `relations` は Git の履歴やトレースを読み込まず、保存した根拠から結果を返します。
 
 ```sh
 sharpdeps impact OrderStore.Save --history HEAD~20..HEAD --scope src --trusted

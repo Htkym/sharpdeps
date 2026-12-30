@@ -1,8 +1,9 @@
-# SharpDeps 2.2 の検索
+# SharpDeps 2.3 の検索
 
 - 信頼済みの索引で宣言と影響をまとめて調べるときは `relations` に `{"mode":"context_pack","symbol":"OrderStore.Save"}` を渡す。シンボル、ルート、ファイル、見出し、または手元の `locate` で取得した `#ID` を指定できる。抜粋が不要な場合は `change_impact` を使う。両モードでは `depth` と `direction` を省く。オーバーロードは候補の `canonicalKey` で選ぶ。
 - HTTP から SignalR までたどるときは、クライアントを起点に `"edgeKinds":["calls_endpoint","maps_route","uses_hub_context"]` を指定する。追加照会の前に、結果内のハブ宣言とルートを確認する。
-- 生成された Interceptor を調べるときは上記のどちらかのモードで `"edgeKinds":["intercepted_by"]` を指定する。`history` と `scope` の組や `trace` ファイルは明示された場合のみ使い、観測サンプル数と静的な呼び出しを区別する。
+- 同期時に確認した Interceptor の呼び出し箇所は `"edgeKinds":["intercepted_by"]` で絞る。履歴と実行時の観測は CLI 専用。`relations` に `history`、`scope`、`trace` を渡さない。
+- `context_pack` の `evidenceSpan.fileIndex` は `items[fileIndex].evidenceSpan.filePath`、`keyIndex` は `items[keyIndex].evidenceSpan.canonicalKey` を参照する。同じページ内で 0 から数える。
 - `generations` と `completeness` を先に確認する。未解析、対象外、鮮度、打ち切りを区別し、候補を確定した呼び出しと混同しない。続きは `nextOffset` を `offset` に渡す。世代が変わったら最初から照会する。
 - 世代の差分は `relations` に `{"mode":"diff","from":"before"}`、対象フレームワークの比較は `{"mode":"diff","tfm":"net10.0..net11.0"}` を渡す。横断照会はホストが登録した別名だけを `repos` に指定する。文書と禁止依存の検査は `check_docs` に `{"policy":"rules.json"}` だけを渡す。
 - 名前が分からない場合は grep より先に `locate` を使う。日本語の用語やルート、ファイル名から文書と C# の宣言をたどる。`#ID` は同じ世代でのみ使う。
@@ -13,7 +14,7 @@
 - 文書間のリンクは `relations` に `edgeKinds:["links_doc"]` を指定してたどる。影響調査ではこのリンクをたどらない。`check_docs` で除外するパスは `excludePrefixes` に、OKF の `raw/` や `archive/` を検査する場合は対象を `pathPrefix` に指定する。
 - 変更の影響を調べるには `relations` に `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` を渡す。信頼済みの環境で Git の差分から調べるには `{"mode":"impact","gitDiff":"HEAD"}` を使う。`affectedTests` のクラス名を `--filter-class` に使う前に、`seeds`、`changeScope`、`hops`、`truncated` を確認する。`affectedEndpoints` と `affectedDocs` も確認する。
 - `check_docs` に `{"checks":["cycles","di","routes"]}` を渡し、循環を断つ候補、DI 登録、Markdown からの参照がないルートや設定型を表示された箇所で確認する。
-- 根拠にはソースのパスと行番号を添える。`[stale-lines]` の行番号は引用前に信頼済みの `read` で確認する。`dirty-remapped` と表示された場合は再同期してから呼び出し元を確認する。リンク切れは `check_docs` で調べる。
+- `context_pack` が最新で原文があれば、`evidenceSpan` にあるリポジトリからの相対パスと行番号を引用する。不足する行だけ `read` で取得する。`[stale-lines]` の行番号は引用前に信頼済みの `read` で確認する。`dirty-remapped` と表示された場合は再同期してから呼び出し元を確認する。リンク切れは `check_docs` で調べる。
 
 CLI の同期が `Partial` の場合は、`indexDiagnostic.causes` で件数と代表例を確認する。索引が最新でも未解決の呼び出し先はソースで照合する。
 

@@ -1,8 +1,8 @@
-# Explore the SharpDeps 2.2 dependency map in VS Code
+# Explore the SharpDeps 2.3 dependency map in VS Code
 
 English · [日本語](guide.ja.md) · [README](../README.md)
 
-SharpDeps 2.2 shows the C# and Markdown relationships saved by the [CLI and MCP server](mcp.md). Open the same workspace folder in each client to use the same index. The extension includes the CLI.
+SharpDeps 2.3 shows the C# and Markdown relationships saved by the [CLI and MCP server](mcp.md). Open the same workspace folder in each client to use the same index. The extension includes the CLI.
 
 ## Where to start
 
@@ -11,7 +11,7 @@ SharpDeps 2.2 shows the C# and Markdown relationships saved by the [CLI and MCP 
 | A CLI or MCP index | Open the folder used as `--root` and run **SharpDeps: Show Dependency Map**. |
 | A new workspace | Review the project and [create the index](#create-or-update-an-index). |
 | A newer generation published by another client | Run **SharpDeps: Refresh Dependency Map**. |
-| An index from an earlier release | [Check the schema and migrate](mcp.md#upgrade-to-sharpdeps-22). |
+| An index from an earlier release | [Check the schema and migrate](mcp.md#upgrade-to-sharpdeps-23). |
 
 ## Read a saved index
 
@@ -40,7 +40,7 @@ The extension does not restore packages or download a runtime. To use a differen
 
 ## Upgrade from an earlier release
 
-The Quick and Semantic report hosts and the `sharpdeps.analysisMode` and `sharpdeps.resultProvider` settings have been retired. SharpDeps 2.2 uses SQLite schema 6. For 2.0 or 2.1 indexes, run `sharpdeps sync --trusted` once with the original settings. For older schemas, run `sharpdeps sync --trusted --upgrade` to archive and rebuild.
+The Quick and Semantic report hosts and the `sharpdeps.analysisMode` and `sharpdeps.resultProvider` settings have been retired. SharpDeps 2.3 uses SQLite schema 6. For 2.0, 2.1 or 2.2 indexes, run `sharpdeps sync --trusted --full` once with the original settings. For older schemas, run `sharpdeps sync --trusted --upgrade` to archive and rebuild.
 
 If you used `--index` to create a second database, the map still opens the default `.sharpdeps/index.sqlite`. Use the default path when sharing the index.
 

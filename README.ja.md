@@ -1,8 +1,18 @@
-# SharpDeps 2.2 — .NET の C# コード検索、呼び出し関係と変更影響の分析
+# SharpDeps 2.3 — .NET の C# コード検索、呼び出し関係と変更影響の分析
 
-[English](README.md) · [NuGet](https://www.nuget.org/packages/SharpDeps) · [VS Code](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) · [CLI と MCP](docs/mcp.ja.md) · [変更履歴](CHANGELOG.md)
+[English](README.md) · [NuGet](https://www.nuget.org/packages/SharpDeps) · [AI 向けガイド](https://github.com/Htkym/sharpdeps/blob/main/llms.txt) · [VS Code](https://marketplace.visualstudio.com/items?itemName=htkym.sharpdeps) · [CLI と MCP](docs/mcp.ja.md) · [変更履歴](CHANGELOG.md)
 
 SharpDeps は、開発者と AI コーディングエージェントがローカルで使える **MCP（Model Context Protocol）サーバー、CLI、VS Code 拡張機能**です。Roslyn で C# と Razor を解析し、呼び出し元、インターフェイスの実装、依存性注入（DI）の登録、ASP.NET Core のルート、Blazor コンポーネント、EF Core のエンティティ、Markdown 文書の関係を一つの SQLite 索引に保存します。
+
+| 調べたいこと | アセンブリの検査 | 文字列・構文の検索 | SharpDeps の結果 |
+| --- | --- | --- | --- |
+| モジュラーモノリスの境界 | 型や名前空間の依存を検査 | `using` やプロジェクト参照を検索 | 禁止した依存の経路を示し、`baseline` に登録した違反と新規違反を区別 |
+| 画面から通信先までの経路 | 型やメソッドの参照を確認 | ハンドラー名や URL を検索 | `.razor`、DI 登録、HTTP エンドポイント、SignalR ハブを原文の行で照合 |
+| 生成コードと対象フレームワークの差 | 各ビルドの出力を比較 | 生成ファイルや条件付きコンパイルを検索 | 生成元と `intercepted_by` を記録し、TFM ごとの API と呼び出しを比較 |
+| Markdown の C# 例 | 参照先の API を確認 | フェンスを検索 | 例を実行せずにコンパイルし、原稿の見出しと行を報告 |
+| AI に渡す根拠 | テスト結果を共有 | 一致した箇所を共有 | 信頼済み MCP で `context_pack` を 1 回呼ぶと、抜粋と呼び出し元に加えて未解決・除外・省略も分かる |
+
+[NetArchTest](https://github.com/BenMorris/NetArchTest) や [ArchUnitNET](https://archunitnet.readthedocs.io/en/latest/) ではアセンブリの依存関係を検査できます。[Tree-sitter](https://tree-sitter.github.io/tree-sitter/using-parsers/queries/1-syntax.html) では構文のパターンから該当箇所を探せます。
 
 **「この画面で下書きを保存すると、どの処理が動く？」** [Blazor のサンプル](https://github.com/Htkym/sharpdeps/tree/main/comparison/fixture-v1)では、`locate` で「保存」を検索すると、`drafts.md:8` の「下書き保存」から `IDraftService` が見つかります。`inspect IDraftService` を実行すると、画面から API までのつながりを確認できます。
 
@@ -20,13 +30,13 @@ SharpDeps は、開発者と AI コーディングエージェントがローカ
 NuGet から新規に導入する場合は、ワークスペースのルートで次のコマンドを実行します。`Shop.slnx` は対象のソリューションかプロジェクトに置き換えてください。
 
 ```sh
-dotnet tool install --global SharpDeps --version 2.2.0
+dotnet tool install --global SharpDeps --version 2.3.0
 dotnet restore Shop.slnx
 sharpdeps sync --trusted --target Shop.slnx
 sharpdeps sync --check
 ```
 
-**旧版からの更新**　2.0 または 2.1 の索引は、元の設定で `sharpdeps sync --trusted` を一度実行して更新します。それ以前のスキーマでは `sharpdeps sync --trusted --upgrade` で旧索引を退避して再構築します。[移行手順](docs/mcp.ja.md#旧版からの移行)
+**旧版からの更新**　スキーマ 6 の既存索引では、元の設定で `sharpdeps sync --trusted --full` を一度実行します。以前のスキーマでは `sharpdeps sync --trusted --upgrade` で旧索引を退避して再構築します。[移行手順](docs/mcp.ja.md#旧版からの移行)
 
 SDK と索引の状態は `sharpdeps doctor` で確認できます。依存関係の復元前でも、Markdown と C# の宣言を `Partial` として保存できます。CI では `sharpdeps sync --trusted --require-complete` で C# の意味解析と Markdown の構造を確認し、続けて `sharpdeps check-docs` を実行します。
 
@@ -55,7 +65,7 @@ SDK と索引の状態は `sharpdeps doctor` で確認できます。依存関�
 }
 ```
 
-Codex では `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"` で登録できます。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.2.0 --yes -- mcp --root "/path/to/workspace"` を使います。Skills over MCP 対応のクライアントは、サーバーから `sharpdeps-query` を読み込めます。
+Codex では `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspace"` で登録できます。グローバルにインストールせずに起動する場合は `dnx SharpDeps@2.3.0 --yes -- mcp --root "/path/to/workspace"` を使います。Skills over MCP 対応のクライアントは、サーバーから `sharpdeps-query` を読み込めます。
 
 `--trusted` を追加すると、ソースを読めるようになり、条件を満たす索引は自動で更新されます。ファイルを保存したときにプロジェクトのコードが実行される場合があります。エージェントからもビルドを要求できるようにする場合だけ、さらに `--allow-mutations` を追加します。[接続と権限](docs/mcp.ja.md#mcp-サーバーを接続する)
 
@@ -63,6 +73,7 @@ Codex では `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspac
 
 | 調べたいこと | ツール | 引数の例 |
 | --- | --- | --- |
+| 信頼済みの索引で変更の根拠をまとめて読むには | `relations` | `{"mode":"context_pack","symbol":"IDraftService.SaveAsync"}` |
 | 索引は最新か | `sync` | `{"checkOnly":true}` |
 | 機能名やルートから調べたい | `locate` | `{"queries":["保存"]}` |
 | どのクラスが実装しているか | `inspect` | `{"queries":["IDraftService"]}` |
@@ -81,6 +92,12 @@ AI に調査を依頼するときは、根拠となるファイル名と行番�
 `sharpdeps context-pack IDraftService.SaveAsync --trusted` で、宣言、実装、呼び出し元と未解決の範囲を一度に確認できます。MCP では `relations` に `{"mode":"context_pack","symbol":"IDraftService.SaveAsync"}` を渡します。
 
 [変更の影響を調べる](docs/changes.ja.md) では、保存した世代の比較、フレームワークごとの差分、パッケージの更新で影響を受ける利用箇所、コード例と禁止依存の検査を扱います。
+
+## 対応範囲と制約
+
+静的解析だけでは `dynamic` やリフレクション、実行時の設定による呼び出し先を確定できません。結果が空でも `completeness` を確認してください。`check --policy` で解析が不完全な場合は終了コード 4 になります。
+
+コード例は実行しません。信頼済みの同期では MSBuild のターゲットやソースジェネレーターが動くことがあります。Git の変更履歴と実行時の観測を重ねるには CLI を使います。
 
 ## CLI で下書き保存の処理を追う
 

@@ -26,10 +26,10 @@ public sealed partial class McpQueryAdapter
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "relations", "description": "Trusted context_pack returns declarations, source lines, callers, DI, routes, tests, docs and gaps. fileIndex/keyIndex index earlier items from 0. change_impact omits code. Use to for paths, diff for labels or TFMs.",
+            {"name": "relations", "description": "One trusted context_pack covers declarations, callers, DI, tests, docs and gaps. For a heading, kind=documents_symbol gives the linked declaration and path. Trace HTTP to SignalR from the client. fileIndex/keyIndex refer to prior items from 0. change_impact omits code. Use to for paths, diff for labels or TFMs.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
-                "symbol": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Symbol, #ID or doc ID."},
+                "symbol": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Symbol, #ID, route, file, doc ID or heading."},
                 "mode": {"type": "string", "enum": ["neighbors", "shortest_path", "impact", "change_impact", "context_pack", "diff"]},
                 "from": {"type":"string","maxLength":64},
                 "tfm": {"type":"string","maxLength":96},
@@ -48,7 +48,7 @@ public sealed partial class McpQueryAdapter
                 "includeTests": {"type": "boolean"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 256}
             }, "additionalProperties": false}},
-            {"name": "read", "description": "Read missing source by symbol, #ID or file and line.",
+            {"name": "read", "description": "Fetch source by symbol, #ID or file. Skip fresh lines already in context_pack.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "targets": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},

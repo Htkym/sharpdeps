@@ -1,4 +1,4 @@
-# SharpDeps 2.2 の差分同期
+# SharpDeps 2.3 の差分同期
 
 更新後は `syncMode` と `epoch` を組み合わせて確認します。複数のクライアントが同じ更新を待てるため、要求の回数と公開された世代数は一致しないことがあります。[ローカル IPC](coordinator-ipc-v1.ja.md)と[計測方法](../metrics.md)も参照してください。
 

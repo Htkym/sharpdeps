@@ -1,4 +1,4 @@
-# SharpDeps 2.2 の型とメンバーの依存関係
+# SharpDeps 2.3 の型とメンバーの依存関係
 
 `HarnessGraphProjector.Project` は Roslyn の `SymbolIndex`、宣言、`IOperation` の解析結果を `HarnessGraphEnvelope` にまとめます。呼び出し側がワークスペースの UUID、プロジェクト ID、対象フレームワークや構成、スナップショットと世代、解析範囲を渡します。投影処理はファイルの読み込みや UUID の割り当てを行いません。[保存](index-storage-v2.ja.md)した関係は[検索](query-context-v1.ja.md)から確認できます。
 
@@ -15,6 +15,8 @@
 - 外部シンボルはアセンブリの完全な識別情報と正規化したシグネチャで区別します。外部メンバーは所属する外部型に関連付け、参照元の構成も記録します。対応する NuGet パッケージやプロジェクトは推測しません。
 
 外部 ID と辺の ID は[識別子の形式](harness-v1.ja.md)に従います。同じ構成で原文のハッシュ、位置、束縛が同じなら、世代が違っても同じ辺を識別できます。ファイルローカル型の `SymbolKey` にはファイルの範囲が含まれるため、ファイルの移動には注意が必要です。
+
+Roslyn が同期時に呼び出しの置換先を特定できた場合は、呼び出し元からその Interceptor へ `intercepted_by` を保存します。通常の `calls` と区別して照会できます。
 
 ## 根拠と読み書きの区別
 
@@ -36,4 +38,4 @@
 
 `sid` と `#ID` の有効範囲は同じ索引の同じ世代です。比較時はプロジェクト、アセンブリ、解決済みのパッケージとバイナリ、対象フレームワーク、宣言のスコープ、ドキュメント ID、シグネチャ、生成元から `canonicalKey` を作ります。ファイルローカル型のメンバーは宣言ファイルごとに区別します。移動だけで変化する行番号は根拠の位置として保持します。
 
-`evidenceSpan` にはリポジトリの別名、相対パス、開始行、終了行、対象フレームワーク、キーが入ります。静的に確認できた関係は `VerifiedStatic`、生成元まで照合できた関係は `GeneratedMapped`、観測は `RuntimeObserved`、候補は `HeuristicCandidate`、未解決の関係は `Unresolved` です。`nameof` は呼び出し回数に含めません。
+`evidenceSpan` にはリポジトリの別名、相対パス、開始行、終了行、対象フレームワーク、キーが入ります。静的に確認できた関係は `VerifiedStatic`、生成元まで照合できた関係は `GeneratedMapped`、観測は `RuntimeObserved`、候補は `HeuristicCandidate`、未解決の関係は `Unresolved` です。`nameof` は呼び出し回数に含めません。MCP の `context_pack` が返す `fileIndex` と `keyIndex` の参照方法は [MCP の仕様](mcp-stdio-v2.ja.md)を参照してください。

@@ -1,10 +1,13 @@
-# SharpDeps 2.2 の CLI とエージェントの操作
+# SharpDeps 2.3 の CLI とエージェントの操作
 
 [CLI と MCP の操作ガイド](../mcp.ja.md)に導入手順、[MCP の仕様](mcp-stdio-v2.ja.md)にツールの権限と入力制限があります。
 
 | 操作 | CLI | MCP |
 | --- | --- | --- |
 | 鮮度の確認 | `sync --check --json` | `sync` に `{"checkOnly":true}` |
+| 変更の根拠をまとめて取得 | `context-pack IDraftService.SaveAsync --trusted` | 信頼済みの `relations` に `{"mode":"context_pack","symbol":"IDraftService.SaveAsync"}` |
+| Interceptor の置換先 | `relations App.Setup --edge-kind intercepted_by` | `relations` に `{"symbol":"App.Setup","edgeKinds":["intercepted_by"]}` |
+| 変更履歴や実行時の観測を追加 | `impact OrderStore.Save --history HEAD~20..HEAD --scope src --trusted` または `--trace` を指定 | CLI 専用 |
 | 機能名から検索 | `locate 保存 --scope docs` | `locate` に `{"queries":["保存"],"scope":"docs"}` |
 | 宣言と実装 | `inspect IDraftService` | `inspect` に `{"queries":["IDraftService"]}` |
 | 同期前の診断 | `inspect OrderStore.Save --include-diagnostics --trusted` | 信頼済みの `inspect` に `{"queries":["OrderStore.Save"],"includeDiagnostics":true}` |

@@ -1,4 +1,4 @@
-# SharpDeps 2.2 の Markdown 解析とグラフへの反映
+# SharpDeps 2.3 の Markdown 解析とグラフへの反映
 
 文書の保存後に同期し、CLI では `sharpdeps check-docs`、MCP では `check_docs` でリンクを検査します。見出しに移動できないときは、保存された ID の大文字と小文字、重複時の接尾辞、相対パスを確認します。
 
@@ -6,13 +6,15 @@
 
 ## 依存関係の復元
 
-CLI、MCP サーバー、VS Code 拡張機能は Syntamark 4.0.2 を使います。`NuGet.Config` は nuget.org を指定し、`packages.lock.json` にはバージョンとハッシュを記録します。
+CLI、MCP サーバー、VS Code 拡張機能は Syntamark 4.1.0 を使います。`NuGet.Config` は nuget.org を指定し、`packages.lock.json` にはバージョンとハッシュを記録します。
 
 ソリューションを `dotnet restore --locked-mode` で復元します。[復元検査](../../eng/markdown/Verify-ConsumerArtifacts.mjs)がパッケージの取得元、依存関係、ハッシュ、DLL を[配布時の固定値](markdown-runtime-pin.json)と照合します。配布前に CLI と VSIX に入った DLL も検査します。
 
 ## 文書ごとの解析
 
 `LithoSharpMarkdownAdapter` は `MarkdownProfile.Documentation`（`syntamark/4`）を使い、YAML フロントマターを有効にします。通常の索引作成では `MarkdownParser.Analyze` を `MarkdownAnalysisParts.AllFacts` で 1 回呼びます。`Prepare` が取得した `Document` を節の照合、グラフへの投影、シンボル解決で共有します。
+
+フロントマターと脚注の構文を含む文書では、先にヘッダーを読み、`sources[].id` に一度だけ現れる空でない文字列を `ExternalFootnoteLabels` に渡します。大文字と小文字を区別します。文書の解析結果には外部 ID を含む設定のハッシュを記録し、索引には全体で共通の要求設定を保存します。
 
 - `ParserVersion` は `SyntamarkInfo.ParserVersion` と一致し、`ContractVersion` は `4.0` です。`ProfileId` と `OptionsHash` も確認します。オプションには入力と出力の上限、構文の深さ、走査量、機能の選択、フロントマターの復旧方法が含まれます。
 - キャッシュを再利用するには、ワークスペース、スコープ、ソース ID、版、原文、オプションがすべて一致する必要があります。原文が変わるとその文書の全文を解析します。更新中にキャンセルや保存の失敗が起きた場合、直前の確定済みデータを引き続き使います。
@@ -22,7 +24,7 @@ CLI、MCP サーバー、VS Code 拡張機能は Syntamark 4.0.2 を使います
 
 ## 原文と位置の対応
 
-`SourceSpan` は、元の UTF-16 コード単位で先頭を 0 とする半開区間です。絵文字、改行、BOM を含む元の座標を使います。未知の位置は `null`、既知の空範囲は長さ 0 です。実体参照やエスケープでは `Map` が返す断片と精度を保持します。
+`SourceSpan` は、元の UTF-16 コード単位で先頭を 0 とする半開区間です。絵文字、改行、BOM を含む元の座標を使います。未知の位置は `null`、既知の空範囲は長さ 0 です。実体参照やエスケープでは `Map` が返す断片と精度を保持します。 `check --policy` は `MarkdownFence.MapContentSpan` でコード例の診断位置を原文に戻します。
 
 `SectionLocalKey` を同じ解析結果の `MarkdownSection.LocalKey` と照合し、リンク、フェンス、本文、インラインコードが属する節を決めます。先頭の見出しより前は `preamble` です。文書の `TextHash` とフェンスの `ContentSpan` のハッシュは別々に保持します。
 

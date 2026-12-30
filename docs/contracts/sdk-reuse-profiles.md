@@ -1,4 +1,4 @@
-# SharpDeps 2.2 SDK and compiler input reuse
+# SharpDeps 2.3 SDK and compiler input reuse
 
 Keep the .NET 11 SDK available for the Roslyn assemblies shipped with `dotnet-format`. Restore the target with the SDK it selects. A running owner can use only its registered SDK. Restart it if the project switches SDKs.
 

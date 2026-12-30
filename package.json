@@ -2,7 +2,7 @@
   "name": "sharpdeps",
   "displayName": "SharpDeps — .NET Dependency Map",
   "description": "Explore the SharpDeps index in VS Code. Trace C# calls, dependencies and linked Markdown, navigate to declarations and share source evidence.",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "publisher": "htkym",
   "license": "MIT",
   "repository": {

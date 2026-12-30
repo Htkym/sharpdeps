@@ -38,7 +38,9 @@ Labels identify immutable files under `.sharpdeps/snapshots/` in this workspace.
 
 The diff compares public contracts, calls, registrations, routes and cycles. Moving a declaration down a few lines produces no change. `relatedDocuments` identifies text to review. A mention alone cannot prove a documentation error. Use `--limit` to change the per-list limit of 200.
 
-For a project targeting both frameworks, run `sharpdeps diff --tfm net10.0..net11.0 --trusted --json` after syncing both variants. `notApplicable` identifies a single-target project. `notAnalyzed` marks a missing comparison. Inspect generated declarations and their partial declarations by symbol or generated path. `intercepted_by` links the source call to the replacement method when Roslyn confirms the mapping. Filter either direction with `--edge-kind intercepted_by` in `impact` or `context-pack`.
+For a project targeting both frameworks, run `sharpdeps diff --tfm net10.0..net11.0 --trusted --json` after syncing both variants. `notApplicable` identifies a single-target project. `notAnalyzed` marks a missing comparison. Inspect generated declarations and their partial declarations by symbol or generated path. Roslyn records `intercepted_by` during sync when it identifies the replacement method for a call site. Query that edge with `--edge-kind intercepted_by` in `relations`, `impact` or `context-pack`. These queries use the saved edge without recompiling the project to discover interceptors.
+
+In an MCP `context_pack` response, `items[i].evidenceSpan` can refer to earlier items on the same page. If `fileIndex` is present, use `items[fileIndex].evidenceSpan.filePath`. For `keyIndex`, use `items[keyIndex].evidenceSpan.canonicalKey`. Both indexes start at zero and may refer to different items. The CLI keeps `filePath` and `canonicalKey` in each span.
 
 ## Check consumers before publishing a package
 
@@ -71,11 +73,17 @@ Create `rules.json` under the workspace root. Replace the project, target framew
 }
 ```
 
-Run `sharpdeps check --policy rules.json --trusted --json`. You can omit either `examples` or `forbid`. SharpDeps compiles C# examples against the selected project without executing them. Diagnostics point to the original Markdown heading and line. `VerifiedStatic` identifies a confirmed finding. `HeuristicCandidate` asks for review. Copy each accepted dependency violation's `key` into `baseline`. Existing violations remain visible. Direct dependencies are the default.
+Run `sharpdeps check --policy rules.json --trusted --json`. You can omit either `examples` or `forbid`. Copy accepted dependency violations’ `key` values into `baseline`. Existing violations stay visible. Direct dependencies are the default.
+
+SharpDeps compiles `cs`, `csharp` and `c#` fences without executing them. Examples use the selected target framework’s project references, implicit imports and `global using` directives that are accessible from outside the project. A `VerifiedStatic` compiler error points to the original heading and line, including examples inside lists or quotes. The policy skips documents without fences and leaves ordinary prose matches in the search index.
+
+For an OKF note, put each source’s unique string ID in `sources[].id`. Only an exact, case-sensitive match allows `[^id]` without a local footnote definition. Missing and ambiguous IDs retain the `LMD031` warning.
 
 Exit 0 means no new verified violations. Exit 1 indicates new violations. Check exit 2 for invalid arguments, 3 for a missing index, 4 for incomplete analysis and 5 for a trust failure.
 
 ## Add history or runtime observations
+
+Use the CLI for these optional inputs. MCP `relations` reads saved evidence without invoking Git history or importing traces.
 
 ```sh
 sharpdeps impact OrderStore.Save --history HEAD~20..HEAD --scope src --trusted

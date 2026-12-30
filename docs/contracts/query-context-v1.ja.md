@@ -1,4 +1,4 @@
-# SharpDeps 2.2 のシンボルと依存関係の検索
+# SharpDeps 2.3 のシンボルと依存関係の検索
 
 CLI、MCP、VS Code は同じ[保存済み索引](index-storage-v2.ja.md)を読みます。以前の `SharpDeps.Query` と QueryHost は廃止しました。
 
