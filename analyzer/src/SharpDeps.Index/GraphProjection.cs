@@ -525,6 +525,20 @@ internal static class GraphProjection
             tests.CopyTo(flags, 0);
             insert("INSERT OR REPLACE INTO meta VALUES('csr_rows',$data),('csr_base',$epoch),('csr_tests',$tests)",
                 ("$data",packed), ("$epoch",graph.Generation), ("$tests",flags));
+            if (snapshot.Overlay == null && next <= CsrGraphCache.MaximumSid)
+            {
+                var degrees = new int[tests.Length];
+                foreach (var ((source, target, kind), site) in ordered)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (site.Certainty == 1 && kind is not (16 or 17 or 20 or 27) && !tests[source])
+                        degrees[target]++;
+                }
+                for (var sid = 1; sid < degrees.Length; sid++)
+                    if (degrees[sid] != 0)
+                        insert("UPDATE symbols SET in_degree=$count WHERE sid=$sid", ("$count",degrees[sid]), ("$sid",sid));
+                return;
+            }
         }
         insert("""
             WITH degree AS MATERIALIZED (
