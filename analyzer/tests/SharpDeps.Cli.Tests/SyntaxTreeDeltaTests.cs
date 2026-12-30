@@ -201,8 +201,11 @@ public sealed partial class IncrementalSyncTests
                 new(actual, [], [], Environment.ProcessId));
             var saved = CliProjectReuse.Read(actual, token);
             foreach (var (key, expected) in CliProjectReuse.Read(cold.Snapshot, token))
+            {
                 Assert.Equal(expected.Extraction.Operations!.Trees.Select(t => (t.Count, t.Stats)),
                     saved[key].Extraction.Operations!.Trees.Select(t => (t.Count, t.Stats)));
+                Assert.Equal(expected.Extraction.UnboundCalls, saved[key].Extraction.UnboundCalls);
+            }
             Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(10)));
         }
 
@@ -214,6 +217,7 @@ public sealed partial class IncrementalSyncTests
                 string Edit() => {{body}};
                 string Last(string[] words) => words.First().TrimEnd();
                 object Read(dynamic item) => item.Value;
+                object Invoke(dynamic item) => item.Value();
             }
             """;
     }
@@ -259,6 +263,9 @@ public sealed partial class IncrementalSyncTests
                     {
                         if (compilation.SyntaxTrees.Any(t => t.GetText(output.CancellationToken).ToString().Contains("=> 2;", StringComparison.Ordinal)))
                             output.AddSource("Derived.g.cs", "public class DerivedFromBody { }");
+                        if (compilation.GetTypeByMetadataName("Library")?.GetMembers("Added").Length > 0)
+                            output.ReportDiagnostic(Diagnostic.Create(new DiagnosticDescriptor("APP123", "Test", "private message",
+                                "Test", DiagnosticSeverity.Error, true), Location.None));
                     });
                 }
             }
@@ -272,13 +279,24 @@ public sealed partial class IncrementalSyncTests
             $"""<ItemGroup><Analyzer Include="{System.Security.SecurityElement.Escape(analyzer)}"/></ItemGroup></Project>"""));
         await Restore(token);
         IndexSnapshot? previous = null;
-        foreach (var value in new[] { 0, 1, 2, 3 })
+        foreach (var value in new[] { 0, 1, 2, 3, 4 })
         {
-            File.WriteAllText(Path.Combine(app, "App.cs"), $"class App {{ int Read() => {value}; }}");
+            if (value < 3)
+                File.WriteAllText(Path.Combine(app, "App.cs"), $"class App {{ int Read() => {value}; }}");
+            else if (value == 3)
+                File.AppendAllText(LibrarySourcePath, "public static partial class Library { public static void Added() {} }");
+            else WriteLibrary("0", 0);
             var build = await CliIndexer.BuildForPublicationAsync(options, previous, token, null, session: session);
             previous = build.Snapshot;
             session.Adopt(previous.Graph.Generation, build.SyncMode);
-            Assert.Equal(value == 2, previous.StoredGeneratedBodies.Any(d => d.Body.Contains("DerivedFromBody", StringComparison.Ordinal)));
+            if (value == 3)
+            {
+                var cause = Assert.Single(build.IndexDiagnostic!.Causes!, c => c.Code == "cli.generatorErrors");
+                Assert.Equal("APP123", cause.Diagnostic);
+                Assert.Equal(HarnessCoverage.Partial, previous.Graph.Coverage);
+            }
+            else Assert.DoesNotContain(previous.Graph.Diagnostics!, d => d.Code == "cli.generatorErrors");
+            Assert.Equal(value >= 2, previous.StoredGeneratedBodies.Any(d => d.Body.Contains("DerivedFromBody", StringComparison.Ordinal)));
         }
     }
 

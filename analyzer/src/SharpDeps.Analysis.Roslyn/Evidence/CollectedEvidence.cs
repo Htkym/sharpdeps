@@ -1,5 +1,7 @@
 namespace SharpDeps.Analysis.Roslyn.Evidence;
 
+internal enum TargetLimitation : byte { None, LocalFunction, BackingField, DelegateInvoke, SynthesizedMember }
+
 public sealed record CollectedEvidence(
     EvidenceRecord Evidence,
     string SourceVariantId,
@@ -13,7 +15,10 @@ public sealed record CollectedEvidence(
     IReadOnlyList<HarnessDeclarationOwner>? HarnessDeclarationOwners = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] HarnessExtensionBinding? ExtensionBinding = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] HarnessHttpGetDeclaration? HttpGetDeclaration = null,
-    string? Route = null);
+    string? Route = null)
+{
+    internal TargetLimitation Limitation { get; init; }
+}
 
 public sealed record HarnessDeclarationOwner(string? SourceMemberId, bool PublicSurface);
 
@@ -138,6 +143,9 @@ internal sealed partial class EvidenceTree(SymbolResolver resolver, SourceDocume
         var relation = Relation(source.TypeId, targetId);
         var id = EvidenceId(relation, kind, document.Id, span);
         var external = !index.Types.TryGetValue(targetId, out var targetType);
+        if (!external && kind == "constructs" &&
+            member is IMethodSymbol { MethodKind: MethodKind.Constructor, IsImplicitlyDeclared: true, Parameters.Length: 0 })
+            member = null;
         var hash = declaration ? index.Hashes.GetValueOrDefault(document.Id, document.ContentHash) : document.ContentHash;
 
         return new CollectedEvidence(
@@ -148,7 +156,17 @@ internal sealed partial class EvidenceTree(SymbolResolver resolver, SourceDocume
             CanonicalTargetMemberId: resolver.ResolveCanonicalTargetMemberId(member, variant),
             Access: access,
             TargetSymbol: external ? resolver.DescribeHarnessTarget(target, member, variant) : null,
-            Producer: declaration ? "roslyn-declaration" : "roslyn-operation");
+            Producer: declaration ? "roslyn-declaration" : "roslyn-operation")
+        {
+            Limitation = external ? TargetLimitation.None : member switch
+            {
+                IMethodSymbol { MethodKind: MethodKind.LocalFunction } => TargetLimitation.LocalFunction,
+                IFieldSymbol { IsImplicitlyDeclared: true, AssociatedSymbol: IPropertySymbol } => TargetLimitation.BackingField,
+                IMethodSymbol { MethodKind: MethodKind.DelegateInvoke } => TargetLimitation.DelegateInvoke,
+                { IsImplicitlyDeclared: true } => TargetLimitation.SynthesizedMember,
+                _ => TargetLimitation.None
+            }
+        };
     }
 
     internal bool HasErrors(SyntaxNode node)

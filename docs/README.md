@@ -12,6 +12,7 @@ CLI、MCP サーバー、VS Code 拡張機能で同じワークスペースの�
 | --- | --- | --- |
 | Installation | [Install and sync](mcp.md#create-a-saved-index) | [導入と初回同期](mcp.ja.md) |
 | Migration | [Upgrade to SharpDeps 2.2](mcp.md#upgrade-to-sharpdeps-22) | [旧版からの移行](mcp.ja.md#旧版からの移行) |
+| Change analysis | [Compare snapshots and consumers](changes.md) | [変更の影響を調べる](changes.ja.md) |
 | AI clients | [Connect MCP](mcp.md#connect-the-mcp-server) | [MCP クライアントの接続](mcp.ja.md#mcp-サーバーを接続する) |
 | Agent instructions | [Bundled skill](../skills/sharpdeps-query/SKILL.md) | [同梱スキル](../skills/sharpdeps-query/SKILL.ja.md) |
 | Changed code | [Impact and test selection](mcp.md#select-tests-after-an-edit) | [変更後のテスト選択](mcp.ja.md#変更後に実行するテストを選ぶ) |

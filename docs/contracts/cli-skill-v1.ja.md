@@ -19,3 +19,7 @@
 `relations --impact` は既定で JSON を返します。引用する場合は対象の世代とファイルを確認し、世代が変わったら検索し直します。
 
 [差分同期](incremental-update-v2.ja.md) · [保存形式](index-storage-v2.ja.md) · [スキルの導入](../mcp.ja.md#skills-over-mcp-に未対応の場合)
+
+## 変更の確認
+
+`snapshot <label>` で保存し、`diff --from <label>` で現在の世代と比較します。`diff --tfm net10.0..net11.0` は同じ世代の対象フレームワークを比較します。`impact` は根拠の一覧、`context-pack` は抜粋も含む一覧を返します。`check --policy <相対パス>` はコード例と禁止依存を検査します。いずれも `--trusted` が必要です。[引数と出力](../changes.ja.md)を参照してください。

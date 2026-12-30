@@ -109,7 +109,14 @@ public sealed partial class IncrementalSyncTests : IDisposable
         Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences.Take(limit)));
     }
 
-    public void Dispose() => Directory.Delete(Root, true);
+    public void Dispose()
+    {
+        var objects = Path.Combine(Root, ".git", "objects");
+        if (OperatingSystem.IsWindows() && Directory.Exists(objects))
+            foreach (var file in Directory.EnumerateFiles(objects, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+        Directory.Delete(Root, true);
+    }
 
     [Fact]
     public async Task InspectKeepsInterfaceSourceAndLinksWithinTheCharacterLimit()
@@ -151,9 +158,12 @@ public sealed partial class IncrementalSyncTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task WatchKeepsSavesThatArriveAsTheFirstGenerationIsAdopted(bool added)
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    public async Task WatchKeepsSavesThatArriveAsTheFirstGenerationIsAdopted(bool added, bool resident, bool notifications)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
@@ -164,6 +174,7 @@ public sealed partial class IncrementalSyncTests : IDisposable
         var published = new TaskCompletionSource<SyncPlan>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var writer = OpenWriter();
         using var executor = new CoordinatorExecutor(writer);
+        using var queries = resident ? new IndexToolSession(options.IndexPath) : null;
         CliCoordinator? active = null;
         await using var owner = new CliCoordinator(writer,async (update,ct) =>
         {
@@ -179,17 +190,109 @@ public sealed partial class IncrementalSyncTests : IDisposable
                 var watcher = active!.Watch!;
                 var revision = watcher.Revision;
                 File.WriteAllText(path,"# CommittedDuringAdoption");
-                recorded.TrySetResult(SpinWait.SpinUntil(() => watcher.Revision != revision,TimeSpan.FromSeconds(5)));
+                recorded.TrySetResult(!notifications || SpinWait.SpinUntil(() => watcher.Revision != revision,TimeSpan.FromSeconds(5)));
             }};
-        });
+        }, queries);
         active = owner;
-        owner.StartWatch(new(options,false),TimeSpan.FromHours(1));
+        owner.StartWatch(new(options,false),TimeSpan.FromHours(1),notifications);
+        if (resident)
+            Assert.Null((await owner.UpdateAsync(new(options, true), "mcp", watchToken)).ErrorCode);
         Assert.True(await recorded.Task.WaitAsync(watchToken));
         var plan = await published.Task.WaitAsync(watchToken);
         using var reader = OpenReader(watchToken);
         Assert.NotEmpty(reader.Search("CommittedDuringAdoption",token:watchToken));
-        if (added) Assert.Contains(options.Target,plan.Inputs);
+        if (added || !notifications) Assert.Contains(options.Target,plan.Inputs);
         else Assert.Equal([path],plan.Inputs);
+    }
+
+    [Fact]
+    public async Task ExplicitSyncIncludesDocumentsSavedDuringPublication()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(60));
+        var current = deadline.Token;
+        var other = Path.Combine(Root, "Details.md");
+        File.WriteAllText(other, "# Original");
+        using var writer = await RestoreAndOpenWriterAsync();
+        var initial = await PublishInitialAsync(writer, current);
+        using var executor = new CoordinatorExecutor(writer);
+        var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observed = false;
+        CoordinatorWatch? monitor = null;
+        await using var owner = new CliCoordinator(writer, async (update, ct) =>
+        {
+            if (update.Options.Plan == null && !queued.Task.IsCompleted)
+            {
+                File.WriteAllText(GuidePath, "# TransientGuide");
+                await queued.Task.WaitAsync(current);
+            }
+            var planned = update.Options.Plan == null ? IncrementalSyncPlanner.Plan(update, ct) : update;
+            var build = await executor.BuildAsync(planned, ct);
+            if (observed || monitor == null || update.Options.Plan?.MarkdownOnly != true) return build;
+            return build with { VerifySelection = () =>
+            {
+                var before = monitor.Revision;
+                File.WriteAllText(other, "# RelatedDetails");
+                File.WriteAllText(GuidePath, "# RevisedGuide");
+                observed = SpinWait.SpinUntil(() => monitor.Revision > before, TimeSpan.FromSeconds(5));
+                build.VerifySelection();
+            }};
+        });
+        var update = new CoordinatorUpdate(options, false);
+        owner.StartWatch(update, TimeSpan.FromHours(1));
+        while (owner.Status("start").Result == null) await Task.Delay(10, current);
+        monitor = owner.Watch!;
+        owner.RequestAccepted = id => { if (id == "watch") queued.TrySetResult(); };
+        var reply = await owner.UpdateAsync(update, "save", current);
+        Assert.True(observed);
+        Assert.Null(reply.ErrorCode);
+        using var reader = OpenReader(current);
+        Assert.Equal(initial.Snapshot.Graph.Generation + 1, reply.Result!.Generation);
+        Assert.Equal(reader.Generation, reply.Result.Generation);
+        Assert.Empty(reader.Search("TransientGuide", token: current));
+        Assert.NotEmpty(reader.Search("RevisedGuide", token: current));
+        Assert.NotEmpty(reader.Search("RelatedDetails", token: current));
+    }
+
+    [Fact]
+    public async Task ARepeatedMarkdownNotificationKeepsThePublishedGeneration()
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(60));
+        var current = deadline.Token;
+        using var writer = await RestoreAndOpenWriterAsync();
+        using var queries = new IndexToolSession(options.IndexPath);
+        await using var owner = new CliCoordinator(writer, queries: queries);
+        var update = new CoordinatorUpdate(options, false);
+        owner.StartWatch(update, TimeSpan.FromHours(1));
+        var first = await owner.UpdateAsync(new(options, true), "mcp", current);
+        Assert.Null(first.ErrorCode);
+        var stamp = File.GetLastWriteTimeUtc(GuidePath);
+        var duplicate = await Save(() => File.WriteAllBytes(GuidePath, File.ReadAllBytes(GuidePath)));
+        Assert.Equal("noop", duplicate.UpdateMode);
+        Assert.Equal(first.Result!.SnapshotId, duplicate.SnapshotId);
+        Assert.Equal(first.Result.Generation, duplicate.Generation);
+        Assert.Equal((first.Result.Files, first.Result.Nodes, first.Result.Edges), (duplicate.Files, duplicate.Nodes, duplicate.Edges));
+        var next = await Save(() =>
+        {
+            File.WriteAllText(GuidePath, File.ReadAllText(GuidePath).Replace("# Guide", "# Topic"));
+            File.SetLastWriteTimeUtc(GuidePath, stamp);
+        });
+        Assert.Equal(first.Result.Generation + 1, next.Generation);
+        using var reader = OpenReader(current);
+        Assert.NotEmpty(reader.Search("Topic", token: current));
+
+        async Task<CoordinatorResult> Save(Action save)
+        {
+            var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            owner.RequestAccepted = id => { if (id == "watch") queued.TrySetResult(); };
+            save();
+            await queued.Task.WaitAsync(current);
+            while (owner.Status("watch").State is "dirty" or "updating") await Task.Delay(10, current);
+            var reply = owner.Status("watch");
+            Assert.Null(reply.ErrorCode);
+            return reply.Result!;
+        }
     }
 
     [Fact]

@@ -41,6 +41,8 @@ public sealed partial class IndexReader : IDisposable
         => IndexDatabase.Command(connection, transaction, sql, args);
     private object? Scalar(string sql, params (string Name,object? Value)[] args)
         => IndexDatabase.Scalar(connection, transaction, sql, args);
+    internal string? CatalogNode(int sid) => Scalar("SELECT node_id FROM exact_catalog WHERE sid=$sid", ("$sid",sid)) as string;
+
     private object? OptionalMeta(string key) => Scalar("SELECT value FROM meta WHERE key=$key", ("$key",key));
     internal object Meta(string key) => OptionalMeta(key) ?? throw InvalidSnapshot($"Missing {key}.");
     public (string Workspace, string Snapshot, long Generation, HarnessCoverage Coverage, string[] Variants, int Count) ReadSummary()
@@ -124,6 +126,7 @@ public sealed partial class IndexReader : IDisposable
         var graph = saved.Graph;
         saved = saved with { Files = files, Projects = projects, ExternalInputs = queryOnly ? saved.ExternalInputs : ExternalInputs,
             BundleRoots = BundleRoots,
+            CallerHints = queryOnly || HasOverlay ? null : OptionalMeta("caller_hints") as byte[],
             GeneratedBodies = generated.Count == 0 ? null : generated.AsReadOnly(),
             PackageBodies = packages.Count == 0 ? null : packages.AsReadOnly() };
         if (saved.Partition == null) IndexSnapshotValidator.Validate(saved,token);

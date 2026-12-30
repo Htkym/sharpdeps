@@ -8,6 +8,9 @@ internal static class GraphProjection
     private sealed record SymbolRow(HarnessNode Node, Position[] Locations, string Name, string FullName,
         int Kind, bool IsTest, IndexSearchText? Metadata, (string Title, string Body)? Tokens, byte[]? Outline);
 
+    internal static bool IsTestProject(string name) => name.EndsWith("Tests", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".Test", StringComparison.OrdinalIgnoreCase);
+
     internal static int SymbolKind(HarnessNode node, IndexSearchText? metadata) => node.Kind switch
     {
         HarnessNodeKind.Document => 10, HarnessNodeKind.Section => 11, HarnessNodeKind.Route => 12,
@@ -146,8 +149,7 @@ internal static class GraphProjection
         var variants = graph.Variants.ToDictionary(v => v.Id);
         var search = lookups.Search;
         var projectTests = graph.Nodes.Where(n => n.Kind == HarnessNodeKind.Project)
-            .ToDictionary(n => n.Id, n => n.Name.EndsWith("Tests", StringComparison.OrdinalIgnoreCase)
-                || n.Name.EndsWith(".Test", StringComparison.OrdinalIgnoreCase));
+            .ToDictionary(n => n.Id, n => IsTestProject(n.Name));
         var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var documents = new Dictionary<int, Dictionary<string, int>>();
         var targets = graph.Edges.Where(e => e.Kind is "documents_symbol" or "mentions_symbol")

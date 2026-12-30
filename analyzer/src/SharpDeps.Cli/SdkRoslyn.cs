@@ -32,7 +32,7 @@ internal static class SdkRoslyn
 
     private static Assembly? Resolve(AssemblyLoadContext context, AssemblyName name)
     {
-        if (LoadSdkLibrary(name.Name == "NuGet.Packaging" ? PackageContext.Instance : context, name) is { } library)
+        if (LoadSdkLibrary(name.Name is "NuGet.Packaging" or "NuGet.Frameworks" ? PackageContext.Instance : context, name) is { } library)
             return library;
         if (name.Name is not ("Humanizer" or "Microsoft.VisualStudio.SolutionPersistence"
             or "Microsoft.Extensions.DependencyInjection" or "Microsoft.Extensions.Logging"

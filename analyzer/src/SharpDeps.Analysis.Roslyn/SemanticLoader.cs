@@ -242,15 +242,28 @@ public static class SemanticLoader
                     + $"but the evaluated symbols say {targetFramework}. The variant is reported as unresolved data.", 1));
 
             var first = generatedDocuments.Count;
+            var build = builds.GetValueOrDefault(variantKey);
             string? generatedError = null;
             try
             {
                 using var metrics = PhaseMetrics.Measure("semantic.generated-documents");
-                var generated = await project.GetSourceGeneratedDocumentsAsync(cancellationToken);
-                foreach (var document in generated.OrderBy(d => d.FilePath, StringComparer.Ordinal))
+                if (build?.Regenerated is { } outputs)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    generatedDocuments.Add(await DescribeGeneratedDocumentAsync(document, variantKey, project.Name, limitations, cancellationToken));
+                    foreach (var output in outputs.OrderBy(o => o.SyntaxTree.FilePath, StringComparer.Ordinal))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        generatedDocuments.Add(DescribeGeneratedDocument(output.SourceText.ToString(), output.HintName,
+                            output.SyntaxTree.FilePath, variantKey, project.Name, limitations.Add));
+                    }
+                }
+                else
+                {
+                    var generated = await (build?.Project ?? project).GetSourceGeneratedDocumentsAsync(cancellationToken);
+                    foreach (var document in generated.OrderBy(d => d.FilePath, StringComparer.Ordinal))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        generatedDocuments.Add(await DescribeGeneratedDocumentAsync(document, variantKey, project.Name, limitations, cancellationToken));
+                    }
                 }
             }
             catch (Exception error) when (error is not OperationCanceledException)
@@ -262,14 +275,17 @@ public static class SemanticLoader
 
             var generatedCount = generatedDocuments.Count - first;
             PhaseMetrics.Count("generated.documents", generatedCount);
-            var build = builds.GetValueOrDefault(variantKey);
             if (build?.Errors is { Length: > 0 } errors)
                 projectErrors.Add((project.Name, targetFramework, errors));
 
             var kind = ReadProjectKind(project.FilePath, project.Name, project.CompilationOptions?.OutputKind, limitations);
             variants.Add(new(project.Name, project.FilePath ?? string.Empty, targetFramework, options.Configuration,
                 variantKey, "loaded", generatedCount, generatedError, build?.Added ?? 0, build != null,
-                build?.Errors.Length ?? 0, null, kind) { FirstCompilerErrorCode = build?.Errors.FirstOrDefault()?.Id });
+                build?.Errors.Length ?? 0, null, kind)
+            {
+                FirstCompilerErrorCode = build?.Errors.FirstOrDefault()?.Id,
+                CompilerSite = DiagnosticSite.From(build?.Errors.FirstOrDefault()?.Location)
+            });
 
             foreach (var reference in project.ProjectReferences)
             {
@@ -420,7 +436,7 @@ public static class SemanticLoader
         }
     }
 
-    private sealed record Build(Compilation Compilation, Diagnostic[] Errors, int Added);
+    private sealed record Build(Project Project, Compilation Compilation, Diagnostic[] Errors, int Added, GeneratedSourceResult[]? Regenerated);
 
     private static async Task<IReadOnlyDictionary<string, Build>> BuildCompilationsAsync(
         Solution solution, Func<Project, string> variantKey, Dictionary<ProjectId, HashSet<ProjectId>> dependencies,
@@ -449,12 +465,37 @@ public static class SemanticLoader
                     var indirect = dependencies[project.Id].Where(id => !direct.Contains(id) && Scheduled(id)).Select(id => builds[id]).ToArray();
                     var build = CompileAsync(project, parents, indirect);
                     builds.Add(project.Id, build);
-                    diagnostics.Add(DiagnoseAsync(variantKey(project), build, indirect));
+                    diagnostics.Add(DiagnoseAsync(project, build, indirect));
                 }
                 foreach (var project in wave) pending.Remove(project.Id);
             }
         }
         finally { await Task.WhenAll(diagnostics); }
+        if (result.Values.Any(b => b.Regenerated != null))
+        {
+            var graph = solution.GetProjectDependencyGraph();
+            var affected = new HashSet<ProjectId>();
+            foreach (var id in graph.GetTopologicallySortedProjects(token))
+            {
+                if (!builds.ContainsKey(id)) continue;
+                var project = solution.GetProject(id)!;
+                if (affected.Contains(id))
+                {
+                    var direct = project.ProjectReferences.Select(r => r.ProjectId);
+                    var indirect = dependencies[id].Except(direct).Where(Scheduled).Select(i => builds[i]).ToArray();
+                    var refreshed = builds[id] = CompileAsync(project, [], indirect);
+                    await DiagnoseAsync(project, refreshed, indirect);
+                }
+                if (result.GetValueOrDefault(variantKey(project)) is not { Regenerated: { } outputs } replacement ||
+                    !graph.GetProjectsThatDirectlyDependOnThisProject(id).Any()) continue;
+                builds[id] = Task.FromResult<Compilation?>(replacement.Compilation);
+                affected.UnionWith(graph.GetProjectsThatTransitivelyDependOnThisProject(id));
+                project = project.WithAnalyzerReferences([]);
+                foreach (var output in outputs)
+                    project = project.AddDocument(output.HintName, output.SourceText, filePath: output.SyntaxTree.FilePath).Project;
+                solution = project.Solution;
+            }
+        }
         return result;
 
         bool Scheduled(ProjectId id) => !pending.ContainsKey(id) && builds.ContainsKey(id);
@@ -477,17 +518,73 @@ public static class SemanticLoader
             finally { slots.Release(); }
         }
 
-        async Task DiagnoseAsync(string key, Task<Compilation?> build, Task<Compilation?>[] indirect)
+        async Task DiagnoseAsync(Project project, Task<Compilation?> build, Task<Compilation?>[] indirect)
         {
             if (await build is not { } compilation) return;
-            await Task.Run(() =>
+            await Task.Run(async () =>
             {
                 using var metrics = PhaseMetrics.Measure("semantic.diagnostics");
                 compilation = WithSemanticModelCache(compilation);
                 var errors = compilation.GetDiagnostics(token).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
-                result[key] = new(compilation, errors, indirect.Count(t => t.Result is not null));
+                GeneratedSourceResult[]? outputs = null;
+                if (errors.Any(MissingMember) && project.ProjectReferences.Any() &&
+                    await RegenerateAsync(project, compilation, token) is { } regenerated)
+                {
+                    compilation = WithSemanticModelCache(regenerated.Compilation);
+                    outputs = regenerated.Driver.GetRunResult().Results.SelectMany(r => r.GeneratedSources).ToArray();
+                    errors = [];
+                }
+                result[variantKey(project)] = new(project, compilation, errors, indirect.Count(t => t.Result is not null), outputs);
             }, token);
         }
+    }
+
+    internal static bool MissingMember(Diagnostic error) => error.Id is "CS0246" or "CS0103" or "CS0117" or "CS1061" or "CS0234";
+
+    private static async Task<(Compilation Compilation, GeneratorDriver Driver)?> RegenerateAsync(Project project,
+        Compilation compilation, CancellationToken token)
+    {
+        var generators = project.AnalyzerReferences.SelectMany(r => r.GetGenerators(LanguageNames.CSharp)).ToArray();
+        if (generators.Length == 0) return null;
+        var options = project.AnalyzerOptions;
+        var driver = CSharpGeneratorDriver.Create(generators, options.AdditionalFiles, (CSharpParseOptions)project.ParseOptions!,
+            options.AnalyzerConfigOptionsProvider, new GeneratorDriverOptions(IncrementalGeneratorOutputKind.None, false,
+                project.CompilationOutputInfo.GeneratedFilesOutputDirectory ?? Path.GetDirectoryName(project.CompilationOutputInfo.AssemblyPath)));
+        var previous = new List<SyntaxTree>();
+        foreach (var document in await project.GetSourceGeneratedDocumentsAsync(token))
+            if (await document.GetSyntaxTreeAsync(token) is { } tree) previous.Add(tree);
+        return GenerateWithMetadata(compilation.RemoveSyntaxTrees(previous), driver, token);
+    }
+
+    internal static (Compilation Compilation, GeneratorDriver Driver)? GenerateWithMetadata(
+        Compilation input, GeneratorDriver driver, CancellationToken token)
+    {
+        var references = input.References.ToArray();
+        if (!references.Any(r => r is CompilationReference)) return null;
+        for (var i = 0; i < references.Length; i++)
+        {
+            if (references[i] is not CompilationReference project) continue;
+            using var image = new MemoryStream();
+            try
+            {
+                if (!project.Compilation.Emit(image, options: new(metadataOnly: true, includePrivateMembers: false),
+                    cancellationToken: token).Success) return null;
+                image.Position = 0;
+                references[i] = MetadataReference.CreateFromStream(image, project.Properties);
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException or BadImageFormatException)
+            {
+                return null;
+            }
+        }
+        var candidate = driver.RunGeneratorsAndUpdateCompilation(input.WithReferences(references),
+            out var generated, out var diagnostics, token);
+        if (diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error) ||
+            candidate.GetRunResult().Results.Any(r => r.Exception != null)) return null;
+        var rebound = generated.WithReferences(input.References);
+        if (rebound.GetDiagnostics(token).Any(d => d.Severity == DiagnosticSeverity.Error)) return null;
+        PhaseMetrics.Decision("semantic.generator-references", "metadata");
+        return (rebound, candidate);
     }
 
     internal static Compilation WithSemanticModelCache(Compilation compilation)

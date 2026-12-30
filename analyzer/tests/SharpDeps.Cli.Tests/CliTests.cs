@@ -155,8 +155,10 @@ public sealed partial class CliTests
     public async Task TrustAndArgumentFailuresHappenBeforeAnyWorkspaceCreation()
     {
         using var fixture = new Fixture(seed: false);
-        foreach (var retired in new[] { "explore", "search", "symbol", "callers", "callees", "context", "impact", "query", "status", "coordinator-status", "agent-export", "agent-remove", "install", "uninstall", "prompt-context", "mutation-entry" })
+        foreach (var retired in new[] { "explore", "search", "symbol", "callers", "callees", "context", "query", "status", "coordinator-status", "agent-export", "agent-remove", "install", "uninstall", "prompt-context", "mutation-entry" })
             Assert.Equal("COMMAND_UNKNOWN", Code((await Run(retired, "--root",fixture.Root)).Json));
+        foreach (var command in new[] { "snapshot", "diff", "impact", "context-pack" })
+            Assert.Equal("WORKSPACE_UNTRUSTED", Code((await Run(command, "--root", fixture.Root)).Json));
         Assert.Equal("WORKSPACE_UNTRUSTED", Code((await Run("sync","--root",fixture.Root,"--target","App.csproj")).Json));
         var network = await Run("sync", "--check", "--root", "//invalid.invalid/sharpdeps");
         Assert.Equal(5, network.Exit);
@@ -221,6 +223,49 @@ public sealed partial class CliTests
         Assert.Equal("found",result.GetProperty("sdkProbe").GetString());
         Assert.Empty(result.GetProperty("missingRoslyn").EnumerateArray());
         Assert.Equal(JsonValueKind.Array,result.GetProperty("actions").ValueKind);
+    }
+
+    [Fact]
+    public async Task DoctorDistinguishesRetiredCoordinatorsFromMissingAndReusedProcesses()
+    {
+        using var fixture = new Fixture();
+        CoordinatorOwner record;
+        await using (var owner = new CliCoordinator(IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true)))
+        {
+            record = owner.Owner;
+            var active = await DoctorAsync();
+            Assert.Equal("active", active.GetProperty("ownerHealth").GetString());
+            Assert.Equal(Environment.ProcessId, active.GetProperty("ownerPid").GetInt32());
+            Assert.Equal("fresh", active.GetProperty("freshness").GetString());
+        }
+        File.AppendAllText(Path.Combine(fixture.Root, "Service.cs"), " ");
+        var retired = await DoctorAsync();
+        Assert.Equal("released", retired.GetProperty("ownerHealth").GetString());
+        Assert.Equal("stale", retired.GetProperty("freshness").GetString());
+        Assert.False(retired.TryGetProperty("ownerPid", out _));
+        Assert.False(retired.TryGetProperty("issue", out _));
+        var history = CoordinatorProtocol.MetadataPath(fixture.IndexPath) + ".released";
+        Assert.Equal(record, CoordinatorProtocol.Decode<CoordinatorOwner>(File.ReadAllBytes(history)));
+
+        CoordinatorProtocol.Publish(record);
+        Assert.Equal("unlocked", (await DoctorAsync()).GetProperty("ownerHealth").GetString());
+        CoordinatorProtocol.Publish(record with { ProcessId = int.MaxValue });
+        var crashed = await DoctorAsync();
+        Assert.Equal("missing-process", crashed.GetProperty("ownerHealth").GetString());
+        Assert.Equal("COORDINATOR_OWNER_STALE", crashed.GetProperty("issue").GetString());
+        CoordinatorProtocol.Publish(record with { ProcessStartUtc = DateTime.UnixEpoch.ToString("O") });
+        var reused = await DoctorAsync();
+        Assert.Equal("pid-reused", reused.GetProperty("ownerHealth").GetString());
+        Assert.False(reused.TryGetProperty("ownerPid", out _));
+        Assert.Equal("COORDINATOR_OWNER_STALE", reused.GetProperty("issue").GetString());
+
+        async Task<JsonElement> DoctorAsync()
+        {
+            var reply = await Run("doctor", "--root", fixture.Root);
+            Assert.Equal(0, reply.Exit);
+            using var json = JsonDocument.Parse(reply.Json);
+            return json.RootElement.GetProperty("result").Clone();
+        }
     }
 
     [Fact]
@@ -547,7 +592,8 @@ public sealed partial class CliTests
             Assert.Contains(current.Search("Service"), hit => hit.NodeId == service.Id);
             Assert.Equal(original.Graph.SnapshotId, pinned.Snapshot().Graph.SnapshotId);
             Assert.Contains(pinned.Search("Service"), hit => hit.NodeId == fixture.Symbol("Service"));
-            Assert.Equal(owner.Instance, CoordinatorProtocol.Discover(fixture.Root, fixture.IndexPath, fixture.Uuid)!.Instance);
+            Assert.Null(CoordinatorProtocol.Discover(fixture.Root, fixture.IndexPath, fixture.Uuid));
+            Assert.True(CoordinatorProtocol.Released(fixture.Root, fixture.IndexPath, fixture.Uuid));
             Assert.Null(await StatusAsync(deadline.Token));
             using var available = IndexWriter.Open(fixture.Root, fixture.IndexPath, fixture.Uuid, true);
             Assert.Equal(fixture.Uuid, available.WorkspaceUuid);
@@ -771,6 +817,8 @@ public sealed partial class CliTests
         });
         owner.StartWatch(update, TimeSpan.FromHours(1), nativeNotifications: false);
         await started.Task.WaitAsync(token);
+        using var doctor = JsonDocument.Parse((await Run("doctor", "--root", fixture.Root)).Json);
+        Assert.Equal(Environment.ProcessId, doctor.RootElement.GetProperty("result").GetProperty("ownerPid").GetInt32());
         var sync = owner.UpdateAsync(update, "sync", token);
         release.SetResult();
         var reply = await sync;

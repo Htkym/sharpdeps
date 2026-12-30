@@ -10,6 +10,8 @@
     <OptimizationPreference>Size</OptimizationPreference>
     <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
     <StackTraceSupport>false</StackTraceSupport>
+    <InvariantTimezone>true</InvariantTimezone>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <StripSymbols>true</StripSymbols>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <UseAppHost>true</UseAppHost>
@@ -20,7 +22,7 @@
     <KnownILLinkPack Update="Microsoft.NET.ILLink.Tasks" ILLinkPackVersion="$(RuntimeFrameworkVersion)" />
     <Compile Include="../SharpDeps.Cli/GlobalUsings.cs;../SharpDeps.Cli/CliArguments.cs;../SharpDeps.Cli/CliPaths.cs;../SharpDeps.Cli/CliOutput.cs" />
     <Compile Include="../SharpDeps.Cli/CliGraphAccumulator.cs;../SharpDeps.Cli/CliIndexer.cs;../SharpDeps.Cli/CliIndexDiagnostics.cs" />
-    <Compile Include="../SharpDeps.Cli/CoordinatorProtocol.cs;../SharpDeps.Cli/SyncSelection.cs;../SharpDeps.Cli/StandaloneSync.cs" />
+    <Compile Include="../SharpDeps.Cli/CoordinatorProtocol.cs;../SharpDeps.Cli/SyncSelection.cs;../SharpDeps.Cli/StandaloneSync.cs;../SharpDeps.Cli/LiteralEdits.cs" />
     <Compile Include="../SharpDeps.Cli/IncrementalSyncPlanner.cs;../SharpDeps.Cli/TrackedInputs.cs" />
     <Reference Include="$(ToolDir)/SharpDeps.*.dll;$(ToolDir)/Syntamark.dll;$(ToolDir)/Microsoft.Data.Sqlite.dll;$(ToolDir)/SQLitePCLRaw.*.dll"
                Exclude="$(ToolDir)/SharpDeps.Cli.dll;$(ToolDir)/SharpDeps.Analysis.Roslyn.dll" />

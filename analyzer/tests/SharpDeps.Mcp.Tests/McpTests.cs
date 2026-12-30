@@ -31,6 +31,16 @@ public sealed class McpTests
         }
     }
 
+    [Fact]
+    public void ContextPackIdentifiesTheUnsupportedNeighborOption()
+    {
+        var args = JsonElement.Parse("""{"mode":"context_pack","symbol":"Client","edgeKinds":["calls_endpoint"],"depth":2}""");
+        var error = Assert.Throws<McpArgumentException>(() => McpQueryAdapter.ValidateArguments("relations", args));
+        Assert.Contains("depth", error.Message);
+        Assert.Contains("context_pack", error.Message);
+        McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"neighbors","symbol":"Client","depth":2}"""));
+    }
+
     [Theory(DisplayName = "Malformed calls cannot reach storage or change host permissions")]
     [InlineData("locate", "{}")]
     [InlineData("inspect", """{"queries":["A","B","C","D","E","F","G","H","I"]}""")]
@@ -38,6 +48,9 @@ public sealed class McpTests
     [InlineData("locate", """{"queries":["Service"],"trusted":true}""")]
     [InlineData("read", """{"targets":["Service"],"startLine":3,"endLine":2}""")]
     [InlineData("relations", """{"symbol":"A","edgeKinds":["unknown"]}""")]
+    [InlineData("relations", """{"symbol":"A","edgeKinds":["intercepted_by"]}""")]
+    [InlineData("relations", """{"mode":"context_pack","symbol":"A","history":"HEAD~1..HEAD"}""")]
+    [InlineData("relations", """{"mode":"diff","from":"old","trace":"example.json"}""")]
     [InlineData("relations", """{"symbol":"A","depth":3}""")]
     [InlineData("relations", """{"mode":"impact","gitDiff":"--stat"}""")]
     [InlineData("relations", """{"mode":"impact","gitDiff":"a\nb"}""")]

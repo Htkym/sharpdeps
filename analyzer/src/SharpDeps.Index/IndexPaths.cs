@@ -82,7 +82,7 @@ internal static class IndexPaths
         IReadOnlyDictionary<string, string>? storedBodies, Action<string,string>? recordText, List<string>? dirty, int parallelism = -1)
     {
         var rootPrefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
-        if (files.Count < 128)
+        if (files.Count < (OperatingSystem.IsWindows() ? 16 : 128))
         {
             foreach (var input in files) Verify(input, null);
         }

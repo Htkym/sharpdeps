@@ -10,7 +10,7 @@ internal sealed partial class CliArguments
         "trusted", "quiet", "json", "allow-mutations", "local-index", "full", "check", "upgrade", "require-complete",
         "impact", "map", "serve-query", "include-tests", "include-generated", "include-body", "include-diagnostics", "check-unlinked-public-types"
     };
-    private static readonly HashSet<string> Repeated = new(StringComparer.Ordinal) { "project", "edge-kind", "query", "checks", "exclude-prefix" };
+    private static readonly HashSet<string> Repeated = new(StringComparer.Ordinal) { "project", "edge-kind", "query", "checks", "exclude-prefix", "repo" };
     private static readonly string[] Index =
         ["target", "configuration", "platform", "project", "tfm", "timeout-seconds", "metrics-directory", "local-index"];
     public string Command { get; private set; } = "help";
@@ -60,12 +60,16 @@ internal sealed partial class CliArguments
             "help" or "doctor" => [],
             "sync" => [.. Index, "full", "check", "upgrade", "require-complete"],
             "watch" => Index,
-            "mcp" => ["allow-mutations"],
+            "mcp" => ["allow-mutations", "repo"],
+            "snapshot" => ["label"],
+            "diff" => ["from", "to", "tfm", "limit", "package", "candidate", "repo", "repos", "project"],
+            "impact" or "context-pack" or "context_pack" => ["symbol", "from", "tfm", "max-chars", "offset", "repo", "repos", "package", "candidate",
+                "history", "scope", "trace", "project", "limit", "edge-kind"],
             "locate" => ["query", "scope", "include-tests", "limit"],
             "inspect" => ["query", "include-body", "include-tests", "include-diagnostics", "max-chars"],
             "relations" => ["impact", "git-diff", "map", "serve-query", "symbol", "direction", "edge-kind", "depth", "to", "include-tests", "limit"],
             "read" => ["target", "start-line", "end-line", "include-generated", "max-chars"],
-            "check" or "check-docs" => ["checks", "path-prefix", "exclude-prefix", "check-unlinked-public-types"],
+            "check" or "check-docs" => ["checks", "path-prefix", "exclude-prefix", "check-unlinked-public-types", "policy"],
             _ => throw new CliFailure("COMMAND_UNKNOWN", 2)
         });
         for (var i = 1; i < args.Length; i++)
@@ -90,7 +94,8 @@ internal sealed partial class CliArguments
                 name = parsed.Command switch
                 {
                     "locate" or "inspect" => "query",
-                    "relations" => "symbol",
+                    "relations" or "impact" or "context-pack" or "context_pack" => "symbol",
+                    "snapshot" => "label",
                     "read" => "target",
                     _ => throw new CliFailure("ARGUMENT_INVALID", 2)
                 };
@@ -111,10 +116,12 @@ internal sealed partial class CliArguments
         if (parsed.Has("map") && (!parsed.Has("json") || parsed.values.Keys.Any(key =>
             key is not ("map" or "json" or "root" or "index" or "quiet" or "request-id"))))
             throw new CliFailure("ARGUMENT_INVALID", 2);
-        if (parsed.Has("tfm") && !parsed.Has("project")) throw new CliFailure("PROJECT_SELECTION_REQUIRED", 2);
+        if (parsed.Command is "sync" or "watch" && parsed.Has("tfm") && !parsed.Has("project")) throw new CliFailure("PROJECT_SELECTION_REQUIRED", 2);
         if (parsed.Has("check") && (parsed.Has("upgrade") || parsed.Has("require-complete") || parsed.Has("full") || Index.Any(o => o != "local-index" && parsed.Has(o))))
             throw new CliFailure("ARGUMENT_INVALID", 2);
-        if (parsed.Has("allow-mutations") && !parsed.Has("trusted")) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
+        if (parsed.Has("policy") && (parsed.Has("checks") || parsed.Has("path-prefix") ||
+            parsed.Has("exclude-prefix") || parsed.Has("check-unlinked-public-types"))) throw new CliFailure("ARGUMENT_INVALID", 2);
+        if ((parsed.Has("allow-mutations") || parsed.Has("repo")) && !parsed.Has("trusted")) throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
         return parsed;
     }
 }

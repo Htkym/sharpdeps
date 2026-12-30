@@ -42,6 +42,10 @@ NuGet の MCP サーバー一覧で `SharpDeps` を選び、索引のある作�
 
 概念やルートを探すには `locate` を使います。インターフェイスを `inspect` に渡すと、`impl_bridge` に実装先が表示されます。最短経路を調べるには `relations` に `{"symbol":"OrderStore","to":"SharedLog"}` を渡してください。
 
+メソッドの検索結果には `results[].callerEvidence` が付きます。`codeCoverage` は保存したコード全体の解析範囲で、Markdown は含みません。`inspect` と通常の `relations` では、探索の向きにかかわらず、直接呼び出すメンバーの数を `directCallers` に、対応するインターフェイスのメソッドを呼ぶメンバーの数を `interfaceCallers` に示します。両方に含まれるメンバーもあります。実行時にどの実装が選ばれるかは確定できません。`locate` はグラフをたどらず、この 2 項目の集計を省きます。
+
+`dynamicNameMatches` と `unresolvedNameMatches` は名前が一致する呼び出し箇所の数です。`examples` に最大 3 件の位置を示します。別の型やオーバーロードも候補に含まれるため、呼び出し関係には加えません。テストも含める場合は `includeTests` を指定します。件数がない場合や解析範囲が `unknown` の場合は情報が不足しています。行が古い場合は同期してください。呼び出し元が 0 件でも、未使用とは断定できません。
+
 | 起動引数 | 許可する操作 |
 | --- | --- |
 | `mcp` | ツールとスキルの取得、保存済み索引の検索、鮮度の確認 |
@@ -101,6 +105,26 @@ sharpdeps relations LayoutEditor --to DisplayHub --root "$PWD"
 CI では `sharpdeps sync --trusted --require-complete --json` で C# の意味解析と Markdown の節の構造を確認します。全件を解析し、C# の意味解析が不完全な場合や、YAML が壊れている場合、原文の位置が欠けている場合は直前の索引を保持します。
 
 同期に成功しても、本文から推測した言及、照合前のリンク、本文に定義がない脚注の診断は残ります。そのため、グラフ全体では `coverage: "Partial"` と表示されることがあります。文書の検査には `sharpdeps check-docs --json` を使います。終了コードが 0 でも指摘がある場合があるので、`truncated` が `false` で、`text` の最終行が `issues: 0` であることも確認してください。
+
+`indexDiagnostic.category` は復元不足を `RESTORE_REQUIRED`、コンパイルや生成の失敗を `COMPILE_ERRORS`、プロジェクト参照の未解決を `REFERENCE_RESOLUTION_FAILED`、グラフの不足を `GRAPH_PROJECTION_INCOMPLETE` として返します。`causes` で件数と代表例を、識別子の衝突時は `declarationSites` で各宣言を確認してください。
+
+ローカルの `List<object>` に同じ構造の匿名型だけを追加し、外部から変更できないことと読み取るプロパティの型を確認できた場合は、値の読み取りを索引の `cli.provenAnonymousDataReads` に記録します。別名経由の変更や不明な型の混在があると、この判定を使いません。呼び出し先が不明な `dynamic` 呼び出しは引き続き未解決です。
+
+### 最新の索引で解析できなかった箇所を調べる
+
+`fresh` は保存した入力と現在のファイルが一致することを示します。呼び出し先や文書内の参照に未解決のものが残ると、最新の索引でも解析範囲は `Partial` になります。
+
+変更がない場合、通常の同期では再解析を省きます。詳しく調べるには、以前と同じ対象と設定で CLI の同期コマンドに `--full --json` を付けてください。`indexDiagnostic.reason` は主な原因、`indexDiagnostic.causes` は原因ごとの集計です。件数は選択範囲全体の合計です。代表例があれば、プロジェクト、対象フレームワーク、ディレクトリを除いたファイル名、1 から始まる行番号を表示します。
+
+| 原因 | 確認すること |
+| --- | --- |
+| `restore-required` | 対象の依存関係を復元します。 |
+| `project-load-failed`、`project-references-unresolved` | SDK、プロジェクト参照、対象フレームワークを確認します。 |
+| `generator-errors`、`compilation-errors` | 同じ構成のビルドと診断 ID を照合します。読み込み方式によっては生成器の診断を取得できません。 |
+| `graph-incomplete` | 表示された箇所で参照先を確認します。`dynamic` の `receiver.Run()` はメンバー参照と呼び出しで 2 件と数える場合があります。 |
+| `markdown-incomplete` | `sharpdeps check-docs` を実行します。`[7.25–7.65]` などの短縮参照は対応する定義がある場合だけリンクになります。 |
+
+厳密同期の失敗時に表示する診断は、今回の解析結果です。検索には直前に保存した索引を使います。正常終了したプロセスの履歴は `doctor` の警告対象から外れます。
 
 ## 旧版からの移行
 
@@ -166,6 +190,25 @@ sharpdeps sync --check --json
 CLI の `check-docs` は MCP の `check_docs` に対応します。MCP の `sync` に `{"checkOnly":true}` を渡すと、ビルドせずに索引の状態を確認できます。
 
 `inspect` には名前や ID を 8 件まで渡せます。`impl_bridge` には実装先を最大 4 件と、残りの件数を表示します。ほかの実装先を調べるには `relations` に `edgeKinds:["implements"]` を指定してください。
+
+### 変更の根拠をまとめて取得する
+
+[比較と検査の手順](changes.ja.md)を参照してください。次の照会には信頼済みの索引が必要です。対象を増やす場合はホストの起動時に `sharpdeps mcp --trusted --repo app=/work/App` のように登録します。照会時の `repos` には登録済みの別名をカンマで区切って渡します。パスの追加や世代の保存は MCP からは行えません。
+
+| ツール | 引数の例 | 結果 |
+| --- | --- | --- |
+| `relations` | `{"mode":"context_pack","symbol":"IDraftService","maxChars":8000}` | 抜粋、実装、登録箇所、関連文書、解析できなかった範囲 |
+| `relations` | `{"mode":"change_impact","symbol":"Reader.Read","tfm":"net11.0","repos":"app"}` | フレームワークを絞った利用箇所 |
+| `relations` | `{"mode":"diff","from":"before","to":"after"}` | CLI で保存した 2 世代の差分 |
+| `relations` | `{"mode":"diff","tfm":"net10.0..net11.0"}` | 同じ索引内のフレームワークの差分 |
+| `relations` | `{"mode":"diff","package":"MyLibrary","candidate":"artifacts/MyLibrary.nupkg"}` | 解決済みの参照と候補の差分、利用箇所 |
+| `check_docs` | `{"policy":"rules.json"}` | コード例の診断と依存違反 |
+
+`locate` が同名の候補を複数返したときは、目的の番号を選び、`{"mode":"context_pack","symbol":"#27"}` のように `relations` に渡します。索引の世代が変わったら番号を取り直してください。
+
+`context_pack` と `change_impact` では、`edgeKinds` で宣言や差分と一緒に表示する関係を選べます。探索範囲は自動で決まります。`depth` は `neighbors` だけで使います。`edgeKind` には根拠となった関係が入ります。例として、テストの `calls`、文書の `mentions_symbol`、ハンドラーの `maps_route`、SignalR ハブ宣言の `uses_hub_context` があります。生成された Interceptor をたどるには `"edgeKinds":["intercepted_by"]` を指定します。[履歴や実行時の記録](changes.ja.md)を重ねるには、`"history":"HEAD~20..HEAD","scope":"src"` の組か `"trace":".sharpdeps/observations.json"` を指定します。
+
+`limit` で 1 ページの件数を絞れます。`context_pack` と `change_impact` の続きは `completeness.nextOffset` を `offset` に渡して取得します。世代が変わった場合は最初から照会し直します。`policy` は単独で使います。`exitCode` が 4 の応答には `isError` が付きます。
 
 ### 同期前に C# の編集箇所を診断する
 

@@ -29,9 +29,11 @@
       <_Crossgen Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(_Crossgen).exe</_Crossgen>
     </PropertyGroup>
     <ItemGroup>
-      <_Startup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll;$(PublishDir)SharpDeps.Analysis.Markdown.dll" />
+      <_Startup Include="$(PublishDir)SharpDeps.Cli.dll;$(PublishDir)SharpDeps.Index.dll;$(PublishDir)SharpDeps.Mcp.dll" />
+      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Markdown.dll"
+                Condition="!Exists('$(_Launcher)/sharpdeps.exe') and !Exists('$(_Launcher)/sharpdeps')" />
       <_Startup Include="$(PublishDir)Microsoft.Data.Sqlite.dll" />
-      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Roslyn.dll;$(PublishDir)SharpDeps.Analysis.Contracts.dll;$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SQLitePCLRaw.core.dll;$(PublishDir)SQLitePCLRaw.provider.e_sqlite3.dll"
+      <_Startup Include="$(PublishDir)SharpDeps.Analysis.Roslyn.dll;$(PublishDir)SharpDeps.Analysis.Core.dll;$(PublishDir)SQLitePCLRaw.core.dll;$(PublishDir)SQLitePCLRaw.provider.e_sqlite3.dll"
                 Condition="'$(_TargetOs)' == 'windows'" />
     </ItemGroup>
     <MakeDir Directories="$(_Directory)" />
@@ -51,5 +53,45 @@
       <TfmSpecificPackageFile Include="$(_Launcher)/$(_Host)" PackagePath="$(_Payload)" />
       <TfmSpecificPackageFile Include="$(_Launcher)/LICENSE.TXT;$(_Launcher)/THIRD-PARTY-NOTICES.TXT" PackagePath="licenses/dotnet/" />
     </ItemGroup>
+  </Target>
+  <UsingTask TaskName="CompressSharpDepsToolPackage" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Package ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var compression = (CompressionLevel)Enum.Parse(typeof(CompressionLevel), "SmallestSize");
+        var attributes = typeof(ZipArchiveEntry).GetProperty("ExternalAttributes");
+        var temp = Package + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var source = new ZipArchive(File.OpenRead(Package), ZipArchiveMode.Read))
+            {
+                if (source.GetEntry(".signature.p7s") != null)
+                    return true;
+                using var output = new ZipArchive(File.Open(temp, FileMode.CreateNew), ZipArchiveMode.Create);
+                foreach (var entry in source.Entries)
+                {
+                    var copy = output.CreateEntry(entry.FullName, compression);
+                    copy.LastWriteTime = entry.LastWriteTime;
+                    attributes.SetValue(copy, attributes.GetValue(entry));
+                    using var read = entry.Open();
+                    using var write = copy.Open();
+                    read.CopyTo(write);
+                }
+            }
+            if (new FileInfo(temp).Length < new FileInfo(Package).Length)
+                File.Replace(temp, Package, null);
+        }
+        finally { File.Delete(temp); }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="CompressToolPackages" AfterTargets="GenerateNuspec"
+          Condition="'$(Configuration)' == 'Release' and ('$(RuntimeIdentifier)' == 'linux-x64' or '$(RuntimeIdentifier)' == 'win-x64')">
+    <CompressSharpDepsToolPackage Package="%(NuGetPackOutput.FullPath)"
+                                  Condition="'%(NuGetPackOutput.Extension)' == '.nupkg' and Exists('%(NuGetPackOutput.FullPath)')" />
   </Target>
 </Project>

@@ -29,6 +29,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
     private CoordinatorWatch? watch;
     private (long Revision, Task<CliIndexer.Inventory> Discovery)? startup;
     private Task? preparation;
+    private Task? documents;
     private TaskCompletionSource? startRequested;
     private string? watchError;
     internal CliSemanticSession? SemanticSession => executor?.SemanticSession;
@@ -108,25 +109,14 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 watch.SetNotificationsEnabled(false);
             AdvanceRevision();
             state = "dirty";
-            var idle = WaitForReadPauseAsync();
+            var ready = writer.CanReadSnapshot;
+            var idle = queries != null && !ready ? null : WaitForReadPauseAsync();
             watch.Start(idle);
-            if (executor == null || !writer.CanReadSnapshot) return;
+            if (executor == null || !ready || idle == null) return;
             var options = selection.Options;
             if (watch.NativeAvailable)
                 startup = (watch.Revision, DiscoverAsync());
-            preparation ??= idle.ContinueWith(_ =>
-            {
-                if (lifetime.IsCancellationRequested) return;
-                try
-                {
-                    Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-                    executor.SemanticSession.Prepare(options, lifetime.Token);
-                }
-                catch (Exception error) when (error is not OutOfMemoryException)
-                {
-                    PhaseMetrics.Decision("semantic.preparation", "deferred");
-                }
-            }, CancellationToken.None, TaskContinuationOptions.LongRunning, TaskScheduler.Default);
+            if (queries == null) PrepareSemantics(idle, options);
 
             async Task<CliIndexer.Inventory> DiscoverAsync()
             {
@@ -134,6 +124,24 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 return await CliIndexer.DiscoverInputs(options.Root, options.IndexPath, lifetime.Token);
             }
         }
+    }
+
+    private void PrepareSemantics(Task idle, CliIndexOptions options)
+    {
+        if (executor == null || !writer.CanReadSnapshot) return;
+        preparation ??= idle.ContinueWith(_ =>
+        {
+            if (lifetime.IsCancellationRequested) return;
+            try
+            {
+                Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                executor.SemanticSession.Prepare(options, lifetime.Token);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                PhaseMetrics.Decision("semantic.preparation", "deferred");
+            }
+        }, CancellationToken.None, TaskContinuationOptions.LongRunning, TaskScheduler.Default);
     }
 
     private Task<CliIndexer.Inventory>? Discovery(CoordinatorWatch? monitor, long captured, bool watchBatch, CancellationToken token)
@@ -162,12 +170,13 @@ internal sealed class CliCoordinator : IAsyncDisposable
 
     internal CoordinatorWatch? Watch { get { lock (gate) return watch; } }
 
-    internal void WatchDirty(CoordinatorWatch source)
+    internal void WatchDirty(CoordinatorWatch source, bool code = false)
     {
         lock (gate)
         {
             if (stopping || !ReferenceEquals(watch, source)) return;
             AdvanceRevision();
+            if (code) PrepareSemantics(Task.CompletedTask, source.Selection.Options);
             if (state != "updating") state = "dirty";
         }
     }
@@ -262,6 +271,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                 using var metrics = PhaseMetrics.TryStart(batch.Update.Options.MetricsDirectory, batch.VerifyWatchInputs is null ? "index.update" : "index.watch-update", batch.Update.Options.Root);
                 CliIndexBuild? built = null;
                 Task? interrupted = null;
+                Task? settle = null;
                 var monitor = Watch;
                 try
                 {
@@ -328,6 +338,9 @@ internal sealed class CliCoordinator : IAsyncDisposable
                                 built.AdoptCommittedState?.Invoke();
                                 queries?.Prepare(writer.WorkspaceUuid, operation.Token);
                                 if (monitor != null) _ = writer.ScheduleCheckpointAsync();
+                                if (queries != null && executor != null && monitor != null && built.SyncMode == "tier2-full")
+                                    documents ??= Task.Factory.StartNew(() => executor.PrepareDocumentsAsync(monitor.Selection.Options, lifetime.Token),
+                                        CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
                             }
                         }
                         catch (Exception)
@@ -389,6 +402,8 @@ internal sealed class CliCoordinator : IAsyncDisposable
                             Complete(batch, captured, null, code, CliIndexDiagnostics.Get(error)
                                 ?? (built is null ? new("unknown") : new("publication", "snapshot-validation")));
                         }
+                        if (monitor == watch && pending is [{ Attempts: > 0 }, ..])
+                            settle = monitor?.SettleRetryAsync(lifetime.Token);
                     }
                 }
                 finally
@@ -402,6 +417,7 @@ internal sealed class CliCoordinator : IAsyncDisposable
                         PhaseMetrics.Decision("index.prepared-state", "discard-failed");
                     }
                 }
+                if (settle != null) await settle;
             }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
@@ -585,15 +601,16 @@ internal sealed class CliCoordinator : IAsyncDisposable
         admission.Cancel();
         await StopWatchAsync();
         if (preparation != null) await preparation;
+        if (documents != null) await documents;
         await listener;
         await runner;
         Task[] admitted;
         lock (gate) admitted = sessions.ToArray();
         await Task.WhenAll(admitted);
-        // Keep a stale bounded descriptor for diagnosis. Only a newly acquired OS lease can replace it.
         try
         {
             executor?.Dispose();
+            CoordinatorProtocol.Retire(Owner);
         }
         finally
         {

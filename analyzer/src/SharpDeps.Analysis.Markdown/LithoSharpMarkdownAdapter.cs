@@ -135,6 +135,9 @@ public sealed class LithoSharpMarkdownAdapter
         {
             cancellationToken.ThrowIfCancellationRequested();
             var source = facts.Links[i];
+            if (source.Resolution == MarkdownLinkResolution.UnresolvedReference
+                && !request.RawText.AsSpan(source.RawSpan.Start, source.RawSpan.Length).Contains("][", StringComparison.Ordinal))
+                continue;
             var id = LocalId("link-target", i.ToString(CultureInfo.InvariantCulture));
             var owner = sectionIds.GetValueOrDefault(source.SectionLocalKey, documentId);
             nodes.Add(new(id, HarnessNodeKind.LinkTarget, source.Target ?? source.ReferenceLabel ?? "unresolved",

@@ -30,6 +30,10 @@ sharpdeps sync --check
 
 SDK と索引の状態は `sharpdeps doctor` で確認できます。依存関係の復元前でも、Markdown と C# の宣言を `Partial` として保存できます。CI では `sharpdeps sync --trusted --require-complete` で C# の意味解析と Markdown の構造を確認し、続けて `sharpdeps check-docs` を実行します。
 
+**解析範囲が `Partial` になる理由を調べるには**、同じ同期コマンドに `--full --json` を付けます。`indexDiagnostic.causes` に原因別の件数と代表例が表示されます。`dynamic` の呼び出し先は、ビルドが成功しても実行時まで決まらないことがあります。
+
+**呼び出し元が 0 件なら削除できる？** `sharpdeps inspect OrderStore.Save` で、直接の呼び出し元、インターフェイス経由の呼び出し元、同名で呼び出し先が未確定の箇所を分けて確認できます。削除を判断する前に、候補のファイルと行を確認してください。
+
 | 目的 | コマンド |
 | --- | --- |
 | 変更の影響を受けるテスト・ルート・文書を調べる | `sharpdeps relations --impact --git-diff HEAD --json` |
@@ -71,6 +75,12 @@ Codex では `codex mcp add sharpdeps -- sharpdeps mcp --root "/path/to/workspac
 knowledge-compiler などで作った Open Knowledge Format（OKF）v0.3 のノートは、`sharpdeps check-docs` で C# の宣言との整合性を確認できます。コードの変更がどのノートに影響するかは `relations --impact` で調べます。LithoSharp でノートと .NET API リファレンスを一緒に公開する手順は、[連携ガイド](https://htkym.github.io/lithosharp/reference/ja/knowledge-network/)を参照してください。
 
 AI に調査を依頼するときは、根拠となるファイル名と行番号、索引の鮮度、結果の省略の有無も尋ねてください。`dirty-remapped` は宣言の位置を現在のファイルで確認した印です。呼び出し元は前回の同期時点の情報です。[引数と制限](docs/mcp.ja.md#照会の例)
+
+## 変更の影響をまとめて調べる
+
+`sharpdeps context-pack IDraftService.SaveAsync --trusted` で、宣言、実装、呼び出し元と未解決の範囲を一度に確認できます。MCP では `relations` に `{"mode":"context_pack","symbol":"IDraftService.SaveAsync"}` を渡します。
+
+[変更の影響を調べる](docs/changes.ja.md) では、保存した世代の比較、フレームワークごとの差分、パッケージの更新で影響を受ける利用箇所、コード例と禁止依存の検査を扱います。
 
 ## CLI で下書き保存の処理を追う
 

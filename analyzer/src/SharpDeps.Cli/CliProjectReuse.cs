@@ -5,7 +5,11 @@ internal static class CliProjectReuse
     internal sealed record Symbols(IndexedNamespace[] Namespaces, IndexedType[] Types,
         IndexedMember[] Members);
     internal sealed record Extraction(Symbols Symbols, CollectedEvidence[] Evidence, OperationCollectionStats Stats,
-        OperationPartition? Operations = null);
+        OperationPartition? Operations = null)
+    {
+        internal UnboundCall[] UnboundCalls { get; init; } = [];
+        internal DiagnosticSite? DynamicSite { get; init; }
+    }
     internal sealed record PackageInput(string Path, string SourceId, string EvidenceHash, int Offset);
     internal sealed record Cached(ProjectBuildRecipe Recipe, byte[] ApiHash,
         GeneratedSourceDocumentInfo[] Generated, Extraction Extraction,

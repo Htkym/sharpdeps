@@ -2,7 +2,11 @@ namespace SharpDeps.Index;
 
 using System.Buffers.Binary;
 
-internal sealed record ArchitectureCycle(bool Project, string[] Members, string[] Witness, string Evidence);
+internal sealed record ArchitectureCycle(bool Project, string[] Members, string[] Witness, string Evidence)
+{
+    [System.Text.Json.Serialization.JsonIgnore] internal string? File { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] internal int Line { get; init; }
+}
 
 internal sealed class ArchitectureCycles(CancellationToken token)
 {
@@ -81,7 +85,8 @@ internal sealed class ArchitectureCycles(CancellationToken token)
                 for (var id = previous[cut.from]; id != cut.from; id = previous[id]) witness.Add(Name(id));
                 witness.Add(Name(cut.from));
                 witness.Reverse();
-                cycles.Add(new(project, members.Select(Name).Order(StringComparer.Ordinal).ToArray(), witness.ToArray(), evidence));
+                cycles.Add(new(project, members.Select(Name).Order(StringComparer.Ordinal).ToArray(), witness.ToArray(), evidence)
+                    { File = paths[edge.File], Line = edge.Line });
             }
         }
     }

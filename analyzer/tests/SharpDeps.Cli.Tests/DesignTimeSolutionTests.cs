@@ -1,10 +1,107 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.MSBuild;
 
 namespace SharpDeps.Cli.Tests;
 
 public sealed partial class IncrementalSyncTests
 {
+    private async Task<SemanticLoadResult[]> LoadWorkspaceAndRecipesAsync()
+    {
+        await Restore(token);
+        Assert.True(SemanticEnvironment.TryRegister(Root, out var reason), reason);
+        var load = new SemanticLoadOptions(options.Target);
+        using var loaded = await SemanticLoader.LoadCandidateAsync(load, token);
+        var recipes = loaded.Solution!.Projects.Select(p => ProjectBuildRecipe.Capture(p,
+            loaded.Result.Report.Variants.Single(v => v.VariantKey == SemanticLoader.VariantKeyFor(p, load)), load)).ToArray();
+        using var compiler = new ProjectBuildRecipeCache();
+        return [loaded.Result, (await compiler.CompileAsync(recipes, load, token)).Loaded];
+    }
+
+    [Fact]
+    public async Task DirectFrameworkWinsOverAnotherVariantReachedThroughADependency()
+    {
+        var library = Path.Combine(Root, "Library", "Library.csproj");
+        File.WriteAllText(library, File.ReadAllText(library).Replace("<TargetFramework>net11.0</TargetFramework>",
+            "<TargetFrameworks>net10.0;net11.0</TargetFrameworks>"));
+        var bridge = Directory.CreateDirectory(Path.Combine(Root, "Bridge")).FullName;
+        File.WriteAllText(Path.Combine(bridge, "Bridge.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+              <ItemGroup><ProjectReference Include="../Library/Library.csproj"/></ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(options.Target, File.ReadAllText(options.Target).Replace("</Solution>",
+            """<Project Path="Bridge/Bridge.csproj"/></Solution>"""));
+        var app = Path.Combine(Root, "App", "App.csproj");
+        File.WriteAllText(app, File.ReadAllText(app).Replace("</ItemGroup>",
+            """<ProjectReference Include="../Bridge/Bridge.csproj"/></ItemGroup>"""));
+        foreach (var result in await LoadWorkspaceAndRecipesAsync())
+            foreach (var (name, framework) in new[] { ("App", "net11.0"), ("Bridge", "net10.0") })
+            {
+                var key = result.Report.Variants.Single(v => v.ProjectName == name).VariantKey;
+                var target = result.Report.Variants.Single(v => v.ProjectPath == library && v.TargetFramework == framework);
+                Assert.Equal(target.VariantKey, result.DefiningVariantByAssembly[key]["Library"]);
+                var reference = Assert.Single(result.Compilations[key].References.OfType<CompilationReference>(),
+                    r => r.Compilation.AssemblyName == "Library");
+                Assert.Contains(framework == "net11.0" ? "NET11_0" : "NET10_0",
+                    reference.Compilation.SyntaxTrees.First().Options.PreprocessorSymbolNames);
+            }
+    }
+
+    [Fact]
+    public async Task GeneratorsSeeMetadataWhileCallsStillResolveToProjectSources()
+    {
+        var analyzer = Path.Combine(AppContext.BaseDirectory, "MetadataGenerator.dll");
+        const string source = """
+            using Microsoft.CodeAnalysis;
+            [Generator]
+            public sealed class MetadataGenerator : IIncrementalGenerator
+            {
+                public void Initialize(IncrementalGeneratorInitializationContext context) =>
+                    context.RegisterSourceOutput(context.CompilationProvider, (output, compilation) =>
+                    {
+                        if (compilation.GetTypeByMetadataName("Library")?.DeclaringSyntaxReferences.Length == 0)
+                            output.AddSource("Client.g.cs", "public partial class Client { public static int Run() => Library.Read(); }");
+                    });
+            }
+            """;
+        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
+        var generator = CSharpCompilation.Create("MetadataGenerator", [CSharpSyntaxTree.ParseText(source, cancellationToken: token)],
+            references.Select(path => MetadataReference.CreateFromFile(path)), new(OutputKind.DynamicallyLinkedLibrary));
+        Assert.True(generator.Emit(analyzer, cancellationToken: token).Success);
+        var app = Path.Combine(Root, "App", "App.csproj");
+        File.WriteAllText(app, File.ReadAllText(app).Replace("</ItemGroup>",
+            $"""<Analyzer Include="{System.Security.SecurityElement.Escape(analyzer)}"/></ItemGroup>"""));
+        File.WriteAllText(AppSourcePath, "public partial class Client {} class App { int Use() => Client.Run(); }");
+        var consumer = Directory.CreateDirectory(Path.Combine(Root, "Consumer")).FullName;
+        File.WriteAllText(Path.Combine(consumer, "Consumer.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+              <ItemGroup><ProjectReference Include="../App/App.csproj"/></ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(consumer, "Consumer.cs"), "class Consumer { int Use() => Client.Run(); }");
+        File.WriteAllText(options.Target, File.ReadAllText(options.Target).Replace("</Solution>",
+            """<Project Path="Consumer/Consumer.csproj"/></Solution>"""));
+        foreach (var result in await LoadWorkspaceAndRecipesAsync())
+        {
+            var variant = result.Report.Variants.Single(v => v.ProjectName == "App");
+            Assert.Equal(0, variant.ErrorDiagnosticCount);
+            Assert.Equal(0, result.Report.Variants.Single(v => v.ProjectName == "Consumer").ErrorDiagnosticCount);
+            Assert.Contains(result.GeneratedDocuments, d => d.ProjectName == "App" && d.HintName == "Client.g.cs");
+            var compilation = result.Compilations[variant.VariantKey];
+            var tree = compilation.SyntaxTrees.Single(t => t.FilePath.EndsWith("Client.g.cs", StringComparison.Ordinal));
+            var call = tree.GetRoot(token).DescendantNodes().OfType<InvocationExpressionSyntax>().Single();
+            var method = compilation.GetSemanticModel(tree).GetSymbolInfo(call, token).Symbol!;
+            Assert.Equal(Path.GetFullPath(LibrarySourcePath), Assert.Single(method.DeclaringSyntaxReferences).SyntaxTree.FilePath);
+        }
+        File.AppendAllText(LibrarySourcePath, "public class Broken : UnknownType { }");
+        foreach (var result in await LoadWorkspaceAndRecipesAsync())
+            Assert.Equal("CS0117", result.Report.Variants.Single(v => v.ProjectName == "App").FirstCompilerErrorCode);
+    }
+
     [Fact]
     public async Task ThreadedDesignTimeBuildPreservesReferencesAndGeneratedSources()
     {

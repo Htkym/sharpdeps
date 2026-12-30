@@ -3,6 +3,57 @@ namespace SharpDeps.Cli.Tests;
 public sealed partial class IncrementalSyncTests
 {
     [Fact]
+    public async Task CallerEvidenceSeparatesBoundEdgesFromNameMatchesAcrossUpdates()
+    {
+        File.WriteAllText(AppSourcePath, """
+            interface IStore { void Save(); }
+            class Store : IStore { public void Save() {} public void Load() {} }
+            class Entry
+            {
+                void Direct(Store store) { store.Save(); store.Save(); }
+                void Indirect(IStore store) => store.Save();
+                void Late(dynamic receiver) => receiver.Save();
+                [Fact] void Test(dynamic receiver) { receiver.Save(); new Store().Save(); }
+            }
+            class FactAttribute : System.Attribute { }
+            """);
+        using var writer = await RestoreAndOpenWriterAsync();
+        await PublishInitialAsync(writer, token);
+        using var session = new IndexToolSession(options.IndexPath);
+        JsonElement Query(string tool, string name, bool includeTests = false) => JsonElement.Parse(session.Query(Root, tool,
+            JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, queries = new[] { name },
+                symbol = name, includeTests, direction = "incoming", edgeKinds = new[] { "calls" } }), true, token));
+        static JsonElement Evidence(JsonElement reply) => reply.GetProperty("results")[0].GetProperty("callerEvidence");
+
+        var result = Query("inspect", "Store.Save");
+        var evidence = Evidence(result);
+        Assert.Equal(1, evidence.GetProperty("directCallers").GetInt32());
+        Assert.Equal(1, evidence.GetProperty("interfaceCallers").GetInt32());
+        Assert.Equal(1, evidence.GetProperty("dynamicNameMatches").GetInt32());
+        Assert.Contains("App/App.cs:6", result.GetProperty("text").GetString());
+        Assert.DoesNotContain("<- calls Entry.Late", result.GetProperty("text").GetString());
+        var withTests = Evidence(Query("inspect", "Store.Save", true));
+        Assert.Equal(2, withTests.GetProperty("directCallers").GetInt32());
+        Assert.Equal(2, withTests.GetProperty("dynamicNameMatches").GetInt32());
+        Assert.Equal(0, Evidence(Query("locate", "Store.Load")).GetProperty("dynamicNameMatches").GetInt32());
+
+        using var executor = new CoordinatorExecutor(writer);
+        File.WriteAllText(AppSourcePath, File.ReadAllText(AppSourcePath).Replace("=> receiver.Save()", "=> receiver.Load()"));
+        Assert.True(Evidence(Query("inspect", "Store.Save")).GetProperty("examples")[0].GetProperty("staleLines").GetBoolean());
+        await PublishOnceAsync(writer, executor);
+        Assert.Equal(0, Evidence(Query("inspect", "Store.Save")).GetProperty("dynamicNameMatches").GetInt32());
+        var load = Evidence(Query("relations", "Store.Load"));
+        Assert.Equal(0, load.GetProperty("directCallers").GetInt32());
+        Assert.Equal(1, load.GetProperty("dynamicNameMatches").GetInt32());
+
+        File.AppendAllText(AppSourcePath, "\nclass Bad { void Run(Store store) => store.Save(123); }");
+        await PublishOnceAsync(writer, executor);
+        var invalid = Evidence(Query("inspect", "Store.Save"));
+        Assert.Equal(1, invalid.GetProperty("unresolvedNameMatches").GetInt32());
+        Assert.Equal(1, invalid.GetProperty("directCallers").GetInt32());
+    }
+
+    [Fact]
     public async Task DirtyDiagnosticsReportOnlyTheSelectedMemberAndLeaveTheIndexUntouched()
     {
         const string initial = """
@@ -333,6 +384,13 @@ public sealed partial class IncrementalSyncTests
         var distinct = JsonElement.Parse(session.Query(Root, "relations", sameClass, token: token));
         Assert.Equal("Sales.Direct", Assert.Single(distinct.GetProperty("affectedTests").EnumerateArray()).GetString());
         Assert.False(distinct.GetProperty("truncated").GetBoolean());
+        var id = "#" + JsonElement.Parse(session.Query(Root, "locate", JsonSerializer.SerializeToElement(
+            new { workspaceUuid = options.WorkspaceUuid, queries = new[] { "Sales.Direct.Read" }, includeTests = true }), true, token))
+            .GetProperty("results")[0].GetProperty("sid").GetInt32();
+        Assert.Contains("Sales.Direct", Tests(id));
+        var hidden = JsonSerializer.SerializeToElement(new { workspaceUuid = options.WorkspaceUuid, symbol = id });
+        Assert.Equal("SYMBOL_NOT_FOUND", Assert.Throws<IndexStoreException>(() =>
+            session.Query(Root, "relations", hidden, token: token)).Code);
         Assert.Equal(["Sales.Inherited"], Tests("Sales.Base", "Sales.Derived.One"));
         Assert.Equal(["Sales.Inherited"], Tests("Sales.Derived.One", "Sales.Base"));
         Assert.DoesNotContain("Sales.Different", Tests("Sales.Handler"));
@@ -357,6 +415,12 @@ public sealed partial class IncrementalSyncTests
         (await executor.BuildAsync(update, token)).Publish(writer, token);
         var latest = JsonElement.Parse(session.Query(Root, "relations", batch, token: token));
         Assert.Equal(["Renamed.md"], latest.GetProperty("affectedDocs").Deserialize<string[]>()!);
+
+        Assert.Equal(["Sales.Unused"], Tests("sales.api.unrelated"));
+        File.WriteAllText(AppSourcePath, File.ReadAllText(AppSourcePath).Replace("public static int Unrelated() => 1;",
+            "public static int Unrelated() => 1; public static int Unrelated(int value) => value;"));
+        await PublishOnceAsync(writer, executor);
+        Assert.Equal("SYMBOL_AMBIGUOUS", Assert.Throws<IndexStoreException>(() => Tests("Sales.Api.Unrelated")).Code);
 
         string[] Tests(params string[] symbols)
         {

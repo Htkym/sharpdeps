@@ -61,24 +61,43 @@ public static partial class CliApplication
                 sharpdeps read <targets...> --trusted [--start-line N] [--end-line N] [--include-generated]
                 sharpdeps check [--checks docs,cycles,di,routes] [--path-prefix path] [--exclude-prefix path]... [--check-unlinked-public-types]
                 sharpdeps check-docs [--checks docs] [--path-prefix path] [--exclude-prefix path]... [--check-unlinked-public-types]
+                sharpdeps check --trusted --policy <workspace-relative.json> [--json]
+                sharpdeps snapshot <label> --trusted
+                sharpdeps diff --trusted [--from label [--to label] | --tfm net10.0..net11.0 | --package id [--candidate path.nupkg] [--repo alias=absolute-directory]]
+                sharpdeps impact <symbol or documentation ID> --trusted [--tfm TFM] [--repo alias=absolute-directory] [--package id]
+                sharpdeps context-pack <symbol> --trusted [--from label] [--max-chars N] [--offset N] [--history base..head --scope path] [--trace file]
                 sharpdeps doctor [--json]
                 sharpdeps watch --trusted [--target project|solution]
-                sharpdeps mcp [--trusted [--allow-mutations]]
+                sharpdeps mcp [--trusted [--allow-mutations] [--repo alias=absolute-directory]]
                 Options: --root absolute-directory, --index root-contained.sqlite, --json (CLI)
                 Use --trusted for source access, Markdown refresh and builds. Builds can execute project code.
                 """;
             await stdout.WriteLineAsync(options.Has("json") ? JsonSerializer.Serialize(new { usage }) : usage);
             return 0;
         }
+        if (options.Command is "snapshot" or "diff" or "impact" or "context-pack" or "context_pack")
+        {
+            using var analysis = new AnalysisSession(options, CliWorkspace.Resolve(options));
+            var response = analysis.Run(options, token);
+            await stdout.WriteLineAsync(response);
+            return 0;
+        }
         if (options.Command == "doctor")
-            return await Reply(stdout, options, Doctor(options));
+            return await Reply(stdout, options, Doctor(options, token));
         if (options.Has("serve-query"))
         {
             using var stdin = Console.OpenStandardInput();
             return await ServeQueryAsync(options, stdin, stdout, token);
         }
         var input = options.GraphRequest();
-        var (result, _) = await CallAsync(options, CliWorkspace.Resolve(options), options.GraphTool, input, token);
+        var workspace = CliWorkspace.Resolve(options);
+        if (options.Get("policy") is { } path)
+        {
+            var report = PolicyChecks.Run(workspace, path, options.Has("trusted"), token);
+            await stdout.WriteLineAsync(report.Render(options.Has("json")));
+            return report.ExitCode;
+        }
+        var (result, _) = await CallAsync(options, workspace, options.GraphTool, input, token);
         await stdout.WriteLineAsync(result);
         return 0;
     }

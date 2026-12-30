@@ -8,26 +8,27 @@ internal sealed class ImpactTargets(int[] bySid, List<(int Group, string Label)>
 
     internal sealed record Ranked(int[] BySid, int[] LabelIds, List<(int Group, string Label)> Labels, int[] Totals);
 
-    internal Ranked Rank(CsrGraphCache graph, CancellationToken token)
+    internal static Ranked ReadRanked(IndexReader reader, CsrGraphCache graph, CancellationToken token)
     {
-        var candidates = new List<(int Sid, int Degree, string Label)>();
-        for (var sid = 1; sid < BySid.Length; sid++)
+        var targets = Read(reader, token);
+        var ranks = targets.BySid;
+        var candidates = new List<(int Sid, int Degree, string Label)>(targets.Labels.Count);
+        for (var sid = 1; sid < ranks.Length; sid++)
         {
             if ((sid & 4095) == 0) token.ThrowIfCancellationRequested();
-            if (BySid[sid] is > 0 and var id)
-                candidates.Add((sid, graph.InDegree(sid), Labels[id - 1].Label));
+            if (ranks[sid] is > 0 and var id)
+                candidates.Add((sid, graph.InDegree(sid), targets.Labels[id - 1].Label));
         }
         candidates.Sort(static (a,b) => a.Degree != b.Degree
             ? b.Degree.CompareTo(a.Degree) : string.CompareOrdinal(a.Label,b.Label));
-        var ranks = new int[BySid.Length];
         var ids = new int[candidates.Count];
         for (var i = 0; i < candidates.Count; i++)
         {
             var sid = candidates[i].Sid;
+            ids[i] = ranks[sid] - 1;
             ranks[sid] = i + 1;
-            ids[i] = BySid[sid] - 1;
         }
-        return new(ranks,ids,Labels,Totals);
+        return new(ranks,ids,targets.Labels,targets.Totals);
     }
 
     internal byte[] Encode(long epoch)
@@ -61,7 +62,7 @@ internal sealed class ImpactTargets(int[] bySid, List<(int Group, string Label)>
         return bytes;
     }
 
-    internal static ImpactTargets Read(IndexReader reader, CancellationToken token)
+    private static ImpactTargets Read(IndexReader reader, CancellationToken token)
     {
         using var query = reader.Command("""
             SELECT t.value, CAST(e.value AS INTEGER) FROM main.meta t, main.meta e

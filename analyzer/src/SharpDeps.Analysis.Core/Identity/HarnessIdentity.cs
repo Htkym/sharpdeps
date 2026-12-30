@@ -24,7 +24,10 @@ public static class HarnessIdentity
     // Caller supplies the Roslyn-normalized full signature and persisted project scope.
     // File path, line, TFM and analysis fingerprint deliberately are not inputs.
     public static string LogicalSymbolId(Guid workspaceUuid, string projectId, string symbolKind, string canonicalSignature)
-        => Hash("hsym", WorkspaceId(workspaceUuid), RequireId(projectId, "hpr"),
+        => LogicalSymbolId(WorkspaceId(workspaceUuid), projectId, symbolKind, canonicalSignature);
+
+    internal static string LogicalSymbolId(string workspaceId, string projectId, string symbolKind, string canonicalSignature)
+        => Hash("hsym", workspaceId, RequireId(projectId, "hpr"),
             Required(symbolKind), Required(canonicalSignature));
 
     // Selection identity is separate from the semantic analysis fingerprint.
@@ -35,7 +38,10 @@ public static class HarnessIdentity
             OptionalSelection(platform), OptionalSelection(runtimeIdentifier));
 
     public static string SymbolOccurrenceId(Guid workspaceUuid, string logicalSymbolId, string variantId)
-        => Hash("hocc", WorkspaceId(workspaceUuid), RequireId(logicalSymbolId, "hsym"), RequireId(variantId, "hvar"));
+        => SymbolOccurrenceId(WorkspaceId(workspaceUuid), logicalSymbolId, variantId);
+
+    internal static string SymbolOccurrenceId(string workspaceId, string logicalSymbolId, string variantId)
+        => Hash("hocc", workspaceId, RequireId(logicalSymbolId, "hsym"), RequireId(variantId, "hvar"));
 
     // External symbols belong to an assembly identity, never to a guessed project/package.
     public static string ExternalSymbolId(Guid workspaceUuid, string assemblyIdentity, string symbolKind, string canonicalSignature)

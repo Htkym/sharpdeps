@@ -19,10 +19,17 @@ public sealed record OperationCollectionStats(
     int BodiesScanned,
     int UnresolvedOperations,
     int DynamicReferences,
-    int CandidateOnlySymbols);
+    int CandidateOnlySymbols)
+{
+    internal int ProvenDataReads { get; init; }
+}
+
+internal sealed record UnboundCall(string Name, string Path, int Line, int Column, bool Dynamic, bool Test);
 
 public sealed record OperationCollectionResult(IReadOnlyList<CollectedEvidence> Evidence, OperationCollectionStats Stats)
 {
+    internal UnboundCall[] UnboundCalls { get; init; } = [];
+    internal DiagnosticSite? DynamicSite { get; init; }
     internal OperationPartition? Partition { get; init; }
     internal int ReusedTrees { get; init; }
     internal CollectedEvidence[] Declarations { get; init; } = [];
@@ -34,6 +41,9 @@ internal sealed record OperationPartition(string Declarations, OperationSlice[] 
 public sealed class OperationDependencyCollector
 {
     private const string DiAssembly = "Microsoft.Extensions.DependencyInjection.Abstractions";
+    private DiagnosticSite? _dynamicSite;
+    private int _provenDataReads;
+    private List<UnboundCall>? _unboundCalls;
     private readonly EvidenceTree _tree;
     private readonly HashSet<string> _seen = [];
 
@@ -51,7 +61,7 @@ public sealed class OperationDependencyCollector
 
     internal OperationCollectionResult CollectProject(SymbolIndexInput input, CancellationToken token,
         OperationPartition? prior = null, CollectedEvidence[]? saved = null,
-        IReadOnlyDictionary<string, string>? hashes = null, bool rebindOperations = false)
+        IReadOnlyDictionary<string, string>? hashes = null, bool rebindOperations = false, UnboundCall[]? savedCalls = null)
     {
         var trees = input.EvidenceTrees(_tree.Documents);
         if (trees.Length < 2) return CollectTrees(input, trees, token);
@@ -102,21 +112,23 @@ public sealed class OperationDependencyCollector
                     !trees[edited].GetRoot(token).ContainsDirectives)
                     declarations = RefreshDeclarations(input, trees[edited], documents[edited].Id, saved.AsSpan(0,first), token);
             }
+            var byPath = savedCalls is { Length: > 0 } ? savedCalls.ToLookup(c => c.Path) : null;
             var edit = ProjectBuildRecipeCache.EditFor(input.Compilation);
             for (var i = 0; i < trees.Length; i++)
             {
                 var slice = prior.Trees[i];
                 var doc = documents[i];
-                if (!rebindOperations && hashes.TryGetValue(doc.Id, out var hash) && !HasFactory(saved.AsSpan(first, slice.Count)))
+                if (!rebindOperations && slice.Stats.ProvenDataReads == 0 && hashes.TryGetValue(doc.Id, out var hash) &&
+                    !HasFactory(saved.AsSpan(first, slice.Count)))
                 {
                     var retainedRows = new ArraySegment<CollectedEvidence>(saved, first, slice.Count);
                     if (hash == doc.ContentHash)
                     {
-                        parts[i] = new(retainedRows, slice.Stats);
+                        parts[i] = new(retainedRows, slice.Stats) { UnboundCalls = byPath?[doc.RelativePath].ToArray() ?? [] };
                         retained++;
                     }
                     else if (edit is not null && hash == edit.PreviousHash && trees[i] == edit.Body.SyntaxTree
-                        && RefreshMethod(input, doc, edit, retainedRows, slice, token) is { } refreshed)
+                        && RefreshMethod(input, doc, edit, retainedRows, slice, byPath?[doc.RelativePath], token) is { } refreshed)
                         parts[i] = refreshed;
                 }
                 first += slice.Count;
@@ -149,7 +161,8 @@ public sealed class OperationDependencyCollector
         var partition = shape == null ? null : new OperationPartition(shape, parts.Select((p, i) => new OperationSlice(
             p.Evidence.Count, p.Stats, declarationsByFile[i])).ToArray(), layout);
         var stats = new OperationCollectionStats(parts.Sum(p => p.Stats.BodiesScanned), parts.Sum(p => p.Stats.UnresolvedOperations),
-            parts.Sum(p => p.Stats.DynamicReferences), parts.Sum(p => p.Stats.CandidateOnlySymbols));
+            parts.Sum(p => p.Stats.DynamicReferences), parts.Sum(p => p.Stats.CandidateOnlySymbols))
+            { ProvenDataReads = parts.Sum(p => p.Stats.ProvenDataReads) };
         var rows = parts.SelectMany(p => p.Evidence).ToArray();
         var displayChars = 0;
         foreach (var row in rows)
@@ -161,6 +174,9 @@ public sealed class OperationDependencyCollector
         }
         return new(rows, stats)
         {
+            UnboundCalls = stats is { DynamicReferences: 0, UnresolvedOperations: 0, CandidateOnlySymbols: 0 }
+                ? [] : parts.SelectMany(p => p.UnboundCalls).ToArray(),
+            DynamicSite = stats.DynamicReferences == 0 ? null : parts.FirstOrDefault(p => p.DynamicSite != null)?.DynamicSite,
             Partition = partition, ReusedTrees = retained,
             Declarations = declarations ?? parts.SelectMany(p => p.Declarations).ToArray()
         };
@@ -189,7 +205,7 @@ public sealed class OperationDependencyCollector
     }
 
     private OperationCollectionResult? RefreshMethod(SymbolIndexInput input, SourceDocument source, ProjectBuildRecipeCache.BodyEdit edit,
-        ArraySegment<CollectedEvidence> saved, OperationSlice slice, CancellationToken token)
+        ArraySegment<CollectedEvidence> saved, OperationSlice slice, IEnumerable<UnboundCall>? calls, CancellationToken token)
     {
         var previous = slice.Stats;
         if (source.Origin != "userSource" || previous.BodiesScanned <= 1) return null;
@@ -209,14 +225,31 @@ public sealed class OperationDependencyCollector
             var priorTree = edit.Previous.SyntaxTree;
             var prior = input with { Compilation = input.Compilation.ReplaceSyntaxTree(tree, priorTree) };
             var old = new OperationDependencyCollector(this).CollectCore([prior], [priorTree], token, body: edit.Previous).Stats;
-            if (old.BodiesScanned != 1 || old.UnresolvedOperations > previous.UnresolvedOperations
+            if (old.BodiesScanned != 1 || old.UnresolvedOperations > previous.UnresolvedOperations || old.ProvenDataReads != 0
                 || old.DynamicReferences > previous.DynamicReferences || old.CandidateOnlySymbols > previous.CandidateOnlySymbols) return null;
             stats = new(previous.BodiesScanned, previous.UnresolvedOperations - old.UnresolvedOperations + stats.UnresolvedOperations,
                 previous.DynamicReferences - old.DynamicReferences + stats.DynamicReferences,
-                previous.CandidateOnlySymbols - old.CandidateOnlySymbols + stats.CandidateOnlySymbols);
+                previous.CandidateOnlySymbols - old.CandidateOnlySymbols + stats.CandidateOnlySymbols)
+                { ProvenDataReads = stats.ProvenDataReads };
+        }
+        if (calls != null)
+        {
+            var oldLines = edit.Previous.SyntaxTree.GetText(token).Lines;
+            var newLines = tree.GetText(token).Lines;
+            var retained = new List<UnboundCall>(changed.UnboundCalls);
+            foreach (var call in calls)
+            {
+                if ((uint)(call.Line - 1) >= oldLines.Count || call.Column < 1 ||
+                    call.Column > oldLines[call.Line - 1].Span.Length) return null;
+                var position = oldLines[call.Line - 1].Start + call.Column - 1;
+                if (edit.Before.Contains(position)) continue;
+                var at = newLines.GetLinePosition(position < edit.Before.End ? position : position + delta);
+                retained.Add(call with { Line = at.Line + 1, Column = at.Character + 1 });
+            }
+            changed = changed with { UnboundCalls = retained.OrderBy(c => c.Line).ThenBy(c => c.Column).ToArray() };
         }
         PhaseMetrics.Count("operations.bodies-reused", previous.BodiesScanned - 1);
-        return new(updated, stats);
+        return changed with { Evidence = updated, Stats = stats };
 
         List<CollectedEvidence>? Merge()
         {
@@ -331,6 +364,9 @@ public sealed class OperationDependencyCollector
         SyntaxNode? body = null)
     {
         _seen.Clear();
+        _dynamicSite = null;
+        _provenDataReads = 0;
+        _unboundCalls = null;
         var declarations = collectDeclarations ? new DeclarationDependencyCollector(_tree) : null;
         var results = new List<CollectedEvidence>();
         var extensionDisplayChars = 0;
@@ -352,6 +388,8 @@ public sealed class OperationDependencyCollector
                     cancellationToken.ThrowIfCancellationRequested();
                     if (model.GetOperation(root, cancellationToken) is not { } operation) continue;
                     var owner = model.GetEnclosingSymbol(root.SpanStart, cancellationToken);
+                    if (owner is IFieldSymbol { IsImplicitlyDeclared: true, AssociatedSymbol: IPropertySymbol property })
+                        owner = property;
                     bodies++;
                     foreach (var node in operation.DescendantsAndSelf())
                         CollectOperation(node, owner, results, ref extensionDisplayChars, ref unresolved, ref dynamic, ref candidateOnly);
@@ -386,8 +424,13 @@ public sealed class OperationDependencyCollector
             }
         }
 
-        var stats = new OperationCollectionStats(bodies, unresolved, dynamic, candidateOnly);
-        return new(results.AsReadOnly(), stats) { Declarations = declarations?.Finish() ?? [] };
+        var stats = new OperationCollectionStats(bodies, unresolved, dynamic, candidateOnly) { ProvenDataReads = _provenDataReads };
+        return new(results.AsReadOnly(), stats)
+        {
+            UnboundCalls = _unboundCalls?.ToArray() ?? [],
+            DynamicSite = _dynamicSite,
+            Declarations = declarations?.Finish() ?? []
+        };
     }
 
     internal static IEnumerable<IMethodSymbol> MemberCalls(SemanticModel model, MemberDeclarationSyntax member, CancellationToken token)
@@ -445,6 +488,23 @@ public sealed class OperationDependencyCollector
         }
     }
 
+    private void RecordUnboundCall(SyntaxNode syntax, ISymbol? owner, bool dynamic)
+    {
+        if (syntax is not InvocationExpressionSyntax invocation) return;
+        var name = invocation.Expression switch
+        {
+            MemberAccessExpressionSyntax member => member.Name,
+            MemberBindingExpressionSyntax binding => binding.Name,
+            SimpleNameSyntax simple => simple,
+            _ => null
+        };
+        if (name == null || name.Identifier.IsMissing ||
+            _tree.Documents.ResolveTreeDocument(_tree.Variant, syntax.SyntaxTree) is not { } document) return;
+        var start = syntax.SyntaxTree.GetLineSpan(name.Span, _tree.Token).StartLinePosition;
+        (_unboundCalls ??= []).Add(new(name.Identifier.ValueText, document.RelativePath, start.Line + 1, start.Character + 1, dynamic,
+            owner is IMethodSymbol && owner.GetAttributes().Any(a => HarnessGraphProjector.IsTestAttribute(a.AttributeClass?.Name))));
+    }
+
     private void CollectOperation(IOperation operation, ISymbol? owner, List<CollectedEvidence> results,
         ref int extensionDisplayChars, ref int unresolved, ref int dynamic, ref int candidateOnly)
     {
@@ -456,6 +516,7 @@ public sealed class OperationDependencyCollector
             if (member is IMethodSymbol { ReducedFrom: { } reduced }) member = reduced;
             if (member.ContainingType is not { } type || member is IMethodSymbol && type.TypeKind is TypeKind.Error or TypeKind.Dynamic)
             {
+                RecordUnboundCall(syntax, owner, false);
                 unresolved++;
                 return;
             }
@@ -466,6 +527,7 @@ public sealed class OperationDependencyCollector
             var info = bind ? _tree.Model.GetSymbolInfo(syntax, _tree.Token) : default;
             if (info.Symbol is null && !info.CandidateSymbols.IsEmpty)
             {
+                RecordUnboundCall(syntax, owner, false);
                 candidateOnly++;
                 return;
             }
@@ -525,22 +587,52 @@ public sealed class OperationDependencyCollector
                     AddEvidence(owner, referenced, syntax, "compileTimeName", results);
                 return;
             case IInvalidOperation:
+                RecordUnboundCall(syntax, owner, false);
                 unresolved++;
+                return;
+            case IDynamicMemberReferenceOperation access when _tree.ErrorFree && AnonymousDataRead.Proven(access, _tree.Model, _tree.Token):
+                _provenDataReads++;
                 return;
             case ILiteralOperation { Type.TypeKind: TypeKind.Dynamic }:
             case IDynamicInvocationOperation or IDynamicMemberReferenceOperation or IDynamicIndexerAccessOperation:
+                if (operation is IDynamicInvocationOperation) RecordUnboundCall(syntax, owner, true);
+                _dynamicSite ??= DiagnosticSite.From(syntax.GetLocation(), (operation as IDynamicMemberReferenceOperation)?.MemberName);
                 dynamic++;
                 return;
             default:
                 if (operation.Kind == OperationKind.None &&
-                    _tree.Model.GetSymbolInfo(syntax, _tree.Token) is { Symbol: null, CandidateSymbols.Length: > 0 })
+                    _tree.Model.GetSymbolInfo(syntax, _tree.Token) is { Symbol: null, CandidateSymbols.Length: > 0 } candidates)
+                {
+                    if (operation.Parent is INameOfOperation { ConstantValue.HasValue: true } name &&
+                        candidates.CandidateReason == CandidateReason.MemberGroup && !_tree.HasErrors(name.Syntax) &&
+                        NameOwner(syntax, candidates) is { } declaring)
+                    {
+                        AddEvidence(owner, declaring, name.Syntax, "compileTimeName", results);
+                        return;
+                    }
+                    RecordUnboundCall(syntax, owner, false);
                     candidateOnly++;
-                else if (operation.Type?.TypeKind == TypeKind.Error) unresolved++;
+                }
+                else if (operation.Type?.TypeKind == TypeKind.Error)
+                {
+                    RecordUnboundCall(syntax, owner, false);
+                    unresolved++;
+                }
                 return;
         }
 
         if (target is null) unresolved++;
         else AddEvidence(owner, target, syntax, "typeUse", results);
+    }
+
+    private INamedTypeSymbol? NameOwner(SyntaxNode syntax, SymbolInfo group)
+    {
+        var first = group.CandidateSymbols[0].ContainingType;
+        if (group.CandidateSymbols.All(s => SymbolEqualityComparer.Default.Equals(s.ContainingType, first)))
+            return first;
+        return syntax is MemberAccessExpressionSyntax access &&
+            _tree.Model.GetSymbolInfo(access.Expression, _tree.Token).Symbol is INamedTypeSymbol { TypeKind: not TypeKind.Error } type
+            ? type : null;
     }
 
     private static readonly SymbolDisplayFormat ReceiverFormat = SymbolIndexBuilder.DisplayFormat.WithMiscellaneousOptions(

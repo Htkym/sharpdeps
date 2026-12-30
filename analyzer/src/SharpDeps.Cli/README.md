@@ -30,6 +30,10 @@ sharpdeps sync --check
 
 Run `sharpdeps doctor` to check your SDK and index. Without restore assets, trusted sync can save Markdown and C# declarations with `Partial` coverage. In CI, use `sync --trusted --require-complete` for C# analysis and Markdown structure, then run `sharpdeps check-docs`.
 
+**Why is coverage partial?** Run the same trusted sync with `--full --json`. Inspect `indexDiagnostic.causes` for counts and sample locations. A `dynamic` call can remain unresolved after a successful build.
+
+**Does zero callers mean unused?** Run `sharpdeps inspect OrderStore.Save`. It separates direct callers, callers of the interface method and same-name calls that Roslyn could not bind. Check the sample locations before removing a method.
+
 | Task | Command |
 | --- | --- |
 | Find affected tests, routes and documents | `sharpdeps relations --impact --git-diff HEAD --json` |
@@ -91,6 +95,10 @@ sharpdeps check --checks cycles,di
 ```
 
 Run `sharpdeps check` for all four checks. The CLI command `check-docs` and MCP tool `check_docs` default to `docs` only.
+
+For declarations, callers, tests and documentation in one response, run `sharpdeps context-pack IDraftService.SaveAsync --trusted`. With MCP, use `relations` with `{"mode":"context_pack","symbol":"IDraftService.SaveAsync"}`. Check `completeness` for gaps.
+
+[Review a change](https://github.com/Htkym/sharpdeps/blob/main/docs/changes.md) covers saved comparisons, framework differences, package consumers and policy checks.
 
 Install `SharpDeps` by name. The SDK selects the runtime package. An offline feed needs `SharpDeps`, `SharpDeps.win-x64`, `SharpDeps.linux-x64`, `SharpDeps.linux-musl-x64` and `SharpDeps.any` at the same version. Keep the .NET 11 SDK available for Roslyn even when your project selects another SDK.
 

@@ -46,7 +46,7 @@ internal sealed class QuerySelection
 
     internal void Validate()
     {
-        if (Kind is not ("Status" or "File" or "TypeAt" or "Browse" or "Search" or "Symbol" or "Impact") ||
+        if (Kind is not ("Status" or "File" or "GeneratedSource" or "TypeAt" or "Browse" or "Search" or "Symbol" or "Impact") ||
             Scope?.VariantIds is not { Length: <= 64 } variants ||
             variants.Any(string.IsNullOrWhiteSpace) || variants.Distinct().Count() != variants.Length ||
             Scope.ResultKinds?.Any(k => k is not ("Docs" or "Code" or "Other")) == true ||
@@ -56,6 +56,7 @@ internal sealed class QuerySelection
                 || n > MaximumCollectionItems) ||
             Ids is { Length: > 64 } || Ids?.Any(string.IsNullOrWhiteSpace) == true ||
             Text != null && Kind != "TypeAt" || Kind == "TypeAt" && (Offset is null or < 0 || Offset > Text?.Length) ||
+            Kind == "GeneratedSource" && Path?.StartsWith("generated/", StringComparison.Ordinal) != true ||
             Kind is "TypeAt" or "File" && string.IsNullOrWhiteSpace(Path))
             throw new JsonException();
         if (Kind != "Impact")
@@ -90,6 +91,22 @@ internal sealed class QuerySelection
         };
         var response = new QueryWireReply(RequestId, snapshot);
         if (Kind == "Status") return response;
+        if (Kind == "GeneratedSource")
+        {
+            IndexSnapshotValidator.ValidateRelativePath(Path!);
+            using var query = reader.Command("SELECT sha256,size FROM stored_files WHERE kind=4 AND path=$path", ("$path", Path));
+            using var row = query.ExecuteReader();
+            if (!row.Read()) return response;
+            var size = row.GetInt64(1);
+            if (size > 2 * 1024 * 1024) response.TruncationReasons.Add("GENERATED_SOURCE_TOO_LARGE");
+            else
+            {
+                var hash = (byte[])row[0];
+                response.GeneratedSource = reader.StoredBody(hash, size);
+                response.ContentHash = Convert.ToHexStringLower(hash);
+            }
+            return response;
+        }
         if (Kind == "File")
         {
             using var query = reader.Command("SELECT lower(hex(sha256)) FROM files WHERE path=$path", ("$path", Path));
@@ -114,6 +131,7 @@ internal sealed class QueryWireReply(string requestId, object snapshot)
     public HashSet<string> TruncationReasons { get; } = [];
     public string? NextCursor { get; set; }
     public string? ContentHash { get; set; }
+    public string? GeneratedSource { get; set; }
     public List<object>? CycleGroups { get; set; }
     public string[] Diagnostics => [];
     public string[] Errors => [];

@@ -4,7 +4,7 @@ using System.Diagnostics;
 
 public static partial class CliApplication
 {
-    private static object Doctor(CliArguments options)
+    private static object Doctor(CliArguments options, CancellationToken token)
     {
         var workspace = CliWorkspace.Resolve(options);
         var actions = new List<string>();
@@ -53,6 +53,8 @@ public static partial class CliApplication
         long? epoch = null;
         string? issue = null;
         int? ownerPid = null;
+        var ownerHealth = "none";
+        var freshness = "unknown";
         try
         {
             if (File.Exists(index))
@@ -61,39 +63,73 @@ public static partial class CliApplication
                 if (schema != IndexDatabase.CurrentSchemaVersion) actions.Add("sharpdeps sync --trusted --upgrade");
                 else
                 {
-                    using var reader = IndexReader.OpenSaved(index,null,default);
+                    using var reader = IndexReader.OpenSaved(index, null, token);
                     epoch = reader.Generation;
+                    freshness = reader.RequiresMarkdownUpgrade || IndexPaths.DirtyInputs(workspace.Root, reader.Files(token), token).Length > 0
+                        ? "stale" : "fresh";
                     if (reader.ReadSummary().Coverage == HarnessCoverage.Partial)
                     {
-                        actions.Add("dotnet restore");
                         actions.Add("sharpdeps sync --trusted --require-complete");
                     }
                 }
             }
             else actions.Add("sharpdeps sync --trusted");
-            if (File.Exists(CoordinatorProtocol.MetadataPath(index)) &&
-                CoordinatorProtocol.Discover(workspace.BaseRoot,index,CliWorkspaceState.Open(workspace.BaseRoot,false).WorkspaceUuid) is { } owner)
-            {
-                try
-                {
-                    using var process = Process.GetProcessById(owner.ProcessId);
-                    if (!process.HasExited && Math.Abs((process.StartTime.ToUniversalTime() - DateTimeOffset.Parse(owner.ProcessStartUtc).UtcDateTime).TotalMilliseconds) < 10)
-                        ownerPid = owner.ProcessId;
-                }
-                catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
-                { issue = "COORDINATOR_OWNER_STALE"; }
-            }
         }
         catch (Exception error) when (error is CliFailure or IndexStoreException or Microsoft.Data.Sqlite.SqliteException)
         {
             issue = GraphFailure(error).Code;
             actions.Add("sharpdeps sync --trusted --index .sharpdeps/rebuilt.sqlite");
         }
+        var metadata = CoordinatorProtocol.MetadataPath(index);
+        if (File.Exists(metadata) || File.Exists(metadata + ".released"))
+        {
+            try
+            {
+                var uuid = CliWorkspaceState.Open(workspace.BaseRoot, false).WorkspaceUuid;
+                var owner = CoordinatorProtocol.Discover(workspace.BaseRoot, index, uuid);
+                if (owner == null)
+                    ownerHealth = CoordinatorProtocol.Released(workspace.BaseRoot, index, uuid) ? "released" : "none";
+                else
+                {
+                    ownerHealth = InspectOwner(owner);
+                    if (CoordinatorProtocol.Discover(workspace.BaseRoot, index, uuid) != owner) ownerHealth = "changed";
+                    else if (ownerHealth == "active") ownerPid = owner.ProcessId;
+                    else if (ownerHealth != "unknown") issue ??= "COORDINATOR_OWNER_STALE";
+                }
+            }
+            catch (Exception error) when (error is CliFailure or IOException or UnauthorizedAccessException)
+            {
+                ownerHealth = "unknown";
+                issue ??= GraphFailure(error).Code;
+            }
+        }
         return new
         {
             runtime = RuntimeInformation.FrameworkDescription, toolTargetFramework = "net11.0",
             sdkProbe = sdks.Length == 0 ? "missing" : "found", sdks, dotnetFormat = tools, missingRoslyn = roslyn,
-            globalJson = global, requestedSdk = requested, tar, tarConflict, index, schema, epoch, ownerPid, issue, actions
+            globalJson = global, requestedSdk = requested, tar, tarConflict, index, schema, epoch, freshness, ownerHealth, ownerPid, issue, actions
         };
+    }
+
+    private static string InspectOwner(CoordinatorOwner owner)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(owner.ProcessId);
+            if (process.HasExited) return "missing-process";
+            if (Math.Abs((process.StartTime.ToUniversalTime() -
+                    DateTimeOffset.Parse(owner.ProcessStartUtc).UtcDateTime).TotalMilliseconds) >= 10)
+                return "pid-reused";
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return "missing-process"; }
+        catch (System.ComponentModel.Win32Exception) { return "unknown"; }
+        try
+        {
+            using var handle = File.OpenHandle(owner.IndexPath + ".writer.lock", FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            return "unlocked";
+        }
+        catch (FileNotFoundException) { return "unlocked"; }
+        catch (IOException e) when ((e.HResult & 0xffff) is 32 or 33 or 11) { return "active"; }
     }
 }

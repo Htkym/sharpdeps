@@ -42,6 +42,10 @@ Clients that support [Skills over MCP](https://modelcontextprotocol.io/extension
 
 Use `locate` for a concept or route. Ask `inspect` about an interface to see its `impl_bridge`. Pass `{"symbol":"OrderStore","to":"SharedLog"}` to `relations` for a shortest path.
 
+For method results, `results[].callerEvidence` shows the saved code graph's `codeCoverage` separately from Markdown coverage. In `inspect` and ordinary `relations`, `directCallers` counts distinct calling members. `interfaceCallers` counts members calling an interface method this method implements. Runtime dispatch may select another implementation. The two sets can overlap. These counts describe incoming calls regardless of traversal direction. `locate` skips the graph traversal and leaves these counts unset.
+
+`dynamicNameMatches` and `unresolvedNameMatches` count invocation sites by method name alone. Check up to three locations in `examples`. Overloads and unrelated receivers can share the name. These sites add no call edges. Test callers are excluded unless you set `includeTests`. Treat missing counts or `unknown` coverage as unavailable evidence. Refresh stale lines before citing them. Zero indexed callers alone cannot prove a method is unused.
+
 | Server arguments | What the server can do |
 | --- | --- |
 | `mcp` | Discover tools and bundled skills, query a saved index and check freshness. |
@@ -97,6 +101,26 @@ If restore assets or the target SDK are missing, trusted sync can save a `Partia
 In CI, run `sharpdeps sync --trusted --require-complete --json` to require complete C# analysis and intact Markdown section boundaries. This runs a full analysis with syntax-only fallback disabled. Incomplete C# analysis, invalid YAML or missing raw positions leave the previous generation intact.
 
 The combined graph can still report `coverage: "Partial"` for heuristic mentions, pending link checks or footnotes without a Markdown definition. SharpDeps keeps those diagnostics. Run `sharpdeps check-docs --json` separately. A successful command can report findings. For a clean result, require `truncated: false` and a final `issues: 0` line in `text`.
+
+Check `indexDiagnostic.category` for `RESTORE_REQUIRED`, `COMPILE_ERRORS`, `REFERENCE_RESOLUTION_FAILED` or `GRAPH_PROJECTION_INCOMPLETE`. Inspect `causes` for counts and examples. For an identity collision, compare the locations in `declarationSites`.
+
+The index records a scalar property read in `cli.provenAnonymousDataReads` only when SharpDeps can prove the anonymous type, the property type and the restricted use of a local `List<object>`. Aliasing and mixed shapes prevent this proof. Unbound `dynamic` calls remain unresolved.
+
+### Find gaps in a fresh index
+
+`fresh` means the saved inputs match the workspace. `Partial` means some relationships or document facts remain uncertain. Both can be true.
+
+For details, repeat your trusted CLI sync with the original target and add `--full --json`. A no-op skips extraction. Inspect `indexDiagnostic.reason` and `indexDiagnostic.causes`. Each count covers the selected scope. The project, target framework and 1-based source location identify one example when available. File names omit directories.
+
+| Reason | What to check |
+| --- | --- |
+| `restore-required` | Restore the selected target. |
+| `project-load-failed` or `project-references-unresolved` | Check the SDK, project references and target frameworks. |
+| `generator-errors` or `compilation-errors` | Compare the diagnostic ID with the same build configuration. Generator diagnostics depend on the loader. |
+| `graph-incomplete` | Verify missing edges at the reported site. One `receiver.Run()` on a dynamic receiver can count twice, for member access and invocation. |
+| `markdown-incomplete` | Run `sharpdeps check-docs`. A bracketed range like `[7.25–7.65]` needs a matching definition to become a shortcut link. |
+
+A failed strict sync describes the attempted analysis. Queries still use the last published snapshot. After a normal shutdown, `doctor` ignores the retired coordinator record.
 
 ## Upgrade to SharpDeps 2.2
 
@@ -160,6 +184,25 @@ For `worktree-overlay`, `nodes` and `edges` count the searchable symbols and gro
 | `sync` | `{"checkOnly":true}` | Index epoch, freshness and database size |
 
 For an interface, `inspect` shows up to four implementations in `impl_bridge` and reports how many more it found. Use `relations` with `edgeKinds:["implements"]` to list them. Other filters include `binds_options`, `calls_js`, `serializes_polymorphic` and `persists_entity`.
+
+### Get change evidence in one request
+
+See [Review a change](changes.md) for setup and output fields. These queries require a trusted index. Register trusted consumers at startup with `sharpdeps mcp --trusted --repo app=/work/App`. Pass comma-separated aliases in `repos`. Only the CLI can register paths and save snapshots.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `relations` | `{"mode":"context_pack","symbol":"IDraftService","maxChars":8000}` | Source excerpts, implementations, registrations, docs and gaps |
+| `relations` | `{"mode":"change_impact","symbol":"Reader.Read","tfm":"net11.0","repos":"app"}` | Uses in one framework |
+| `relations` | `{"mode":"diff","from":"before","to":"after"}` | Changes between two labels saved by the CLI |
+| `relations` | `{"mode":"diff","tfm":"net10.0..net11.0"}` | Framework differences in one index |
+| `relations` | `{"mode":"diff","package":"MyLibrary","candidate":"artifacts/MyLibrary.nupkg"}` | Changes from the resolved assembly to a candidate and matching uses |
+| `check_docs` | `{"policy":"rules.json"}` | Example diagnostics and dependency violations |
+
+If `locate` returns several matches, pass the selected local ID to `relations`, for example `{"mode":"context_pack","symbol":"#27"}`. Look up the ID again when the index generation changes.
+
+For `context_pack` or `change_impact`, use `edgeKinds` to filter relations alongside declarations and changes. These modes select the traversal automatically. Use `depth` only for `neighbors`. The `edgeKind` field identifies the relation behind an item. Examples include `calls` for tests, `mentions_symbol` for documentation, `maps_route` for handlers and `uses_hub_context` for SignalR hub declarations. To follow a generated interceptor, set `"edgeKinds":["intercepted_by"]`. For [optional history or runtime evidence](changes.md#add-history-or-runtime-observations), pass `"history":"HEAD~20..HEAD","scope":"src"` together or supply `"trace":".sharpdeps/observations.json"`.
+
+Set `limit` to cap items per page. To continue `context_pack` or `change_impact`, pass `completeness.nextOffset` as `offset`. Restart the query if the generation changes. Use `policy` alone. Policy responses with `exitCode` 4 set `isError`.
 
 ### Diagnose a C# edit before syncing
 

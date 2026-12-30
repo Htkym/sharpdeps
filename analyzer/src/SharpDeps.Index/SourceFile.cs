@@ -1,5 +1,6 @@
 namespace SharpDeps.Index;
 
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -24,13 +25,17 @@ internal sealed class SourceFile(string text, bool changed)
         var changed = bytes.Length != size || !SHA256.HashData(bytes).AsSpan().SequenceEqual(hash);
         if (changed && previous?.Text == text) return previous;
         var current = new SourceFile(text, changed);
-        if (current.Changed && previous?.syntax is { } tree)
-        {
-            var (start, end, replacement) = WorkspaceFile.Change(previous.Text, text);
-            var edit = new TextChange(TextSpan.FromBounds(start, end), replacement);
-            current.syntax = tree.WithChangedText(tree.GetText(token).WithChanges(edit));
-        }
+        if (changed && previous != null) current.Rebase(previous, token);
         return current;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Rebase(SourceFile previous, CancellationToken token)
+    {
+        if (previous.syntax is not { } tree) return;
+        var (start, end, replacement) = WorkspaceFile.Change(previous.Text, Text);
+        var edit = new TextChange(TextSpan.FromBounds(start, end), replacement);
+        syntax = tree.WithChangedText(tree.GetText(token).WithChanges(edit));
     }
 
     internal bool Locate(string path, GraphQuery.Symbol symbol, int offset, CancellationToken token)

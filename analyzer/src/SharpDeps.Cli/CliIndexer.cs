@@ -18,10 +18,11 @@ public sealed record CliIndexOptions(string Root, string Target, string IndexPat
 }
 public sealed record CliIndexBuild(IndexSnapshot Snapshot, Action VerifySelection)
 {
+    internal CliIndexDiagnostic? IndexDiagnostic { get; init; }
     internal CoordinatorResult Result() => new(Snapshot.Graph.WorkspaceId, Snapshot.Graph.SnapshotId,
         Snapshot.Graph.Generation, Snapshot.Graph.Coverage.ToString(), SyncMode, IndexFileKinds.TrackedCount(Snapshot.Files),
         Snapshot.TotalNodes, Snapshot.TotalEdges)
-        { SyntaxOnly = Snapshot.Graph.Diagnostics?.Any(d => d.Code == "cli.fallbackSyntaxOnly") == true };
+        { IndexDiagnostic = IndexDiagnostic, SyntaxOnly = Snapshot.Graph.Diagnostics?.Any(d => d.Code == "cli.fallbackSyntaxOnly") == true };
 
     internal string SyncMode { get; init; } = "tier2-full";
     internal string[] ChangedPaths { get; init; } = [];
@@ -138,6 +139,8 @@ public static partial class CliIndexer
         private HashSet<string> deltaPaths = [];
         private IReadOnlyList<IndexProject> recipes = [];
         private IReadOnlyDictionary<string, long> external = new Dictionary<string, long>();
+        private CliIndexDiagnostic? coverageDiagnostic;
+        private byte[]? EncodedCallerHints { get; set; }
         private IndexSnapshot? ContentUpdate { get; set; }
         private SourceEdits? EditProofs { get; set; }
         private string? TrackedKey { get; set; }
@@ -164,11 +167,11 @@ public static partial class CliIndexer
             if (markdownReader is not null)
             {
                 var offeredPlan = options.Plan!;
-                var changed = offeredPlan.Changed.ToHashSet(StringComparer.Ordinal);
+                deltaPaths = offeredPlan.Changed.ToHashSet(StringComparer.Ordinal);
                 var queries = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var path in offeredPlan.Inputs)
                 {
-                    if (!IsMarkdown(path) || !changed.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
+                    if (!IsMarkdown(path) || !deltaPaths.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
                         continue;
                     var input = await Capture(path, "markdown");
                     enterStage("markdown-extraction");
@@ -176,7 +179,7 @@ public static partial class CliIndexer
                     coldDocuments.Add(input.File.SourceId, prepared);
                     queries.UnionWith(Lookup(prepared));
                 }
-                previous = markdownReader.ForMarkdown(queries, linked, changed, token);
+                previous = markdownReader.ForMarkdown(queries, linked, deltaPaths, token);
                 if (previous.Graph.Generation != offeredPlan.Generation)
                     throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
             }
@@ -198,7 +201,7 @@ public static partial class CliIndexer
                 throw new CliIndexException("INDEX_REBUILD_REQUIRED", "Run sharpdeps sync to update the Markdown index.");
             TrackedKey = plan?.TrackedKey;
             if (markdownOnly) syncMode = "markdown-delta";
-            deltaPaths = (plan?.Changed ?? []).ToHashSet(StringComparer.Ordinal);
+            if (markdownReader == null) deltaPaths = (plan?.Changed ?? []).ToHashSet(StringComparer.Ordinal);
             var optionsHash = markdownOnly ? previous!.OptionsHash : IncrementalSyncPlanner.OptionsHash(options, root, target);
             Dictionary<string, SearchSymbol> classification;
             HarnessGraphEnvelope graph;
@@ -206,19 +209,47 @@ public static partial class CliIndexer
             Dictionary<string, int> diagnostics;
             var savedSearch = new Dictionary<string, IndexSearchText>();
             var retainedDocuments = new List<IndexDocumentIdentity>();
-            IndexFile[] retainedFiles = [];
+            IReadOnlyList<IndexFile> retainedFiles = [];
             var directories = new Dictionary<string, long>(PathComparer);
             if (markdownOnly)
             {
                 var saved = previous!;
                 recipes = saved.Projects;
                 external = saved.ExternalInputs;
-                retainedFiles = saved.Files.Where(f => !f.Deleted && !deltaPaths.Contains(f.RelativePath)).ToArray();
-                ReserveBytes(retainedFiles.Sum(f => f.ByteLength));
-                foreach (var path in plan!.Inputs.Where(CliIndexer.IsMarkdown))
-                    if (deltaPaths.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
-                        await Capture(path, "markdown");
-                var removedSources = saved.Files.Where(f => deltaPaths.Contains(f.RelativePath)).Select(f => f.SourceId).ToHashSet();
+                var removedSources = new HashSet<string>(StringComparer.Ordinal);
+                var retained = new List<IndexFile>(saved.Files.Count);
+                long retainedBytes = 0;
+                var unchanged = 0;
+                foreach (var file in saved.Files)
+                {
+                    if (deltaPaths.Contains(file.RelativePath))
+                    {
+                        removedSources.Add(file.SourceId);
+                        if (!file.Deleted && manifest.TryGetValue(file.RelativePath, out var input) &&
+                            input.File.ContentHash == file.ContentHash) unchanged++;
+                    }
+                    else if (!file.Deleted)
+                    {
+                        retained.Add(file);
+                        retainedBytes = checked(retainedBytes + file.ByteLength);
+                    }
+                }
+                if (plan!.VerifyChanges != null && unchanged == deltaPaths.Count)
+                    return new(saved, () =>
+                    {
+                        IndexPaths.VerifyInputs(root, manifest.Values.Select(x => x.File).ToArray(), publicationToken);
+                        VerifyMembership(options, plan, external, publicationToken);
+                    }) { SyncMode = "noop" };
+                retainedFiles = retained;
+                ReserveBytes(retainedBytes);
+                if (markdownReader == null)
+                {
+                    foreach (var path in plan!.Inputs.Where(CliIndexer.IsMarkdown))
+                        if (deltaPaths.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')))
+                            await Capture(path, "markdown");
+                }
+                else
+                    foreach (var input in manifest.Values) RejectLinks(input.AbsolutePath);
                 graph = SemanticGraph(saved.Graph, snapshotId, generation, removedSources);
                 if (saved.Partition?.Retained.Count > 0) graph = graph with { Markdown = saved.Graph.Markdown };
                 retainedDocuments.AddRange(saved.Documents.Where(d => !deltaPaths.Contains(d.RelativePath)));
@@ -239,7 +270,8 @@ public static partial class CliIndexer
                 return PreparePublication(ContentUpdate);
 
             if (options.RequireComplete && graph.Coverage != HarnessCoverage.CompleteWithinScope)
-                throw new CliIndexException("CLI_SEMANTIC_LOAD_INCOMPLETE");
+                throw CliIndexDiagnostics.Attach(new CliIndexException("CLI_SEMANTIC_LOAD_INCOMPLETE"),
+                    coverageDiagnostic ?? new("semantic-extraction", Reason: "graph-incomplete"));
 
             var sourceNodes = manifest.Values.Where(input => input.File.Kind != "javascript" &&
                 (!markdownOnly || deltaPaths.Contains(input.File.RelativePath))).Select(input => new HarnessNode("cli-file:" + input.File.SourceId,
@@ -371,6 +403,11 @@ public static partial class CliIndexer
                 Diagnostics = Array.AsReadOnly(diagnostics.OrderBy(d => d.Key, StringComparer.Ordinal)
                 .Select(d => new HarnessGraphDiagnostic(d.Key, d.Value)).ToArray())
             };
+            if (graph.Coverage == HarnessCoverage.Partial && diagnostics.ContainsKey("cli.completeCodeCatalog"))
+                coverageDiagnostic = new("markdown-extraction", "semantic-extraction", "markdown-incomplete",
+                    Causes: diagnostics.Where(d => d.Key.StartsWith("markdown.", StringComparison.Ordinal))
+                        .OrderByDescending(d => d.Value).ThenBy(d => d.Key, StringComparer.Ordinal).Take(8)
+                        .Select(d => new CoverageCause(d.Key.Split(':')[0], d.Value)).ToArray());
             IReadOnlyList<IndexSearchText> search;
             enterStage("snapshot-build");
             using (PhaseMetrics.Measure("search-text.build"))
@@ -388,6 +425,7 @@ public static partial class CliIndexer
                 identities.OrderBy(d => d.RelativePath, StringComparer.Ordinal).ToArray(), search, generatedBodies, packageBodies)
             {
                 EditProofs = EditProofs,
+                CallerHints = markdownOnly ? previous!.CallerHints : EncodedCallerHints,
                 BundleRoots = bundleRoots.OrderByDescending(path => path.Length).ToArray(),
                 ProjectedRelations = semanticEdges,
                 TrackedKey = TrackedKey,
@@ -440,6 +478,7 @@ public static partial class CliIndexer
                         VerifyPackages?.Invoke(publicationToken);
                 })
                 {
+                    IndexDiagnostic = coverageDiagnostic,
                     SyncMode = syncMode,
                     ChangedPaths = deltaPaths.ToArray(),
                     PreviousSnapshot = previous,
@@ -582,7 +621,7 @@ public static partial class CliIndexer
     internal static bool IsIndexOutput(string path, string indexPath)
         => path.StartsWith(indexPath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
             && (PathComparer.Equals(path, indexPath)
-            || new[] { "-wal", "-shm", "-journal", ".writer.lock", ".owner.json" }
+            || new[] { "-wal", "-shm", "-journal", ".writer.lock", ".owner.json", ".owner.json.released" }
                 .Any(suffix => PathComparer.Equals(path, indexPath + suffix))
             || IsOwnerTemporary(path, indexPath));
 

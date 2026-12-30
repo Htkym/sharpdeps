@@ -129,67 +129,11 @@ public static partial class CliIndexer
         return new(result, JsonSerializer.SerializeToUtf8Bytes(packages), owners, profile);
     }
 
-    private static bool PlainText(ReadOnlySpan<char> value)
-    {
-        if (value.ContainsAny('"', '\\', '/')) return false;
-        if (!value.ContainsAnyExceptInRange(' ', '~')) return true;
-        foreach (var c in value)
-            if (c is not (>= ' ' and <= '~' or '、' or '。') && !char.IsLetterOrDigit(c)) return false;
-        return true;
-    }
-
-    private static string? MaskedHash(string text, int[] ranges)
-    {
-        if (ranges.Length == 0 || ranges.Length % 2 != 0 || ranges.Length > text.Length) return null;
-        var masked = text.ToCharArray();
-        for (var i = 0; i < ranges.Length; i += 2)
-        {
-            int start = ranges[i], width = ranges[i + 1];
-            var length = width < 0 ? -width : width;
-            if (length < 1 || start < 0 || start > text.Length - length) return null;
-            var span = masked.AsSpan(start, length);
-            if (width < 0 ? span.ContainsAnyExceptInRange('0', '9') : !PlainText(span)) return null;
-            span.Fill('\0');
-        }
-        return Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes(masked.AsSpan())));
-    }
-
-    internal static async Task<CliIndexBuild?> TryReuseSourceAsync(CliIndexOptions options, IndexReader reader,
+    internal static Task<CliIndexBuild?> TryReuseSourceAsync(CliIndexOptions options, IndexReader reader,
         SyncPlan plan, CancellationToken token)
-    {
-        if (reader.EditProofs is not { Files: { Count: > 0 } proofs }) return null;
-        var files = reader.Files(token).ToArray();
-        var hashes = new Dictionary<string,string>(StringComparer.Ordinal);
-        foreach (var path in plan.Changed)
-        {
-            var index = Array.FindIndex(files, f => f.RelativePath == path);
-            if (index < 0 || files[index] is not { Kind: "source", Deleted: false } file ||
-                !proofs.TryGetValue(file.SourceId, out var proof)) return null;
-            var absolute = InsideRoot(options.Root, path);
-            var stamp = IncrementalSyncPlanner.Timestamp(absolute);
-            var input = await ReadInput(absolute, token);
-            if (input.EncodingName != "utf8" || file.Utf16Length is not int size) return null;
-            hashes.Add(file.SourceId, input.Hash);
-            files[index] = file with
-            {
-                ContentHash = input.Hash, MtimeNs = stamp, ByteLength = input.Bytes, Utf16Length = input.Text.Length
-            };
-            if (input.Text.Length != size || MaskedHash(input.Text, proof.Ranges) != proof.Hash) return null;
-        }
-        var previous = reader.ForSourceEdit(token);
-        if (previous.DeferredCodeEdges == null || previous.SourceLayouts is not { } layouts ||
-            !hashes.Keys.All(layouts.ContainsKey)) return null;
-        var edits = previous.EditProofs!;
-        if (RetainedPackages(previous, edits) is not { } headers) return null;
-        var graph = previous.Graph;
-        var snapshot = RebindContent(previous, files, hashes, Guid.NewGuid().ToString("N"),
-            checked(graph.Generation + 1));
-        PhaseMetrics.Count("projects.reused", graph.Variants.Count);
-        return new(snapshot, () => VerifyRetained(options, plan, snapshot, headers, token))
-        {
-            SyncMode = "tier1a-local", ChangedPaths = plan.Changed, PreviousSnapshot = previous
-        };
-    }
+        => TryReuseLiteralAsync(options, reader, plan, token, previous =>
+            RetainedPackages(previous, previous.EditProofs!) is { } headers
+                ? () => VerifyRetained(options, plan, previous, headers, token) : null);
 
     private static PackageCheck[]? RetainedPackages(IndexSnapshot snapshot, SourceEdits edits)
     {
@@ -203,7 +147,7 @@ public static partial class CliIndexer
         PackageCheck[] headers, CancellationToken token)
     {
         var packages = snapshot.StoredPackageBodies.ToDictionary(b => b.SourceId);
-        foreach (var header in headers)
+        CliPackageSource.ForEach(headers, token, header =>
         {
             foreach (var input in header.Packages)
             {
@@ -214,7 +158,7 @@ public static partial class CliIndexer
                 if (binding.EvidenceHash != input.EvidenceHash || binding.Text != body || binding.CompilationOffset != input.Offset)
                     throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
             }
-        }
+        });
         VerifyMembership(options, plan, snapshot.ExternalInputs, token);
     }
 }

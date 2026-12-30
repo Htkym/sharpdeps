@@ -208,8 +208,7 @@ internal sealed class SavedQueryGraph
             if (!value.StartsWith('#')) return value;
             if (!int.TryParse(value.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var sid) ||
                 sid is < 1 or > CsrGraphCache.MaximumSid) throw new JsonException();
-            using var command = reader.Command("SELECT node_id FROM exact_catalog WHERE sid=$sid", ("$sid",sid));
-            return command.ExecuteScalar() as string;
+            return reader.CatalogNode(sid);
         }
 
         switch (request.Kind)

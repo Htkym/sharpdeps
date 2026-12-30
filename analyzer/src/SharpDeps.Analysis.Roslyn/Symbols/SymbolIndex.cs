@@ -111,7 +111,7 @@ public static class SymbolIndexBuilder
                 if (selectedPaths != null && !type.DeclaringSyntaxReferences.Any(r => selectedPaths.Contains(r.SyntaxTree.FilePath)))
                     continue;
                 if ((type.IsImplicitlyDeclared || IsCompilerGenerated(type) &&
-                    !type.DeclaringSyntaxReferences.Any(r => documents.IsGeneratedTree(variant, r.SyntaxTree))) &&
+                    !type.DeclaringSyntaxReferences.Any(r => documents.IsCapturedTree(variant, r.SyntaxTree))) &&
                     !IsTopLevelEntryPoint(type)) continue;
 
                 var ns = NamespaceOf(type);
@@ -127,19 +127,38 @@ public static class SymbolIndexBuilder
                     type.ContainingAssembly?.Identity.ToString(), key, SymbolOutlineExtractor.Extract(type, declarations, cancellationToken)));
 
                 var extensions = type.GetTypeMembers().Where(t => t.IsExtension).SelectMany(t => t.GetMembers());
-                foreach (var member in type.GetMembers().Concat(extensions))
+                foreach (var member in type.GetMembers().Concat(extensions).Concat(LocalFunctions(type, input.Compilation, cancellationToken)))
                 {
-                    if (member.IsImplicitlyDeclared || member is INamedTypeSymbol or IMethodSymbol
+                    if (member is INamedTypeSymbol or IMethodSymbol
                         { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove })
                         continue;
 
-                    var (sites, projected) = Declarations(member, documents, variant, cancellationToken);
+                    var declaration = member;
+                    if (member.IsImplicitlyDeclared)
+                    {
+                        if (member is IFieldSymbol { AssociatedSymbol: IPropertySymbol property })
+                        {
+                            if (!property.DeclaringSyntaxReferences.Any(r => r.GetSyntax(cancellationToken) is PropertyDeclarationSyntax p &&
+                                p.DescendantNodes().Any(n => n is FieldExpressionSyntax))) continue;
+                            declaration = property;
+                        }
+                        else if (type.IsUnion && member is IMethodSymbol { MethodKind: MethodKind.Constructor, Parameters.Length: > 0 })
+                            declaration = type;
+                        else if (member is not IMethodSymbol { MethodKind: MethodKind.DelegateInvoke }
+                            && !(type.IsUnion && member is IPropertySymbol)
+                            && !(type.IsRecord && member is IMethodSymbol { MethodKind: MethodKind.Ordinary,
+                                DeclaredAccessibility: Accessibility.Public, CanBeReferencedByName: true })) continue;
+                    }
+
+                    var (sites, projected) = Declarations(declaration, documents, variant, cancellationToken);
                     if (sites.Length == 0) continue;
                     var memberKey = MemberKey(member, type, out var documentationId);
+                    var normalized = SymbolResolver.NormalizeHarnessMember(member)!;
+                    var local = member is IMethodSymbol { MethodKind: MethodKind.LocalFunction };
                     members.Add(new(Identity.MemberId(variant, memberKey), variant, id, MemberKindOf(member),
-                        member.Name, AccessibilityOf(member), documentationId, (member as IMethodSymbol)?.Arity ?? 0,
-                        MemberSignatureOf(member), sites, SymbolResolver.HarnessSignatureOf(SymbolResolver.NormalizeHarnessMember(member)!),
-                        projected));
+                        local ? $"{normalized.Name}.{member.Name}" : member.Name, AccessibilityOf(member), documentationId,
+                        (member as IMethodSymbol)?.Arity ?? 0, MemberSignatureOf(member), sites,
+                        local ? memberKey : SymbolResolver.HarnessSignatureOf(normalized), projected));
                 }
             }
         }
@@ -162,6 +181,11 @@ public static class SymbolIndexBuilder
         var fallback = string.IsNullOrWhiteSpace(keyDocumentation);
         var key = Identity.TypeKey(keyDocumentation, fallback ? NamespaceOf(type) : null,
             fallback ? ContainingTypeNames(type) : null, type.Name, type.Arity);
+        return WithFileScope(type, key);
+    }
+
+    private static string WithFileScope(INamedTypeSymbol type, string key)
+    {
         for (var owner = type; owner is not null; owner = owner.ContainingType)
         {
             if (owner.IsFileLocal)
@@ -171,6 +195,25 @@ public static class SymbolIndexBuilder
             }
         }
         return key;
+    }
+
+    private static IEnumerable<ISymbol> LocalFunctions(INamedTypeSymbol type, Compilation compilation, CancellationToken token)
+    {
+        foreach (var part in type.DeclaringSyntaxReferences)
+        {
+            var syntax = part.GetSyntax(token);
+            if (syntax is TypeDeclarationSyntax declaration && !declaration.ContainsDiagnostics &&
+                declaration.OpenBraceToken.IsKind(SyntaxKind.OpenBraceToken) &&
+                part.SyntaxTree.TryGetText(out var text) && text.Length <= 32 * 1024 &&
+                text.ToString().AsSpan(syntax.SpanStart, syntax.Span.Length).Count('{') == 1) continue;
+            SemanticModel? model = null;
+            foreach (var node in syntax.DescendantNodes(n => n == syntax || n is not BaseTypeDeclarationSyntax))
+            {
+                if (node is not LocalFunctionStatementSyntax local) continue;
+                model ??= compilation.GetSemanticModel(part.SyntaxTree);
+                if (model.GetDeclaredSymbol(local, token) is { } method) yield return method;
+            }
+        }
     }
 
     private static IReadOnlyList<string> ContainingTypeNames(INamedTypeSymbol type)
@@ -282,10 +325,23 @@ public static class SymbolIndexBuilder
 
     internal static string MemberKey(ISymbol member, INamedTypeSymbol type, out string? documentationId)
     {
+        if (member is IMethodSymbol { MethodKind: MethodKind.LocalFunction } local &&
+            local.DeclaringSyntaxReferences.FirstOrDefault() is { } reference)
+        {
+            documentationId = null;
+            var owner = SymbolResolver.NormalizeHarnessMember(local)!;
+            var localKey = new StringBuilder("local:").Append(TypeKeyOf(type)).Append('|')
+                .Append(owner.GetDocumentationCommentId() ?? owner.Name).Append('|').Append(local.Name);
+            for (var node = reference.GetSyntax(); node.Parent != null &&
+                node is not (MemberDeclarationSyntax and not GlobalStatementSyntax); node = node.Parent)
+                localKey.Append('/').Append(node.Parent.ChildNodes().TakeWhile(sibling => sibling != node).Count());
+            return localKey.ToString();
+        }
         documentationId = member.GetDocumentationCommentId();
         var fallback = string.IsNullOrWhiteSpace(documentationId);
-        return Identity.MemberKey(documentationId, fallback ? TypeKeyOf(type) : string.Empty, member.Name,
+        var key = Identity.MemberKey(documentationId, fallback ? TypeKeyOf(type) : string.Empty, member.Name,
             fallback && member is IMethodSymbol method ? ParameterTypeKeys(method) : null);
+        return fallback ? key : WithFileScope(type, key);
     }
 
     internal static string MemberKindOf(ISymbol member) => member switch

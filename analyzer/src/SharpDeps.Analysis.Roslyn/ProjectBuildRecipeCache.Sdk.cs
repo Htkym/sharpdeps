@@ -13,22 +13,22 @@ internal sealed partial class ProjectBuildRecipeCache
     private HashSet<string>? sdkAnalyzers;
     private (string Path, long Size, DateTime Write)[]? sdkFiles;
 
-    internal void PrepareSdk(CancellationToken token)
+    internal void PrepareSdk(bool warmRazor, CancellationToken token)
     {
         if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) || Environment.ProcessorCount < 4 ||
             SemanticEnvironment.RegisteredSdkPath is not { } sdk || Interlocked.Exchange(ref initialized, 1) != 0) return;
         preparation = Task.Run(() =>
         {
-            try { PrepareSdk(sdk, token); }
+            try { PrepareSdk(sdk, warmRazor, token); }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
-                metadata.Clear();
+                ClearMetadata();
                 PhaseMetrics.Decision("semantic.preparation", "unavailable");
             }
         });
     }
 
-    private void PrepareSdk(string sdk, CancellationToken token)
+    private void PrepareSdk(string sdk, bool warmRazor, CancellationToken token)
     {
         var root = Path.GetFullPath("../../..", RuntimeEnvironment.GetRuntimeDirectory());
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -65,7 +65,7 @@ internal sealed partial class ProjectBuildRecipeCache
         var generators = paths.Select(path => new AnalyzerFileReference(path, loader))
             .Append(new AnalyzerFileReference(shared.Compiler, shared.Loader))
             .SelectMany(reference => reference.GetGenerators(LanguageNames.CSharp))
-            .Where(g => KnownSdkGenerator(g) || g.GetGeneratorType().FullName == ProjectBuildRecipe.RazorGenerator)
+            .Where(g => KnownSdkGenerator(g) || warmRazor && g.GetGeneratorType().FullName == ProjectBuildRecipe.RazorGenerator)
             .ToArray();
         var references = assemblies.Select(Reference).ToArray();
         var parse = CSharpParseOptions.Default;
@@ -133,7 +133,7 @@ internal sealed partial class ProjectBuildRecipeCache
             if (file.Exists && file.Length == size && file.LastWriteTimeUtc == write &&
                 (file.Attributes & FileAttributes.ReparsePoint) == 0) continue;
             sdkAnalyzers = null;
-            metadata.Clear();
+            ClearMetadata();
             break;
         }
     }

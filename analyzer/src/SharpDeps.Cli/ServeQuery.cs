@@ -43,7 +43,7 @@ public static partial class CliApplication
                     id = request.RequestId;
                     request.Validate();
                     var trusted = host.Has("trusted");
-                    if (!trusted && (request.GitDiff != null || request.Text != null))
+                    if (!trusted && (request.GitDiff != null || request.Text != null || request.Kind == "GeneratedSource"))
                         throw new CliFailure("WORKSPACE_UNTRUSTED", 5);
                     workspace ??= CliWorkspace.Resolve(host);
                     if (!File.Exists(workspace.IndexPath)) throw new CliFailure("INDEX_MISSING", 3);

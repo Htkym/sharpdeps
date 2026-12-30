@@ -52,7 +52,7 @@ internal sealed partial class ProjectBuildRecipeCache
         {
             states.Clear();
             references.Clear();
-            metadata.Clear();
+            ClearMetadata();
         }
     }
 

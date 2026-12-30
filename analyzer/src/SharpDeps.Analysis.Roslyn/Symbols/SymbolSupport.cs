@@ -187,6 +187,11 @@ public sealed partial class SourceDocumentRegistry(string rootId, string rootDir
     public bool IsGeneratedTree(string variantKey, SyntaxTree tree)
         => _generated.Contains(variantKey, tree);
 
+    internal bool IsCapturedTree(string variant, SyntaxTree tree) =>
+        IsGeneratedTree(variant, tree) || IsPackageTree(variant, tree) ||
+        !string.IsNullOrEmpty(tree.FilePath) && _byPath.TryGetValue(Path.GetFullPath(tree.FilePath), out var file)
+            && file.ContentHash != "unavailable";
+
     private static string TreeKey(string variantKey, string fullPath)
         => variantKey + "\u001f" + Path.GetFullPath(fullPath);
 

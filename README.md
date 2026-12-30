@@ -30,6 +30,10 @@ sharpdeps sync --check
 
 Run `sharpdeps doctor` to check your SDK and index. Without restore assets, trusted sync can save Markdown and C# declarations with `Partial` coverage. In CI, use `sync --trusted --require-complete` for C# analysis and Markdown structure, then run `sharpdeps check-docs`.
 
+**Why is coverage partial?** Run the same trusted sync with `--full --json`. Inspect `indexDiagnostic.causes` for counts and sample locations. A `dynamic` call can remain unresolved after a successful build.
+
+**Does zero callers mean unused?** Run `sharpdeps inspect OrderStore.Save`. It separates direct callers, callers of the interface method and same-name calls that Roslyn could not bind. Check the sample locations before removing a method.
+
 | Task | Command |
 | --- | --- |
 | Find affected tests, routes and documents | `sharpdeps relations --impact --git-diff HEAD --json` |
@@ -71,6 +75,12 @@ Add `--trusted` for source reads and automatic updates of a compatible index. Th
 For an Open Knowledge Format (OKF) v0.3 vault from knowledge-compiler, check explicit C# references with `sharpdeps check-docs`. Use `relations --impact` to find notes affected by code changes. The [knowledge network guide](https://htkym.github.io/lithosharp/reference/en/knowledge-network/) shows how to publish those notes alongside .NET API pages with LithoSharp.
 
 Ask your agent to cite file names and lines, report index freshness and flag incomplete results. A `dirty-remapped` declaration has current source lines. Its callers still come from the saved index. [Tool arguments and limits](docs/mcp.md#query-tools)
+
+## Review a change
+
+Run `sharpdeps context-pack IDraftService.SaveAsync --trusted` for the declaration, implementation, callers and gaps in one request. Over MCP, call `relations` with `{"mode":"context_pack","symbol":"IDraftService.SaveAsync"}`.
+
+[Review a change](docs/changes.md) shows how to compare snapshots and frameworks, check package consumers, compile Markdown examples and flag new dependency violations.
 
 ## Reproduce the Blazor trace in the CLI
 

@@ -8,16 +8,16 @@ public sealed partial class McpQueryAdapter
 {
     internal static readonly JsonElement Tools = JsonElement.Parse("""
         [
-            {"name": "locate", "title": "Search repository code and docs",
-             "description": "名前が不明なら grep より先に使う。漢字1字、複合語、仕様用語、URL、ファイル名から Markdown と関連する C# 宣言を検索。Start here for concepts, routes or files. Returns paths, lines and #IDs.",
+            {"name": "locate",
+             "description": "Find concepts and unknown names. Use relations context_pack for exact headings or routes.",
              "inputSchema": {"type": "object", "properties": {
                 "queries": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
                 "scope": {"type": "string", "enum": ["all", "code", "docs"], "description": "Defaults to all. docs may refresh the trusted Markdown index."},
                 "includeTests": {"type": "boolean"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "inspect", "title": "Inspect .NET symbols and dependencies",
-             "description": "宣言・実装・呼び出し元。Inspect C# symbols or #IDs for combined Blazor .razor and .razor.cs declarations, impl_bridge with DI registration sites, calls_via_interface and linked Markdown. Use includeDiagnostics for saved changes.",
+            {"name": "inspect",
+             "description": "宣言・実装・呼び出し元。Inspect C# or Blazor symbols, DI, calls_via_interface and linked docs.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "queries": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
@@ -26,21 +26,32 @@ public sealed partial class McpQueryAdapter
                 "includeTests": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["queries"]}},
-            {"name": "relations", "description": "Filter neighbors with edgeKinds. Use symbol and to for shortest paths (8 hops). For affected tests, routes and docs use mode impact with symbols or trusted gitDiff.",
+            {"name": "relations", "description": "見出しやシンボルから根拠を一括取得。Trusted context_pack returns source, callers, DI, routes, tests, docs and gaps. change_impact omits code. Filter by edgeKinds. Use to for paths, impact for tests, diff for labels or TFM pairs.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
-                "symbol": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Use symbol, symbols or gitDiff for impact."},
-                "mode": {"type": "string", "enum": ["neighbors", "shortest_path", "impact"]},
+                "symbol": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Symbol, #ID or doc ID."},
+                "mode": {"type": "string", "enum": ["neighbors", "shortest_path", "impact", "change_impact", "context_pack", "diff"]},
+                "from": {"type":"string","maxLength":64},
+                "tfm": {"type":"string","maxLength":96},
+                "repos": {"type":"string","maxLength":128},
+                "package": {"type":"string","maxLength":128},
+                "project": {"type":"string","maxLength":1024},
+                "candidate": {"type":"string","maxLength":1024},
+                "history": {"type":"string","maxLength":512},
+                "scope": {"type":"string","maxLength":1024},
+                "trace": {"type":"string","maxLength":1024},
+                "offset": {"type":"integer","minimum":0,"maximum":2147483647},
+                "maxChars": {"type":"integer","minimum":1,"maximum":100000},
                 "gitDiff": {"type": "string", "minLength": 1, "maxLength": 256},
                 "symbols": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
-                "direction": {"type": "string", "enum": ["both", "incoming", "outgoing"]},
-                "edgeKinds": {"type": "array", "minItems": 1, "maxItems": 27, "items": {"type": "string", "enum": ["implements", "inherits", "overrides", "calls", "instantiates", "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute", "binds_options", "calls_js", "serializes_polymorphic", "persists_entity", "links_doc"]}},
-                "depth": {"type": "integer", "minimum": 1, "maximum": 2},
+                "direction": {"type": "string", "enum": ["both", "incoming", "outgoing"], "description":"neighbors or shortest_path only"},
+                "edgeKinds": {"type": "array", "minItems": 1, "maxItems": 27, "items": {"type": "string", "enum": ["implements", "inherits", "overrides", "calls", "instantiates", "registers_scoped", "registers_singleton", "registers_transient", "registers_hosted", "registers_http_client", "maps_route", "calls_endpoint", "uses_hub_context", "renders_component", "injects_service", "documents_symbol", "mentions_symbol", "type_use", "member_access", "contains", "signature", "attribute", "binds_options", "calls_js", "serializes_polymorphic", "persists_entity", "links_doc", "intercepted_by"]}},
+                "depth": {"type": "integer", "minimum": 1, "maximum": 2, "description":"neighbors only"},
                 "to": {"type": "string", "minLength": 1, "maxLength": 1024},
                 "includeTests": {"type": "boolean"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 256}
             }, "additionalProperties": false}},
-            {"name": "read", "description": "Read source code by symbol or #ID from the connected repository, with file paths and line numbers. Requires a trusted workspace.",
+            {"name": "read", "description": "Read trusted source by symbol, #ID or file and line.",
              "annotations": {"readOnlyHint": true},
              "inputSchema": {"type": "object", "properties": {
                 "targets": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
@@ -49,12 +60,13 @@ public sealed partial class McpQueryAdapter
                 "includeGenerated": {"type": "boolean"},
                 "maxChars": {"type": "integer", "minimum": 1, "maximum": 100000}
             }, "additionalProperties": false, "required": ["targets"]}},
-            {"name": "check_docs", "description": "Check Markdown links and symbols.",
+            {"name": "check_docs", "description": "Check Markdown or run a trusted policy.",
              "inputSchema": {"type": "object", "properties": {
                 "checks": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "enum": ["docs", "cycles", "di", "routes"]}},
                 "pathPrefix": {"type": "string", "minLength": 1, "maxLength": 1024},
                 "excludePrefixes": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
-                "checkUnlinkedPublicTypes": {"type": "boolean"}
+                "checkUnlinkedPublicTypes": {"type": "boolean"},
+                "policy": {"type": "string", "maxLength": 1024}
             }, "additionalProperties": false}},
             {"name": "sync", "description": "Check freshness or run a trusted build.",
              "inputSchema": {"type": "object", "properties": {
@@ -89,6 +101,8 @@ public sealed partial class McpQueryAdapter
         }
         if (schema.TryGetProperty("required", out var required) && !request.TryGetProperty(required[0].GetString()!, out _))
             throw Invalid($"{operation} requires {required[0]}.");
+        if (operation == "check_docs" && request.TryGetProperty("policy", out _) && request.EnumerateObject().Skip(1).Any())
+            throw Invalid("Use policy alone or omit it to run the standard checks.");
         if (operation == "relations")
         {
             var mode = request.TryGetProperty("mode", out var m) ? m.GetString() : null;
@@ -96,7 +110,25 @@ public sealed partial class McpQueryAdapter
             var symbol = request.TryGetProperty("symbol", out _);
             var symbols = request.TryGetProperty("symbols", out _);
             var git = request.TryGetProperty("gitDiff", out var reference);
-            if (mode == "impact")
+            if (mode is "change_impact" or "context_pack" or "diff")
+            {
+                foreach (var field in request.EnumerateObject())
+                {
+                    var name = field.Name;
+                    if (name is "mode" or "from" or "tfm" or "repos" or "package" or "project" or "candidate") continue;
+                    if (mode == "diff" ? name is not ("to" or "limit")
+                        : name is not ("symbol" or "maxChars" or "offset" or "limit" or "edgeKinds" or "history" or "scope" or "trace"))
+                        throw Invalid($"Omit {name} for {mode}.");
+                }
+                if (request.TryGetProperty("history", out _) != request.TryGetProperty("scope", out _))
+                    throw Invalid("Supply history and scope together.");
+                if (mode == "diff" ? to && !request.TryGetProperty("from", out _) : !symbol)
+                    throw Invalid(mode == "diff" ? "Use from with to." : $"Supply a symbol for {mode}.");
+            }
+            else if (request.EnumerateObject().Any(a => a.Name is "from" or "tfm" or "repos" or "package" or "maxChars" or "project" or "candidate" or "offset" or "history" or "scope" or "trace") ||
+                request.TryGetProperty("edgeKinds", out var edges) && edges.EnumerateArray().Any(e => e.ValueEquals("intercepted_by")))
+                throw Invalid("Use context_pack, change_impact or diff for comparison fields.");
+            else if (mode == "impact")
             {
                 if ((symbol ? 1 : 0) + (symbols ? 1 : 0) + (git ? 1 : 0) != 1 || !impactFields ||
                     git && reference.GetString()!.StartsWith('-'))

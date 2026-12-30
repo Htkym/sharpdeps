@@ -69,7 +69,18 @@ it('keeps overloaded symbols addressable across compact CLI replies and protects
       errors: [{ code: 'WORKSPACE_UNTRUSTED' }]
     });
     const inspected = run(0, 'inspect', reference);
-    expect(inspected.results).toEqual([first]);
+    const { callerEvidence, ...identity } = first;
+    expect(callerEvidence).toEqual({
+      codeCoverage: 'CompleteWithinScope',
+      directCallers: null,
+      interfaceCallers: null,
+      dynamicNameMatches: 0,
+      unresolvedNameMatches: 0,
+      examples: []
+    });
+    expect(inspected.results).toEqual([
+      { ...identity, callerEvidence: { ...callerEvidence, directCallers: 0, interfaceCallers: 0 } }
+    ]);
     const map = run(0, 'relations', '--map');
     expect(map).toMatchObject({
       generation: sync.epoch,
@@ -82,7 +93,8 @@ it('keeps overloaded symbols addressable across compact CLI replies and protects
       expect(payload).not.toContain(JSON.stringify(root).slice(1, -1));
     }
     const read = run(0, 'read', reference, '--trusted');
-    expect(read).toMatchObject({ epoch: sync.epoch, results: [first], truncated: false });
+    expect(read).toMatchObject({ epoch: sync.epoch, truncated: false });
+    expect(read.results).toEqual([identity]);
     const marker = (line: number) => (line === 3 ? 'priced-by-id' : 'priced-by-name');
     expect(read.text).toContain(marker(first.startLine));
     expect(read.text).not.toContain(marker(second.startLine));

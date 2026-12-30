@@ -7,11 +7,14 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly object nativeGate = new();
     private FileSystemWatcher? native;
-    private Task worker = Task.CompletedTask;
+    private Task? worker;
     private long revision;
     private long reconciled = -1;
     private readonly HashSet<string> modified = new(StringComparer.Ordinal);
     private long? rescanRevision = 0;
+    private const int QuietMilliseconds = 12;
+    private const int SourceQuietMilliseconds = 75;
+    private long lastNotification;
     private int sourceChanged;
     private int nativeAvailable;
     private int ending;
@@ -19,19 +22,19 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     internal CoordinatorUpdate Selection => selection;
     internal bool NativeAvailable => Volatile.Read(ref nativeAvailable) != 0;
 
-    internal void Start(Task idle)
+    internal void Start(Task? idle)
     {
         EnsureNative();
-        worker = Task.Run(() => RunAsync(idle));
+        if (idle != null) worker = Task.Run(() => RunAsync(idle));
     }
 
     private void Changed(object sender, FileSystemEventArgs change)
     {
         if (!Relevant(selection.Options, change)) return;
-        if (change.ChangeType != WatcherChangeTypes.Changed &&
-            (IsSource(change.FullPath) || change is RenamedEventArgs moved && IsSource(moved.OldFullPath)))
+        var code = IsSource(change.FullPath) || change is RenamedEventArgs moved && IsSource(moved.OldFullPath);
+        if (change.ChangeType != WatcherChangeTypes.Changed && code)
             Interlocked.Exchange(ref sourceChanged, 1);
-        Invalidate(change);
+        Invalidate(change, code);
 
         static bool IsSource(string path) => CliIndexer.IsInput(path) && !CliIndexer.IsMarkdown(path);
     }
@@ -47,18 +50,19 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         Invalidate(); // overflow and root loss have the same bounded resync path
     }
 
-    private void Invalidate(FileSystemEventArgs? change = null)
+    private void Invalidate(FileSystemEventArgs? change = null, bool code = false)
     {
         // Advance before taking the owner gate: transaction guards can see an event while admission is locked.
         if (Volatile.Read(ref ending) != 0) return;
         lock (modified)
         {
+            if (change != null) Volatile.Write(ref lastNotification, Environment.TickCount64);
             Interlocked.Increment(ref revision);
             if (change is { ChangeType: WatcherChangeTypes.Changed } && modified.Count < 256)
                 modified.Add(Path.GetRelativePath(selection.Options.Root, change.FullPath).Replace('\\', '/'));
             else rescanRevision = revision;
         }
-        owner.WatchDirty(this);
+        owner.WatchDirty(this, code);
         lock (nativeGate)
         {
             if (Volatile.Read(ref ending) == 0 && wake.CurrentCount == 0) wake.Release();
@@ -104,12 +108,16 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
     {
         lock (modified)
         {
-            if (checkedInputs && rescanRevision <= captured) rescanRevision = null;
-            if (revision != captured || rescanRevision.HasValue) return;
-            modified.Clear();
-            if (!NativeAvailable) rescanRevision = captured;
-            reconciled = captured;
+            if (worker == null && !NativeAvailable) rescanRevision = revision;
+            else if ((checkedInputs || worker == null) && rescanRevision <= captured) rescanRevision = null;
+            if (revision == captured && !rescanRevision.HasValue)
+            {
+                modified.Clear();
+                if (!NativeAvailable) rescanRevision = captured;
+                reconciled = captured;
+            }
         }
+        worker ??= Task.Run(() => RunAsync(Task.CompletedTask, first: false));
     }
 
     private void EnsureNative()
@@ -154,13 +162,24 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         }
     }
 
+    internal async Task SettleRetryAsync(CancellationToken token)
+    {
+        var limit = Environment.TickCount64 + SourceQuietMilliseconds;
+        while (NativeAvailable)
+        {
+            var remaining = Math.Min(limit, Volatile.Read(ref lastNotification) + QuietMilliseconds) - Environment.TickCount64;
+            if (remaining <= 0) return;
+            await Task.Delay((int)remaining, token);
+        }
+    }
+
     private async Task SettleAsync()
     {
         using var metrics = PhaseMetrics.Measure("watch.settle");
-        var delay = 12;
+        var delay = QuietMilliseconds;
         do
         {
-            if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = 75;
+            if (Interlocked.Exchange(ref sourceChanged, 0) != 0) delay = SourceQuietMilliseconds;
         } while (await wake.WaitAsync(TimeSpan.FromMilliseconds(delay), stopped.Token));
     }
 
@@ -171,11 +190,10 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
         return true;
     }
 
-    private async Task RunAsync(Task idle)
+    private async Task RunAsync(Task idle, bool first = true)
     {
         await idle;
-        var periodic = true;
-        var first = true;
+        var periodic = first;
         try
         {
             while (!stopped.IsCancellationRequested)
@@ -277,7 +295,8 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
 
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref ending, 1) != 0) { await worker; return; }
+        var current = worker ?? Task.CompletedTask;
+        if (Interlocked.Exchange(ref ending, 1) != 0) { await current; return; }
         lock (nativeGate)
         {
             stopped.Cancel();
@@ -286,7 +305,7 @@ internal sealed class CoordinatorWatch(CliCoordinator owner, CoordinatorUpdate s
             native = null;
             Volatile.Write(ref nativeAvailable, 0);
         }
-        await worker;
+        await current;
         lock (nativeGate)
         {
             // Delayed callbacks check ending before touching the disposed semaphore/token.

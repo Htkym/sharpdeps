@@ -12,9 +12,10 @@ internal static class SavedEvidence
         IReadOnlyList<HarnessSymbolOccurrence>? referenceTable, IReadOnlyList<HarnessNode>? lookupNodes,
         HashSet<string>? customEvidence = null, bool derivedIds = false)
     {
-        using var output = new MemoryStream();
-        using var w = new SnapshotEncoder(output);
         var g = snapshot.Graph;
+        var estimate = g.Nodes.Count * 320L + g.Edges.Count * 24L + snapshot.SearchText.Count * 16L;
+        using var output = new MemoryStream((int)Math.Min(estimate, 16 * 1024 * 1024));
+        using var w = new SnapshotEncoder(output);
         var workspace = Guid.ParseExact(g.WorkspaceId[3..], "N");
         Dictionary<string, int>? owners = null;
         if (lookupNodes == null && g.SymbolOccurrences.Count >= 512)
@@ -43,7 +44,7 @@ internal static class SavedEvidence
             if (n.Kind == HarnessNodeKind.Section) w.Text(n.Anchor);
             if (owners == null) return;
             if (owners.TryGetValue(n.Id, out var ordinal) &&
-                n.Id == DerivedSymbol(workspace, g.Variants[ordinal - 1], n.Kind, n.SymbolKind, n.Signature) && w.TryIntern(n.Id))
+                n.Id == DerivedSymbol(g.WorkspaceId, g.Variants[ordinal - 1], n.Kind, n.SymbolKind, n.Signature) && w.TryIntern(n.Id))
             {
                 w.Write7BitEncodedInt(ordinal);
                 return;
@@ -136,7 +137,7 @@ internal static class SavedEvidence
         }
     }
 
-    private static string? DerivedSymbol(Guid workspace, HarnessVariant variant, HarnessNodeKind kind, string? symbolKind, string? signature)
+    private static string? DerivedSymbol(string workspace, HarnessVariant variant, HarnessNodeKind kind, string? symbolKind, string? signature)
     {
         var seed = kind switch
         {
@@ -175,6 +176,7 @@ internal static class SavedEvidence
                 throw new InvalidDataException();
             var id = r.Required();
             var workspace = Guid.ParseExact(id[3..], "N");
+            var workspaceId = HarnessIdentity.WorkspaceId(workspace);
             var snapshot = r.Required();
             var generation = r.ReadInt64();
             var coverage = (HarnessCoverage)r.ReadInt32();
@@ -197,7 +199,7 @@ internal static class SavedEvidence
                     if (ordinal == 0) node = r.Required();
                     else
                     {
-                        node = DerivedSymbol(workspace, variants[ordinal - 1], kind, symbolKind, signature)
+                        node = DerivedSymbol(workspaceId, variants[ordinal - 1], kind, symbolKind, signature)
                             ?? throw new InvalidDataException();
                         r.Intern(node);
                     }
@@ -208,7 +210,7 @@ internal static class SavedEvidence
             {
                 var symbol = r.Required();
                 var variant = r.Required();
-                return new HarnessSymbolOccurrence(HarnessIdentity.SymbolOccurrenceId(workspace, symbol, variant),
+                return new HarnessSymbolOccurrence(HarnessIdentity.SymbolOccurrenceId(workspaceId, symbol, variant),
                     symbol, variant, Location(), r.Items(() => Location() ?? throw new InvalidDataException()));
             });
             var edges = r.RequiredItems(() =>

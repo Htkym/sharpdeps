@@ -116,16 +116,19 @@ internal static class CliPackageSource
 
     private static void Process(List<ProjectBatch> batches, CancellationToken token, bool verify,
         Func<string, string, string, string?, RestorePaths>? evaluate)
+        => ForEach(batches, token, batch => batch.Process(token, verify, evaluate));
+
+    internal static void ForEach<T>(IReadOnlyList<T> batches, CancellationToken token, Action<T> process)
     {
         if (batches.Count < 2)
         {
-            if (batches.Count == 1) batches[0].Process(token, verify, evaluate);
+            if (batches.Count == 1) process(batches[0]);
             return;
         }
         var options = new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 4) };
         try
         {
-            Parallel.ForEach(batches, options, batch => batch.Process(token, verify, evaluate));
+            Parallel.ForEach(batches, options, process);
         }
         catch (AggregateException error)
         {
