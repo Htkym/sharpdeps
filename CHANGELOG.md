@@ -4,7 +4,7 @@
 
 ### English
 
-- Refresh schema 6 indexes with `sharpdeps sync --trusted --full` and the original settings. Sync now stores API contracts and Roslyn-confirmed `intercepted_by` edges.
+- Refresh schema 6 indexes with `sharpdeps sync --trusted --full` and the original settings. Sync now stores API contracts and Roslyn-confirmed `intercepted_by` edges. Cycle detection includes these edges.
 - [Review changes](docs/changes.md) across snapshots, target frameworks and registered consumers. Compare a proposed NuGet package with the API used at each call site.
 - Use `context-pack` to gather source, callers and gaps in one request. MCP `context_pack` can refer to earlier paths and keys on the same page. [Read the response](docs/mcp.md#query-tools).
 - Query trusted saved indexes after native MCP discovery on Windows x64 and glibc Linux x64. Use the CLI to add Git history or runtime evidence.
@@ -12,7 +12,7 @@
 
 ### 日本語
 
-- スキーマ 6 の索引は、以前と同じ設定で `sharpdeps sync --trusted --full` を実行して更新してください。同期時に API の契約と Roslyn が確認した `intercepted_by` を保存します。
+- スキーマ 6 の索引は、以前と同じ設定で `sharpdeps sync --trusted --full` を実行して更新してください。同期時に API の契約と Roslyn が確認した `intercepted_by` を保存し、循環依存の検出にも使います。
 - [変更の影響](docs/changes.ja.md)を、スナップショット、対象フレームワーク、登録済みリポジトリをまたいで調べられます。NuGet パッケージの更新候補と実際に呼び出している API を比較できます。
 - `context-pack` で原文、呼び出し元、未解決の箇所をまとめて取得できます。MCP の `context_pack` では同じページの先行項目にあるパスとキーを参照する場合があります。[応答の読み方](docs/mcp.ja.md#照会の例)
 - Windows x64 と Linux x64（glibc）のネイティブ版では、信頼済みの既存索引の準備に先立って MCP のツール一覧を取得できます。Git 履歴や実行時の観測は CLI で追加します。

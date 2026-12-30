@@ -75,7 +75,7 @@ sharpdeps diff --package MyLibrary --candidate artifacts/MyLibrary.3.0.0.nupkg -
 
 `sharpdeps check --policy rules.json --trusted --json` を実行します。`examples` と `forbid` は片方だけでも使えます。禁止依存は既定で直接参照を検査します。許容する既存の違反の `key` を `baseline` に加えると、一覧には残しつつ新規違反の判定から外せます。
 
-`cs`、`csharp`、`c#` のコードフェンスは、例を実行せずにコンパイルします。選択した対象フレームワークのプロジェクト参照、暗黙の using、`global using` 宣言を引き継ぎます。`VerifiedStatic` のコンパイルエラーには、リストや引用内の例でも Markdown 原文の見出しと行が付きます。フェンスのない文書は再解析しません。本文で名前が一致した箇所は検索で確認できます。
+`cs`、`csharp`、`c#` のコードフェンスは、例を実行せずにコンパイルします。例には、選択した対象フレームワークのプロジェクト参照、暗黙の using、プロジェクトの外から参照できる `global using` 宣言を引き継ぎます。`VerifiedStatic` のコンパイルエラーには、リストや引用内の例でも Markdown 原文の見出しと行が付きます。フェンスのない文書は再解析しません。本文で名前が一致した箇所は検索で確認できます。
 
 OKF ノートでは、出典ごとに一意の文字列を `sources[].id` に指定します。`[^id]` が大文字と小文字まで一致すれば、本文の脚注定義は不要です。未定義や重複の場合には `LMD031` の警告が残ります。
 

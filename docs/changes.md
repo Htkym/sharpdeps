@@ -75,7 +75,7 @@ Create `rules.json` under the workspace root. Replace the project, target framew
 
 Run `sharpdeps check --policy rules.json --trusted --json`. You can omit either `examples` or `forbid`. Copy accepted dependency violations’ `key` values into `baseline`. Existing violations stay visible. Direct dependencies are the default.
 
-SharpDeps compiles `cs`, `csharp` and `c#` fences without executing them. Examples inherit the selected target framework’s project references, implicit imports and `global using` directives. A `VerifiedStatic` compiler error points to the original heading and line, including examples inside lists or quotes. The policy skips documents without fences and leaves ordinary prose matches in the search index.
+SharpDeps compiles `cs`, `csharp` and `c#` fences without executing them. Examples use the selected target framework’s project references, implicit imports and `global using` directives that are accessible from outside the project. A `VerifiedStatic` compiler error points to the original heading and line, including examples inside lists or quotes. The policy skips documents without fences and leaves ordinary prose matches in the search index.
 
 For an OKF note, put each source’s unique string ID in `sources[].id`. Only an exact, case-sensitive match allows `[^id]` without a local footnote definition. Missing and ambiguous IDs retain the `LMD031` warning.
 
