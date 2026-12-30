@@ -75,11 +75,10 @@ internal static class IndexPaths
         => CheckInputs(root, files, token, storedBodies, recordText, null);
 
     internal static Task VerifyRetainedAsync(string root, IndexFile[] files, CancellationToken token)
-        => Task.Run(() => CheckInputs(root, files, token, null, null, null,
-            Math.Max(1, Environment.ProcessorCount - 1)), token);
+        => Task.Run(() => VerifyInputs(root, files, token), token);
 
     private static void CheckInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
-        IReadOnlyDictionary<string, string>? storedBodies, Action<string,string>? recordText, List<string>? dirty, int parallelism = -1)
+        IReadOnlyDictionary<string, string>? storedBodies, Action<string,string>? recordText, List<string>? dirty)
     {
         var rootPrefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
         if (files.Count < (OperatingSystem.IsWindows() ? 16 : 128))
@@ -91,7 +90,7 @@ internal static class IndexPaths
             try
             {
                 Parallel.For(0, files.Count,
-                    new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = parallelism },
+                    new ParallelOptions { CancellationToken = token },
                     () => new HashSet<string>(StringComparer.Ordinal),
                     (i, _, directories) =>
                     {
