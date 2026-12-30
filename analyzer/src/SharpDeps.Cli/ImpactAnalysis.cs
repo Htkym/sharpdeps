@@ -206,10 +206,34 @@ internal sealed partial class ImpactAnalysis(List<AnalysisView> views, List<Snap
         }
     }
 
-    internal List<ImpactItem> Pack(ImpactItem[] ordered, bool snippet, int budget, int offset, int limit,
+    [JsonConverter(typeof(PackedItem.Converter))]
+    internal readonly struct PackedItem
+    {
+        private readonly byte[] json;
+        internal ImpactItem Item { get; }
+        internal int Length { get; }
+
+        internal PackedItem(ImpactItem item)
+        {
+            Item = item;
+            json = JsonSerializer.SerializeToUtf8Bytes(item, CliApplication.Json);
+            Length = Encoding.UTF8.GetCharCount(json);
+        }
+
+        public sealed class Converter : JsonConverter<PackedItem>
+        {
+            public override PackedItem Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+                => throw new NotSupportedException();
+
+            public override void Write(Utf8JsonWriter writer, PackedItem value, JsonSerializerOptions options)
+                => writer.WriteRawValue(value.json, skipInputValidation: true);
+        }
+    }
+
+    internal List<PackedItem> Pack(ImpactItem[] ordered, bool snippet, int budget, int offset, int limit,
         SortedDictionary<string, int> truncated, bool compact = false)
     {
-        var selected = new List<ImpactItem>();
+        var selected = new List<PackedItem>();
         var paths = compact ? new Dictionary<(string, string), int>() : null;
         var keys = compact ? new Dictionary<(string, string), int>() : null;
         var shared = new Dictionary<SnapshotChange, int>();
@@ -268,14 +292,15 @@ internal sealed partial class ImpactAnalysis(List<AnalysisView> views, List<Snap
                         }
                     };
             }
-            var size = JsonSerializer.Serialize(item, CliApplication.Json).Length + (selected.Count == 0 ? 0 : 1);
-            if (size > budget && item.Text != null)
+            var packed = new PackedItem(item);
+            if (selected.Count > 0) budget--;
+            if (packed.Length > budget && item.Text != null)
             {
                 item = item with { Text = null };
-                size = JsonSerializer.Serialize(item, CliApplication.Json).Length + (selected.Count == 0 ? 0 : 1);
+                packed = new(item);
                 truncated["excerpts"] = truncated.GetValueOrDefault("excerpts") + 1;
             }
-            if (size > budget)
+            if (packed.Length > budget)
             {
                 truncated["items"] = ordered.Length - offset - selected.Count;
                 break;
@@ -285,8 +310,8 @@ internal sealed partial class ImpactAnalysis(List<AnalysisView> views, List<Snap
                 for (var line = first; line <= last; line++) lines!.Add(line);
                 if (last < span.EndLine) truncated["excerptLines"] = truncated.GetValueOrDefault("excerptLines") + span.EndLine - last;
             }
-            selected.Add(item);
-            budget -= size;
+            selected.Add(packed);
+            budget -= packed.Length;
         }
         return selected;
 

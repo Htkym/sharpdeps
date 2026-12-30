@@ -133,7 +133,7 @@ public sealed partial class IncrementalSyncTests
     {
         var analysis = new ImpactAnalysis([], [], [], TestContext.Current.CancellationToken);
         var span = new EvidenceSpan("local", "App/Orders.cs", 1, 1, "net11.0", new string('a', 64));
-        var caller = new ImpactItem("calls", "App.Run", ResolutionKind.VerifiedStatic, span);
+        var caller = new ImpactItem("calls", "App.保存", ResolutionKind.VerifiedStatic, span, Signature: "List<string> \"a\"");
         ImpactItem[] rows = [caller, caller with { EvidenceSpan = span with { StartLine = 2, EndLine = 2 } },
             caller with { EvidenceSpan = span with { Repo = "other" } }];
         JsonElement Page(int offset, bool compact) => JsonSerializer.SerializeToElement(
@@ -147,6 +147,10 @@ public sealed partial class IncrementalSyncTests
         Assert.False(repeated.TryGetProperty("canonicalKey", out _));
         Assert.Equal(span.FilePath, first[2].GetProperty("evidenceSpan").GetProperty("filePath").GetString());
         Assert.Equal(Page(0, false)[1].GetRawText(), Page(1, true)[0].GetRawText());
+        var expected = JsonSerializer.Serialize(rows[..2], CliApplication.Json);
+        string Limit(int budget) => JsonSerializer.Serialize(analysis.Pack(rows, false, budget, 0, 3, new()), CliApplication.Json);
+        Assert.Equal(expected, Limit(expected.Length));
+        Assert.Single(JsonElement.Parse(Limit(expected.Length - 1)).EnumerateArray());
     }
 
     [Fact]

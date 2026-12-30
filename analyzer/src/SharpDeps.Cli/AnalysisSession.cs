@@ -162,7 +162,7 @@ internal sealed class AnalysisSession(CliArguments host, CliWorkspace workspace)
             completenessReport = completenessReport with { NextOffset = offset + items.Count, Retry = "Use offset with the same generations." };
         if (completenessReport.Retry == "ANALYSIS_GENERATION_CHANGED") items.Clear();
         if (!options.Has("json"))
-            return Text(query, completenessReport, items.Select(Render));
+            return Text(query, completenessReport, items.Select(row => Render(row.Item)));
         return JsonSerializer.Serialize(new { symbol = query, generations = stamps, items, completeness = completenessReport }, CliApplication.Json);
 
         AnalysisSnapshot Saved(string label)
