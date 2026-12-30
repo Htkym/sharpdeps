@@ -215,7 +215,7 @@ internal static class PhaseMetrics
         private readonly object gate = new();
         private readonly StreamWriter writer;
         private readonly Scope root;
-        private readonly long allocated = GC.GetTotalAllocatedBytes();
+        private readonly long allocated = GC.GetTotalAllocatedBytes(precise: true);
         private readonly int[] collections = [GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2)];
         private readonly TimeSpan? cpu = Cpu();
         private long sequence;
@@ -273,7 +273,7 @@ internal static class PhaseMetrics
                 type = "run.end",
                 outcome,
                 processWideCpuMilliseconds = cpu is { } start && endCpu is { } end ? (double?)(end - start).TotalMilliseconds : null,
-                processWideAllocatedBytesDelta = GC.GetTotalAllocatedBytes() - allocated,
+                processWideAllocatedBytesDelta = GC.GetTotalAllocatedBytes(precise: true) - allocated,
                 processWideGen0Collections = GC.CollectionCount(0) - collections[0],
                 processWideGen1Collections = GC.CollectionCount(1) - collections[1],
                 processWideGen2Collections = GC.CollectionCount(2) - collections[2]

@@ -148,8 +148,13 @@ internal static class IndexPaths
             if (!path.StartsWith(rootPrefix, comparison))
                 throw new IndexStoreException("INDEX_INVALID_PATH", "Input is outside the declared workspace.");
             if (!OperatingSystem.IsWindows() || input.Deleted) ExistingAttributes(path);
-            for (var dir = Path.GetDirectoryName(path); !string.IsNullOrEmpty(dir) && directories?.Add(dir) != false; dir = Path.GetDirectoryName(dir))
-                ExistingAttributes(dir);
+            for (var dir = Path.GetDirectoryName(path.AsSpan()); !dir.IsEmpty; dir = Path.GetDirectoryName(dir))
+            {
+                if (directories != null && directories.GetAlternateLookup<ReadOnlySpan<char>>().Contains(dir)) break;
+                var parent = dir.ToString();
+                ExistingAttributes(parent);
+                directories?.Add(parent);
+            }
             if (input.Deleted)
             {
                 if (File.Exists(path) || Directory.Exists(path)) Changed();
