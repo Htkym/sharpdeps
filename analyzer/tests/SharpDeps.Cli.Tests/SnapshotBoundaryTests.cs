@@ -144,6 +144,33 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task SnapshotAnalysisKeepsRepositoryOrderAndDetectsSameStampEditsInCachedConsumers()
+    {
+        using var first = new IncrementalSyncTests();
+        using var second = new IncrementalSyncTests();
+        foreach (var fixture in new[] { this, first, second })
+        {
+            using var writer = await fixture.RestoreAndOpenWriterAsync();
+            await fixture.PublishInitialAsync(writer, token);
+        }
+        var host = CliArguments.Parse(["mcp", "--root", Root, "--trusted", "--repo", "z=" + first.Root, "--repo", "a=" + second.Root]);
+        using var session = new AnalysisSession(host, CliWorkspace.Resolve(host));
+        var request = CliArguments.Parse(["context-pack", "Library.Read", "--json"]);
+        var saved = session.Run(request, token);
+        Assert.Equal(saved, session.Run(request, token));
+        var path = second.LibrarySourcePath;
+        var stamp = File.GetLastWriteTimeUtc(path);
+        second.WriteLibrary("1", 0);
+        File.SetLastWriteTimeUtc(path, stamp);
+        var changed = JsonElement.Parse(session.Run(request, token));
+        var generations = changed.GetProperty("generations").EnumerateArray().ToArray();
+        Assert.Equal(["local", "z", "a"], generations.Select(g => g.GetProperty("repo").GetString()));
+        Assert.Equal(["fresh", "fresh", "stale"], generations.Select(g => g.GetProperty("freshness").GetString()));
+        Assert.Contains("a:stale:Library/Library.cs",
+            changed.GetProperty("completeness").GetProperty("unresolved").EnumerateArray().Select(i => i.GetString()));
+    }
+
+    [Fact]
     public async Task SnapshotAnalysisPinsGenerationsAndKeepsWarningsOutsideTheBudget()
     {
         File.WriteAllText(AppSourcePath, "class App { public void Run(int x) { } public void Run(string x) { } }");

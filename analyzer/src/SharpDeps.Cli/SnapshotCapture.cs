@@ -17,6 +17,12 @@ internal sealed partial class SnapshotCapture(string root, IndexSnapshot input, 
     private readonly Dictionary<string, string> contents = [];
     private readonly Dictionary<string, string> fileByPath = input.Files.Where(f => !f.Deleted).ToDictionary(f => f.RelativePath, f => f.SourceId);
 
+    internal void RecordLines(string source, string text)
+    {
+        var offsets = GraphProjection.LineStarts(text);
+        lock (lines) lines[source] = offsets;
+    }
+
     internal AnalysisSnapshot Capture(bool fresh, bool contracts)
     {
         var graph = input.Graph;

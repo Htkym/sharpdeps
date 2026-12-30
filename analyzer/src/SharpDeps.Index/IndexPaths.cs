@@ -62,10 +62,11 @@ internal static class IndexPaths
     [DllImport("kernel32", ExactSpelling = true, SetLastError = true)]
     private static extern bool ReadFile(SafeFileHandle file, ref byte buffer, int count, out int read, nint overlapped);
 
-    internal static string[] DirtyInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token)
+    internal static string[] DirtyInputs(string root, IReadOnlyList<IndexFile> files, CancellationToken token,
+        Action<string, string>? recordText = null)
     {
         var dirty = new List<string>();
-        CheckInputs(root, files, token, null, null, dirty);
+        CheckInputs(root, files, token, null, recordText, dirty);
         dirty.Sort(StringComparer.Ordinal);
         return dirty.ToArray();
     }
