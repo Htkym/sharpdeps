@@ -45,9 +45,10 @@ internal sealed record ApiSurface(string Name, string Kind, string Signature, st
             token.ThrowIfCancellationRequested();
             if (!PublicSurface.IsExternallyVisible(type)) continue;
             var name = type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
-            if (type.GetDocumentationCommentId() is { } doc)
+            var doc = type.GetDocumentationCommentId();
+            if (doc != null)
             {
-                var signature = SymbolIndexBuilder.TypeKeyOf(type);
+                var signature = SymbolIndexBuilder.TypeKeyOf(type, doc);
                 var contract = $"{type.DeclaredAccessibility} {type.TypeKind} {type.IsAbstract} {type.IsSealed} " +
                     $"{type.ToDisplayString(WithoutDefaults)} : {type.BaseType?.ToDisplayString(WithoutDefaults)} " +
                     string.Join(",", type.Interfaces.Select(i => i.ToDisplayString(WithoutDefaults)).Order(StringComparer.Ordinal));
@@ -69,7 +70,7 @@ internal sealed record ApiSurface(string Name, string Kind, string Signature, st
                 var defaults = member is IMethodSymbol method && method.Parameters.Any(p => p.HasExplicitDefaultValue)
                     ? member.ToDisplayString(PublicApiHashBuilder.Signature) : null;
                 result.TryAdd(id, new(name + "." + member.Name, SymbolIndexBuilder.MemberKindOf(member),
-                    SymbolResolver.HarnessSignatureOf(member), contract, defaults, type.GetDocumentationCommentId()));
+                    SymbolResolver.HarnessSignatureOf(member, id), contract, defaults, doc));
             }
         }
         return result;

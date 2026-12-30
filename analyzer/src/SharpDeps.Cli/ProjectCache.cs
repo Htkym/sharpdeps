@@ -172,17 +172,41 @@ internal static class ProjectCache
         }
         bool Outside(CollectedEvidence row) => row.Evidence.DocumentId != edited;
 
-        using var first = new MemoryStream();
-        var expected = Encode([left], first, edited);
-        using var second = new MemoryStream(expected.Length);
-        return expected.SequenceEqual(Encode([right], second, edited));
+        using var encoder = new Encoder();
+        var expected = encoder.Encode([left], edited).ToArray();
+        return encoder.Encode([right], edited).SequenceEqual(expected);
     }
 
-    internal static ReadOnlySpan<byte> Encode(Cached[] projects, MemoryStream output, string? edited = null)
+    internal sealed class Encoder : IDisposable
     {
-        output.SetLength(0);
-        using var w = new SnapshotEncoder(output);
-        var endpoints = new Dictionary<string, (int Id, Endpoint Value)>(StringComparer.Ordinal);
+        private readonly MemoryStream output;
+        private readonly SnapshotEncoder writer;
+        private readonly Dictionary<string, (int Id, Endpoint Value)> endpoints = new(StringComparer.Ordinal);
+
+        internal Encoder(int capacity = 0)
+        {
+            output = new(capacity);
+            writer = new(output);
+        }
+
+        internal ReadOnlySpan<byte> Encode(Cached[] projects, string? edited = null)
+        {
+            writer.Reset();
+            endpoints.Clear();
+            WriteProjects(writer, endpoints, projects, edited);
+            return output.GetBuffer().AsSpan(0, (int)output.Length);
+        }
+
+        public void Dispose()
+        {
+            writer.Dispose();
+            output.Dispose();
+        }
+    }
+
+    private static void WriteProjects(SnapshotEncoder w, Dictionary<string, (int Id, Endpoint Value)> endpoints,
+        Cached[] projects, string? edited)
+    {
         var nextEndpoint = 0;
         w.Write(CurrentVersion);
         w.Items(projects, project =>
@@ -233,7 +257,6 @@ internal static class ProjectCache
                 w.Text(api.Contract); w.Text(api.Defaults); w.Text(api.Owner);
             });
         });
-        return output.GetBuffer().AsSpan(0, (int)output.Length);
 
         void Declaration(SymbolDeclarationLocation x)
         {

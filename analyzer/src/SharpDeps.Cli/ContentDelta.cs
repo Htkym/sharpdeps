@@ -134,12 +134,12 @@ public static partial class CliIndexer
             };
             var hashes = new Dictionary<string,string> { [updated.SourceId] = updated.ContentHash };
             var layout = GraphProjection.LineStarts(input.Text);
-            using var buffer = new MemoryStream(owner.CacheLength);
-            var bytes = ProjectCache.Encode([next],buffer).ToArray();
+            using var encoder = new ProjectCache.Encoder(owner.CacheLength);
+            var bytes = encoder.Encode([next]).ToArray();
             SourcePartition? partition = null;
             if (input.Text.Length != length || previous.SourceLayouts[original.SourceId] != EvidenceParts.Layout(layout)
                 || !direct.Extraction.Evidence.Select(e => e.Evidence.Id).SequenceEqual(next.Extraction.Evidence.Select(e => e.Evidence.Id))
-                || !ProjectCache.Encode([CliProjectReuse.Rebind(direct,hashes)],buffer).SequenceEqual(bytes))
+                || !encoder.Encode([CliProjectReuse.Rebind(direct,hashes)]).SequenceEqual(bytes))
             {
                 partition = ProjectSource(previous,new(absolute,updated,input.Text,false),0,direct,next,
                     cached.Values.ToList(),projectVariants,all,token);

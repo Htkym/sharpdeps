@@ -369,9 +369,16 @@ public sealed partial class IncrementalSyncTests : IDisposable
     {
         await Restore(token);
         var build = await CliIndexer.BuildForPublicationAsync(options, null, token);
-        var app = build.Snapshot.Projects.Single(p => p.Name == "App");
-        var project = Assert.Single(ProjectCache.Decode(app.BuildCache, token));
+        var app = build.Snapshot.Projects.Single(p => p.Name == "App").BuildCache;
+        var project = Assert.Single(ProjectCache.Decode(app, token));
         var template = project.Extraction.Evidence.First(x => x.Evidence.TargetMemberId != null);
+        using var encoder = new ProjectCache.Encoder();
+        var library = build.Snapshot.Projects.Single(p => p.Name == "Library").BuildCache;
+        var saved = Assert.Single(ProjectCache.Decode(library, token));
+        var method = Assert.Single(saved.Contracts!, pair => pair.Key == "M:Library.Read").Value;
+        Assert.Equal("T:Library", method.Owner);
+        Assert.StartsWith("M:Library.Read|", method.Signature);
+        Assert.Equal(library, encoder.Encode([saved]).ToArray());
         Gen.Int[0, 15].Array[32].Sample(values =>
         {
             var facts = values.Select((value, index) => template with
@@ -393,10 +400,10 @@ public sealed partial class IncrementalSyncTests : IDisposable
                 }
             }).ToArray();
             var variant = project with { Extraction = project.Extraction with { Evidence = facts } };
-            using var buffer = new MemoryStream();
-            var decoded = ProjectCache.Decode(ProjectCache.Encode([variant],buffer).ToArray(), token);
+            var decoded = ProjectCache.Decode(encoder.Encode([variant]).ToArray(), token);
             Assert.Equal(facts, Assert.Single(decoded).Extraction.Evidence);
         }, iter: 32, threads: 1);
+        Assert.Equal(app, encoder.Encode([project]).ToArray());
     }
 
     [Fact(DisplayName = "Generated C# body, public API and Markdown edits preserve the full graph")]

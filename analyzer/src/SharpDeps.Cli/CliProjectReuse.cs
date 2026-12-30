@@ -82,14 +82,14 @@ internal static class CliProjectReuse
         var saved = previous?.ToDictionary(p => p.Path, StringComparer.Ordinal);
         var groups = projects.GroupBy(c => c.Recipe.Variant.ProjectPath).ToArray();
         var result = new IndexProject[groups.Length];
-        Parallel.For(0, groups.Length, static () => new MemoryStream(), (i, _, buffer) =>
+        Parallel.For(0, groups.Length, static () => new ProjectCache.Encoder(), (i, _, encoder) =>
         {
-            result[i] = Encode(groups[i], buffer);
-            return buffer;
-        }, static buffer => buffer.Dispose());
+            result[i] = Encode(groups[i], encoder);
+            return encoder;
+        }, static encoder => encoder.Dispose());
         return result;
 
-        IndexProject Encode(IGrouping<string, Cached> group, MemoryStream buffer)
+        IndexProject Encode(IGrouping<string, Cached> group, ProjectCache.Encoder encoder)
         {
             var relative = Path.GetRelativePath(root, group.Key).Replace('\\', '/');
             if (saved != null && group.All(c => !c.Rebound && reused.Contains(c.Recipe.Variant.VariantKey)) &&
@@ -101,7 +101,7 @@ internal static class CliProjectReuse
                 relative,
                 string.Join(";", variants.Select(v => v.Recipe.Variant.TargetFramework)),
                 FileHash(group.Key), File.Exists(assets) ? FileHash(assets) : [],
-                api, ProjectCache.Encode(variants, buffer))
+                api, encoder.Encode(variants))
             {
                 References = variants.SelectMany(v => v.Recipe.References).Select(r => r.Path)
                     .Distinct(StringComparer.Ordinal).Select(reference).ToArray()
