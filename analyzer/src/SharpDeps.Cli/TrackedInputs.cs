@@ -1,5 +1,6 @@
 namespace SharpDeps.Cli;
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Enumeration;
 
@@ -133,21 +134,26 @@ public static partial class CliIndexer
             if (prior is { } cached && cached.ByteLength == info.Length && cached.MtimeNs == info.MtimeNs) return cached;
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             if (file.Length != info.Length) throw new IOException();
-            var digest = Digest(file, indexFile);
+            var digest = Digest(file, (int)info.Length, indexFile);
             if (info != ScannedEntry.From(new FileInfo(path))) throw new IOException();
             return new(info.Length, info.MtimeNs, digest);
         }
 
-        static string Digest(FileStream file, bool indexFile)
+        static string Digest(FileStream file, int length, bool indexFile)
         {
             if (!indexFile) return Convert.ToHexStringLower(SHA256.HashData(file));
-            var bytes = new byte[file.Length];
-            file.ReadExactly(bytes);
-            if (bytes.Length < 32 || !bytes.AsSpan(0, 4).SequenceEqual("DIRC"u8) ||
-                BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(4)) != 2 ||
-                !SHA1.HashData(bytes.AsSpan(0, bytes.Length - 20)).AsSpan().SequenceEqual(bytes.AsSpan(bytes.Length - 20)))
-                return Convert.ToHexStringLower(SHA256.HashData(bytes));
-            return GitEntries(bytes.AsSpan(0, bytes.Length - 20));
+            var buffer = ArrayPool<byte>.Shared.Rent(length);
+            try
+            {
+                var bytes = buffer.AsSpan(0, length);
+                file.ReadExactly(bytes);
+                if (length < 32 || !bytes[..4].SequenceEqual("DIRC"u8) ||
+                    BinaryPrimitives.ReadInt32BigEndian(bytes[4..]) != 2 ||
+                    !SHA1.HashData(bytes[..^20]).AsSpan().SequenceEqual(bytes[^20..]))
+                    return Convert.ToHexStringLower(SHA256.HashData(bytes));
+                return GitEntries(bytes[..^20]);
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer); }
         }
     }
 
