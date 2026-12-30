@@ -35,10 +35,13 @@ internal sealed class ArchitectureCycles(CancellationToken token)
         }
     }
 
+    internal static bool IsCodeDependency(int kind) =>
+        kind > 0 && kind < GraphProjection.Kinds.Length && kind is not (16 or 17 or 20 or 27);
+
     internal void AddEdge(int source, int target, int kind, int file, int line, int hits)
     {
         token.ThrowIfCancellationRequested();
-        if (kind is < 1 or 16 or 17 or 20 or > 26 || !scopes.TryGetValue(source, out var from) ||
+        if (!IsCodeDependency(kind) || !scopes.TryGetValue(source, out var from) ||
             !scopes.TryGetValue(target, out var to)) return;
         Add(projectEdges, from.Project, to.Project);
         Add(namespaceEdges, from.Namespace, to.Namespace);
