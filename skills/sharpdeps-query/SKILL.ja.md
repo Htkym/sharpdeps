@@ -14,7 +14,7 @@
 - 文書間のリンクは `relations` に `edgeKinds:["links_doc"]` を指定してたどる。影響調査ではこのリンクをたどらない。`check_docs` で除外するパスは `excludePrefixes` に、OKF の `raw/` や `archive/` を検査する場合は対象を `pathPrefix` に指定する。
 - 変更の影響を調べるには `relations` に `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` を渡す。信頼済みの環境で Git の差分から調べるには `{"mode":"impact","gitDiff":"HEAD"}` を使う。`affectedTests` のクラス名を `--filter-class` に使う前に、`seeds`、`changeScope`、`hops`、`truncated` を確認する。`affectedEndpoints` と `affectedDocs` も確認する。
 - `check_docs` に `{"checks":["cycles","di","routes"]}` を渡し、循環を断つ候補、DI 登録、Markdown からの参照がないルートや設定型を表示された箇所で確認する。
-- 根拠にはソースのパスと行番号を添える。`[stale-lines]` の行番号は引用前に信頼済みの `read` で確認する。`dirty-remapped` と表示された場合は再同期してから呼び出し元を確認する。リンク切れは `check_docs` で調べる。
+- `context_pack` が最新で原文があれば、`evidenceSpan` にあるリポジトリからの相対パスと行番号を引用する。不足する行だけ `read` で取得する。`[stale-lines]` の行番号は引用前に信頼済みの `read` で確認する。`dirty-remapped` と表示された場合は再同期してから呼び出し元を確認する。リンク切れは `check_docs` で調べる。
 
 CLI の同期が `Partial` の場合は、`indexDiagnostic.causes` で件数と代表例を確認する。索引が最新でも未解決の呼び出し先はソースで照合する。
 

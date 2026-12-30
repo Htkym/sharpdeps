@@ -19,7 +19,7 @@ description: Use SharpDeps to trace C# callers, Blazor components, DI registrati
 - Linked notes → use `relations` with `edgeKinds:["links_doc"]`. Impact skips these links. Use `check_docs` with `excludePrefixes` for exclusions or `pathPrefix` to check an OKF bundle’s `raw/` or `archive/` directory.
 - Changed code → pass `{"mode":"impact","symbols":["OrderStore.Save","src/Orders.cs"]}` to `relations`. For a trusted Git diff, use `{"mode":"impact","gitDiff":"HEAD"}`. Check `seeds`, `changeScope`, `hops` and `truncated` before using `affectedTests` with `--filter-class`. Review `affectedEndpoints` and `affectedDocs`.
 - Architecture → pass `{"checks":["cycles","di","routes"]}` to `check_docs`. Verify the suggested cut, service registration or missing Markdown reference at the reported site.
-- Evidence → cite paths and current lines from trusted `read`. A `[stale-lines]` result needs verification. After `dirty-remapped`, refresh the index before relying on saved callers. Use `check_docs` for broken links.
+- Cite fresh `context_pack` excerpts at the repository-relative path and line in `evidenceSpan`. Use trusted `read` for missing lines. A `[stale-lines]` result needs verification. After `dirty-remapped`, refresh the index before relying on saved callers. Use `check_docs` for broken links.
 
 For a partial CLI sync, inspect `indexDiagnostic.causes` for counts and sample locations. Check unresolved calls in source even when the index is fresh.
 

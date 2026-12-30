@@ -8,7 +8,7 @@ using System.Text.Json;
 public sealed partial class McpHost
 {
     internal const string Instructions = """
-        Start with one relations(mode="context_pack",symbol=...) for a symbol, route, file, heading or current #ID. For HTTP to SignalR, the client alone includes handlers and hubs. Cite evidenceSpan path:line and text. Read only missing lines. Use sync checkOnly for freshness. Ask before builds.
+        Start with one relations(mode="context_pack",symbol=...). For HTTP to SignalR use the client alone. Use fresh text directly. Cite repo-relative evidenceSpan.filePath:startLine. Use sync checkOnly for freshness. Ask before builds.
         """;
 
     private const string Modern = "2026-07-28";

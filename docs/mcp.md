@@ -204,6 +204,8 @@ For `context_pack` or `change_impact`, use `edgeKinds` to filter relations along
 
 Roslyn resolves interceptor targets during sync. Use `"edgeKinds":["intercepted_by"]` with `neighbors`, `change_impact` or `context_pack` to query the saved call sites. Use the [CLI for Git history and runtime observations](changes.md#add-history-or-runtime-observations). MCP `relations` rejects `history`, `scope` and `trace`.
 
+For a Markdown heading, a `context_pack` item with `kind: "documents_symbol"` shows the linked declaration. When the result is fresh and contains the source you need, cite the repository-relative path and line in `evidenceSpan`. Use `read` for missing lines.
+
 In an MCP `context_pack` response, `items[i].evidenceSpan` can refer to earlier items on the same page. If `fileIndex` is present, use `items[fileIndex].evidenceSpan.filePath`. For `keyIndex`, use `items[keyIndex].evidenceSpan.canonicalKey`. Both indexes start at zero and may refer to different items. The CLI keeps `filePath` and `canonicalKey` in each span.
 
 Set `limit` to cap items per page. To continue `context_pack` or `change_impact`, pass `completeness.nextOffset` as `offset`. Restart the query if the generation changes. Use `policy` alone. Policy responses with `exitCode` 4 set `isError`.

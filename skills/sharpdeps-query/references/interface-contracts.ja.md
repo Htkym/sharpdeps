@@ -1,6 +1,8 @@
 # SharpDeps 2.3 で画面から実装をたどる
 
-Blazor サンプルの「下書き保存」を調べる例です。
+Blazor サンプルの信頼済み索引では、`relations` に `{"mode":"context_pack","symbol":"下書き保存"}` を渡します。`documents_symbol` の項目がサービスの宣言を指します。結果が最新なら、返された原文を引用できます。
+
+エディターからの呼び出しを順にたどる場合は、次の手順を使います。
 
 1. `locate` に `{"queries":["保存"]}` を渡し、`drafts.md:8` の節から `IDraftService` を見つけます。
 2. `inspect` に `{"queries":["IDraftService"]}` を渡します。`impl_bridge` に `BrowserDraftService` と DI 登録の位置が表示されます。

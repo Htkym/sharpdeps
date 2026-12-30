@@ -210,6 +210,8 @@ CLI の `check-docs` は MCP の `check_docs` に対応します。MCP の `sync
 
 同期時に Roslyn が確認した Interceptor の呼び出し箇所は、`neighbors`、`change_impact`、`context_pack` に `"edgeKinds":["intercepted_by"]` を指定して調べられます。[履歴や実行時の観測](changes.ja.md#変更履歴や実行時の観測を加える)は CLI で指定します。MCP の `relations` は `history`、`scope`、`trace` を受け付けません。
 
+Markdown の見出しを指定すると、`context_pack` の `kind` が `documents_symbol` の項目に、見出しに対応するシンボルの宣言が入ります。結果が最新で必要な原文が含まれていれば、`evidenceSpan` にあるリポジトリからの相対パスと行番号を引用できます。足りない行は `read` で取得してください。
+
 MCP の `context_pack` では、`items[i].evidenceSpan` が同じページの先行項目を参照する場合があります。`fileIndex` があれば `items[fileIndex].evidenceSpan.filePath`、`keyIndex` があれば `items[keyIndex].evidenceSpan.canonicalKey` を使ってください。どちらも 0 から始まり、別々の項目を指すことがあります。CLI は各範囲に `filePath` と `canonicalKey` を返します。
 
 `limit` で 1 ページの件数を絞れます。`context_pack` と `change_impact` の続きは `completeness.nextOffset` を `offset` に渡して取得します。世代が変わった場合は最初から照会し直します。`policy` は単独で使います。`exitCode` が 4 の応答には `isError` が付きます。

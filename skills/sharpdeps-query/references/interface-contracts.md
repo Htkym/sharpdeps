@@ -1,6 +1,8 @@
 # Trace an interface in SharpDeps 2.3
 
-Use the Blazor sample to answer “Where does the editor save a draft?”
+In the Blazor sample, pass `{"mode":"context_pack","symbol":"下書き保存"}` to `relations` on a trusted index. The `documents_symbol` item points to the linked service declaration. Cite the returned text when fresh.
+
+To follow the individual calls from the editor, use these queries.
 
 1. `locate` with `{"queries":["保存"]}` links the section at `drafts.md:8` to `IDraftService`.
 2. `inspect` with `{"queries":["IDraftService"]}` shows `BrowserDraftService` and the registration site in `impl_bridge`.
