@@ -651,7 +651,7 @@ public static partial class CliIndexer
                 {
                     ContentUpdate = TryRefreshContent(options.WorkspaceUuid, previous!, manifest,
                         recipes, external, plan!.Changed, builds, cached, reused, snapshotId, generation, projects, symbols,
-                        sourceOffsets, token);
+                        sourceOffsets, loaded.Compilations, token);
                     if (ContentUpdate != null)
                     {
                         deltaPaths = plan.Changed.ToHashSet(StringComparer.Ordinal);

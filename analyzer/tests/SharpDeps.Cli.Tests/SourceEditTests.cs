@@ -42,6 +42,42 @@ public sealed partial class IncrementalSyncTests
         Assert.Contains(graph.Edges, e => e.Kind == "calls" && e.TargetNodeId == local.Id);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManagedBodyChangesRenewOnlyTheCurrentLiteralProof(bool multipleFiles)
+    {
+        const string original = "partial class App { int Value() => 11; int Use() => First(); int Flag() => (1); }";
+        const string extra = "partial class App { int First() => Library.Read(); int Other() => Library.Number; int Level() => (1); }";
+        var path = Path.Combine(Root, "App/Other.cs");
+        File.WriteAllText(AppSourcePath, original);
+        File.WriteAllText(path, extra);
+        var changed = multipleFiles ? original.Replace("(1)", "(2)") : original.Replace("First()", "Other()").Replace("=> 11", "=> 111");
+        using (var writer = await RestoreAndOpenWriterAsync())
+        {
+            await PublishInitialAsync(writer, token);
+            File.WriteAllText(AppSourcePath, changed);
+            if (multipleFiles) File.WriteAllText(path, extra.Replace("(1)", "(2)"));
+            using var executor = new CoordinatorExecutor(writer);
+            await PublishOnceAsync(writer, executor, update => Assert.Equal("tier1a-local", update.SyncMode));
+        }
+        var literal = changed.Replace("=> 11", "=> 33");
+        File.WriteAllText(AppSourcePath, literal);
+        using var output = new StringWriter();
+        Task<int> Sync() => CliApplication.TryStandaloneAsync(["sync", "--trusted", "--root", Root, "--json"],
+            output, TextWriter.Null, token);
+        Assert.Equal(0, await Sync());
+        using (var reader = OpenReader(token))
+        {
+            var graph = reader.Snapshot(token).Graph;
+            var use = Assert.Single(graph.Nodes, n => n.Name == "Use");
+            var target = Assert.Single(graph.Nodes, n => n.Name == (multipleFiles ? "First" : "Other"));
+            Assert.Contains(graph.Edges, e => e.SourceNodeId == use.Id && e.TargetNodeId == target.Id && e.Kind == "calls");
+        }
+        File.WriteAllText(AppSourcePath, original);
+        Assert.Equal(CliApplication.ManagedCommand, await Sync());
+    }
+
     [Fact]
     public async Task SameWidthEditRefreshesValidationInterceptorLocations()
     {

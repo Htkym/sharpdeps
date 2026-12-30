@@ -147,28 +147,42 @@ internal static class ProjectCache
 
     internal static bool Same(Cached left, Cached right, string? edited = null)
     {
-        if (edited != null && left.Extraction.Evidence.Where(Outside).SequenceEqual(right.Extraction.Evidence.Where(Outside)))
+        if (edited == null || left.Extraction.Evidence.Where(Outside).SequenceEqual(right.Extraction.Evidence.Where(Outside)))
         {
-            var before = left.Extraction.Symbols;
-            var after = right.Extraction.Symbols;
             var sharedContracts = ReferenceEquals(left.Contracts, right.Contracts);
-            left = Remaining(left, before, after);
-            right = Remaining(right, after, before);
+            (left, right) = (Remaining(left, right), Remaining(right, left));
 
-            Cached Remaining(Cached project, Symbols source, Symbols other) => project with
+            Cached Remaining(Cached project, Cached other)
             {
-                Contracts = sharedContracts ? null : project.Contracts,
-                Extraction = project.Extraction with
+                var source = project.Extraction.Symbols;
+                var target = other.Extraction.Symbols;
+                return project with
                 {
-                    Evidence = [],
-                    Symbols = new(Differing(source.Namespaces, other.Namespaces),
-                        Differing(source.Types, other.Types), Differing(source.Members, other.Members))
-                }
-            };
+                    Contracts = sharedContracts ? null : project.Contracts,
+                    Extraction = project.Extraction with
+                    {
+                        Evidence = edited == null ? Differing(project.Extraction.Evidence, other.Extraction.Evidence) : [],
+                        Symbols = new(Differing(source.Namespaces, target.Namespaces),
+                            Differing(source.Types, target.Types), Differing(source.Members, target.Members))
+                    }
+                };
+            }
 
-            static T[] Differing<T>(T[] source, T[] other) where T : class =>
-                ReferenceEquals(source, other) ? [] : source.Length != other.Length ? source
-                    : source.Where((item, i) => !ReferenceEquals(item, other[i])).ToArray();
+            static T[] Differing<T>(T[] source, T[] other) where T : class
+            {
+                if (ReferenceEquals(source, other)) return [];
+                if (source.Length != other.Length) return source;
+                var count = 0;
+                for (var i = 0; i < source.Length; i++)
+                    if (!ReferenceEquals(source[i], other[i])) count++;
+                if (count == 0) return [];
+                if (count == source.Length) return source;
+                var result = new T[count];
+                var index = 0;
+                for (var i = 0; i < source.Length; i++)
+                    if (!ReferenceEquals(source[i], other[i])) result[index++] = source[i];
+                return result;
+            }
         }
         bool Outside(CollectedEvidence row) => row.Evidence.DocumentId != edited;
 

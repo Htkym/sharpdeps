@@ -400,8 +400,12 @@ public sealed partial class IncrementalSyncTests : IDisposable
                 }
             }).ToArray();
             var variant = project with { Extraction = project.Extraction with { Evidence = facts } };
-            var decoded = ProjectCache.Decode(encoder.Encode([variant]).ToArray(), token);
-            Assert.Equal(facts, Assert.Single(decoded).Extraction.Evidence);
+            var decoded = Assert.Single(ProjectCache.Decode(encoder.Encode([variant]).ToArray(), token));
+            Assert.Equal(facts, decoded.Extraction.Evidence);
+            Assert.True(ProjectCache.Same(variant, decoded));
+            var changed = facts.ToArray();
+            changed[values[0]] = changed[values[0]] with { Access = "changed" };
+            Assert.False(ProjectCache.Same(variant, variant with { Extraction = variant.Extraction with { Evidence = changed } }));
         }, iter: 32, threads: 1);
         Assert.Equal(app, encoder.Encode([project]).ToArray());
     }

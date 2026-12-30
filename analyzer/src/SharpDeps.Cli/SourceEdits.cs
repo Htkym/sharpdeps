@@ -47,86 +47,91 @@ public static partial class CliIndexer
                 token.ThrowIfCancellationRequested();
                 if (!owned.Contains(tree.FilePath) || !sources.TryGetValue(tree.FilePath, out var source)
                     || source.EncodingName != "utf8") continue;
-                var root = tree.GetCompilationUnitRoot(token);
-                if (root.ContainsDiagnostics) continue;
-                var offset = source.Text.Length - tree.Length;
-                var ranges = new List<int>();
-                static bool Container(SyntaxNode n) => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax;
-                foreach (var method in root.DescendantNodes(Container).OfType<MethodDeclarationSyntax>())
-                {
-                    if (method.Body is { } body)
-                    {
-                        var end = offset + body.FullSpan.End;
-                        for (var i = offset + body.FullSpan.Start; i < end;)
-                        {
-                            var index = source.Text.IndexOf("//", i, end - i, StringComparison.Ordinal);
-                            if (index < 0) break;
-                            var comment = body.FindTrivia(index - offset);
-                            if (comment.IsKind(SyntaxKind.SingleLineCommentTrivia) && comment.SpanStart == index - offset)
-                                Include(comment.SpanStart + 2, comment.Span.Length - 2);
-                            var span = comment.RawKind == 0 ? body.FindToken(index - offset).Span : comment.Span;
-                            i = Math.Max(index + 1, offset + span.End);
-                        }
-                    }
-                    if (method.ReturnType is not PredefinedTypeSyntax type) continue;
-                    if (type.Keyword.IsKind(SyntaxKind.IntKeyword))
-                    {
-                        if (method.ExpressionBody != null) CollectNumber(method.ExpressionBody.Expression, method);
-                        if (method.Body != null)
-                            foreach (var statement in method.Body.Statements.OfType<ReturnStatementSyntax>())
-                                CollectNumber(statement.Expression, method);
-                    }
-                    if (!type.Keyword.IsKind(SyntaxKind.StringKeyword)) continue;
-                    if (method.ExpressionBody != null) Collect(method.ExpressionBody.Expression);
-                    if (method.Body != null)
-                        foreach (var statement in method.Body.Statements.OfType<ReturnStatementSyntax>())
-                            if (statement.Expression != null) Collect(statement.Expression);
-                }
-                foreach (var property in root.DescendantNodes(Container).OfType<PropertyDeclarationSyntax>())
-                {
-                    if (property.Type is not PredefinedTypeSyntax type || !type.Keyword.IsKind(SyntaxKind.IntKeyword)
-                        || property.ExpressionBody == null) continue;
-                    CollectNumber(property.ExpressionBody.Expression, null);
-                }
-                void CollectNumber(ExpressionSyntax? expression, MethodDeclarationSyntax? method)
-                {
-                    if (expression is BinaryExpressionSyntax { Left: IdentifierNameSyntax left } binary &&
-                        binary.Kind() is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression or SyntaxKind.MultiplyExpression &&
-                        method?.ParameterList.Parameters.Any(p => p.Identifier.ValueText == left.Identifier.ValueText &&
-                            p.Type is PredefinedTypeSyntax parameter && parameter.Keyword.IsKind(SyntaxKind.IntKeyword)) == true)
-                        expression = binary.Right;
-                    if (expression is not LiteralExpressionSyntax literal || !literal.IsKind(SyntaxKind.NumericLiteralExpression)
-                        || literal.Token.Text.Length is < 1 or > 9 || literal.Token.Text.AsSpan().ContainsAnyExceptInRange('0', '9')) return;
-                    ranges.Add(offset + literal.SpanStart);
-                    ranges.Add(-literal.Span.Length);
-                }
-                if (ranges.Count == 0) continue;
-                var spans = ranges.ToArray();
-                if (MaskedHash(source.Text, spans) is { } hash)
-                    result.Add(source.File.SourceId, new(hash, spans));
-
-                void Collect(ExpressionSyntax expression)
-                {
-                    foreach (var literal in expression.DescendantNodesAndSelf(n => n.IsKind(SyntaxKind.AddExpression))
-                        .OfType<LiteralExpressionSyntax>())
-                    {
-                        var value = literal.Token;
-                        if (value.IsKind(SyntaxKind.StringLiteralToken) && value.Text.StartsWith('"'))
-                            Include(value.SpanStart + 1, value.Span.Length - 2);
-                    }
-                }
-
-                void Include(int start, int length)
-                {
-                    if (length <= 0 || !PlainText(source.Text.AsSpan(offset + start, length))) return;
-                    ranges.Add(offset + start);
-                    ranges.Add(length);
-                }
+                if (CreateEditProof(tree, source.Text, token) is { } proof)
+                    result.Add(source.File.SourceId, proof);
             }
         }
         var packages = builds.Where(b => b.Packages.Length != 0).Select(b => new PackageCheck(
             b.Recipe.Variant.ProjectPath, b.Recipe.Variant.TargetFramework!, b.RestorePaths, b.Packages));
         return new(result, JsonSerializer.SerializeToUtf8Bytes(packages), owners, profile);
+    }
+
+    private static SourceEditProof? CreateEditProof(SyntaxTree tree, string text, CancellationToken token)
+    {
+        var root = tree.GetCompilationUnitRoot(token);
+        if (root.ContainsDiagnostics) return null;
+        var offset = text.Length - tree.Length;
+        var ranges = new List<int>();
+        static bool Container(SyntaxNode n) => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax;
+        foreach (var method in root.DescendantNodes(Container).OfType<MethodDeclarationSyntax>())
+        {
+            if (method.Body is { } body)
+            {
+                var end = offset + body.FullSpan.End;
+                for (var i = offset + body.FullSpan.Start; i < end;)
+                {
+                    var index = text.IndexOf("//", i, end - i, StringComparison.Ordinal);
+                    if (index < 0) break;
+                    var comment = body.FindTrivia(index - offset);
+                    if (comment.IsKind(SyntaxKind.SingleLineCommentTrivia) && comment.SpanStart == index - offset)
+                        Include(comment.SpanStart + 2, comment.Span.Length - 2);
+                    var span = comment.RawKind == 0 ? body.FindToken(index - offset).Span : comment.Span;
+                    i = Math.Max(index + 1, offset + span.End);
+                }
+            }
+            if (method.ReturnType is not PredefinedTypeSyntax type) continue;
+            if (type.Keyword.IsKind(SyntaxKind.IntKeyword))
+            {
+                if (method.ExpressionBody != null) CollectNumber(method.ExpressionBody.Expression, method);
+                if (method.Body != null)
+                    foreach (var statement in method.Body.Statements.OfType<ReturnStatementSyntax>())
+                        CollectNumber(statement.Expression, method);
+            }
+            if (!type.Keyword.IsKind(SyntaxKind.StringKeyword)) continue;
+            if (method.ExpressionBody != null) Collect(method.ExpressionBody.Expression);
+            if (method.Body != null)
+                foreach (var statement in method.Body.Statements.OfType<ReturnStatementSyntax>())
+                    if (statement.Expression != null) Collect(statement.Expression);
+        }
+        foreach (var property in root.DescendantNodes(Container).OfType<PropertyDeclarationSyntax>())
+        {
+            if (property.Type is not PredefinedTypeSyntax type || !type.Keyword.IsKind(SyntaxKind.IntKeyword)
+                || property.ExpressionBody == null) continue;
+            CollectNumber(property.ExpressionBody.Expression, null);
+        }
+        void CollectNumber(ExpressionSyntax? expression, MethodDeclarationSyntax? method)
+        {
+            if (expression is BinaryExpressionSyntax { Left: IdentifierNameSyntax left } binary &&
+                binary.Kind() is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression or SyntaxKind.MultiplyExpression &&
+                method?.ParameterList.Parameters.Any(p => p.Identifier.ValueText == left.Identifier.ValueText &&
+                    p.Type is PredefinedTypeSyntax parameter && parameter.Keyword.IsKind(SyntaxKind.IntKeyword)) == true)
+                expression = binary.Right;
+            if (expression is not LiteralExpressionSyntax literal || !literal.IsKind(SyntaxKind.NumericLiteralExpression)
+                || literal.Token.Text.Length is < 1 or > 9 || literal.Token.Text.AsSpan().ContainsAnyExceptInRange('0', '9')) return;
+            ranges.Add(offset + literal.SpanStart);
+            ranges.Add(-literal.Span.Length);
+        }
+        if (ranges.Count == 0) return null;
+        var spans = ranges.ToArray();
+        return MaskedHash(text, spans) is { } hash ? new(hash, spans) : null;
+
+        void Collect(ExpressionSyntax expression)
+        {
+            foreach (var literal in expression.DescendantNodesAndSelf(n => n.IsKind(SyntaxKind.AddExpression))
+                .OfType<LiteralExpressionSyntax>())
+            {
+                var value = literal.Token;
+                if (value.IsKind(SyntaxKind.StringLiteralToken) && value.Text.StartsWith('"'))
+                    Include(value.SpanStart + 1, value.Span.Length - 2);
+            }
+        }
+
+        void Include(int start, int length)
+        {
+            if (length <= 0 || !PlainText(text.AsSpan(offset + start, length))) return;
+            ranges.Add(offset + start);
+            ranges.Add(length);
+        }
     }
 
     internal static Task<CliIndexBuild?> TryReuseSourceAsync(CliIndexOptions options, IndexReader reader,

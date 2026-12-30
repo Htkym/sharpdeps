@@ -134,12 +134,10 @@ public static partial class CliIndexer
             };
             var hashes = new Dictionary<string,string> { [updated.SourceId] = updated.ContentHash };
             var layout = GraphProjection.LineStarts(input.Text);
-            using var encoder = new ProjectCache.Encoder(owner.CacheLength);
-            var bytes = encoder.Encode([next]).ToArray();
             SourcePartition? partition = null;
             if (input.Text.Length != length || previous.SourceLayouts[original.SourceId] != EvidenceParts.Layout(layout)
                 || !direct.Extraction.Evidence.Select(e => e.Evidence.Id).SequenceEqual(next.Extraction.Evidence.Select(e => e.Evidence.Id))
-                || !encoder.Encode([CliProjectReuse.Rebind(direct,hashes)]).SequenceEqual(bytes))
+                || !ProjectCache.Same(CliProjectReuse.Rebind(direct, hashes), next))
             {
                 partition = ProjectSource(previous,new(absolute,updated,input.Text,false),0,direct,next,
                     cached.Values.ToList(),projectVariants,all,token);
@@ -147,11 +145,15 @@ public static partial class CliIndexer
             }
             var identity = projectVariants.Single(p => p.Key == key).Id(options.WorkspaceUuid);
             if (!previous.Graph.Variants.Any(v => v.Id == identity)) return null;
+            var proofs = new Dictionary<string, SourceEditProof>(edits.Files, StringComparer.Ordinal);
+            if (CreateEditProof(selected, input.Text, token) is { } proof) proofs[updated.SourceId] = proof;
+            else proofs.Remove(updated.SourceId);
+            using var encoder = new ProjectCache.Encoder(owner.CacheLength);
             var snapshot = RebindContent(previous,files,hashes,Guid.NewGuid().ToString("N"),
                 checked(previous.Graph.Generation + 1),[identity],partition,layout) with
             {
-                Projects = [owner with { BuildCache = bytes }],
-                EditProofs = edits with { Files = edits.Files.Where(p => p.Key != updated.SourceId).ToDictionary() }
+                Projects = [owner with { BuildCache = encoder.Encode([next]).ToArray() }],
+                EditProofs = edits with { Files = proofs }
             };
             if (partition != null) PhaseMetrics.Count("graph.files-replaced",1);
             PhaseMetrics.Count("projects.reused",previous.Graph.Variants.Count - 1);
@@ -180,7 +182,8 @@ public static partial class CliIndexer
         IReadOnlyList<IndexProject> projects, IReadOnlyDictionary<string,long> external,
         string[] changed, List<CliProjectReuse.Cached> builds, Dictionary<string,CliProjectReuse.Cached> cached,
         IReadOnlySet<string> reused, string snapshotId, long generation, List<HarnessProjectVariant> variants,
-        SymbolIndex symbols, Dictionary<string,int> offsets, CancellationToken token)
+        SymbolIndex symbols, Dictionary<string,int> offsets, IReadOnlyDictionary<string, Compilation> compilations,
+        CancellationToken token)
     {
         if (!previous.Projects.Select(p => p.Path).SequenceEqual(projects.Select(p => p.Path))
             || external.Count != previous.ExternalInputs.Count
@@ -236,11 +239,29 @@ public static partial class CliIndexer
             if (!remaining.Remove(id)) return null;
             if (!reused.Contains(project.Key)) extracted.Add(id);
         }
+        var edits = previous.EditProofs;
+        if (edits != null)
+        {
+            var proofs = new Dictionary<string, SourceEditProof>(edits.Files, StringComparer.Ordinal);
+            foreach (var path in changed)
+            {
+                token.ThrowIfCancellationRequested();
+                var source = manifest[path];
+                var hadProof = proofs.Remove(source.File.SourceId);
+                if ((!hadProof && !edits.Owners.ContainsKey(path)) || source.EncodingName != "utf8" ||
+                    builds.Any(b => b.Recipe.Additional.Contains(source.AbsolutePath, PathComparer)) ||
+                    builds.Where(b => b.Recipe.Sources.Contains(source.AbsolutePath, PathComparer)).Take(2).ToArray() is not [var owner] ||
+                    !CanReuseSourceEdits(ProjectCache.Header.From(owner)) ||
+                    !compilations.TryGetValue(owner.Recipe.Variant.VariantKey, out var compilation) ||
+                    owner.Recipe.SourceTree(compilation, source.AbsolutePath, out _) is not { } tree) continue;
+                if (CreateEditProof(tree, source.Text, token) is { } proof) proofs.Add(source.File.SourceId, proof);
+            }
+            edits = edits with { Files = proofs };
+        }
         return RebindContent(previous, files, hashes, snapshotId, generation, extracted, delta,
             delta == null ? null : GraphProjection.LineStarts(manifest[changed[0]].Text)) with
         {
-            Projects = projects, ExternalInputs = external, EditProofs = previous.EditProofs is { } proofs
-                ? proofs with { Files = proofs.Files.Where(p => !hashes.ContainsKey(p.Key)).ToDictionary() } : null
+            Projects = projects, ExternalInputs = external, EditProofs = edits
         };
     }
 }
