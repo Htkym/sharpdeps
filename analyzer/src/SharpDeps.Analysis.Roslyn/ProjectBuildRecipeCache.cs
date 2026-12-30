@@ -492,25 +492,15 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         return WithDiagnosticOptions(compilation, graph[owner], token, out _);
     }
 
-    internal IReadOnlyDictionary<string, Compilation> RestoreDeclarations(IReadOnlyDictionary<string, ProjectBuildRecipe> graph,
-        HashSet<string> pending, Func<string, GeneratedSourceDocumentInfo[]> savedGenerated, CancellationToken token,
-        IReadOnlyDictionary<string, string>? packageSources = null)
+    private IReadOnlyDictionary<string, Compilation> RestoreDeclarations(IReadOnlyDictionary<string, ProjectBuildRecipe> graph,
+        HashSet<string> pending, Func<string, GeneratedSourceDocumentInfo[]> savedGenerated, CancellationToken token)
     {
         var built = new ConcurrentDictionary<string, Compilation>();
         foreach (var wave in BuildOrder(graph, pending))
             Parallel.ForEach(wave, new ParallelOptions { CancellationToken = token }, key =>
             {
                 var recipe = graph[key];
-                var packages = packageSources == null ? [] : recipe.Sources.Where(packageSources.ContainsKey).ToArray();
-                if (packages.Length > 0) recipe = recipe with { Sources = recipe.Sources.Except(packages).ToArray() };
-                var source = FromSaved(recipe, DirectReferences(recipe, built), savedGenerated, token);
-                if (packages.Length > 0)
-                {
-                    var parse = recipe.ParseOptions().WithFeatures(recipe.Settings?.Features);
-                    source = source.AddSyntaxTrees(packages.Select(path =>
-                        CSharpSyntaxTree.ParseText(packageSources![path], parse, path, Encoding.UTF8, token)));
-                }
-                built[key] = source;
+                built[key] = FromSaved(recipe, DirectReferences(recipe, built), savedGenerated, token);
             });
         return built;
     }

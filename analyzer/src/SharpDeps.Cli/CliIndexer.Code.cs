@@ -618,7 +618,12 @@ public static partial class CliIndexer
                     var apiHash = apiHashes?.GetValueOrDefault(key) ?? PublicApiHashBuilder.Compute(input.Compilation, cancellation);
                     built[key] = new(recipe, apiHash,
                         (generatedByVariant.GetValueOrDefault(key) ?? []).Select(d => d with { Text = null }).ToArray(),
-                        extractions[key], packagePaths.GetValueOrDefault(key), packageSources[key].ToArray());
+                        extractions[key], packagePaths.GetValueOrDefault(key), packageSources[key].ToArray())
+                    {
+                        Contracts = cached.TryGetValue(key, out var previousBuild) && previousBuild.Contracts != null &&
+                            apiHash.AsSpan().SequenceEqual(previousBuild.ApiHash)
+                            ? previousBuild.Contracts : ApiSurface.Read(input.Compilation.Assembly, cancellation).ToArray()
+                    };
                     return ValueTask.CompletedTask;
                 });
                 var builds = variants.Select(v => reused.Contains(v.VariantKey) ? cached[v.VariantKey] : built[v.VariantKey]).ToList();

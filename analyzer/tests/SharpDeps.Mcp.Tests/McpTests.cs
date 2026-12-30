@@ -18,6 +18,7 @@ public sealed class McpTests
         McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"mode":"impact","gitDiff":"main...HEAD"}"""));
         McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"symbol":"Guide","edgeKinds":["links_doc"]}"""));
         McpQueryAdapter.ValidateArguments("check_docs", JsonElement.Parse("""{"excludePrefixes":["internal/","legacy/"]}"""));
+        McpQueryAdapter.ValidateArguments("relations", JsonElement.Parse("""{"symbol":"A","edgeKinds":["intercepted_by"]}"""));
         McpQueryAdapter.ValidateArguments("check_docs", JsonElement.Parse("""{"checks":["docs","cycles","di","routes"]}"""));
         foreach (var tool in tools)
         {
@@ -48,7 +49,8 @@ public sealed class McpTests
     [InlineData("locate", """{"queries":["Service"],"trusted":true}""")]
     [InlineData("read", """{"targets":["Service"],"startLine":3,"endLine":2}""")]
     [InlineData("relations", """{"symbol":"A","edgeKinds":["unknown"]}""")]
-    [InlineData("relations", """{"symbol":"A","edgeKinds":["intercepted_by"]}""")]
+    [InlineData("relations", """{"mode":"context_pack","symbol":"A","history":"HEAD~1..HEAD","scope":"."}""")]
+    [InlineData("relations", """{"mode":"context_pack","symbol":"A","trace":"trace.json"}""")]
     [InlineData("relations", """{"mode":"context_pack","symbol":"A","history":"HEAD~1..HEAD"}""")]
     [InlineData("relations", """{"mode":"diff","from":"old","trace":"example.json"}""")]
     [InlineData("relations", """{"symbol":"A","depth":3}""")]

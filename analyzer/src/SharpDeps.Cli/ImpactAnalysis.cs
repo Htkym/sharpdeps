@@ -18,7 +18,7 @@ internal sealed partial class ImpactAnalysis(List<AnalysisView> views, List<Snap
     internal ImpactItem[] Select(string query, string? tfm, string? project, CliArguments options, AnalysisSnapshot? before, string? localNode)
     {
         selectedKinds = options.Many("edge-kind")?.ToHashSet(StringComparer.Ordinal);
-        if (selectedKinds?.Any(k => k != "intercepted_by" && !GraphProjection.Kinds.Contains(k)) == true)
+        if (selectedKinds?.Any(k => !GraphProjection.Kinds.Contains(k)) == true)
             throw new CliFailure("EDGE_KIND_INVALID", 2);
         var local = views[0];
         var frame = local.Frame;

@@ -11,8 +11,10 @@ public sealed class IndexStoreTests
 {
     private const string HttpGetCode = "namespace App; partial class Service { partial void Before(); [HttpGet(\" /café/{id} \"), HttpGet(\"\"), HttpGet] partial void Before() { } }\n";
 
-    [Fact]
-    public void ArchitectureChecksFindWeightedCyclesAcrossProjectsAndNamespacesAndInvalidateOnDelta()
+    [Theory]
+    [InlineData("signature")]
+    [InlineData("intercepted_by")]
+    public void ArchitectureChecksFindWeightedCyclesAcrossProjectsAndNamespacesAndInvalidateOnDelta(string relation)
     {
         var token = TestContext.Current.CancellationToken;
         using var fixture = new StoreFixture();
@@ -32,10 +34,11 @@ public sealed class IndexStoreTests
         var edges = new List<HarnessEdge>();
         Link(0, 1, "implements", 1);
         Link(0, 1, "calls", 2);
-        Link(1, 2, "signature", 2);
+        Link(1, 2, relation, 2);
         Link(2, 0, "persists_entity", 3);
         Link(3, 0, "calls", 1);
         Link(0, 3, "contains", 1);
+        Link(0, 3, "links_doc", 1);
         Link(2, 4, "calls", 1);
         Link(4, 0, "calls", 1);
         var graph = seed.Graph with { Nodes = nodes, SymbolOccurrences = [], Variants = [], Edges = edges, Markdown = null };
@@ -48,12 +51,12 @@ public sealed class IndexStoreTests
         var result = Check();
         Assert.Contains("cycle_project BApp -> CApp -> AApp -> BApp", result);
         Assert.Contains("cycle_namespace B -> C -> A -> B", result);
-        Assert.Contains("signature at src/App.cs:1 (x2)", result);
+        Assert.Contains($"{relation} at src/App.cs:1 (x2)", result);
         Assert.EndsWith("issues: 2", result);
         using (var connection = IndexDatabase.Open(fixture.IndexPath, SqliteOpenMode.ReadWrite))
             IndexDatabase.Execute(connection, null, "DELETE FROM meta WHERE key='scc_summary_v1'");
         Assert.Equal(result, Check());
-        var acyclic = graph with { Generation = 2, SnapshotId = "second", Edges = edges.Where(e => e.Kind != "signature").ToArray() };
+        var acyclic = graph with { Generation = 2, SnapshotId = "second", Edges = edges.Where(e => e.Kind != relation).ToArray() };
         writer.ApplyDelta(new(snapshot with { Graph = acyclic }, ["src/App.cs"]), token);
         Assert.Equal("issues: 0", Check());
         Assert.Equal(2, pin.ReadCycles(token).Length);

@@ -342,7 +342,9 @@ public static partial class CliIndexer
                         !string.IsNullOrWhiteSpace(e.Value.Value)))
                     bundleRoots.Add(path[..^"index.md".Length]);
                 accumulator ??= new CliGraphAccumulator(graph);
-                accumulator.Add(document.Projection.Graph);
+                var part = document.Projection.Graph;
+                accumulator.Add(part.Markdown?.OptionsHash == document.Prepared.RequestedOptionsHash ? part
+                    : part with { Markdown = part.Markdown! with { OptionsHash = document.Prepared.RequestedOptionsHash } });
                 projections.Add((item.Input, document.Projection, document.Prepared));
                 if (match.DocumentUuid is null && match.Candidates.Count != 0)
                     diagnostics["cli.documentIdentityAmbiguous"] = diagnostics.GetValueOrDefault("cli.documentIdentityAmbiguous") + 1;
@@ -498,7 +500,8 @@ public static partial class CliIndexer
             var facts = prepared.Facts;
             var oldSections = old is null ? null : new MarkdownSectionIdentitySnapshot(
                 HarnessIdentity.DocumentId(options.WorkspaceUuid, uuid), old.ScopeId, old.ContentHash,
-                old.ParserVersion, old.ContractVersion, old.ProfileId, old.OptionsHash,
+                old.ParserVersion, old.ContractVersion, old.ProfileId,
+                old.OptionsHash == prepared.RequestedOptionsHash ? facts.OptionsHash : old.OptionsHash,
                 old.Sections.Select(s => new MarkdownSectionIdentity(s.LocalKey, s.Token, s.HeadingKey, s.BodyHash)).ToArray());
             var sections = MarkdownIdentityMatcher.MatchSections(options.WorkspaceUuid, uuid, input.Text,
                 facts, oldSections, () => (allocateIdentity?.Invoke() ?? Guid.NewGuid()).ToString("N"), token);
@@ -509,7 +512,7 @@ public static partial class CliIndexer
             }, prepared, true, token);
             var identity = new IndexDocumentIdentity(uuid, input.File.RelativePath, null, input.File.ContentHash,
                 scope, sections.Snapshot.ParserVersion, sections.Snapshot.ContractVersion, sections.Snapshot.ProfileId,
-                sections.Snapshot.OptionsHash, sections.Snapshot.Sections.Select(s =>
+                prepared.RequestedOptionsHash, sections.Snapshot.Sections.Select(s =>
                     new IndexSectionIdentity(s.LocalKey, s.Token, s.HeadingKey, s.BodyHash)).ToArray());
             return (identity, projection, prepared);
         }

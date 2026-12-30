@@ -1,6 +1,6 @@
 namespace SharpDeps.Cli;
 
-using System.Reflection;
+using Microsoft.CodeAnalysis.CSharp;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 
@@ -8,6 +8,34 @@ internal sealed record ApiSurface(string Name, string Kind, string Signature, st
 {
     private static readonly SymbolDisplayFormat WithoutDefaults = PublicApiHashBuilder.Format(SymbolDisplayPropertyStyle.NameOnly).WithParameterOptions(
             PublicApiHashBuilder.Signature.ParameterOptions & ~SymbolDisplayParameterOptions.IncludeDefaultValue);
+
+    internal static CSharpCompilation ReferenceContext(string root, IndexProject saved, ProjectBuildRecipe recipe,
+        IReadOnlyDictionary<string, long> external, CancellationToken token, MetadataReference? replacement = null, string? replacedHash = null)
+    {
+        var files = saved.References.ToDictionary(r => Path.GetFullPath(r.Path, root));
+        var dependencies = new List<MetadataReference>();
+        if (replacement != null) dependencies.Add(replacement);
+        foreach (var dependency in recipe.References)
+        {
+            token.ThrowIfCancellationRequested();
+            var dll = dependency.Path;
+            if (!files.TryGetValue(dll, out var proof) || !external.ContainsKey(dll) ||
+                !Path.IsPathFullyQualified(dll) || dll.StartsWith(@"\\", StringComparison.Ordinal) || dll.StartsWith("//", StringComparison.Ordinal))
+                throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
+            if (proof.ContentHash == replacedHash) continue;
+            CliPaths.RejectLinks(dll);
+            using var stream = WorkspaceFile.OpenRead(dll);
+            if (stream.Length != proof.ByteLength || stream.Length > IndexSnapshotValidator.MaximumInputTotalBytes)
+                throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
+            var image = GC.AllocateUninitializedArray<byte>(checked((int)stream.Length));
+            stream.ReadExactly(image);
+            if (!SHA256.HashData(image).AsSpan().SequenceEqual(Convert.FromHexString(proof.ContentHash)))
+                throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
+            dependencies.Add(MetadataReference.CreateFromImage(ImmutableCollectionsMarshal.AsImmutableArray(image),
+                filePath: dll).WithAliases(dependency.Aliases).WithEmbedInteropTypes(dependency.EmbedInteropTypes));
+        }
+        return CSharpCompilation.Create("SharpDeps.Package", references: dependencies);
+    }
 
     internal static Dictionary<string, ApiSurface> Read(IAssemblySymbol assembly, CancellationToken token)
     {
@@ -103,7 +131,7 @@ internal sealed partial class SnapshotCapture
                 var matches = folders.Select(d => Path.GetFullPath(Path.Combine(d, relative.GetString()!, entry.Name)))
                     .Where(references.Contains).Distinct(references.Comparer).ToArray();
                 if (matches.Length != 1) continue;
-                var dll = matches[0];
+                if (!references.TryGetValue(matches[0], out var dll)) throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
                 if (!verifiedReferences.TryGetValue(dll, out var reference))
                 {
                     var expected = saved.References.SingleOrDefault(r => CliPaths.SamePath(Path.GetFullPath(r.Path, root), dll));
@@ -124,7 +152,7 @@ internal sealed partial class SnapshotCapture
                     using var pe = new PEReader(image);
                     var metadata = pe.GetMetadataReader();
                     var mvid = metadata.GetGuid(metadata.GetModuleDefinition().Mvid);
-                    reference = (AssemblyName.GetAssemblyName(dll).FullName, hash, mvid.ToString("D"));
+                    reference = (metadata.GetAssemblyDefinition().GetAssemblyName().FullName, hash, mvid.ToString("D"));
                     verifiedReferences[dll] = reference;
                 }
                 var binding = new ModuleIdentity(project, reference.FullName.Split(',')[0], module.Tfm, pair[0], pair[1],
@@ -140,12 +168,11 @@ internal sealed partial class SnapshotCapture
     }
 
     private void AddExternal(CliProjectReuse.Cached item, string variant, int owner,
-        Dictionary<string, ResolvedReference> references, Compilation? compilation)
+        Dictionary<string, ResolvedReference> references, bool contracts)
     {
         var source = modules[owner];
         var identities = new Dictionary<string, int>(StringComparer.Ordinal);
-        var assemblySymbols = compilation?.References.OfType<PortableExecutableReference>()
-            .Where(r => r.FilePath != null).ToLookup(r => r.FilePath!, StringComparer.Ordinal);
+        CSharpCompilation? compilation = null;
         foreach (var target in item.Extraction.Evidence.Select(e => e.TargetSymbol).OfType<HarnessTargetSymbol>().Distinct())
         {
             token.ThrowIfCancellationRequested();
@@ -163,13 +190,20 @@ internal sealed partial class SnapshotCapture
             var doc = type && signature.StartsWith("doc:", StringComparison.Ordinal) ? signature[4..] : signature.Split('|', 2)[0];
             var name = target.TypeName.Replace("global::", "", StringComparison.Ordinal) + (type ? "" : "." + target.Name);
             ApiSurface? api = null;
-            if (compilation != null && reference != null && string.Equals(reference.Identity.PackageId, selectedPackage, StringComparison.OrdinalIgnoreCase) &&
-                assemblySymbols![reference.Path].FirstOrDefault() is { } pe)
+            if (contracts && selectedPackage != null && reference != null &&
+                string.Equals(reference.Identity.PackageId, selectedPackage, StringComparison.OrdinalIgnoreCase))
             {
-                if (!surfaces.TryGetValue(reference.Path, out var members) &&
-                    compilation.GetAssemblyOrModuleSymbol(pe) is IAssemblySymbol assembly && assembly.Identity.ToString() == target.AssemblyIdentity)
+                if (!surfaces.TryGetValue(reference.Path, out var members))
+                {
+                    compilation ??= ApiSurface.ReferenceContext(root, input.Projects.Single(p => p.Path == source.Project),
+                        item.Recipe, input.ExternalInputs, token);
+                    var pe = compilation.References.OfType<PortableExecutableReference>().FirstOrDefault(r => r.FilePath == reference.Path)
+                        ?? throw new CliFailure("PACKAGE_REFERENCE_UNVERIFIED", 4);
+                    if (compilation.GetAssemblyOrModuleSymbol(pe) is not IAssemblySymbol assembly || assembly.Identity.ToString() != target.AssemblyIdentity)
+                        throw new CliFailure("PACKAGE_ASSEMBLY_MISMATCH", 4);
                     surfaces[reference.Path] = members = ApiSurface.Read(assembly, token);
-                api = members?.GetValueOrDefault(doc);
+                }
+                api = members.GetValueOrDefault(doc);
             }
             indices.Add((key, variant), symbols.Count);
             symbols.Add(SnapshotSymbol.Create(modules[module], module, name, target.Kind, doc, signature,

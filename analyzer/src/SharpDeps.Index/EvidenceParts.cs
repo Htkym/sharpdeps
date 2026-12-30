@@ -126,6 +126,14 @@ internal sealed record EvidenceParts(byte[]? Code, byte[]? Relations, byte[]? Ma
 
 public sealed partial class IndexReader
 {
+    internal bool HasCompleteCodeCatalog(CancellationToken token)
+    {
+        var graph = OptionalMeta("source_header") is byte[] header
+            ? SavedEvidence.Decode(header, token).Graph : ReadEvidence(true, true, token).Graph;
+        return graph.Generation == Generation && graph.SnapshotId == (string)Meta("snapshot_id")
+            && graph.Diagnostics?.Any(d => d.Code == "cli.completeCodeCatalog") == true;
+    }
+
     private IndexSnapshot ReadEvidence(bool forUpdate, bool markdownOnly, CancellationToken token)
     {
         var rebound = ReadMap("rebound_sources");

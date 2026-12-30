@@ -6,6 +6,28 @@ using Syntamark;
 
 internal sealed partial class PolicyChecks
 {
+    private IEnumerable<UsingDirectiveSyntax> GlobalUsings(CSharpCompilation project, CSharpCompilation consumer)
+    {
+        foreach (var tree in project.SyntaxTrees)
+        {
+            SemanticModel? model = null;
+            foreach (var directive in tree.GetCompilationUnitRoot(token).Usings)
+            {
+                if (!directive.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword)) continue;
+                model ??= project.GetSemanticModel(tree);
+                var target = model.GetDeclaredSymbol(directive, token)?.Target
+                    ?? model.GetSymbolInfo(directive.NamespaceOrType, token).Symbol;
+                if (target is not INamespaceOrTypeSymbol import ||
+                    import is INamedTypeSymbol named && (named.IsFileLocal || !PublicSurface.IsExternallyVisible(named)) ||
+                    import is ITypeSymbol type && !consumer.IsSymbolAccessibleWithin(type, consumer.Assembly)) continue;
+
+                var name = SyntaxFactory.ParseTypeName(import.ToDisplayString(SymbolIndexBuilder.DisplayFormat),
+                    options: tree.Options);
+                yield return directive.WithoutTrivia().WithNamespaceOrType(name);
+            }
+        }
+    }
+
     private void CheckExamples(Examples examples, IndexReader reader, Guid uuid)
     {
         using var session = new CliSemanticSession();
@@ -16,6 +38,10 @@ internal sealed partial class PolicyChecks
             Incomplete("unavailable-variant");
             return;
         }
+        var graph = snapshot.Graph;
+        var sources = graph.Nodes.Where(n => n.Kind == HarnessNodeKind.CodeFence && n.Location != null)
+            .Select(n => n.Location!.SourceId).ToHashSet(StringComparer.Ordinal);
+        if (sources.Count == 0) return;
         if (saved.Compile(owner, out var recipes) is not { } compilation ||
             recipes.Values.Any(r => r.Variant.ErrorDiagnosticCount != 0))
         {
@@ -23,17 +49,20 @@ internal sealed partial class PolicyChecks
             return;
         }
         var parse = owner.Recipe.ParseOptions().WithFeatures(owner.Recipe.Settings?.Features);
-        var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+        var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, usings: owner.Recipe.Usings,
             nullableContextOptions: owner.Recipe.Nullable, allowUnsafe: owner.Recipe.Unsafe, checkOverflow: owner.Recipe.Checked);
         var reference = CSharpCompilation.Create("SharpDeps.Example", references: [.. compilation.References, compilation.ToMetadataReference()],
             options: options);
+        var globals = GlobalUsings(compilation, reference).ToArray();
+        if (globals.Length > 0)
+            reference = reference.AddSyntaxTrees(CSharpSyntaxTree.Create(
+                SyntaxFactory.CompilationUnit().AddUsings(globals), parse));
         var adapter = new LithoSharpMarkdownAdapter();
-        var docs = files.Values.Where(f => f.Kind == "markdown").ToDictionary(f => f.RelativePath);
-        var graph = snapshot.Graph;
+        var docs = files.Values.Where(f => f.Kind == "markdown" && sources.Contains(f.SourceId)).ToDictionary(f => f.RelativePath);
         foreach (var doc in snapshot.Documents)
         {
             token.ThrowIfCancellationRequested();
-            var file = docs[doc.RelativePath];
+            if (!docs.TryGetValue(doc.RelativePath, out var file)) continue;
             var facts = adapter.Prepare(new(ReadSource(file).Text, uuid, doc.DocumentUuid, doc.ScopeId, file.SourceId, file.ContentHash,
                 graph.SnapshotId, graph.Generation), true, token).Facts;
             CliIndexer.RequireIndexableMarkdownFacts(facts, doc.RelativePath);
@@ -67,7 +96,7 @@ internal sealed partial class PolicyChecks
                         continue;
                     }
                     var position = error.Location.SourceSpan;
-                    var mapped = fence.Content.Map(new(Math.Min(position.Start, code.Length - 1), Math.Max(position.Length, 1)));
+                    var mapped = fence.MapContentSpan(new(Math.Min(position.Start, code.Length - 1), Math.Max(position.Length, 1)));
                     if (mapped.RawFragments.Count == 0 || mapped.Precision is MarkdownMappingPrecision.Unknown or MarkdownMappingPrecision.Partial)
                     {
                         Incomplete("unmapped-example");
@@ -78,28 +107,6 @@ internal sealed partial class PolicyChecks
                         mapped.RawFragments[^1].End, examples.Tfm, key), headings.GetValueOrDefault(fence.SectionLocalKey)));
                 }
             }
-        }
-        AddProseCandidates(project, examples.Tfm);
-    }
-
-    private void AddProseCandidates(string project, string tfm)
-    {
-        var graph = snapshot.Graph;
-        var variants = graph.Variants.Where(v => v.TargetFramework == tfm && files[v.ProjectId].RelativePath == project)
-            .Select(v => v.Id).ToHashSet();
-        var catalog = snapshot.Catalog.Where(c => c.VariantId != null && variants.Contains(c.VariantId))
-            .DistinctBy(c => c.NodeId).ToDictionary(c => c.NodeId);
-        var nodes = graph.Nodes.ToDictionary(n => n.Id);
-        foreach (var edge in graph.Edges)
-        {
-            token.ThrowIfCancellationRequested();
-            if (edge is not { Kind: "mentions_symbol", Origin: "BodyText" or "InlineCode", Evidence.RawSpan: { } span }
-                || !catalog.TryGetValue(edge.TargetNodeId, out var symbol)) continue;
-            var key = $"{project}|{tfm}|{symbol.DocumentationId ?? symbol.FullName}";
-            var mention = nodes[edge.SourceNodeId];
-            var heading = mention.ParentId is { } parent ? nodes[parent].Name : null;
-            findings.Add(new("review-mention", ResolutionKind.HeuristicCandidate, Location(edge.Evidence.SourceId, span.Start, span.End, tfm, key),
-                heading, symbol.FullName));
         }
     }
 }

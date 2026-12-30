@@ -556,6 +556,11 @@ public sealed class OperationDependencyCollector
                     binding = OmittedBinding("metadata-budget");
                 results[previousCount] = results[previousCount] with { ExtensionBinding = binding };
             }
+#pragma warning disable RSEXPERIMENTAL002
+            if (!call.IsImplicit && syntax is InvocationExpressionSyntax invocation &&
+                _tree.Model.GetInterceptorMethod(invocation, _tree.Token) is { OriginalDefinition: { } interceptor })
+                AddEvidence(owner, interceptor.ContainingType, syntax, "intercepted_by", results, interceptor);
+#pragma warning restore RSEXPERIMENTAL002
             _tree.CollectInvocation(call, owner, results);
             CollectRegistration(call, info, owner, results);
             return;

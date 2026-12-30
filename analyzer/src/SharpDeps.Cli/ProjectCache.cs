@@ -6,7 +6,7 @@ using static CliProjectReuse;
 
 internal static class ProjectCache
 {
-    private const byte CurrentVersion = 17;
+    private const byte CurrentVersion = 18;
 
     internal sealed record Header(ProjectBuildRecipe Recipe, byte[] ApiHash, GeneratedSourceDocumentInfo[] Generated,
         CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages,
@@ -19,7 +19,7 @@ internal static class ProjectCache
     {
         using var reader = new SnapshotDecoder(bytes, token);
         var version = reader.ReadByte();
-        if (version is not (14 or 15 or 16 or CurrentVersion)) throw new InvalidDataException();
+        if (version is not (14 or 15 or 16 or 17 or CurrentVersion)) throw new InvalidDataException();
         if (reader.Read7BitEncodedInt() != 2)
             return Decode(bytes, token).Select(Header.From).ToArray();
         return [ReadHeader(reader, version)];
@@ -208,6 +208,12 @@ internal static class ProjectCache
             {
                 w.Text(c.Name); w.Text(c.Path); w.Write7BitEncodedInt(c.Line); w.Write7BitEncodedInt(c.Column); w.Write(c.Dynamic); w.Write(c.Test);
             });
+            w.Items(project.Contracts, pair =>
+            {
+                var api = pair.Value;
+                w.Text(pair.Key); w.Text(api.Name); w.Text(api.Kind); w.Text(api.Signature);
+                w.Text(api.Contract); w.Text(api.Defaults); w.Text(api.Owner);
+            });
         });
         return output.GetBuffer().AsSpan(0, (int)output.Length);
 
@@ -286,7 +292,7 @@ internal static class ProjectCache
     {
         using var r = new SnapshotDecoder(bytes, token);
         var version = r.ReadByte();
-        if (version is not (14 or 15 or 16 or CurrentVersion)) throw new InvalidDataException();
+        if (version is not (14 or 15 or 16 or 17 or CurrentVersion)) throw new InvalidDataException();
         var endpoints = new List<Endpoint>();
         var projects = r.RequiredItems(() =>
         {
@@ -303,7 +309,11 @@ internal static class ProjectCache
                 { ProvenDataReads = version >= 17 ? N() : 0 };
             var calls = version < 16 ? [] : r.RequiredItems(() => new UnboundCall(r.Required(), r.Required(), N(), N(), r.ReadBoolean(), r.ReadBoolean()));
             return new Cached(header.Recipe, header.ApiHash, header.Generated,
-                new(symbols, evidence, stats, header.Operations) { UnboundCalls = calls }, header.RestorePaths, header.Packages);
+                new(symbols, evidence, stats, header.Operations) { UnboundCalls = calls }, header.RestorePaths, header.Packages)
+            {
+                Contracts = version < 18 ? null : r.Items(() => new KeyValuePair<string, ApiSurface>(r.Required(),
+                    new(r.Required(), r.Required(), r.Required(), r.Required(), r.Text(), r.Text())))
+            };
         });
         if (!r.AtEnd) throw new InvalidDataException();
         return projects;

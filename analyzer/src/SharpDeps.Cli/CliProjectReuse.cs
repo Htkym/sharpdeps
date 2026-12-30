@@ -16,6 +16,7 @@ internal static class CliProjectReuse
         CliPackageSource.RestorePaths? RestorePaths, PackageInput[] Packages)
     {
         internal bool Rebound { get; init; }
+        internal KeyValuePair<string, ApiSurface>[]? Contracts { get; init; }
     }
 
     internal static ProjectCache.Header[] ReadHeaders(IndexSnapshot previous, string root, CancellationToken token,

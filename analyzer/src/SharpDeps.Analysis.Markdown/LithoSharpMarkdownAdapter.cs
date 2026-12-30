@@ -1,15 +1,11 @@
 namespace SharpDeps.Analysis.Markdown;
 
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 using SharpDeps.Analysis.Core.Identity;
 
 /// <summary>Supplied text -> shared immutable facts -> harness graph. No link traversal, rendering or code execution.</summary>
 public sealed class LithoSharpMarkdownAdapter
 {
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-
     public MarkdownGraphProjection Analyze(MarkdownGraphRequest request, bool isTrusted, CancellationToken cancellationToken = default)
     {
         var options = ValidateRequest(request, isTrusted, cancellationToken);
@@ -61,11 +57,56 @@ public sealed class LithoSharpMarkdownAdapter
     internal static MarkdownPreparedInput PrepareCore(MarkdownGraphRequest request, MarkdownParseOptions options,
         CancellationToken cancellationToken)
     {
+        if (options.InputKind == MarkdownInputKind.Document && request.RawText.Length <= options.MaxInputUtf16
+            && (options.Features & (MarkdownFeatures.FrontMatter | MarkdownFeatures.Footnotes))
+                == (MarkdownFeatures.FrontMatter | MarkdownFeatures.Footnotes)
+            && request.RawText.AsSpan().TrimStart('\uFEFF').StartsWith("---")
+            && request.RawText.Contains("[^", StringComparison.Ordinal))
+            options = WithSourceLabels(request, options, cancellationToken);
         var facts = MarkdownParser.Analyze(request.RawText, MarkdownAnalysisParts.AllFacts, request.ScopeId,
             request.SourceId, request.SourceVersion, options, cancellationToken).Document;
         var (attributes, ignored) = Metadata(facts.FrontMatter);
         cancellationToken.ThrowIfCancellationRequested();
         return new(request, options, facts, attributes, ignored);
+    }
+
+    private static MarkdownParseOptions WithSourceLabels(MarkdownGraphRequest request, MarkdownParseOptions options,
+        CancellationToken token)
+    {
+        if (MarkdownParser.ScanFrontMatter(request.RawText, options, token).YamlSpan is { } span)
+        {
+            var yaml = request.RawText.AsSpan(span.Start, span.Length);
+            if (!yaml.Contains("sources", StringComparison.Ordinal) && !yaml.Contains('\\')) return options;
+        }
+        var header = MarkdownParser.Analyze(request.RawText, MarkdownAnalysisParts.FrontMatter, request.ScopeId,
+            request.SourceId, request.SourceVersion, options, token).FrontMatter;
+        if (header is not { State: MarkdownFrontMatterState.Parsed, Root: { } root } ||
+            root.Entries.FirstOrDefault(e => e.Key.Value == "sources")?.Value is not { Kind: MarkdownYamlKind.Sequence } sources)
+            return options;
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var source in sources.Children)
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var entry in source.Entries)
+            {
+                if (entry.Key.Value != "id") continue;
+                if (entry.Value is { Kind: MarkdownYamlKind.Scalar, ScalarKind: YamlScalarKind.String, Value: { } label }
+                    && !string.IsNullOrWhiteSpace(label))
+                    counts[label] = counts.GetValueOrDefault(label) + 1;
+                break;
+            }
+        }
+        List<string>? labels = null;
+        foreach (var (label, count) in counts)
+            if (count == 1) (labels ??= []).Add(label);
+        if (labels == null) return options;
+        if (options.ExternalFootnoteLabels is { } existing) labels.AddRange(existing);
+        return new MarkdownParseOptions(options.InputKind, options.FrontMatterRecovery, options.MaxInputUtf16,
+            options.MaxOutputItems, options.MaxNestingDepth, options.MaxScanUnits, options.ProfileId,
+            options.OptionsSchemaVersion, options.Features)
+        {
+            ExternalFootnoteLabels = labels
+        };
     }
 
     private static MarkdownGraphProjection ProjectCore(MarkdownGraphRequest request, MarkdownPreparedInput prepared,
@@ -163,8 +204,7 @@ public sealed class LithoSharpMarkdownAdapter
             var source = facts.Fences[i];
             var id = LocalId("code-fence", i.ToString(CultureInfo.InvariantCulture));
             var owner = sectionIds.GetValueOrDefault(source.SectionLocalKey, documentId);
-            var rawContent = request.RawText.Substring(source.ContentSpan.Start, source.ContentSpan.Length);
-            var rawHash = Convert.ToHexStringLower(SHA256.HashData(StrictUtf8.GetBytes(rawContent)));
+            var rawHash = MarkdownIdentityMatcher.Hash(request.RawText.AsSpan(source.ContentSpan.Start, source.ContentSpan.Length));
             nodes.Add(new(id, HarnessNodeKind.CodeFence, source.Info ?? "plain", owner, Location(source.RawSpan)));
             AddEdge(owner, id, "contains", source.RawSpan, HarnessCertainty.Resolved);
             fences.Add(new(id, owner, rawHash, source));

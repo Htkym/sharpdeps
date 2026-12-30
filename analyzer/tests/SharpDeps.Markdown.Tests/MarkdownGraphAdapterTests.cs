@@ -153,6 +153,53 @@ public sealed class MarkdownGraphAdapterTests
         Assert.Same(fence.Source.Content, Assert.Single(projection.SearchFields, s => s.Kind == "code-fence").Content);
     }
 
+    [Theory]
+    [InlineData("sources")]
+    [InlineData("'sources'")]
+    [InlineData("\"source\\u0073\"")]
+    public void OnlyUnambiguousStringSourceIdsResolveExternalFootnotes(string key)
+    {
+        var raw = $"""
+            ---
+            {key}:
+              - id: design
+              - id: repeated
+              - id: repeated
+              - id: repeated
+              - id: 42
+            ---
+            [^design] [^Design] [^repeated] [^42] [^missing] [^known]
+            """;
+        var request = Request(raw) with
+        {
+            Options = new MarkdownParseOptions(profileId: MarkdownProfile.Documentation) { ExternalFootnoteLabels = ["known"] }
+        };
+        var token = TestContext.Current.CancellationToken;
+        var adapter = new LithoSharpMarkdownAdapter();
+        var prepared = adapter.Prepare(request, true, token);
+        var projection = adapter.Project(request, prepared, true, token);
+        var missing = projection.Facts.Diagnostics.Where(d => d.Id == "LMD031").Select(d => d.RawSpan!.Value);
+        Assert.Equal(["Design", "repeated", "42", "missing"], missing.Select(s => raw.Substring(s.Start, s.Length)));
+        Assert.Throws<ArgumentException>(() => adapter.Project(request with { Options = null }, prepared, true, token));
+    }
+
+    [Theory]
+    [InlineData(MarkdownInputKind.Document)]
+    [InlineData(MarkdownInputKind.Body)]
+    public void SourceIdsOutsideTheHeaderDoNotSuppressUnknownFootnotes(MarkdownInputKind kind)
+    {
+        const string raw = "\uFEFF---\r\ntitle: Example\r\n---\r\nsources:\r\n  - id: wrong\r\n\r\n[^wrong] [^known]";
+        var options = new MarkdownParseOptions(inputKind: kind, profileId: MarkdownProfile.Documentation)
+        {
+            ExternalFootnoteLabels = ["known"]
+        };
+        var prepared = new LithoSharpMarkdownAdapter().Prepare(Request(raw) with { Options = options }, true,
+            TestContext.Current.CancellationToken);
+        var missing = Assert.Single(prepared.Facts.Diagnostics, diagnostic => diagnostic.Id == "LMD031");
+        Assert.Equal(raw.IndexOf("[^wrong]", StringComparison.Ordinal) + 2, missing.RawSpan!.Value.Start);
+        Assert.Equal(options.Hash, prepared.Facts.OptionsHash);
+    }
+
     [Fact]
     public void OnlyDefinedShortcutsBecomeLinksAlongsideExplicitReferences()
     {
