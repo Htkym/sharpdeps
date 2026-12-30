@@ -165,7 +165,7 @@ public static partial class CliIndexer
                     .Select(f => Path.Combine(root, f.RelativePath)));
             var pending = selected.Select(Path.GetFullPath).Distinct(PathComparer).ToArray();
             var capturedFiles = new InputText?[pending.Length];
-            var capturedSources = compiler == null ? null : new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
+            var capturedSources = compiler == null ? null : new ConcurrentDictionary<string, byte[]>(PathComparer);
             void CaptureSource(string path, byte[] bytes)
             {
                 if (bytes.Length <= ProjectBuildRecipeCache.BufferedSourceLimit && path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))

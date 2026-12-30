@@ -104,7 +104,7 @@ internal static class CliProjectReuse
                 api, encoder.Encode(variants))
             {
                 References = variants.SelectMany(v => v.Recipe.References).Select(r => r.Path)
-                    .Distinct(StringComparer.Ordinal).Select(reference).ToArray()
+                    .Distinct(DesignTimeSolution.PathComparer).Select(reference).ToArray()
             };
         }
 

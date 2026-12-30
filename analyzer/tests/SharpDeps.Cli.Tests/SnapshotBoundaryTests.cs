@@ -98,6 +98,31 @@ public sealed partial class IncrementalSyncTests
     }
 
     [Fact]
+    public async Task SnapshotAnalysisFollowsPlatformCasingWithoutAcceptingDifferentReferenceBytes()
+    {
+        using var writer = await RestoreAndOpenWriterAsync();
+        await PublishInitialAsync(writer, token);
+        using var reader = IndexReader.Open(options.IndexPath, options.WorkspaceUuid, token);
+        var snapshot = reader.Snapshot(token);
+        var saved = snapshot.Projects.First();
+        var recipe = ProjectCache.Headers(saved.BuildCache, token).Single().Recipe;
+        var reference = recipe.References.First(r => r.Path.EndsWith("System.Runtime.dll", StringComparison.OrdinalIgnoreCase));
+        var path = reference.Path.ToUpperInvariant();
+        if (path == reference.Path) path = reference.Path.ToLowerInvariant();
+        var variant = recipe with { References = [reference with { Path = path }] };
+
+        if (OperatingSystem.IsWindows())
+            Assert.Single(ApiSurface.ReferenceContext(Root, saved, variant, snapshot.ExternalInputs, token).References);
+        else
+            Assert.Throws<CliFailure>(() => ApiSurface.ReferenceContext(Root, saved, variant, snapshot.ExternalInputs, token));
+
+        var forged = saved with { References = [new(reference.Path, 0, new string('0', 64), new FileInfo(reference.Path).Length)] };
+        var rejected = Assert.Throws<CliFailure>(() => ApiSurface.ReferenceContext(Root, forged,
+            recipe with { References = [reference] }, snapshot.ExternalInputs, token));
+        Assert.Equal("PACKAGE_REFERENCE_UNVERIFIED", rejected.Code);
+    }
+
+    [Fact]
     public void CompactEvidenceReferencesStayWithinTheCurrentResponse()
     {
         var analysis = new ImpactAnalysis([], [], [], TestContext.Current.CancellationToken);

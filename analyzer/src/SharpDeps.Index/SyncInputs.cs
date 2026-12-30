@@ -239,7 +239,7 @@ internal sealed record SyncInputs(string WorkspaceId, string SnapshotId, long Ge
         {
             var count = reader.Read7BitEncodedInt();
             if (count is < 0 or > MaximumCollectionItems) throw new InvalidDataException();
-            var paths = new Dictionary<string,long>();
+            var paths = new Dictionary<string,long>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             for (var i = 0; i < count; i++) paths.Add(reader.ReadString(), reader.ReadInt64());
             return paths.AsReadOnly();
         });
