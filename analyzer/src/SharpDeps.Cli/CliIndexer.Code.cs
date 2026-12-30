@@ -173,7 +173,7 @@ public static partial class CliIndexer
             }
             Action<string, byte[]>? capture = capturedSources == null ? null : CaptureSource;
             var readOptions = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 4), CancellationToken = token };
-            await Parallel.ForEachAsync(Enumerable.Range(0, pending.Length), readOptions, async (index, cancellation) =>
+            var reading = Parallel.ForEachAsync(Enumerable.Range(0, pending.Length), readOptions, async (index, cancellation) =>
             {
                 var path = InsideRoot(root, pending[index]);
                 var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
@@ -185,14 +185,30 @@ public static partial class CliIndexer
                 var kind = IsMarkdown(path) ? "markdown" : IsRazor(path) ? "razor" : IsJavaScript(relative) ? "javascript" : "configuration";
                 capturedFiles[index] = await CaptureNew(path, relative, kind, cancellation, capture);
             });
-            foreach (var captured in capturedFiles)
-                if (captured != null && !manifest.TryAdd(captured.File.RelativePath, captured))
-                    throw new CliIndexException("CLI_PATH_ALIAS");
-            await Capture(target, "configuration");
-            foreach (var path in selectedPaths)
-                await Capture(path, "configuration");
+            var loading = compiler != null && previous == null && prepared != null
+                ? SemanticLoader.LoadCandidateAsync(loadOptions, token, prepared, compiler, capturedSources, reading) : null;
+            try
+            {
+                await reading;
+                foreach (var captured in capturedFiles)
+                    if (captured != null && !manifest.TryAdd(captured.File.RelativePath, captured))
+                        throw new CliIndexException("CLI_PATH_ALIAS");
+                await Capture(target, "configuration");
+                foreach (var path in selectedPaths)
+                    await Capture(path, "configuration");
+            }
+            catch
+            {
+                if (loading != null)
+                {
+                    await ((Task)loading).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    if (loading.IsCompletedSuccessfully) loading.Result.Dispose();
+                }
+                throw;
+            }
             enterStage("semantic-load");
-            var loading = warmed is null ? SemanticLoader.LoadCandidateAsync(loadOptions, token, prepared, compiler, capturedSources) : null;
+            if (warmed == null)
+                loading ??= SemanticLoader.LoadCandidateAsync(loadOptions, token, prepared, compiler, capturedSources);
             if (loading is not null)
             {
                 try
