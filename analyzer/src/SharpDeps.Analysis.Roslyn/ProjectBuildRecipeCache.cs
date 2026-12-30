@@ -600,7 +600,7 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
             if (i < trees.Length)
             {
                 var path = recipe.Sources[i];
-                trees[i] = CSharpSyntaxTree.ParseText(Read(path, recipe.ChecksumAlgorithm, token), parse, path, token);
+                trees[i] = CSharpSyntaxTree.ParseText(Read(path, recipe.ChecksumAlgorithm, token, sourceBytes), parse, path, token);
                 return;
             }
             i -= trees.Length;
@@ -753,13 +753,19 @@ internal sealed partial class ProjectBuildRecipeCache : IDisposable
         return name.Version?.Major == 11 && Convert.ToHexString(name.GetPublicKeyToken() ?? []) == "ADB9793829DDAE60" ? path : null;
     }
 
-    internal static SourceText Read(string path, SourceHashAlgorithm algorithm, CancellationToken token)
+    internal const int BufferedSourceLimit = 32 * 1024;
+
+    internal static SourceText Read(string path, SourceHashAlgorithm algorithm, CancellationToken token,
+        IReadOnlyDictionary<string, byte[]>? sources = null)
     {
         token.ThrowIfCancellationRequested();
-        using var input = WorkspaceFile.OpenRead(path);
-        var length = input.Length;
-        if (length > 32 * 1024) return SourceText.From(input, checksumAlgorithm: algorithm);
-        var buffer = WorkspaceFile.Read(input, length);
+        if (sources == null || !sources.TryGetValue(path, out var buffer))
+        {
+            using var input = WorkspaceFile.OpenRead(path);
+            var length = input.Length;
+            if (length > BufferedSourceLimit) return SourceText.From(input, checksumAlgorithm: algorithm);
+            buffer = WorkspaceFile.Read(input, length);
+        }
         if (buffer is [0 or 0xFE or 0xFF, ..])
             return SourceText.From(new MemoryStream(buffer), checksumAlgorithm: algorithm);
         return SourceText.From(buffer, buffer.Length, checksumAlgorithm: algorithm);

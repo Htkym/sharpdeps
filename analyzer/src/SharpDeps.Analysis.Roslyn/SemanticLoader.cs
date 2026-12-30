@@ -59,7 +59,7 @@ public static class SemanticLoader
     internal static async Task<SemanticColdLoad> LoadCandidateAsync(
         SemanticLoadOptions options,
         CancellationToken cancellationToken = default, DesignTimeSolution.Evaluation? prepared = null,
-        ProjectBuildRecipeCache? compiler = null)
+        ProjectBuildRecipeCache? compiler = null, IReadOnlyDictionary<string, byte[]>? capturedSources = null)
     {
         using var loadMetrics = PhaseMetrics.Measure("semantic.load");
         if (!Microsoft.Build.Locator.MSBuildLocator.IsRegistered)
@@ -118,7 +118,7 @@ public static class SemanticLoader
             if (workspace is null && commands is not null && compiler is not null)
             {
                 using var compileMetrics = PhaseMetrics.Measure("semantic.compiler");
-                if (await compiler.TryLoadAsync(commands, options, cancellationToken) is { } direct)
+                if (await compiler.TryLoadAsync(commands, options, cancellationToken, capturedSources) is { } direct)
                     return direct;
             }
             using (PhaseMetrics.Measure("semantic.workspace-open"))

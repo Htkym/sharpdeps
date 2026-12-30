@@ -561,12 +561,13 @@ public static partial class CliIndexer
             return input;
         }
 
-        private async Task<InputText> CaptureNew(string path, string relative, string kind, CancellationToken cancellation)
+        private async Task<InputText> CaptureNew(string path, string relative, string kind, CancellationToken cancellation,
+            Action<string, byte[]>? capture = null)
         {
             IndexSnapshotValidator.ValidateRelativePath(relative);
             using var inputMetrics = PhaseMetrics.Measure("input.capture-read-hash");
             var timestamp = IncrementalSyncPlanner.Timestamp(path);
-            var text = await ReadInput(path, cancellation, ReserveBytes);
+            var text = await ReadInput(path, cancellation, ReserveBytes, capture);
             return new InputText(path, new("cli-input:" + relative, relative, kind, text.Hash,
                 text.Bytes, text.Text.Length) { MtimeNs = timestamp }, text.Text, text.HasBom, text.EncodingName);
         }
@@ -854,7 +855,7 @@ public static partial class CliIndexer
         || Path.GetFileName(path).ToLowerInvariant() is "global.json" or "nuget.config" or "packages.lock.json" or ".editorconfig";
 
     private static async Task<(string Text, string Hash, long Bytes, bool HasBom, string EncodingName)> ReadInput(
-        string path, CancellationToken token, Action<long>? reserve = null)
+        string path, CancellationToken token, Action<long>? reserve = null, Action<string, byte[]>? capture = null)
     {
         RejectLinks(path);
         var direct = OperatingSystem.IsWindows() && !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported && IsMarkdown(path);
@@ -888,7 +889,10 @@ public static partial class CliIndexer
             throw new CliIndexException("CLI_ENCODING_UNSUPPORTED", "Index inputs require UTF-8 or BOM-marked UTF-16 text.", inner: error);
         }
         RejectLinks(path);
-        return (text, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), bytes.LongLength, text.StartsWith('\uFEFF'),
+        capture?.Invoke(path, bytes);
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(bytes, hash);
+        return (text, Convert.ToHexStringLower(hash), bytes.LongLength, text.StartsWith('\uFEFF'),
             bytes.Length >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe ? "utf16le"
                 : bytes.Length >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff ? "utf16be" : "utf8");
     }

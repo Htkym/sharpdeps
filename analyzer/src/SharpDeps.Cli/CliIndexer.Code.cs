@@ -165,6 +165,13 @@ public static partial class CliIndexer
                     .Select(f => Path.Combine(root, f.RelativePath)));
             var pending = selected.Select(Path.GetFullPath).Distinct(PathComparer).ToArray();
             var capturedFiles = new InputText?[pending.Length];
+            var capturedSources = compiler == null ? null : new ConcurrentDictionary<string, byte[]>(StringComparer.Ordinal);
+            void CaptureSource(string path, byte[] bytes)
+            {
+                if (bytes.Length <= ProjectBuildRecipeCache.BufferedSourceLimit && path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                    capturedSources![path] = bytes;
+            }
+            Action<string, byte[]>? capture = capturedSources == null ? null : CaptureSource;
             var readOptions = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 4), CancellationToken = token };
             await Parallel.ForEachAsync(Enumerable.Range(0, pending.Length), readOptions, async (index, cancellation) =>
             {
@@ -176,7 +183,7 @@ public static partial class CliIndexer
                     return;
                 }
                 var kind = IsMarkdown(path) ? "markdown" : IsRazor(path) ? "razor" : IsJavaScript(relative) ? "javascript" : "configuration";
-                capturedFiles[index] = await CaptureNew(path, relative, kind, cancellation);
+                capturedFiles[index] = await CaptureNew(path, relative, kind, cancellation, capture);
             });
             foreach (var captured in capturedFiles)
                 if (captured != null && !manifest.TryAdd(captured.File.RelativePath, captured))
@@ -185,7 +192,7 @@ public static partial class CliIndexer
             foreach (var path in selectedPaths)
                 await Capture(path, "configuration");
             enterStage("semantic-load");
-            var loading = warmed is null ? SemanticLoader.LoadCandidateAsync(loadOptions, token, prepared, compiler) : null;
+            var loading = warmed is null ? SemanticLoader.LoadCandidateAsync(loadOptions, token, prepared, compiler, capturedSources) : null;
             if (loading is not null)
             {
                 try
@@ -212,6 +219,7 @@ public static partial class CliIndexer
                 }
             }
             using var coldLoad = loading is null ? null : await loading;
+            capturedSources?.Clear();
             var loaded = warmed ?? coldLoad!.Result;
             var reused = cached.Keys.Except(loaded.Compilations.Keys).ToHashSet(StringComparer.Ordinal);
             if (reused.Count != 0)
@@ -746,7 +754,7 @@ public static partial class CliIndexer
             using var diskModule = ModuleMetadata.CreateFromStream(new MemoryStream(content, writable: false));
             if (diskModule.GetModuleVersionId() != moduleVersion)
                 throw new CliIndexException("SOURCE_CHANGED_SINCE_STAGING");
-            var hash = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
+            var hash = Convert.ToHexStringLower(SHA256.HashData(content));
             RejectLinks(path);
             referenceFiles.Add(path, (new("cli-reference:" + relative, relative, "reference", hash, bytes, null) { MtimeNs = IncrementalSyncPlanner.Timestamp(path) }, moduleVersion));
         }

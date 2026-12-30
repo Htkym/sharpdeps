@@ -105,7 +105,7 @@ public sealed class SemanticSessionWorkspaceTests
     [Theory]
     [InlineData(SourceHashAlgorithm.Sha1)]
     [InlineData(SourceHashAlgorithm.Sha256)]
-    public void ReplacementsPreserveCompilerTextEncodingAndChecksum(SourceHashAlgorithm algorithm)
+    public void CapturesAndReplacementsPreserveCompilerTextEncodingAndChecksum(SourceHashAlgorithm algorithm)
     {
         var token = TestContext.Current.CancellationToken;
         var path = Path.GetTempFileName();
@@ -118,15 +118,19 @@ public sealed class SemanticSessionWorkspaceTests
             {
                 var code = $"class Sample {{ string Value() => \"{value}\"; }}";
                 var bytes = encoding.GetPreamble().Concat(encoding.GetBytes(code)).ToArray();
+                var captured = ProjectBuildRecipeCache.Read(path, algorithm, token, new Dictionary<string, byte[]> { [path] = bytes });
                 File.WriteAllBytes(path, bytes);
                 tree = ProjectBuildRecipeCache.Update(tree, algorithm, token);
-                var source = tree.GetText(token);
-                Assert.Equal(code, source.ToString());
-                Assert.Equal(encoding.WebName, source.Encoding!.WebName);
-                Assert.Equal(encoding.GetPreamble(), source.Encoding.GetPreamble());
-                Assert.Equal(algorithm, source.ChecksumAlgorithm);
-                Assert.Equal(algorithm == SourceHashAlgorithm.Sha1 ? SHA1.HashData(bytes) : SHA256.HashData(bytes),
-                    source.GetChecksum().ToArray());
+                Assert.Equal(ProjectBuildRecipeCache.Read(path, algorithm, token).CanBeEmbedded, captured.CanBeEmbedded);
+                foreach (var source in new[] { tree.GetText(token), captured })
+                {
+                    Assert.Equal(code, source.ToString());
+                    Assert.Equal(encoding.WebName, source.Encoding!.WebName);
+                    Assert.Equal(encoding.GetPreamble(), source.Encoding.GetPreamble());
+                    Assert.Equal(algorithm, source.ChecksumAlgorithm);
+                    Assert.Equal(algorithm == SourceHashAlgorithm.Sha1 ? SHA1.HashData(bytes) : SHA256.HashData(bytes),
+                        source.GetChecksum().ToArray());
+                }
             }
         }
         finally { File.Delete(path); }
