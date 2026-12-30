@@ -112,7 +112,8 @@ public sealed partial class IndexReader : IDisposable
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed,this);
         var saved = selected ?? (sourceOnly ? ReadSourceHeader(token) : ReadEvidence(forUpdate, markdownOnly || queryOnly, token));
-        var projects = !queryOnly && (!markdownOnly || saved.DeferredCodeEdges is null) ? ReadProjects(token) : [];
+        var loadCode = !queryOnly && (!markdownOnly || saved.DeferredCodeEdges is null);
+        var projects = loadCode ? ReadProjects(token) : [];
         var files = Files(token);
         var generated = new List<IndexGeneratedBody>();
         var packages = new List<IndexPackageBody>();
@@ -126,7 +127,7 @@ public sealed partial class IndexReader : IDisposable
         var graph = saved.Graph;
         saved = saved with { Files = files, Projects = projects, ExternalInputs = queryOnly ? saved.ExternalInputs : ExternalInputs,
             BundleRoots = BundleRoots,
-            CallerHints = queryOnly || HasOverlay ? null : OptionalMeta("caller_hints") as byte[],
+            CallerHints = loadCode && !HasOverlay ? OptionalMeta("caller_hints") as byte[] : null,
             GeneratedBodies = generated.Count == 0 ? null : generated.AsReadOnly(),
             PackageBodies = packages.Count == 0 ? null : packages.AsReadOnly() };
         if (saved.Partition == null) IndexSnapshotValidator.Validate(saved,token);

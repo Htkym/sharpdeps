@@ -766,8 +766,8 @@ public static partial class CliIndexer
         }
     }
 
-    internal static Task<Inventory> DiscoverInputs(string root, string indexPath, CancellationToken token)
-        => Task.Run(() => IsGitWorkspace(root)
+    internal static Task<Inventory> DiscoverInputs(string root, string indexPath, CancellationToken token, bool? git = null)
+        => Task.Run(() => (git ?? IsGitWorkspace(root))
             ? TrackedInventory(root, token) ?? GitInventory(root, token)
             : LocalInventory(root, indexPath, token), token);
 

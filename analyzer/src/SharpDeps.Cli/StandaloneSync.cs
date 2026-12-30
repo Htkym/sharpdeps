@@ -92,6 +92,7 @@ public static partial class CliApplication
     {
         CliArguments? options = null;
         Task<CliIndexer.Inventory>? discovery = null;
+        Task<bool>? git = null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
@@ -113,7 +114,8 @@ public static partial class CliApplication
             {
                 lease = IndexWriter.Open(root, path, uuid, true, () =>
                 {
-                    if (!OperatingSystem.IsWindows()) discovery = CliIndexer.DiscoverInputs(root, path, deadline.Token);
+                    if (check is null) discovery = CliIndexer.DiscoverInputs(root, path, deadline.Token);
+                    else git = Task.Run(() => CliIndexer.IsGitWorkspace(root), deadline.Token);
                     _ = CoordinatorProtocol.Discover(root, path, uuid);
                 });
             }
@@ -129,11 +131,12 @@ public static partial class CliApplication
                         using (var reader = lease.ReadCurrent(deadline.Token))
                         {
                             var inputs = SyncInputs.Read(reader, deadline.Token);
-                            if (attempt == 0 && check != null)
+                            if (attempt == 0 && check != null && git != null)
                             {
                                 if (inputs.OptionsHash != IncrementalSyncPlanner.OptionsHash(update.Options, root, update.Options.Target))
                                     return ManagedCommand;
                                 check.Begin(inputs);
+                                discovery = CliIndexer.DiscoverInputs(root, path, deadline.Token, await git);
                             }
                             update = IncrementalSyncPlanner.Plan(update, inputs, deadline.Token, discovery);
                             if (update.Noop is { } noop)
@@ -182,10 +185,10 @@ public static partial class CliApplication
         }
         finally
         {
-            if (discovery is { IsCompletedSuccessfully: false })
+            if (((Task?)discovery ?? git) is { IsCompletedSuccessfully: false } pending)
             {
                 await deadline.CancelAsync();
-                await ((Task)discovery).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                await pending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
         }
     }
